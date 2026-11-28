@@ -85,19 +85,19 @@ from a tray") and the route row `A menu bar worker: connect by context, drain, s
 
 ## Blocking
 
-Failing checks at the builder's head, each fixed by the item named:
-
-- `cargo test -p cicada-examples --doc`: `AppGuideDoctests (line 269)` (`cicada_app::StopNow`, `on_worker_ready`;
-  item 3) and `AppGuideDoctests (line 299)` (`cicada_tray`; item 4).
-- `cargo test -p cicada-examples --test docs`, `the_links_between_the_docs_resolve`: `docs/guide/app.md:270` links
-  `../../examples/menu-bar-worker.rs` (item 4).
-- `cargo test -p cicada-examples --test skill`, `every_route_resolves_to_a_file_and_heading_of_this_source`:
-  `skills/cicada/SKILL.md:107` routes to `examples/menu-bar-worker.rs` and `crates/cicada-tray` (item 8).
-
-Items 1, 2, 5, 6 and 7 fail no check but describe removed code; prepare them in the same docs commit.
+Integrated. These checks failed at the builder's head before the owner's fix:
+`cargo test -p cicada-examples --doc` (`AppGuideDoctests`: the `on_worker_ready`/`StopNow` block and the `cicada_tray`
+block), `--test docs` (`docs/guide/app.md` linked `examples/menu-bar-worker.rs`) and `--test skill`
+(`skills/cicada/SKILL.md` routed to `examples/menu-bar-worker.rs` and `crates/cicada-tray`). The owner prepared items 1
+to 8 in commit `aa337f81` of the branch `docs`: `README.md`, `AGENTS.md`, `docs/architecture.md`,
+`docs/how-to/install.md`, `docs/README.md`, `docs/guide/app.md`, `docs/guide/core.md`, `docs/how-to/upgrading.md` and
+`skills/cicada/SKILL.md`. They were taken as they are and folded into the commit that deletes the crate; they equal
+`aa337f81`.
 
 ## Status
 
-Ran on the builder's head: `cargo test -p cicada` (all passed), `cargo test -p cicada-app` (all passed),
-`cargo check -p cicada-app --features tui`, the script tests (127 passed), `bash scripts/ci/dependency-trees.sh`
-(ok). The three docs checks fail as listed under Blocking. All prose above is proposed; none is written.
+Ran on the builder's head, with the owner's fix: `cargo test -p cicada-examples --doc` (53 passed), `--test docs` (11
+passed), `--test skill` (18 passed), `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+(clean), `cargo test --workspace --no-fail-fast` with PostgreSQL (3809 passed, 0 failed), the script tests (127
+passed), `bash scripts/ci/dependency-trees.sh` (ok) and `openspec validate remove-tray --strict` (valid). All prose
+above is written by the owner; none is left to write.

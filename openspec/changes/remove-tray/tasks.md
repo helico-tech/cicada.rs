@@ -18,10 +18,10 @@ docs session break (design, "Docs this breaks"): report `Docs: blocked` with the
   `cicada-tray` from `scripts/ci/dependency-trees.sh`; rename the sample `tray` change and crate in
   `scripts/test_status.py` to `otel` / `cicada-otel` (decisions 4 and 5). Verify:
   `python3 -m unittest discover -s scripts -p 'test_*.py'`; `bash scripts/ci/dependency-trees.sh`.
-- [ ] 4. **CHANGELOG and handoff.** Remove the unreleased 0.26.0 tray entries and add a Removed line with **BREAKING**
+- [x] 4. **CHANGELOG and handoff.** Remove the unreleased 0.26.0 tray entries and add a Removed line with **BREAKING**
   for `cicada-tray`, `on_worker_ready`/`WorkerReady`, `StopNow` and `Worker::end_grace` (decision 7). `docs-handoff.md`
   lists the docs of "Docs this breaks" as blocking, with the failing checks. No edit to docs-owned files. Verify:
   `cargo test -p cicada-examples --doc`, `--test docs`, `--test skill`; report `Docs: blocked`.
-- [ ] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace` (after the owner fixes are integrated), `openspec validate remove-tray --strict`, commit,
   then `python3 scripts/gate.py run`.
