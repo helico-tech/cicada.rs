@@ -187,153 +187,7 @@ SIGTERM/SIGINT drains the worker and leaves the source running. A fatal lease er
 It has no node row or readiness endpoint. The [HTTP guide](http.md#run-a-worker-over-http) covers uncertainty and limits;
 [remote_worker.rs](../../examples/src/remote_worker.rs) shows library-level construction.
 
-**When the worker is ready.** `App::on_worker_ready` (from 0.25.0) calls the host once the worker over HTTP has
-checked the server and registered its contracts. It gets a `WorkerReady` with the settled `grace_period` and
-`cancel_timeout`, and from 0.26.0 `types`, the types selected by `--types` or `CICADA_TYPES` in host order
-(`App::type_names()` lists every type the app hosts), `concurrency`, the most turns the worker runs at once, and
-`stop_now`, a `StopNow` handle. From 0.26.0 `WorkerReady` is
-`#[non_exhaustive]`: destructure it with `..` and get it only from the callback. Only a worker over HTTP reports it; `serve` and a worker on the store keep
-their signal-driven stop.
-
-<!-- doctest
-@@13
-# let _ = app;
--->
-```rust,no_run
-use std::sync::{Arc, Mutex};
-
-use cicada_app::{App, StopNow};
-use cicada_examples::sync::ReportsActor;
-
-let stop_now: Arc<Mutex<Option<StopNow>>> = Arc::default();
-let keep = stop_now.clone();
-let app = App::new().host(ReportsActor).on_worker_ready(move |ready| {
-    println!("running {:?} with a grace period of {:?}", ready.types, ready.grace_period);
-    *keep.lock().unwrap() = Some(ready.stop_now);
-});
-// Later, when a user asks to stop at once:
-if let Some(stop_now) = stop_now.lock().unwrap().as_ref() { stop_now.now() }
-```
-
-`stop_now.now()` ends the grace period of the worker's stop, so the stop ends within the cancel timeout. The running
-turns are cancelled, and their leases are released where the worker still holds them and can, and otherwise expire; a
-turn whose handler had already ended may still complete. A call that comes before the worker has begun stopping, even
-before the stop signal, is kept and applies as soon as the stop begins. It never stops the worker by itself.
-
-### A menu bar worker
-
-`cicada-tray` (from 0.25.0, [ADR 0074](../adr/0074-a-tray-crate-next-to-the-app.md)) runs a worker over HTTP in the
-host process and lets a menu bar app control it. Build a `Tray` with `Tray::new(|| App::new().host(MyActor))`: it calls
-the factory again for every connection it starts. On a Tokio runtime, `connect("production")` runs an HTTP worker
-against the named operator context, with the process environment by default; `with_env` passes an explicit map, such
-as one that sets `CICADA_CONFIG` to a chosen config file.
-
-<!-- doctest
-# async fn example() {
-@@10
-# }
--->
-```rust,no_run
-use cicada_app::App;
-use cicada_examples::sync::ReportsActor;
-use cicada_tray::{Tray, TrayState};
-
-let tray = Tray::new(|| App::new().host(ReportsActor));
-tray.connect("production");
-let mut state = tray.state();
-while state.changed().await.is_ok() {
-    if let TrayState::Failed { error, .. } = &*state.borrow() { eprintln!("worker failed: {error}") }
-}
-```
-
-- **State.** `state()` moves from `Offline` through `Connecting` to `Online`, even without work. `Failed` carries the
-  worker command's error, also when the worker task panics or is cancelled; connect again from there. `disconnect()`
-  stops claiming and gives running turns their grace period: `Stopping` shows the stop time plus the grace period and
-  cancel timeout, and a successful stop returns to `Offline`. Do not call `connect`, `disconnect` or `stop_now` while
-  holding a borrow of `state()`.
-- **Stop now.** From 0.26.0, `stop_now()` works while the tray stops a worker that was ready: it ends the grace period,
-  as `StopNow` does, and `Stopping`'s time drops to at most now plus the cancel timeout. A turn that ends without an
-  acknowledged commit is listed as abandoned; one whose handler had already ended may still commit. A turn the worker
-  leaves behind, such as one whose release is still in flight at the cancel timeout, stays listed as running after
-  `Offline` until it ends. In any other state it does nothing.
-- **Turns.** `turns()` gives the running turns and the last 50 finished ones of this tray; watch `turn_changes()` to
-  redraw. A running turn shows its actor, message type, attempt and claim time; a finished one adds its end time and
-  outcome. `Abandoned` means the worker saw no commit succeed, such as when a stop cancelled its handler. The history
-  lives in memory.
-- The worker follows the retry and shutdown rules of the HTTP worker command, and an `App` with `on_start` or `task` is
-  refused, as those need a local `ActorSystem`.
-
-### Menu bar app on macOS
-
-From 0.26.0, `Tray::run` drives a native menu bar app on macOS 14 or later, on the main thread: a plain `main` that
-returns `std::process::ExitCode` calls `Tray::new(|| App::new().host(MyActor)).run()`. The worked example is
-[menu-bar-worker.rs](../../examples/menu-bar-worker.rs), which hosts the checkout actor; run it with
-`cargo run -p cicada-examples --example menu-bar-worker`. Configure and select a context with the
-[command line](#command-line-and-terminal-ui) before opening the menu.
-
-The app starts offline, with the config file's current context selected. Picking a context while not connected
-selects it without connecting; **Connect to <context>** (⌘K) or the switch connects to the selected one, and the switch
-disconnects gracefully. Picking another context while connected drains the current worker before starting the next.
-The pick is not saved: `cicada config use-context` still sets the CLI's default, and the tray starts from it again at
-the next launch. The menu reloads the context names each time it opens, and each context shows its server's host
-(`Contexts::load` and `Contexts::host` in code; the host and port only, never credentials, path or query).
-
-Rows carry an icon, a second line and a badge on the right. While connected, **Running** shows "N of M" (running turns
-of the worker's concurrency) and each turn's actor, message type, attempt and elapsed time; **Registered Types** shows
-"K of T" and, for each type, whether this worker runs it and how many of its turns run, with Choose Types… opening
-Settings; **Recent Turns** shows the last 50 finished turns and their outcomes, with "N failed" on its row. After a
-failed connection the menu shows "Couldn't reach <context>" with a fixed label, Connection refused, No answer or
-Connection failed, and the time, never the error text. While the worker drains after a disconnect or a Quit, the header
-shows a bar to the tray's deadline with "N s left", **Finishing** lists the running turns, and **Stop Now** ends the
-grace period. Quit, Ctrl-C and logout drain the worker before the app exits.
-
-- The bar's "N s left" counts to the end of the cancel timeout, not of the grace period alone; after Stop Now, or past
-  the deadline, it says "Cancelling turns…".
-- A worker over HTTP mostly shows "Connection failed" until its errors carry a typed kind.
-- A turn whose error mentions a URL or credential-like text shows only "failed" in Recent Turns.
-
-**Settings.** From 0.26.0, Settings… (⌘, while the menu is open) opens a Settings window. Pick a context, or Add… a new
-one (1 to 64 characters from `A-Z a-z 0-9 . _ -`), set its server and token, switch the types this worker runs (the
-list scrolls past eight), and set the turns at once (1 to 1,000). Apply and Reconnect saves only what you changed and,
-while the tray holds a connection, disconnects and connects to the applied context with the new settings; an offline
-tray stays offline. Revert shows the saved values again, a validation error shows under its field and writes nothing,
-and Esc or ⌘W closes the window without saving.
-
-- The token is stored in the config file, as `cicada config` stores it, not in the Keychain. `CICADA_SERVER` and
-  `CICADA_TOKEN` in the tray's environment win over the window's server and token, and the window says so.
-- The connection is saved first, then the worker settings. When the second write fails, the window says "connection
-  saved; worker settings not saved: <error>" (or "worker settings not saved: <error>" when only those changed), keeps
-  your values and does not reconnect; Apply again once the cause is fixed.
-
-**`tray.toml`.** The tray keeps per-context worker settings in `tray.toml`, in the folder of the config path as given
-(next to a symlink, not its target), with mode 0644 and no secrets:
-
-```toml
-[contexts.prod]
-types = ["checkout"]
-concurrency = 4
-```
-
-A context listed there connects with `--types` (its saved types that the binary still registers, or `all` when that is
-every registered type) and `--concurrency`, which win over `CICADA_TYPES` and `CICADA_CONCURRENCY`. A context not
-listed uses those variables and the defaults, and the window shows every type on with 16 turns at once, until an Apply
-saves its entry. An app with no registered type, a saved selection with none of its types registered any more, or a
-lone type named `all` or `none` among others ends the connection `Failed`, with an error that says to open Settings.
-Two config files in one folder share one `tray.toml`.
-
-**`ContextFile` for hosts.** `cicada_app::ContextFile` reads and writes the config file with the code of `cicada config`
-(`Contexts` only reads the names and the current one). Use `ContextFile::update(&env, |file| { ...; Ok(()) })` for a
-write that may run next to another: it re-reads the file under the lock and saves it when it changed.
-`set_server_and_token` keeps the context's headers and leaves `current-context` alone; `set_context` replaces the whole
-context and makes it current when none is.
-
-- On macOS 14.0 to 14.3 each row's second line joins its title.
-- For a distributed `.app`, build the binary with the intended `MACOSX_DEPLOYMENT_TARGET`, put it in `Contents/MacOS`,
-  give `Contents/Info.plist` its executable and bundle metadata, and set `LSUIElement` to true for a menu bar agent;
-  the app uses the accessory policy, so it has no Dock icon. Signing and notarizing belong to your build.
-- The factory is called at launch to list the registered types, and for each accepted connection.
-- The grace period and cancel timeout can delay Quit and logout, and a second Ctrl-C does not force-quit while the
-  worker drains. Stop Now appears only for a worker that was ready.
+`App::type_names()` lists every type the app hosts; `--types` or `CICADA_TYPES` picks the ones a worker runs.
 
 ## Command line and terminal UI
 
@@ -399,12 +253,11 @@ context fails. `config set-context` replaces a context; `config use-context` swi
 comments, preserve symlinks and set Unix permissions to 0600.
 
 From 0.26.0, `config set-context` and `config use-context` take a lock on `<file>.lock` next to the config file (next to
-its target when it is a symlink) while they write, so they and the [menu bar app](#menu-bar-app-on-macos) keep each
-other's changes; readers take no lock, and the lock covers one machine. On a file system without file locks, such as
-some network mounts, the write fails rather than risk another writer's change: point `CICADA_CONFIG` at a local file.
-An unreadable file is reported with its path and line, never its contents. A config path whose name, or whose symlink
-target's name, is `tray.toml` or ends in `.lock`, in any letter case, is refused, and so is one that ends in `/` or
-`/.`.
+its target when it is a symlink) while they write, so two writers keep each other's changes; readers take no lock, and
+the lock covers one machine. On a file system without file locks, such as some network mounts, the write fails rather
+than risk another writer's change: point `CICADA_CONFIG` at a local file. An unreadable file is reported with its path
+and line, never its contents. A config path whose name, or whose symlink target's name, ends in `.lock`, in any letter
+case, is refused, and so is one that ends in `/` or `/.`.
 
 ### Terminal keys
 

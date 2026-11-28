@@ -25,7 +25,6 @@ schemars = "1.2.3"
 | Run containers | Add `cicada-containers` from the same tag with `features = ["docker"]` for `DockerRuntime`; `features = ["testing"]` in dev dependencies for `FakeRuntime` ([guide](../guide/containers.md)) |
 | Test actors | Add `cicada-test` as a dev dependency and `tokio` with `test-util` |
 | Use the terminal UI | Enable `tui` on `cicada-app` |
-| Run a menu bar worker | Add `cicada-tray` from the same tag for the worker model and, on macOS, the menu bar app ([app guide](../guide/app.md#a-menu-bar-worker)) |
 
 No store, terminal, Docker or testing feature is enabled by default. An HTTP worker needs no store feature.
 In a workspace, place shared entries under `[workspace.dependencies]` and inherit them from each package.
