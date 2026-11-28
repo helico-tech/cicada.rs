@@ -78,7 +78,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0071](0071-a-duplicate-node-reported-by-its-member.md) | A placement member that sees its node row written by another host skips its offer and reports `Duplicate`; the pool marks the node (ADR 0069's mark with a host), alerts once and places nothing there while marked; `NodeConfig::hostname` sets the name a node writes; the identity folder is locked; extends ADR 0069. |
 | [0072](0072-one-live-holder-per-resource.md) | An offer may name a resource key (Docker's daemon id from `RuntimeInfo::id`); one live node holds a key, a second live node offering it is ignored, its contest kept in a pool-level list and alerted once; extends ADRs 0069 and 0071. |
 | [0073](0073-two-builders-in-the-change-loop.md) | Two builders at once when their changes share no crate (a `Crates:` line), the second on Codex; every change reviewed by the other model; one gate run and one landing at a time; supersedes ADR 0055's one-builder rule. |
-| [0074](0074-a-tray-crate-next-to-the-app.md) | A portable `cicada-tray` model starts an in-process HTTP worker from a host's `App` factory and tracks its state and turns. The macOS menu comes later. `App::type_names()` lists hosted types and `App::on_worker_ready` reports when the worker starts. |
+| [0074](0074-a-tray-crate-next-to-the-app.md) | Superseded by 0082. |
 | [0075](0075-a-full-pool-says-so-once.md) | A full placement pool accepts and ignores a new node's offer instead of refusing it, keeps one pool-level `full` mark and sends one `full` notice per full period; the mark ends one silence time after the last ignored offer or when a node is added; extends ADR 0067. |
 | [0076](0076-a-native-macos-inspector.md) | Superseded by 0078. |
 | [0077](0077-a-client-for-the-change-stream.md) | `ActorClient::changes` reads change hints with deadlines for opening, idleness and lifetime. Partly supersedes ADR 0035. |
@@ -86,6 +86,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0079](0079-one-reply-route-for-flow-and-actor-callers.md) | `ReplyRoute<T>`: one reply field for flow and actor callers; the flow form keeps `ReplyTo`'s wire, the actor form is `{"actor"}`. Adds to ADR 0044. |
 | [0080](0080-flow-runs-end-with-an-output-or-a-failure.md) | `Flow::Output` is saved when a run is done; the flow code's errors on the last attempt end a run as final `failed`; runner refusals do not. Partly supersedes ADR 0031 and ADR 0044. |
 | [0081](0081-a-flow-run-as-the-target-of-a-request.md) | `FlowMsg::Start { reply }` starts a run with a reply route; its end is replied as `FlowDone`, `FlowCancelled` or `FlowFailed` in a turn of its own. |
+| [0082](0082-remove-the-tray.md) | The tray is removed before 0.26.0 with what existed only for it; no GUI and no GUI rules remain. Supersedes 0074. |
 
 ## Design questions
 
