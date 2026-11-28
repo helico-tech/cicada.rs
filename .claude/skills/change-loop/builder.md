@@ -21,11 +21,6 @@ what it says. You do not change the design. Work fast: the owner wants short ite
 
 3. Read `openspec/changes/<change>/` (proposal, design, specs, tasks), `AGENTS.md`, and the parts of
    `docs/architecture.md` and the ADRs that the change names. Read Documentation below before the first task.
-4. A GUI change (a screen with a board in `openspec/changes/<change>/mockup/`): read each board and the design's
-   `Departures from the board` before building. Build each screen as its board shows it: its sections, columns and
-   their order, controls, texts and states. Depart only where the design lists it. A departure you find necessary (a
-   native control that cannot look the same, missing data) is a question for the owner: stop and report it, never
-   choose another look yourself. Never drive the GUI (no `osascript`, no screen capture).
 
 ## Build
 
@@ -130,8 +125,7 @@ prose is not written yet>
 - Stay in your worktree. Never push, merge, tag or archive, and never touch another worktree or the main checkout.
 - Build the design as written. If the design is wrong or unclear, or a task cannot be done as written: commit what
   works, stop, and report the question. Do not decide it yourself, and do not widen the scope.
-- If the caller sends a decision that changes the design, the spec or the tasks, make that edit in your branch. An
-  agreed departure from a board goes word for word into `Departures from the board`, committed before you build on.
+- If the caller sends a decision that changes the design, the spec or the tasks, make that edit in your branch.
 - Fix the cause of a failing test. Do not weaken a test or hide an error.
 - Never report a check as passed that you did not run.
 
@@ -149,8 +143,7 @@ At most 300 words:
 1. Each task: done, or not done and why.
 2. The checks you ran, with results in numbers (tests passed and failed), and the checks you did not run, with the
    reason.
-3. Where you departed from the design, and your open questions. A GUI change: each departure from a board, listed in
-   the design or asked.
+3. Where you departed from the design, and your open questions.
 4. An example for the owner: at most 20 lines of code, a command or a request that shows what is new. Take it from a
    test or a doc block in your branch, so that it is true.
 5. New concepts: each new term or idea that a user of the library meets, with two or three plain sentences on how it

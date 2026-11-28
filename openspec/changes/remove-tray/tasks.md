@@ -13,7 +13,7 @@ docs session break (design, "Docs this breaks"): report `Docs: blocked` with the
   `App::node_config_for` and `App::type_names`; drop the `tray.toml` refusal in `config.rs` and change its test to the
   `.lock` names only (decisions 2 and 3). Verify: `cargo test -p cicada-app`, `cargo test -p cicada`,
   `cargo check -p cicada-app --features tui`.
-- [ ] 3. **Process and scripts.** Remove the GUI rules from `.claude/skills/change-loop/SKILL.md`, `builder.md` and the
+- [x] 3. **Process and scripts.** Remove the GUI rules from `.claude/skills/change-loop/SKILL.md`, `builder.md` and the
   review briefs in `.claude/skills/review-loop/`, and the two GUI rules from `openspec/config.yaml`; drop
   `cicada-tray` from `scripts/ci/dependency-trees.sh`; rename the sample `tray` change and crate in
   `scripts/test_status.py` to `otel` / `cicada-otel` (decisions 4 and 5). Verify:

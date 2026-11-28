@@ -152,8 +152,8 @@ class BuildLineTest(unittest.TestCase):
 
     def test_disjoint_crates_build_together(self):
         self.building("placement", None, "cicada-actors")
-        self.change("tray", "placement", "cicada-tray")
-        self.assertEqual(self.names(), ["placement", "tray"])
+        self.change("otel", "placement", "cicada-otel")
+        self.assertEqual(self.names(), ["placement", "otel"])
 
     def test_a_shared_crate_is_passed_over_by_a_later_disjoint_change(self):
         self.building("placement", None, "`cicada-actors`, `cicada-containers`.")
@@ -168,7 +168,7 @@ class BuildLineTest(unittest.TestCase):
 
     def test_a_change_without_a_crates_line_goes_alone_when_nothing_is_in_build(self):
         self.change("unknown", None)
-        self.change("tray", "unknown", "cicada-tray")
+        self.change("otel", "unknown", "cicada-otel")
         self.assertEqual(self.names(), ["unknown"])
 
     def test_a_change_in_build_without_a_crates_line_takes_both_slots(self):
@@ -179,14 +179,14 @@ class BuildLineTest(unittest.TestCase):
     def test_crates_none_pairs_with_anything(self):
         self.building("process", None, "none")
         self.change("placement", "process", "cicada-actors and cicada-app")
-        self.change("tray", "placement", "cicada-tray")
+        self.change("otel", "placement", "cicada-otel")
         self.assertEqual(self.names(), ["process", "placement"])
 
     def test_two_ready_changes_fill_both_slots(self):
         self.change("placement", None, "cicada-actors")
-        self.change("tray", "placement", "cicada-tray")
-        self.change("process", "tray", "none")
-        self.assertEqual(self.names(), ["placement", "tray"])
+        self.change("otel", "placement", "cicada-otel")
+        self.change("process", "otel", "none")
+        self.assertEqual(self.names(), ["placement", "otel"])
 
     def test_nothing_ready(self):
         self.change("idea", None, "none", tasks=None)
@@ -201,18 +201,18 @@ class BuildLineTest(unittest.TestCase):
 
     def test_three_changes_in_build_are_a_problem_and_the_line_names_two(self):
         self.building("placement", None, "cicada-actors")
-        self.building("tray", "placement", "cicada-tray")
-        self.building("process", "tray", "none")
+        self.building("otel", "placement", "cicada-otel")
+        self.building("process", "otel", "none")
         result = self.status()
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("3 changes hold a builder (placement, tray, process); at most 2 do", result.stdout)
-        self.assertEqual(self.names(), ["placement", "tray"])
+        self.assertIn("3 changes hold a builder (placement, otel, process); at most 2 do", result.stdout)
+        self.assertEqual(self.names(), ["placement", "otel"])
 
     def test_an_order_naming_an_archived_change_resolves_through_it(self):
         # first <- second <- third; second landed before first.
         self.building("first", "landed", "cicada-actors")
         self.archived("second", "first")
-        self.change("third", "second", "cicada-tray")
+        self.change("third", "second", "cicada-otel")
         (self.root / "openspec" / "changes" / "first" / "proposal.md").write_text(
             "# Proposal\n\n## Order\n\nAfter `landed`, before `second`.\n\n## Impact\n\nCrates: cicada-actors\n"
         )
