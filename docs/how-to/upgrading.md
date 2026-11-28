@@ -283,14 +283,11 @@ clients require, as 0.6.0 does, needs its clients upgraded together with the nod
 
 ## Upgrade to 0.26.0
 
-0.26.0 publishes no `cicada-tray` ([ADR 0082](../adr/0082-remove-the-tray.md)). A project that depends on it stays on 0.25.0,
-or removes the dependency and runs `cicada worker` as a process, controlled with `cicada`. `App::on_worker_ready` and
-`WorkerReady` are removed: delete the calls. `App::type_names()` still lists the hosted types. Nothing replaces Stop
-Now: a worker over HTTP drains for its grace period at a stop.
-
-`cicada config set-context` and `use-context` now lock `<config>.lock` while they write and fail on a file system
-without file locks; they refuse a config path ending in `.lock`, or ending in `/` or `/.`. Point
-`CICADA_CONFIG` at a local file with an ordinary name. See [Server and credentials](../guide/app.md#server-and-credentials).
+0.26.0 publishes no `cicada-tray` ([ADR 0082](../adr/0082-remove-the-tray.md)). A project that depends on it stays on
+0.25.0, or removes the dependency and runs `cicada worker` as a process, controlled with `cicada`.
+`App::on_worker_ready` and `WorkerReady` are removed: delete the calls. `App::type_names` is removed too: keep the list
+of types you pass to `App::host` yourself. Nothing replaces Stop Now: a worker over HTTP drains for its grace period at
+a stop.
 
 To opt an existing internal network, such as a profile network, into `NetworkSpec::isolated`, first disconnect or
 remove its containers and remove the network, then call `ensure_network` with `internal` and `isolated` both set:

@@ -187,7 +187,7 @@ SIGTERM/SIGINT drains the worker and leaves the source running. A fatal lease er
 It has no node row or readiness endpoint. The [HTTP guide](http.md#run-a-worker-over-http) covers uncertainty and limits;
 [remote_worker.rs](../../examples/src/remote_worker.rs) shows library-level construction.
 
-`App::type_names()` lists every type the app hosts; `--types` or `CICADA_TYPES` picks the ones a worker runs.
+`--types` or `CICADA_TYPES` picks the types a worker runs; by default it runs every type the app hosts.
 
 ## Command line and terminal UI
 
@@ -251,13 +251,6 @@ Resolve each field independently:
 Context headers/token still apply when its URL is overridden. A missing file is empty; an unreadable file or unknown
 context fails. `config set-context` replaces a context; `config use-context` switches it. Writes replace the file’s
 comments, preserve symlinks and set Unix permissions to 0600.
-
-From 0.26.0, `config set-context` and `config use-context` take a lock on `<file>.lock` next to the config file (next to
-its target when it is a symlink) while they write, so two writers keep each other's changes; readers take no lock, and
-the lock covers one machine. On a file system without file locks, such as some network mounts, the write fails rather
-than risk another writer's change: point `CICADA_CONFIG` at a local file. An unreadable file is reported with its path
-and line, never its contents. A config path whose name, or whose symlink target's name, ends in `.lock`, in any letter
-case, is refused, and so is one that ends in `/` or `/.`.
 
 ### Terminal keys
 
