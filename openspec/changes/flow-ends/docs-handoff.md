@@ -158,7 +158,8 @@ failures, killed turns and panics leave the run in its phase (ADR 0080)". Change
 
 ## Status
 
-Passed on this branch: `cargo test -p cicada-actors` (all binaries), `cargo test -p cicada-examples --test
-flow_onboarding` and `--test flow_events`, `cargo test -p cicada-sample-service --test state_samples`, and
-`openspec validate flow-ends --strict`. `cargo test -p cicada-examples --doc` fails only on the blocking block above.
-All prose above is proposed text; none is written.
+Run on this branch: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass;
+`cargo test --workspace` with PostgreSQL: 3919 passed, 1 failed (the blocking doctest above);
+`cargo test -p cicada-examples --test docs` (11 passed) and `--test skill` (18 passed); `cargo test -p cicada-examples
+--doc`: 54 passed, 1 failed (the same block); `openspec validate flow-ends --strict` is valid. The gate has not run:
+it stops at the doctest until the owner's fix is integrated. All prose above is proposed text; none is written.
