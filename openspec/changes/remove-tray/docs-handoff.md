@@ -11,15 +11,17 @@ The tray is gone (ADR 0082, superseding ADR 0074). **BREAKING**:
 - `cicada_app::App::on_worker_ready` and `cicada_app::WorkerReady` (published in 0.25.0) are removed, with the
   unreleased `cicada_app::StopNow` and `cicada::runtime::Worker::end_grace`. A worker's stop keeps its grace period and
   cancel timeout as before 0.26.0; nothing ends the grace period early.
-- The unreleased exports `cicada_app::{ContextEntry, ContextFile, Contexts, check_server_url}` are no longer public.
-  `cicada config` keeps using the code inside `cicada-app` (its lock on `<config>.lock` stays).
-- The reserved config name `tray.toml` goes: a config path named `tray.toml` is accepted again. Names ending in
-  `.lock`, in any letter case, and paths ending in `/` or `/.` are still refused.
-- Stays: `Stopping` (`App::task`), `App::node_config_for`, `App::type_names`, the terminal UI.
+- Code review 1: the config-file layer the tray's Settings window added goes too. `crates/cicada-app/src/config.rs`
+  and the `cicada config` commands are back to their 0.25.0 form: no `ContextFile`, `ContextEntry`, `Contexts` or
+  `check_server_url`; `config set-context` and `use-context` take no `<config>.lock` and work on any file system; no
+  config path is refused for ending in `.lock`, `/` or `/.` (nor `tray.toml`); parse errors are as in 0.25.0. Writes
+  still replace the file's comments, preserve symlinks and set Unix permissions to 0600, as in 0.25.0.
+- `cicada_app::App::type_names` (0.25.0, made for the tray) is removed. **BREAKING.**
+- Stays: `Stopping` (`App::task`), `App::node_config_for`, the terminal UI.
 
-Proof: `a_config_named_like_a_lock_file_is_refused_in_any_case` and
-`a_config_whose_symlink_names_a_reserved_file_is_refused` in `crates/cicada-app/src/config.rs`; the tests of
-`end_grace`, `StopNow` and `on_worker_ready` are removed with them. `CHANGELOG.md` has the Removed lines.
+Proof: `crates/cicada-app/src/config.rs` and `operator.rs` equal `v0.25.0`; `type_names_follow_host_call_order` in
+`crates/cicada-app/tests/app.rs` is removed; the tests of `end_grace`, `StopNow` and `on_worker_ready` are removed.
+`CHANGELOG.md` has the Removed lines.
 
 ## 1. Crate tables and maps
 
@@ -83,21 +85,37 @@ In the config paragraph, "they refuse a config path ending in `.lock`, or ending
 from a tray") and the route row `A menu bar worker: connect by context, drain, stop now and observe turns`.
 **Text.** Drop `, cicada-tray` and `, control an HTTP worker from a tray`; delete the row.
 
+## 9. The config lock and refusals (code review 1)
+
+**Where.** `docs/guide/app.md`, `Server and credentials`, the paragraph `From 0.26.0, config set-context and config
+use-context take a lock on <file>.lock`.
+**Text.** Delete the paragraph. The paragraph before it ("Writes replace the file's comments, preserve symlinks and
+set Unix permissions to 0600.") is the 0.25.0 text and stays true.
+
+## 10. `App::type_names` (code review 1)
+
+**Where.** `docs/guide/app.md`, the end of `A worker over HTTP` (`App::type_names() lists every type the app hosts`);
+`docs/how-to/upgrading.md`, `Upgrade to 0.26.0`.
+**Text.** App guide: "`--types` or `CICADA_TYPES` picks the types a worker runs; by default it runs every type the app
+hosts." Upgrade guide: replace "`App::type_names()` still lists the hosted types." with "`App::type_names` is removed
+too: keep the list of types you pass to `App::host` yourself." Delete the paragraph that starts "`cicada config
+set-context` and `use-context` now lock `<config>.lock`": 0.26.0 changes nothing in `cicada config`.
+**Caveats.** None.
+
 ## Blocking
 
-Integrated. These checks failed at the builder's head before the owner's fix:
-`cargo test -p cicada-examples --doc` (`AppGuideDoctests`: the `on_worker_ready`/`StopNow` block and the `cicada_tray`
-block), `--test docs` (`docs/guide/app.md` linked `examples/menu-bar-worker.rs`) and `--test skill`
-(`skills/cicada/SKILL.md` routed to `examples/menu-bar-worker.rs` and `crates/cicada-tray`). The owner prepared items 1
-to 8 in commit `aa337f81` of the branch `docs`: `README.md`, `AGENTS.md`, `docs/architecture.md`,
-`docs/how-to/install.md`, `docs/README.md`, `docs/guide/app.md`, `docs/guide/core.md`, `docs/how-to/upgrading.md` and
-`skills/cicada/SKILL.md`. They were taken as they are and folded into the commit that deletes the crate; they equal
-`aa337f81`.
+Items 1 to 8 are integrated: the owner prepared them in commit `aa337f81` of the branch `docs` (`README.md`,
+`AGENTS.md`, `docs/architecture.md`, `docs/how-to/install.md`, `docs/README.md`, `docs/guide/app.md`,
+`docs/guide/core.md`, `docs/how-to/upgrading.md`, `skills/cicada/SKILL.md`), folded into the commit that deletes the
+crate.
+
+Items 9 and 10 block landing (code review 1): `docs/guide/app.md` (the lock paragraph and the `App::type_names`
+sentence) and `docs/how-to/upgrading.md` (`Upgrade to 0.26.0`: the `type_names` sentence and the config-lock
+paragraph) describe removed code. No check fails on them: `cargo test -p cicada-examples --doc` (53 passed),
+`--test docs` (11 passed) and `--test skill` (18 passed) pass, as no doctest, link or route names the removed items.
 
 ## Status
 
-Ran on the builder's head, with the owner's fix: `cargo test -p cicada-examples --doc` (53 passed), `--test docs` (11
-passed), `--test skill` (18 passed), `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-(clean), `cargo test --workspace --no-fail-fast` with PostgreSQL (3809 passed, 0 failed), the script tests (127
-passed), `bash scripts/ci/dependency-trees.sh` (ok) and `openspec validate remove-tray --strict` (valid). All prose
-above is written by the owner; none is left to write.
+Ran on the builder's head after code review 1: `cargo test -p cicada-app --features tui` (206 passed, 0 failed), the
+three docs checks above, and the finishing checks listed in the report. Items 1 to 8 are written by the owner; items 9
+and 10 are proposed text, not written.
