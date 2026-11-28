@@ -1843,6 +1843,7 @@ struct SignUpFlow;
 impl Flow for SignUpFlow {
     const TYPE: &'static str = "test.sign-up";
     type Input = SignUp;
+    type Output = ();
 
     async fn run(&self, step: &mut cicada_actors::Step, input: SignUp) -> HandlerResult {
         let account: String = step.run("account", |key| async move { Ok(format!("{}@{key}", input.user)) }).await?;
@@ -1852,18 +1853,18 @@ impl Flow for SignUpFlow {
     }
 }
 
-/// The hash of the test flow's contract since 0.18.0 (ADR 0044): the releases that enabled replies, deadlines and joins
-/// changed descriptions only.
-const FLOW_HASH_OF_0_18_0: &str = "sha256:6ab4427f7456de8a94083af3f452df1aecbb70ac68c6e3702ad758bb280d5d13";
+/// The hash of the test flow's contract since 0.27.0 (ADR 0080): the status `failed` and the fields `output` and
+/// `failure` changed it from the hash of 0.18.0, `sha256:6ab4427f…`.
+const FLOW_HASH_OF_0_27_0: &str = "sha256:1b97d2b00f5ffbf9bcc29da1f89f47fda9760cc4a01e3f441e18a28ba1ae13a1";
 
 /// A flow's contract is the host's: pinned with the actor tests, not in `docs/reference/contracts`. It holds the sleep
 /// entry of the journal, so a flow that sleeps, as this one does since sleeps were added, has the fixture of before.
-/// Scenario: Rollout and contract equality: its hash is that of 0.18.0, with no new wire field.
+/// Its hash changed in 0.27.0, with the ends of a run (ADR 0080).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();
     assert_eq!(contract.type_name().as_str(), "test.sign-up");
-    assert_eq!(contract.hash(), FLOW_HASH_OF_0_18_0);
+    assert_eq!(contract.hash(), FLOW_HASH_OF_0_27_0);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     let update = std::env::var(UPDATE_CONTRACTS_ENV).is_ok_and(|v| v == "true");
     if let Err(e) = check_references(&fixtures, std::slice::from_ref(&contract), update) {
@@ -1871,9 +1872,22 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
     }
     let json = contract.to_json();
     let state = json["state"].to_string();
-    for word in
-        ["sleep", "until", "step", "result", "running", "done", "armed", "send", "wait", "cancelling", "cancelled"]
-    {
+    for word in [
+        "sleep",
+        "until",
+        "step",
+        "result",
+        "running",
+        "done",
+        "armed",
+        "send",
+        "wait",
+        "cancelling",
+        "cancelled",
+        "failed",
+        "output",
+        "failure",
+    ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
     // Scenario: Required nullable values; and Schema bounds, in the schema a host registers.
@@ -1902,7 +1916,13 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
     let names = |def: &str| -> Vec<Value> {
         defs[def]["oneOf"].as_array().unwrap().iter().map(|v| v["const"].clone()).collect()
     };
-    assert_eq!(names("FlowStatus"), [json!("running"), json!("cancelling"), json!("done"), json!("cancelled")]);
+    assert_eq!(
+        names("FlowStatus"),
+        [json!("running"), json!("cancelling"), json!("done"), json!("cancelled"), json!("failed")]
+    );
+    // The output's schema is the flow's output type, here `()`; the reason is at most 1000 characters.
+    assert_eq!(fields["output"]["type"], "null", "{}", fields["output"]);
+    assert_eq!(fields["failure"]["maxLength"], 1000);
     assert_eq!(names("CreateKind"), [json!("independent"), json!("child")]);
     assert_eq!(names("WaitMode"), [json!("all"), json!("first")]);
     assert_eq!(names("WaitOutcome"), [json!("received"), json!("timedOut")]);
@@ -1913,7 +1933,7 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
 fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_states() {
     type State = FlowState<SignUp>;
     let input = json!({"user": "u1"});
-    let initial = json_of(FlowState::new(SignUp { user: "u1".into() }));
+    let initial = json_of(FlowState::<_>::new(SignUp { user: "u1".into() }));
     let empty =
         json!({"input": input, "journal": [], "status": "running", "armed": null, "replies": [], "cleanup": []});
     assert_eq!(initial, empty);
@@ -2002,7 +2022,7 @@ fn a_flow_message_and_saved_results_read_back() {
 async fn the_states_a_flow_writes_pass_their_samples() {
     let test = TestActors::builder().with(|node| node.host(FlowActor::new(SignUpFlow))).build().await.unwrap();
     let run = FlowRun::<SignUpFlow>::named("u1");
-    test.create(&run, &FlowState::new(SignUp { user: "u1".into() })).await;
+    test.create(&run, &FlowState::<_>::new(SignUp { user: "u1".into() })).await;
     test.send(&run, FlowMsg::Continue).await;
     for _ in 0..3 {
         test.system().run_due_turns(1).await.unwrap();
@@ -2109,7 +2129,7 @@ async fn the_reply_a_target_sends_is_a_flow_message() {
     let test =
         TestActors::builder().with(|node| node.host(JobActor).host(FlowActor::new(SignUpFlow))).build().await.unwrap();
     let run = FlowRun::<SignUpFlow>::named("u1");
-    test.create(&run, &FlowState::new(SignUp { user: "u1".into() })).await;
+    test.create(&run, &FlowState::<_>::new(SignUp { user: "u1".into() })).await;
     test.create(&Job("j1".into()), &NoState {}).await;
     let reply: ReplyTo<JobResult> = serde_json::from_value(json!({"run": "test.sign-up/u1", "request": "m1"})).unwrap();
     test.send(&Job("j1".into()), JobMsg::Start { size: 3, reply }).await;

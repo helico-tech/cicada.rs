@@ -5,19 +5,19 @@ Normal lane, **BREAKING**: in the version the change loop names (the one after 0
 `specs/flow-finalizer/spec.md`; ADR 0080 is committed with the change. Run the crate's tests: `cargo test -p
 cicada-actors`.
 
-- [ ] 1. **The output.** `type Output` on `Flow`, `run` returning `Result<Self::Output, HandlerError>`;
+- [x] 1. **The output.** `type Output` on `Flow`, `run` returning `Result<Self::Output, HandlerError>`;
   `FlowState<I, O = ()>` with `output`, saved when the run is done, checked like a step's result (a failed check is a
   refusal), decoded from `null` for a done run (decisions 1 and 2). Fix every `Flow` impl and `FlowState::new` in the
   workspace (`event.rs`, the examples, the sample service, `cicada-otel`'s test); the examples get `type Output = ();`
   or a real output where it shows something. Verify: tests for a saved output and a `()` output read back; `cargo test
   --workspace`.
-- [ ] 2. **The failed end.** `FlowStatus::Failed` and `failure`; the flow code's errors end the main code when permanent,
+- [x] 2. **The failed end.** `FlowStatus::Failed` and `failure`; the flow code's errors end the main code when permanent,
   without a retry policy, or at `failures + 1` reaching the policy's attempts; that turn keeps the reason, marks the run
   cancelling and arms the cleanup as a `Cancel` turn does; a successful cleanup ends `failed`; cleanup code that fails
   for good ends `failed` at once with `cleanup: `; the reason cleaned and cut; refusals, apply failures, killed turns
   and panics as today; a failed run ignores `Continue`, `Reply` and `Cancel` (decisions 3 to 5). Verify: the tests of
   decision 8 on virtual time with `TestActors`; `cargo test -p cicada-actors`.
-- [ ] 3. **The contract.** Decode checks the new invariants (decision 6); regenerate the test flow's contract, the sample
+- [x] 3. **The contract.** Decode checks the new invariants (decision 6); regenerate the test flow's contract, the sample
   service's `flows.onboarding` snapshot and any contract reference with `CICADA_UPDATE_CONTRACTS=true cargo test
   --workspace`, and commit what it writes. Verify: decode tests for each broken invariant; `cargo test -p cicada-actors
   --test wire_formats`.

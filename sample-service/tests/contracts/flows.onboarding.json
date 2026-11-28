@@ -2,21 +2,21 @@
   "messages": {
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Asks the run to stop; refused for good by this release.",
+      "description": "Stops a running run's main code, without running flow code: in its turn's one commit it cancels the armed\n`Continue`, marks the run cancelling and arms a cleanup `Continue` with the flow's retry policy and its own\ncorrelation id, keeping the input, the journal and the replies; a cancelling, done, cancelled or failed run\nignores it, writing nothing. It waits for the turn before it in the mailbox and does not undo effects already made; the\ncleanup, [`Flow::on_cancel`], runs in later turns and marks the run cancelled when it succeeds. Sending it only\nqueues it: read the run's status to learn that it was cancelled.",
       "properties": {},
       "title": "Cancel",
       "type": "object"
     },
     "Continue": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Starts or recovers a running run; a done or cancelled run ignores it. Sent by a host, it cancels the armed\ncontinuation and arms a fresh one with the flow's retry policy, without running flow code; the armed one replays\nthe flow and executes its next step.",
+      "description": "Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it. Sent by a host, it cancels\nthe armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the armed\none replays the flow, or its cleanup once the run is cancelling, and executes its next step.",
       "properties": {},
       "title": "Continue",
       "type": "object"
     },
     "Reply": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "The reply of a target to a request of the run; refused for good by this release, which sends no requests.",
+      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it.",
       "properties": {
         "request": {
           "description": "The id of the request's message, saved with its send entry.",
@@ -71,7 +71,7 @@
         "type": "object"
       },
       "FlowStatus": {
-        "description": "The phase of a run. This release executes only running runs; `cancelling` and `cancelled` are on the wire for later\nreleases (ADR 0044).",
+        "description": "The phase of a run (ADR 0044): its main code runs while it is running, its cleanup while it is cancelling.",
         "oneOf": [
           {
             "const": "running",
@@ -80,17 +80,22 @@
           },
           {
             "const": "cancelling",
-            "description": "A cancelled run whose cleanup has not finished; refused for good by this release.",
+            "description": "A run that took `Cancel` while running, or whose main code failed for good, and whose cleanup,\n[`Flow::on_cancel`], has not yet succeeded.",
             "type": "string"
           },
           {
             "const": "done",
-            "description": "The flow returned `Ok` after replaying every saved entry; the run keeps its state until it is deleted.",
+            "description": "The flow returned its output after replaying every saved entry; the run keeps its state, the output included,\nuntil it is deleted, and ignores `Continue`, `Reply` and `Cancel`.",
             "type": "string"
           },
           {
             "const": "cancelled",
-            "description": "A cancelled run; it keeps its state until it is deleted.",
+            "description": "A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted, and ignores\n`Continue`, `Reply` and `Cancel`.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted, and ignores `Continue`, `Reply` and\n`Cancel`: a new job needs a new run key.",
             "type": "string"
           }
         ]
@@ -182,7 +187,7 @@
               },
               "reply": {
                 "default": false,
-                "description": "Whether the message is a request that a reply answers; absent: false. This release sends no requests.",
+                "description": "Whether the message is a request of [`Step::request`] that a reply answers; absent: false.",
                 "type": "boolean"
               },
               "to": {
@@ -200,7 +205,7 @@
             "type": "object"
           },
           {
-            "description": "A wait for the replies of earlier requests; this release does not execute waits.",
+            "description": "A wait for the replies of earlier requests: one request, or a join of several or of mode first, without or\nwith a deadline. Its saved selection, not the replies kept later, is what replay returns.",
             "properties": {
               "id": {
                 "description": "The wait id, from the same namespace as the step ids.",
@@ -312,10 +317,10 @@
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the\nreplies it kept and the journal of its cleanup.\n\nOn the wire: `{\"input\":{\"user\":\"u1\"},\"journal\":[{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\"}],\n\"status\":\"running\",\"armed\":\"m1\",\"replies\":[],\"cleanup\":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`\ndefault to empty, running, null, empty and empty, so a state of an earlier release decodes. A decoded state is\nchecked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end at most\nat `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests\nconsistently, at most 2000 replies, and the status agrees with `armed`, `cleanup` and any open wait. The schema\ndescribes field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of\nit. A journal given at the create is trusted as progress: replay checks its order and result types against the\nflow's code, not whether its effects happened.",
+    "description": "The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the\nreplies it kept, the journal of its cleanup, and how it ended: the output `O` of a done run, or the reason of a\nfailed one.\n\nOn the wire: `{\"input\":{\"user\":\"u1\"},\"journal\":[{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\"}],\n\"status\":\"running\",\"armed\":\"m1\",\"replies\":[],\"cleanup\":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`\ndefault to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`\nare written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of\none cancelling after its main code failed. A done run reads an absent `output` as `null`. A decoded state is\nchecked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end at most\nat `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests\nconsistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run\nhas an output, and only a failed run, which always has one, or a cancelling run has a reason. The schema describes\nfield types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A\njournal given at the create is trusted as progress: replay checks its order and result types against the flow's\ncode, not whether its effects happened.",
     "properties": {
       "armed": {
-        "description": "The id of the armed `Continue`; absent or null when none is armed, and always on a done or cancelled run.",
+        "description": "The id of the armed `Continue`; absent or null when none is armed, and always on a done, cancelled or failed\nrun.",
         "minLength": 1,
         "type": [
           "string",
@@ -331,6 +336,14 @@
         "maxItems": 1000,
         "type": "array"
       },
+      "failure": {
+        "description": "Why a failed run failed, or a cancelling one's main code: at most 1000 characters; absent on every other run.",
+        "maxLength": 1000,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "input": {
         "$ref": "#/$defs/OnboardingInput",
         "description": "The input of the run."
@@ -344,6 +357,10 @@
         "maxItems": 1000,
         "type": "array"
       },
+      "output": {
+        "description": "The output of a done run, `null` included; absent on every other run, and read as `null` on a done one.",
+        "type": "string"
+      },
       "replies": {
         "default": [],
         "description": "The replies kept for requests, one per request; at most 2000; absent: none.",
@@ -356,7 +373,7 @@
       "status": {
         "$ref": "#/$defs/FlowStatus",
         "default": "running",
-        "description": "Running, cancelling, done or cancelled; absent: running."
+        "description": "Running, cancelling, done, cancelled or failed; absent: running."
       }
     },
     "required": [

@@ -10,8 +10,8 @@ use cicada::store::MessageId;
 use cicada::time::Timestamp;
 use cicada_actors::{
     BatcherState, CreateKind, DeadLetter, DeadLettersState, DebouncedMessage, DebouncerState, EventState, FlowReply,
-    FlowState, JournalEntry, LetterPayload, RateLimiterState, Schedule, SchedulerState, StoredMessage, WaitMode,
-    WaitOutcome,
+    FlowState, FlowStatus, JournalEntry, LetterPayload, RateLimiterState, Schedule, SchedulerState, StoredMessage,
+    WaitMode, WaitOutcome,
 };
 use cicada_examples::cron::CronState;
 use cicada_examples::flow_onboarding::OnboardingInput;
@@ -136,7 +136,7 @@ fn flow_onboarding() {
             JournalEntry::Step { id: "send-welcome".into(), result: json!(null) },
         ],
         armed: Some(MessageId::new("0b9f6a52-5c1e-4a55-9d0c-3f1f8f0f2a13").unwrap()),
-        ..FlowState::new(OnboardingInput { email: "bob@example.test".into() })
+        ..FlowState::<_, String>::new(OnboardingInput { email: "bob@example.test".into() })
     };
     record_state_sample(&dir, "two-steps-saved", &state);
     let mut sleeping = state.clone();
@@ -173,7 +173,16 @@ fn flow_onboarding() {
     ]);
     replied.replies.push(FlowReply { request, value: json!(null) });
     record_state_sample(&dir, "sent-and-replied", &replied);
-    assert_state_decodes::<FlowState<OnboardingInput>>(&dir);
+    // The ends of 0.27.0 (ADR 0080): a done run with the workspace id as its output, and a failed run with its reason.
+    let mut done = sleeping.clone();
+    done.journal.push(JournalEntry::Step { id: "provision-workspace".into(), result: json!("ws-1") });
+    (done.status, done.armed, done.output) = (FlowStatus::Done, None, Some("ws-1".into()));
+    record_state_sample(&dir, "done", &done);
+    let mut failed = sleeping.clone();
+    (failed.status, failed.armed) = (FlowStatus::Failed, None);
+    failed.failure = Some("workspace service unavailable".into());
+    record_state_sample(&dir, "failed", &failed);
+    assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
 }
 
 /// The samples of the dead letters start again with 0.14.0: their contract changed, and the letters of 0.13.0 are lost

@@ -16,8 +16,10 @@
 //! redriven continuations, repeated cancels, addresses, completion discipline, lookups and their decoding, cleanup
 //! waits over unclosed main requests, joins, early replies, refused requests, deadlines, exhausted, paused, purged and
 //! parked cleanups, rejected, lost and unanswered cleanup commits, notifications and deletes, and older hosts and
-//! default hooks that skip the cleanup. A probe counts every
-//! closure invocation and notes what each wait and lookup returned.
+//! default hooks that skip the cleanup; and the ends of a run (ADR 0080): saved outputs, a `()` output read back, the
+//! failed end after the last attempt or a permanent error, a lost claim, a `Continue` without a policy, the cleanup of
+//! a failed run, a failing cleanup, the reason's cleaning and cut, refused outputs and ignored messages of a failed
+//! run. A probe counts every closure invocation and notes what each wait and lookup returned.
 
 mod common;
 
@@ -160,7 +162,7 @@ enum Op {
     Step { id: String },
     /// The steps `<prefix>0` up to `<prefix><count - 1>`.
     Repeat { prefix: String, count: u32 },
-    /// A step asked for as a number; a new one saves 7.
+    /// A step asked for as a number, or as any JSON once the probe's code is fixed; a new one saves 7.
     Number { id: String },
     /// A step whose error the flow catches and ignores.
     Swallow { id: String },
@@ -595,6 +597,7 @@ struct ScriptFlow {
 impl Flow for ScriptFlow {
     const TYPE: &'static str = "test.flow";
     type Input = Script;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         three_attempts()
@@ -693,6 +696,9 @@ impl ScriptFlow {
                 for i in 0..count {
                     step.run(&format!("{prefix}{i}"), |key| p.call(key)).await?;
                 }
+            }
+            Op::Number { id } if p.fixed.load(Ordering::SeqCst) => {
+                let _: Value = step.run(&id, |key| async move { p.call(key).await.map(|_| json!(7)) }).await?;
             }
             Op::Number { id } => {
                 let _: u32 = step.run(&id, |key| async move { p.call(key).await.map(|_| 7) }).await?;
@@ -908,10 +914,67 @@ struct PlainFlow;
 impl Flow for PlainFlow {
     const TYPE: &'static str = "test.plain";
     type Input = String;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
         step.run("only", |_key| async { Ok(()) }).await
     }
+}
+
+/// What `test.end` returns: `output`, `depth` arrays deep around it until the probe's code is fixed; or, with
+/// `long_error`, a permanent error of 5000 characters with a NUL.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct Ending {
+    output: Value,
+    #[serde(default)]
+    depth: u32,
+    #[serde(default)]
+    long_error: bool,
+}
+
+/// `test.end`, a flow with an output (ADR 0080): the steps `reserve` and `work`, as the probe plans, then its ending;
+/// its cleanup is the step `release`.
+struct EndFlow {
+    probe: Probe,
+}
+
+impl Flow for EndFlow {
+    const TYPE: &'static str = "test.end";
+    type Input = Ending;
+    type Output = Value;
+
+    fn retry() -> RetryPolicy {
+        three_attempts()
+    }
+
+    async fn run(&self, step: &mut Step, ending: Ending) -> Result<Value, HandlerError> {
+        let p = &self.probe;
+        step.run("reserve", |key| p.call(key)).await?;
+        step.run("work", |key| p.call(key)).await?;
+        if ending.long_error {
+            return Err(HandlerError::permanent(format!("bad\0{}", "é".repeat(4996))));
+        }
+        let depth = if p.fixed.load(Ordering::SeqCst) { 0 } else { ending.depth };
+        Ok((0..depth).fold(ending.output, |inner, _| Value::Array(vec![inner])))
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, _ending: Ending) -> HandlerResult {
+        cleanup.run("release", |key| self.probe.call(key)).await?;
+        Ok(())
+    }
+}
+
+fn end_run(key: &str) -> FlowRun<EndFlow> {
+    FlowRun::named(key)
+}
+
+async fn end_state(test: &TestActors, key: &str) -> FlowState<Ending, Value> {
+    test.state(&end_run(key)).await
+}
+
+fn returning(output: Value) -> Ending {
+    Ending { output, depth: 0, long_error: false }
 }
 
 /// `producer/_`: creates a run and sends it `Continue` in one turn.
@@ -946,12 +1009,12 @@ impl Actor for ProducerActor {
     async fn handle(&self, turn: &mut Turn<Self>, message: ProducerMsg) -> HandlerResult {
         match message {
             ProducerMsg::Go { key, script } => {
-                turn.create(&run(&key), &FlowState::new(script))?;
+                turn.create(&run(&key), &FlowState::<_>::new(script))?;
                 turn.send(&run(&key), FlowMsg::Continue)?;
             }
             ProducerMsg::Cancel { key, create } => {
                 if let Some(script) = create {
-                    turn.create(&run(&key), &FlowState::new(script))?;
+                    turn.create(&run(&key), &FlowState::<_>::new(script))?;
                 }
                 let mut options = SendOptions::new();
                 options.correlation_id = turn.message().correlation_id.clone();
@@ -966,12 +1029,14 @@ fn run(key: &str) -> FlowRun<ScriptFlow> {
     FlowRun::named(key)
 }
 
-/// A node with the test flow on `probe`, the plain flow, the producer and the witness, which watches `test.flow`.
+/// A node with the test flow and the output flow on `probe`, the plain flow, the producer and the witness, which
+/// watches `test.flow`.
 async fn node(probe: &Probe) -> TestActors {
     let probe = probe.clone();
     let test = TestActors::builder()
         .with(move |node| {
-            node.host(FlowActor::new(ScriptFlow { probe }))
+            node.host(FlowActor::new(ScriptFlow { probe: probe.clone() }))
+                .host(FlowActor::new(EndFlow { probe }))
                 .host(FlowActor::new(PlainFlow))
                 .host(ProducerActor)
                 .host(WitnessActor)
@@ -993,7 +1058,7 @@ async fn start_with(test: &TestActors, key: &str, state: FlowState<Script>) -> M
 }
 
 async fn start(test: &TestActors, key: &str, script: Script) -> Message {
-    start_with(test, key, FlowState::new(script)).await
+    start_with(test, key, FlowState::<_>::new(script)).await
 }
 
 async fn state(test: &TestActors, key: &str) -> FlowState<Script> {
@@ -1021,7 +1086,7 @@ fn saved(id: &str, result: Value) -> JournalEntry {
 
 /// A running state of `script` that has saved `journal`.
 fn restored(script: Script, journal: Vec<JournalEntry>) -> FlowState<Script> {
-    FlowState { journal, ..FlowState::new(script) }
+    FlowState { journal, ..FlowState::<_>::new(script) }
 }
 
 /// Asserts that the armed `Continue` of `key` ended `failed` for good, at its first attempt, with `why` in its error,
@@ -1036,6 +1101,19 @@ async fn refused(test: &TestActors, key: &str, why: &str) {
     let told = told(test).await;
     assert!(told.iter().any(|f| f.message_id == id && f.cause == FailureCause::Refused), "{key}: {told:?}");
     assert!(test.pending(&run(key)).await.is_empty(), "{key}: no continuation");
+}
+
+/// Asserts that the run `key` ended failed (ADR 0080) with `why` in its reason: nothing armed or pending, no cleanup
+/// entry left open, and the witness not told of it.
+async fn ended_failed(test: &TestActors, key: &str, why: &str) -> FlowState<Script> {
+    let state = state(test, key).await;
+    assert_eq!((state.status, state.armed.as_ref()), (FlowStatus::Failed, None), "{key}");
+    let reason = state.failure.clone().expect("a reason");
+    assert!(reason.contains(why), "{key}: {reason} lacks {why}");
+    assert!(test.pending(&run(key)).await.is_empty(), "{key}: no continuation");
+    let told = told(test).await;
+    assert!(told.iter().all(|f| f.actor != addr(&run(key))), "{key}: no watcher is told: {told:?}");
+    state
 }
 
 // One new step per commit.
@@ -1149,6 +1227,12 @@ async fn changed_flow_code_fails_for_good_without_progress() {
         assert_eq!(state(&test, key).await.status, FlowStatus::Running, "{key}");
     }
     assert!(probe.keys().is_empty(), "no closure ran");
+    // Scenario: A replay mismatch. A refusal ends no phase (ADR 0080): after the fix, a public Continue recovers it.
+    probe.fixed.store(true, Ordering::SeqCst);
+    test.send(&run("type"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let recovered = state(&test, "type").await;
+    assert_eq!((recovered.status, recovered.failure), (FlowStatus::Done, None));
 }
 
 // Interruption before commit.
@@ -1172,11 +1256,12 @@ async fn a_step_effect_lost_to_a_turn_timeout_is_called_again_with_the_same_key(
     assert_eq!(state(&test, "k/1").await.status, FlowStatus::Done);
 }
 
-/// Scenario: Key stability and escaping, through a redrive; and Reusing a deleted run address.
+/// Scenario: Key stability and escaping, through a redrive; and Reusing a deleted run address. A panic, unlike the flow
+/// code's error, leaves the run running when the retries are out (ADR 0080).
 #[tokio::test(start_paused = true)]
 async fn step_keys_are_stable_across_retries_redrives_and_recreation() {
     let probe = Probe::default();
-    probe.plan("x", &[Act::Fail, Act::Fail, Act::Fail]);
+    probe.plan("x", &[Act::Panic, Act::Panic, Act::Panic]);
     let test = node(&probe).await;
     start(&test, "a/b", script(steps(&["x"]))).await;
     test.run_until_idle().await;
@@ -1200,7 +1285,7 @@ async fn step_keys_are_stable_across_retries_redrives_and_recreation() {
 async fn a_public_continue_arms_the_flow_policy_and_keeps_the_correlation_id() {
     let probe = Probe::default();
     let test = node(&probe).await;
-    test.create(&run("k"), &FlowState::new(script(steps(&["a", "b"])))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(steps(&["a", "b"])))).await;
     let poke = test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c1")).await;
     assert_eq!(poke.retry, None);
     for turn in 0..3 {
@@ -1214,7 +1299,7 @@ async fn a_public_continue_arms_the_flow_policy_and_keeps_the_correlation_id() {
     assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
 
     let plain = FlowRun::<PlainFlow>::named("p");
-    test.create(&plain, &FlowState::new("in".to_owned())).await;
+    test.create(&plain, &FlowState::<_>::new("in".to_owned())).await;
     test.send(&plain, FlowMsg::Continue).await;
     test.system().run_due_turns(1).await.unwrap();
     let pending = test.pending(&plain).await;
@@ -1229,7 +1314,7 @@ async fn a_public_continue_arms_the_flow_policy_and_keeps_the_correlation_id() {
 async fn queued_pokes_replace_the_armed_continuation_without_running_flow_code() {
     let probe = Probe::default();
     let test = node(&probe).await;
-    test.create(&run("k"), &FlowState::new(script(steps(&["a"])))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(steps(&["a"])))).await;
     for _ in 0..3 {
         test.send(&run("k"), FlowMsg::Continue).await;
     }
@@ -1269,13 +1354,13 @@ async fn a_done_run_ignores_continue_and_keeps_its_results() {
     assert_eq!(state(&test, "k").await.result::<String>("a").unwrap().unwrap(), "r-a");
 }
 
-/// Scenario: Stalled continuation (cancelled, purged, failed for good) and Out of retries.
+/// Scenario: Stalled continuation (cancelled, purged, failed for good through a panic).
 #[tokio::test(start_paused = true)]
 async fn a_stalled_continuation_is_recovered_by_a_public_continue() {
-    for how in ["cancel", "purge", "fail"] {
+    for how in ["cancel", "purge", "panic"] {
         let probe = Probe::default();
-        if how == "fail" {
-            probe.plan("y", &[Act::Fail, Act::Fail, Act::Fail]);
+        if how == "panic" {
+            probe.plan("y", &[Act::Panic, Act::Panic, Act::Panic]);
         }
         let test = node(&probe).await;
         start(&test, "k", script(steps(&["x", "y"]))).await;
@@ -1311,11 +1396,45 @@ async fn a_stalled_continuation_is_recovered_by_a_public_continue() {
         assert_eq!(fresh.retry, Some(three_attempts()), "{how}");
         test.run_until_idle().await;
         assert_eq!(state(&test, "k").await.status, FlowStatus::Done, "{how}");
-        let ys = if how == "fail" { 4 } else { 1 };
+        let ys = if how == "panic" { 4 } else { 1 };
         let mut expected = vec!["x".to_owned()];
         expected.extend(std::iter::repeat_n("y".to_owned(), ys));
         assert_eq!(probe.ids(), expected, "{how}: x is replayed, not run");
     }
+}
+
+/// Scenario: Out of retries; and The last attempt (ADR 0080). The first two attempts fail the turn, the third marks
+/// the run cancelling with the step's error as its reason and arms the cleanup, the default cleanup ends it failed, and
+/// its message ends done, so no watcher is told and nothing goes to the dead letters.
+#[tokio::test(start_paused = true)]
+async fn the_last_attempt_of_a_failing_step_starts_the_cleanup_and_the_run_ends_failed() {
+    let probe = Probe::default();
+    probe.plan("y", &[Act::Fail, Act::Fail, Act::Fail]);
+    let test = node(&probe).await;
+    start(&test, "k", script(steps(&["x", "y"]))).await;
+    test.system().run_due_turns(1).await.unwrap();
+    test.system().run_due_turns(1).await.unwrap();
+    let last = armed(&test, "k").await;
+    for attempt in 1..=3 {
+        test.system().run_due_turns(1).await.unwrap();
+        if attempt < 3 {
+            let retried = armed(&test, "k").await;
+            assert_eq!((&retried.id, retried.failures), (&last.id, attempt), "attempt {attempt} fails the turn");
+            tokio::time::sleep(BACKOFF).await;
+        }
+    }
+    let cancelling = state(&test, "k").await;
+    assert_eq!(cancelling.status, FlowStatus::Cancelling, "the third attempt ended the main code");
+    assert_eq!(cancelling.failure.as_deref(), Some("the service failed"));
+    let cleanup = armed(&test, "k").await;
+    assert_ne!(cleanup.id, last.id, "a cleanup continuation is armed");
+    assert_eq!(outcome(&test, &last.id).await.unwrap().status, OutcomeStatus::Done, "its message ends done");
+    test.run_until_idle().await;
+    let failed = ended_failed(&test, "k", "the service failed").await;
+    assert_eq!(failed.failure.as_deref(), Some("the service failed"), "the main code's reason");
+    assert_eq!(journal(&test, "k").await, ["x"], "earlier saved entries remain");
+    assert!(failed.cleanup.is_empty() && failed.output.is_none());
+    assert_eq!(probe.ids(), ["x", "y", "y", "y"]);
 }
 
 // The latch.
@@ -1355,8 +1474,9 @@ async fn a_swallowed_step_failure_still_fails_the_turn_with_its_own_retryability
     let retried = armed(&test, "transient").await;
     assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some("the service failed")));
     assert!(journal(&test, "transient").await.is_empty());
-    refused(&test, "permanent", "the service refused").await;
-    assert!(journal(&test, "permanent").await.is_empty());
+    // A permanent one ends the main code (ADR 0080), and the default cleanup the run.
+    let failed = ended_failed(&test, "permanent", "the service refused").await;
+    assert!(failed.journal.is_empty());
 }
 
 /// Scenario: Business error as data.
@@ -1506,7 +1626,7 @@ async fn a_unit_result_is_saved_as_null() {
     let probe = Probe::default();
     let test = node(&probe).await;
     let plain = FlowRun::<PlainFlow>::named("u");
-    test.create(&plain, &FlowState::new("in".to_owned())).await;
+    test.create(&plain, &FlowState::<_>::new("in".to_owned())).await;
     test.send(&plain, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let done = test.state_json(&plain).await.unwrap();
@@ -1876,7 +1996,7 @@ async fn a_send_commits_its_create_message_entry_and_continuation_together() {
     let test = node(&probe).await;
     let ops =
         vec![create_op("start", "w1", CreateKind::Child, initial(5), WorkerMsg::Work), op(|id| Op::Step { id }, "a")];
-    test.create(&run("k"), &FlowState::new(script(ops))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(ops))).await;
     test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c1")).await;
     test.system().run_due_turns(1).await.unwrap();
     test.system().run_due_turns(1).await.unwrap();
@@ -2041,7 +2161,7 @@ async fn a_cancelling_run_runs_only_its_cleanup_and_terminal_runs_ignore_continu
     let messages = || [("continue", FlowMsg::Continue), ("reply", reply(Value::Null)), ("cancel", FlowMsg::Cancel)];
     for (name, message) in messages() {
         let key = format!("cancelling-{name}");
-        let cancelling = FlowState { status: FlowStatus::Cancelling, ..FlowState::new(script(steps(&["a"]))) };
+        let cancelling = FlowState { status: FlowStatus::Cancelling, ..FlowState::<_>::new(script(steps(&["a"]))) };
         test.create(&run(&key), &cancelling).await;
         let saved = progress(&test, &key).await;
         let sent = test.send(&run(&key), message).await;
@@ -2206,7 +2326,7 @@ async fn a_late_reply_closes_the_parked_wait_and_arms_with_its_correlation() {
         wait_op("done", "ask"),
         op(|id| Op::Step { id }, "after"),
     ];
-    test.create(&run("k"), &FlowState::new(script(ops))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(ops))).await;
     test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c-start")).await;
     test.run_until_idle().await;
     assert_parked(&test, "k", "done").await;
@@ -2382,7 +2502,7 @@ async fn an_early_reply_is_kept_and_its_new_wait_commits_closed_before_returning
     let test = node(&probe).await;
     test.create(&responder("r1"), &ResponderState::default()).await;
     let ops = vec![ask("ask", "r1", now(json!(7))), op(|id| Op::Step { id }, "a"), wait_op("done", "ask")];
-    test.create(&run("k"), &FlowState::new(script(ops))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(ops))).await;
     test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c1")).await;
     test.system().run_due_turns(1).await.unwrap(); // the poke
     test.system().run_due_turns(1).await.unwrap(); // the request
@@ -2725,7 +2845,7 @@ async fn a_timed_wait_arms_its_deadline_from_its_own_claim_and_times_out_in_a_tu
         timed_op("done", "ask", MINUTE),
         op(|id| Op::Step { id }, "after"),
     ];
-    test.create(&run("k"), &FlowState::new(script(ops))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(ops))).await;
     test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c-start")).await;
     let t0 = test.now();
     test.run_until_idle().await;
@@ -2800,7 +2920,7 @@ async fn an_early_reply_closes_a_new_timed_wait_at_once_with_its_deadline() {
     let test = node(&probe).await;
     test.create(&responder("r1"), &ResponderState::default()).await;
     let ops = vec![ask("ask", "r1", now(json!(7))), op(|id| Op::Step { id }, "a"), timed_op("done", "ask", MINUTE)];
-    test.create(&run("k"), &FlowState::new(script(ops))).await;
+    test.create(&run("k"), &FlowState::<_>::new(script(ops))).await;
     test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().correlation_id("c1")).await;
     for _ in 0..5 {
         test.system().run_due_turns(1).await.unwrap(); // the poke, the request, the target, the step, the reply
@@ -2996,7 +3116,7 @@ async fn supplied_open_timed_progress_past_its_deadline_decides_by_its_kept_repl
 /// then wins with its correlation id, and otherwise a public `Continue` recovers the timeout.
 #[tokio::test(start_paused = true)]
 async fn a_lost_deadline_continue_leaves_the_wait_open_for_a_reply_or_a_public_continue() {
-    for how in ["cancel", "purge", "fail"] {
+    for how in ["cancel", "purge", "panic"] {
         for recovery in ["reply", "poke"] {
             let case = format!("{how} then {recovery}");
             let probe = Probe::default();
@@ -3004,7 +3124,7 @@ async fn a_lost_deadline_continue_leaves_the_wait_open_for_a_reply_or_a_public_c
             test.create(&responder("r1"), &ResponderState::default()).await;
             let ops = vec![
                 ask("ask", "r1", Answer::Later),
-                op(|id| Op::Glitch { id }, "g"),
+                op(|id| Op::Crash { id }, "g"),
                 timed_op("done", "ask", MINUTE),
                 op(|id| Op::Step { id }, "after"),
             ];
@@ -3018,7 +3138,7 @@ async fn a_lost_deadline_continue_leaves_the_wait_open_for_a_reply_or_a_public_c
                 _ => probe.plan("g", &[Act::Fail, Act::Fail, Act::Fail]),
             }
             test.advance_time_by(MINUTE * 2).await;
-            if how == "fail" {
+            if how == "panic" {
                 let record = outcome(&test, &timer.id).await.unwrap();
                 assert_eq!((record.status, record.envelope.failures), (OutcomeStatus::Failed, 2), "{case}");
             }
@@ -4041,7 +4161,7 @@ async fn cancel_ends_a_new_parked_timerless_or_broken_run_without_flow_code() {
     let probe = Probe::default();
     let test = node(&probe).await;
     responders(&test, &["r1", "r2"]).await;
-    test.create(&run("new"), &FlowState::new(script(steps(&["a"])))).await;
+    test.create(&run("new"), &FlowState::<_>::new(script(steps(&["a"])))).await;
     start(&test, "parked", script(vec![later("a", "r1"), later("b", "r2"), all_op("both", &["a", "b"], None)])).await;
     start(&test, "timerless", script(vec![sleep("nap", MINUTE), op(|id| Op::Step { id }, "b")])).await;
     start_with(&test, "broken", restored(script(steps(&["a", "b"])), vec![saved("b", json!("r-b"))])).await;
@@ -4095,6 +4215,7 @@ struct CountedFlow;
 impl Flow for CountedFlow {
     const TYPE: &'static str = "test.counted";
     type Input = Counted;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: Counted) -> HandlerResult {
         RUNS.fetch_add(1, Ordering::SeqCst);
@@ -4107,7 +4228,7 @@ impl Flow for CountedFlow {
 async fn cancel_neither_runs_the_flow_nor_clones_its_input() {
     let test = TestActors::builder().with(|node| node.host(FlowActor::new(CountedFlow))).build().await.unwrap();
     let counted = FlowRun::<CountedFlow>::named("c");
-    test.create(&counted, &FlowState::new(Counted(1))).await;
+    test.create(&counted, &FlowState::<_>::new(Counted(1))).await;
     test.send(&counted, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let (clones, runs) = (CLONES.load(Ordering::SeqCst), RUNS.load(Ordering::SeqCst));
@@ -4967,8 +5088,9 @@ async fn a_done_run_or_one_cancelled_by_an_earlier_release_never_runs_its_cleanu
     assert_eq!(probe.ids(), ["a"], "no cleanup ran");
 }
 
-/// Scenario: Stale continuation and repeated Cancel, of a stale continuation. The main step fails for good, the run
-/// is cancelled, and its first cleanup attempt fails for good too, so the run stays cancelling. Then a main `Continue`
+/// Scenario: Stale continuation and repeated Cancel, of a stale continuation. The main step panics on every attempt,
+/// the run is cancelled, and its cleanup panics on every attempt too, so the run stays cancelling (a panic, unlike the
+/// flow code's error, ends no phase: ADR 0080). Then a main `Continue`
 /// reaches it: one delayed since before the `Cancel`, an operator's retry of the failed main continuation, or its
 /// redrive by the dead letters. Each only normalizes, and the fresh continuation runs the cleanup, never main code.
 #[tokio::test(start_paused = true)]
@@ -4984,21 +5106,21 @@ async fn a_stale_retried_or_redriven_main_continue_reaching_a_cancelling_run_run
         test.create(&DeadLetters::default(), &DeadLettersState::default()).await;
         let letters = addr(&DeadLetters::default());
         test.system().watch(&cicada::WatchTarget::parse("test.flow").unwrap(), &letters).await.unwrap();
-        probe.plan("x", &[Act::Refuse]);
-        probe.plan("c", &[Act::Refuse]);
+        probe.plan("x", &[Act::Panic; 3]);
+        probe.plan("c", &[Act::Panic; 3]);
         start(&test, "k", finalized(steps(&["x", "y"]), steps(&["c"]))).await;
         if how == "delayed" {
             test.send_with(&run("k"), FlowMsg::Continue, SendOptions::new().delay(MINUTE)).await;
         }
-        test.run_until_idle().await;
+        test.advance_time_by(BACKOFF * 2).await;
         let failed = state(&test, "k").await.armed.unwrap();
         assert_eq!(outcome(&test, &failed).await.unwrap().status, OutcomeStatus::Failed, "{how}");
         test.send(&run("k"), FlowMsg::Cancel).await;
-        test.run_until_idle().await;
+        test.advance_time_by(BACKOFF * 2).await;
         let stalled = state(&test, "k").await;
-        assert_eq!(stalled.status, FlowStatus::Cancelling, "{how}: a permanent cleanup failure stays cancelling");
+        assert_eq!(stalled.status, FlowStatus::Cancelling, "{how}: a panicking cleanup stays cancelling");
         assert_eq!(outcome(&test, stalled.armed.as_ref().unwrap()).await.unwrap().status, OutcomeStatus::Failed);
-        assert_eq!(probe.ids(), ["x", "c"], "{how}");
+        assert_eq!(probe.ids(), ["x", "x", "x", "c", "c", "c"], "{how}");
 
         match how {
             "delayed" => drop(test.advance_time_by(MINUTE).await),
@@ -5012,7 +5134,7 @@ async fn a_stale_retried_or_redriven_main_continue_reaching_a_cancelling_run_run
         test.run_until_idle().await;
         let held = state(&test, "k").await;
         assert_eq!((held.status, held.armed.clone()), (FlowStatus::Cancelled, None), "{how}");
-        assert_eq!(probe.ids(), ["x", "c", "c"], "{how}: the cleanup ran again, and y never did");
+        assert_eq!(probe.ids(), ["x", "x", "x", "c", "c", "c", "c"], "{how}: the cleanup ran again, and y never did");
         assert_eq!(held.journal, [], "{how}: the main journal stays empty");
     }
 }
@@ -5406,7 +5528,7 @@ async fn timed_cleanup_waits_count_from_their_own_claim_and_keep_the_rules_of_de
     }
 }
 
-/// Scenario: Exhausted or lost cleanup continuation, of exhausted retries. A cleanup step that fails at every attempt
+/// Scenario: Exhausted or lost cleanup continuation, of exhausted retries. A cleanup step that panics at every attempt
 /// of the flow's policy ends its continuation failed, and the witness is told as for any actor; the run stays
 /// cancelling with its saved cleanup entry. A public `Continue` replays the cleanup, without the main code, on to
 /// cancelled, and success notifies nobody.
@@ -5414,7 +5536,7 @@ async fn timed_cleanup_waits_count_from_their_own_claim_and_keep_the_rules_of_de
 async fn exhausted_cleanup_retries_stay_cancelling_until_a_public_continue() {
     let probe = Probe::default();
     let test = node(&probe).await;
-    probe.plan("c", &[Act::Fail, Act::Fail, Act::Fail]);
+    probe.plan("c", &[Act::Panic, Act::Panic, Act::Panic]);
     start(&test, "k", finalized(vec![op(|id| Op::Step { id }, "a"), sleep("nap", MINUTE)], steps(&["b", "c"]))).await;
     test.run_until_idle().await;
     test.send(&run("k"), FlowMsg::Cancel).await;
@@ -5432,6 +5554,42 @@ async fn exhausted_cleanup_retries_stay_cancelling_until_a_public_continue() {
     assert_eq!(state(&test, "k").await.status, FlowStatus::Cancelled);
     assert_eq!(probe.ids(), ["a", "b", "c", "c", "c", "c"], "the main step never ran again");
     assert_eq!(told(&test).await.len(), 1, "no notification for the success");
+}
+
+/// Scenario: Cleanup code out of retries (ADR 0080). A cleanup step that fails at every attempt, after a `Cancel` or
+/// after the main code failed for good, ends the run failed on its last attempt with `cleanup: ` and the error, after
+/// the main code's reason and `; ` when it failed first; later `Cancel` and `Continue` change nothing, and no watcher
+/// is told.
+#[tokio::test(start_paused = true)]
+async fn cleanup_code_out_of_retries_ends_the_run_failed_at_once() {
+    for after in ["cancel", "main failure"] {
+        let probe = Probe::default();
+        let test = node(&probe).await;
+        probe.plan("c", &[Act::Fail, Act::Fail, Act::Fail]);
+        if after == "main failure" {
+            probe.plan("a", &[Act::Refuse]);
+        }
+        start(&test, "k", finalized(vec![op(|id| Op::Step { id }, "a"), sleep("nap", MINUTE)], steps(&["b", "c"])))
+            .await;
+        test.run_until_idle().await;
+        if after == "cancel" {
+            test.send(&run("k"), FlowMsg::Cancel).await;
+        }
+        test.advance_time_by(BACKOFF * 3).await;
+        let expected = match after {
+            "cancel" => "cleanup: the service failed",
+            _ => "the service refused; cleanup: the service failed",
+        };
+        let failed = ended_failed(&test, "k", expected).await;
+        assert_eq!(failed.failure.as_deref(), Some(expected), "{after}");
+        assert_eq!(cleanup_journal(&test, "k").await, ["b"], "{after}: the saved cleanup entry stays");
+        let version = test.version(&run("k")).await;
+        test.send(&run("k"), FlowMsg::Cancel).await;
+        test.send(&run("k"), FlowMsg::Continue).await;
+        test.run_until_idle().await;
+        assert_eq!(test.version(&run("k")).await, version, "{after}: nothing written");
+        assert_eq!(probe.ids().iter().filter(|id| *id == "c").count(), 3, "{after}: the cleanup never ran again");
+    }
 }
 
 /// Scenario: Exhausted or lost cleanup continuation, of a lost one; and pause. A paused run holds its cleanup until it
@@ -5594,6 +5752,7 @@ struct NoCleanup {
 impl Flow for NoCleanup {
     const TYPE: &'static str = "test.flow";
     type Input = Script;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         three_attempts()
@@ -5724,4 +5883,199 @@ async fn a_cleanup_reply_refused_by_an_older_host_is_not_restored_by_a_continue(
     settle(&test, &upgraded).await;
     assert_eq!(state(&test, "k").await.status, FlowStatus::Cancelled, "the target's second reply");
     assert_eq!(probe.got(), [("stopped".to_owned(), json!("gone"))]);
+}
+
+// How a run ends (ADR 0080).
+
+/// Scenario: A run with a result. The output is saved with the run once it is done, and read back typed.
+#[tokio::test(start_paused = true)]
+async fn a_done_run_keeps_its_output() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    for (key, output) in
+        [("number", json!(42)), ("object", json!({"total": 42, "items": ["a"]})), ("null", json!(null))]
+    {
+        test.create(&end_run(key), &FlowState::<_, Value>::new(returning(output.clone()))).await;
+        test.send(&end_run(key), FlowMsg::Continue).await;
+        test.run_until_idle().await;
+        let done = end_state(&test, key).await;
+        assert_eq!((done.status, done.output, done.failure), (FlowStatus::Done, Some(output.clone()), None), "{key}");
+        assert_eq!(test.state_json(&end_run(key)).await.unwrap()["output"], output, "{key}: on the wire");
+    }
+}
+
+/// Scenario: A run with a result, of a flow without one. A done run with `type Output = ()` writes and reads back its
+/// `null` output, also from a done state that has no `output` field.
+#[tokio::test(start_paused = true)]
+async fn a_done_run_without_a_result_reads_back_its_null_output() {
+    let test = node(&Probe::default()).await;
+    let plain = FlowRun::<PlainFlow>::named("p");
+    test.create(&plain, &FlowState::<_>::new("in".to_owned())).await;
+    test.send(&plain, FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let written = test.state_json(&plain).await.unwrap();
+    assert_eq!(written.get("output"), Some(&Value::Null), "a done run writes its output, null included");
+    assert!(written.get("failure").is_none());
+    let done: FlowState<String> = test.state(&plain).await;
+    assert_eq!((done.status, done.output), (FlowStatus::Done, Some(())));
+    let old: FlowState<String> = serde_json::from_value(json!({"input": "in", "status": "done"})).unwrap();
+    assert_eq!(old.output, Some(()), "an absent output reads as null");
+}
+
+/// Scenario: A permanent error; and A failed run frees its resources. A step's permanent error ends the main code at
+/// its first attempt; the cleanup releases what the run reserved, by its own key, and the run ends failed with the
+/// main code's reason. Its turns all end done, so no watcher is told.
+#[tokio::test(start_paused = true)]
+async fn a_failed_main_code_runs_the_cleanup_that_frees_its_resources() {
+    let probe = Probe::default();
+    probe.plan("work", &[Act::Refuse]);
+    let test = node(&probe).await;
+    test.create(&end_run("k"), &FlowState::<_, Value>::new(returning(json!(1)))).await;
+    test.send(&end_run("k"), FlowMsg::Continue).await;
+    test.system().run_due_turns(1).await.unwrap(); // the public Continue arms
+    test.system().run_due_turns(1).await.unwrap(); // reserve
+    let last = test.state::<_, FlowState<Ending, Value>>(&end_run("k")).await.armed.unwrap();
+    test.system().run_due_turns(1).await.unwrap(); // work, refused
+    let cancelling = end_state(&test, "k").await;
+    assert_eq!(cancelling.status, FlowStatus::Cancelling, "the first attempt ended the main code");
+    assert_eq!(cancelling.failure.as_deref(), Some("the service refused"));
+    assert_eq!(outcome(&test, &last).await.unwrap().status, OutcomeStatus::Done);
+    test.run_until_idle().await;
+    let failed = end_state(&test, "k").await;
+    assert_eq!((failed.status, failed.armed, failed.output), (FlowStatus::Failed, None, None));
+    assert_eq!(failed.failure.as_deref(), Some("the service refused"));
+    assert_eq!(probe.keys(), ["test.end/k/reserve", "test.end/k/work", "test.end/k/cancel/release"]);
+    assert!(told(&test).await.is_empty(), "no watcher is told");
+    assert!(test.pending(&end_run("k")).await.is_empty());
+}
+
+/// Scenario: Failed run. A failed run ignores `Continue`, `Reply` and `Cancel`: no flow code runs, nothing is written
+/// and its status and reason stay.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_ignores_continue_reply_and_cancel() {
+    let probe = Probe::default();
+    probe.plan("work", &[Act::Refuse]);
+    let test = node(&probe).await;
+    test.create(&end_run("k"), &FlowState::<_, Value>::new(returning(json!(1)))).await;
+    test.send(&end_run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let failed = end_state(&test, "k").await;
+    assert_eq!(failed.status, FlowStatus::Failed);
+    let version = test.version(&end_run("k")).await;
+    let reply = FlowMsg::Reply { request: MessageId::new("m1").unwrap(), value: json!(null) };
+    for message in [FlowMsg::Continue, reply, FlowMsg::Cancel] {
+        let sent = test.send(&end_run("k"), message.clone()).await;
+        test.run_until_idle().await;
+        assert_eq!(outcome(&test, &sent.id).await.unwrap().status, OutcomeStatus::Done, "{message:?}");
+        assert_eq!(test.version(&end_run("k")).await, version, "{message:?}: nothing written");
+        assert_eq!(end_state(&test, "k").await, failed, "{message:?}");
+    }
+    assert!(test.pending(&end_run("k")).await.is_empty());
+    assert_eq!(probe.ids(), ["reserve", "work", "release"], "no flow code ran again");
+}
+
+/// Scenario: A lost claim. The attempts are counted by failures, as the core counts them, not by claims: a claim lost
+/// before the first failure does not make the second failure the last.
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_does_not_shorten_the_attempts() {
+    let probe = Probe::default();
+    probe.plan("work", &[Act::Fail, Act::Fail, Act::Fail]);
+    let test = node(&probe).await;
+    test.create(&end_run("k"), &FlowState::<_, Value>::new(returning(json!(1)))).await;
+    test.send(&end_run("k"), FlowMsg::Continue).await;
+    test.system().run_due_turns(1).await.unwrap();
+    test.system().run_due_turns(1).await.unwrap(); // reserve
+    let lease = Duration::from_secs(30);
+    let types = types::<FlowRun<EndFlow>>();
+    assert_eq!(cicada_test::claim_and_abandon(test.store(), &types, lease, 1).await.unwrap().len(), 1);
+    tokio::time::sleep(lease + SECOND).await;
+    for failure in 1..=2 {
+        test.system().run_due_turns(1).await.unwrap();
+        let retried = test.pending(&end_run("k")).await.remove(0);
+        assert_eq!((retried.failures, retried.lost_claims), (failure, 1), "failure {failure} fails the turn");
+        assert_eq!(end_state(&test, "k").await.status, FlowStatus::Running, "failure {failure}");
+        tokio::time::sleep(BACKOFF).await;
+    }
+    test.system().run_due_turns(1).await.unwrap();
+    assert_eq!(end_state(&test, "k").await.status, FlowStatus::Cancelling, "the third failure ends the main code");
+    test.run_until_idle().await;
+    assert_eq!(end_state(&test, "k").await.status, FlowStatus::Failed);
+    assert_eq!(probe.ids(), ["reserve", "work", "work", "work", "release"]);
+}
+
+/// Scenario: Completed and stalled runs, of a `Continue` without a retry policy (an operator's retry): the flow code's
+/// first transient error ends the main code.
+#[tokio::test(start_paused = true)]
+async fn a_continue_without_a_retry_policy_ends_the_main_code_on_its_first_failure() {
+    let probe = Probe::default();
+    probe.plan("work", &[Act::Fail]);
+    let test = node(&probe).await;
+    let id = MessageId::new("operator-retry").unwrap();
+    let reserved = JournalEntry::Step { id: "reserve".into(), result: json!("r-reserve") };
+    let state = FlowState {
+        journal: vec![reserved],
+        armed: Some(id.clone()),
+        ..FlowState::<_, Value>::new(returning(json!(1)))
+    };
+    test.create(&end_run("k"), &state).await;
+    let mut options = SendOptions::new();
+    options.id = Some(id.clone());
+    let sent = test.send_with(&end_run("k"), FlowMsg::Continue, options).await;
+    assert_eq!(sent.retry, None);
+    test.system().run_due_turns(1).await.unwrap();
+    let cancelling = end_state(&test, "k").await;
+    assert_eq!(
+        (cancelling.status, cancelling.failure.as_deref()),
+        (FlowStatus::Cancelling, Some("the service failed"))
+    );
+    assert_eq!(outcome(&test, &id).await.unwrap().status, OutcomeStatus::Done);
+    test.run_until_idle().await;
+    assert_eq!(end_state(&test, "k").await.status, FlowStatus::Failed);
+}
+
+/// Scenario: A long reason with a NUL. The reason is stored with NUL replaced by U+FFFD and cut at 1000 characters on
+/// a character boundary, ending in `…`.
+#[tokio::test(start_paused = true)]
+async fn a_long_reason_with_a_nul_is_stored_cleaned_and_cut() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let long = Ending { long_error: true, ..returning(json!(1)) };
+    test.create(&end_run("k"), &FlowState::<_, Value>::new(long)).await;
+    test.send(&end_run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let failed = end_state(&test, "k").await;
+    assert_eq!(failed.status, FlowStatus::Failed);
+    let reason = failed.failure.unwrap();
+    assert_eq!(reason.chars().count(), 1000);
+    assert!(reason.starts_with("bad\u{FFFD}é") && reason.ends_with("é…"), "{reason}");
+    assert!(!reason.contains('\0'));
+}
+
+/// Scenario: An output that cannot be saved. An output 61 containers deep is a refusal of the runner: the turn fails
+/// for good and the run stays running; a public `Continue` after the fix recovers it. One 60 deep is saved.
+#[tokio::test(start_paused = true)]
+async fn an_output_that_cannot_be_saved_is_refused_and_a_fix_recovers_the_run() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    for (key, depth) in [("deepest", 59), ("too-deep", 60)] {
+        let ending = Ending { depth, ..returning(json!([])) };
+        test.create(&end_run(key), &FlowState::<_, Value>::new(ending)).await;
+        test.send(&end_run(key), FlowMsg::Continue).await;
+    }
+    test.run_until_idle().await;
+    let deepest = end_state(&test, "deepest").await;
+    assert_eq!(deepest.status, FlowStatus::Done, "60 levels are saved");
+    let held = end_state(&test, "too-deep").await;
+    assert_eq!((held.status, held.failure.as_ref()), (FlowStatus::Running, None));
+    let armed = held.armed.unwrap();
+    let record = outcome(&test, &armed).await.unwrap();
+    assert_eq!((record.status, record.envelope.failures), (OutcomeStatus::Failed, 0), "refused for good");
+    assert!(record.error.unwrap().contains("more than 60 arrays and objects deep"));
+    assert_eq!(held.journal.len(), 2, "the steps stay saved");
+
+    probe.fixed.store(true, Ordering::SeqCst);
+    test.send(&end_run("too-deep"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let recovered = end_state(&test, "too-deep").await;
+    assert_eq!((recovered.status, recovered.output), (FlowStatus::Done, Some(json!([]))));
 }

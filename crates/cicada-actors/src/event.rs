@@ -207,7 +207,7 @@ async fn publish(turn: &mut Turn<EventActor>, input: Value) -> HandlerResult {
         return Ok(());
     }
     let key = turn.message().id.as_str().to_owned();
-    let state = serde_json::to_value(FlowState::new(input)).map_err(HandlerError::permanent_from)?;
+    let state = serde_json::to_value(FlowState::<Value>::new(input)).map_err(HandlerError::permanent_from)?;
     let correlation_id = turn.message().correlation_id.clone();
     for flow in flows {
         let type_name = parse(&flow).map_err(HandlerError::permanent)?;

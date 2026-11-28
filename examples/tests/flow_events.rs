@@ -8,7 +8,7 @@ use cicada::SendOptions;
 use cicada::store::{MessageId, OutcomeStatus};
 use cicada_actors::{
     BatcherActor, BatcherMsg, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, EventActor, EventMsg,
-    EventState, FlowActor, FlowMsg, FlowState, FlowStatus,
+    EventState, FlowActor, FlowState, FlowStatus,
 };
 use cicada_examples::flow_events::{
     Digest, DigestFlow, FulfilFlow, PlacedOrder, ReceiptFlow, ShopServices, digest, fulfilment, order_placed,
@@ -133,22 +133,24 @@ async fn a_batch_of_orders_starts_one_digest_with_all_of_them() {
     assert_eq!(shop.calls(), [format!("digest o-1,o-2 orders.digest/{key}/write-digest")]);
 }
 
+/// A fulfilment whose shipping fails on every attempt ends failed with the error as its reason (ADR 0080): the
+/// publication stands, the receipt is done, and the dead letters keep nothing.
 #[tokio::test(start_paused = true)]
-async fn a_fulfilment_that_runs_out_of_attempts_is_kept_by_dead_letters_and_recovered_by_continue() {
+async fn a_fulfilment_that_runs_out_of_attempts_ends_failed_and_the_publication_stands() {
     let shop = FakeShop::default();
     shop.ship_failures.store(3, Ordering::SeqCst);
     let test = node(&shop).await;
     let publication = place(&test, "p-1", order("o-1")).await;
     test.advance_time_by(Duration::from_secs(60)).await;
     assert_eq!(test.outcome(&publication).await.unwrap().status, OutcomeStatus::Done, "the publication stands");
+    let failed: FlowState<PlacedOrder> = test.state(&fulfilment::<FakeShop>("p-1")).await;
+    assert_eq!(failed.status, FlowStatus::Failed);
+    assert!(failed.failure.is_some_and(|reason| !reason.is_empty()));
+    assert_eq!(test.state::<_, FlowState<PlacedOrder>>(&receipt::<FakeShop>("p-1")).await.status, FlowStatus::Done);
     let held = letters(&test).await;
-    assert_eq!(held.letters.len(), 1, "{held:?}");
-    assert!(held.letters.values().all(|l| l.actor.as_str() == "orders.fulfil/p-1"), "{held:?}");
-    test.send(&fulfilment::<FakeShop>("p-1"), FlowMsg::Continue).await;
-    test.run_until_idle().await;
-    assert_eq!(test.state::<_, FlowState<PlacedOrder>>(&fulfilment::<FakeShop>("p-1")).await.status, FlowStatus::Done);
+    assert!(held.letters.is_empty(), "{held:?}");
     let ships = shop.calls().into_iter().filter(|c| c.starts_with("ship")).count();
-    assert_eq!(ships, 4, "three attempts and the recovery, with one key");
+    assert_eq!(ships, 3, "the flow's three attempts, with one key");
 }
 
 #[tokio::test(start_paused = true)]

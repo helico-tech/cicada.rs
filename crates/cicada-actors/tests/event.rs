@@ -67,6 +67,7 @@ struct Email(Probe);
 impl Flow for Email {
     const TYPE: &'static str = "shop.email";
     type Input = Value;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: Value) -> HandlerResult {
         let probe = self.0.clone();
@@ -84,6 +85,7 @@ struct Fulfil(Probe);
 impl Flow for Fulfil {
     const TYPE: &'static str = "shop.fulfil";
     type Input = Value;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         three_attempts()
@@ -107,6 +109,7 @@ struct Typed;
 impl Flow for Typed {
     const TYPE: &'static str = "shop.typed";
     type Input = Order;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, order: Order) -> HandlerResult {
         step.run("bill", |_key| async move { Ok(order.order) }).await.map(drop)
@@ -125,6 +128,7 @@ struct Batched;
 impl Flow for Batched {
     const TYPE: &'static str = "shop.batched";
     type Input = Rows;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, rows: Rows) -> HandlerResult {
         step.run("load", |_key| async move { Ok(rows.items.len()) }).await.map(drop)
@@ -498,9 +502,10 @@ async fn an_actor_without_continue_is_refused_without_partial_creates() {
     assert!(test.list("").await.iter().all(|a| !a.as_str().ends_with("/e1")), "no run and no worker");
 }
 
-/// Scenario: Failure after publication.
+/// Scenario: Failure after publication. A run whose flow code fails on every attempt ends failed after its cleanup
+/// (ADR 0080): the publication stays done, the other run is unaffected, and no watcher is told.
 #[tokio::test(start_paused = true)]
-async fn a_run_that_fails_after_the_publication_leaves_it_done_and_recovers_by_continue() {
+async fn a_run_that_fails_after_the_publication_leaves_it_done_and_ends_failed() {
     let probe = Probe::default();
     probe.failing.store(3, Ordering::SeqCst);
     let test = node(&probe).await;
@@ -509,12 +514,14 @@ async fn a_run_that_fails_after_the_publication_leaves_it_done_and_recovers_by_c
     let publish = publish_as(&test, "e1", EventMsg::publish(1).unwrap()).await;
     test.advance_time_by(HOUR).await;
     assert_eq!(outcome_of(&test, &publish).await.0, OutcomeStatus::Done);
-    let fault = told(&test).await.into_iter().find(|f| f.actor == addr(&fulfil("e1"))).expect("the run failed");
-    assert_eq!(fault.attempts, 3, "the flow's policy");
+    let failed = test.state::<_, FlowState<Value>>(&fulfil("e1")).await;
+    assert_eq!((failed.status, failed.failure.as_deref()), (FlowStatus::Failed, Some("the warehouse failed")));
+    assert_eq!(probe.keys().iter().filter(|k| k.ends_with("/ship")).count(), 3, "the flow's policy");
+    assert!(told(&test).await.iter().all(|f| f.actor != addr(&fulfil("e1"))), "no watcher is told");
     assert_eq!(test.state::<_, FlowState<Value>>(&email("e1")).await.status, FlowStatus::Done, "unaffected");
     test.send(&fulfil("e1"), FlowMsg::Continue).await;
     test.run_until_idle().await;
-    assert_eq!(test.state::<_, FlowState<Value>>(&fulfil("e1")).await.status, FlowStatus::Done, "recovered");
+    assert_eq!(test.state::<_, FlowState<Value>>(&fulfil("e1")).await, failed, "a failed run ignores Continue");
 }
 
 /// Scenario: Invalid hosted input.

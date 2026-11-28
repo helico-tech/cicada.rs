@@ -44,7 +44,7 @@
 //!     .build();
 //! system.start().await?;
 //! let run = job::<C>("j1");
-//! system.create(&run, &FlowState::new(JobInput { job: "j1".into(), owner: "team-a".into() })).await?;
+//! system.create(&run, &FlowState::<_>::new(JobInput { job: "j1".into(), owner: "team-a".into() })).await?;
 //! system.send(&run, FlowMsg::Continue).await?;
 //! // Later: stop the job. Read the run's status to learn when its cleanup is done.
 //! system.send(&run, FlowMsg::Cancel).await?;
@@ -253,6 +253,7 @@ pub fn job<C: Capacity>(key: &str) -> FlowRun<SandboxJob<C>> {
 impl<C: Capacity> Flow for SandboxJob<C> {
     const TYPE: &'static str = "example.sandbox-job";
     type Input = JobInput;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(5)).expect("a valid backoff")).expect("a valid policy")

@@ -390,6 +390,7 @@ struct Mail;
 impl Flow for Mail {
     const TYPE: &'static str = "shop.mail";
     type Input = serde_json::Value;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: serde_json::Value) -> HandlerResult {
         step.run("send", |_key| async { Ok(()) }).await
@@ -402,6 +403,7 @@ struct Ship;
 impl Flow for Ship {
     const TYPE: &'static str = "shop.ship";
     type Input = serde_json::Value;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: serde_json::Value) -> HandlerResult {
         step.run("ship", |_key| async { Ok(()) }).await
@@ -458,6 +460,7 @@ struct Order;
 impl Flow for Order {
     const TYPE: &'static str = "shop.order";
     type Input = serde_json::Value;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         RetryPolicy::new(2, Backoff::fixed(std::time::Duration::from_secs(1)).unwrap()).unwrap()
@@ -486,7 +489,7 @@ async fn a_flow_send_whose_read_of_the_registry_fails_is_retried_and_commits_not
         [("o1", "send", "a", "send"), ("o2", "request", "b", "request")].into_iter().enumerate()
     {
         let run = FlowRun::<Order>::named(key);
-        db.system.create(&run, &FlowState::new(serde_json::json!(input))).await.unwrap();
+        db.system.create(&run, &FlowState::<_>::new(serde_json::json!(input))).await.unwrap();
         db.system.send(&run, cicada_actors::FlowMsg::Continue).await.unwrap();
         assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1, "the poke arms the continuation");
 

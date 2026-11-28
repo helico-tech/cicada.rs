@@ -281,6 +281,23 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.27.0
+
+**Version 0.27.0 changes every flow contract** ([ADR 0080](../adr/0080-flow-runs-end-with-an-output-or-a-failure.md)).
+
+- Every `Flow` impl adds `type Output`: write `type Output = ();` and keep `Ok(())`, or return a real result.
+- `FlowState::new(input)` needs its output type pinned: `FlowState::<_>::new(input)`, or a typed binding. Code that
+  reads a flow's state as `FlowState<I>` keeps working for `type Output = ()`; use `FlowState<I, O>` otherwise.
+- An exhaustive `match` on `FlowStatus` needs a `Failed` arm, and `FlowState` literals need `output` and `failure`, or
+  `..FlowState::<_>::new(input)`.
+- Every flow type's contract hash changes, and nodes on the old code reject the new registration with a
+  `ContractConflict`: follow [Changing a contract](../operations.md#changing-a-contract), with a new type name or a
+  maintenance window.
+- A flow-code error on the last attempt, or a permanent one, now ends the run `failed` after its cleanup. It no longer
+  stays `running` for a public Continue, notifies no watcher and leaves no dead letter: a host that relied on that
+  recovery should raise `Flow::retry`, and code that cleaned up after a failed run outside the flow can move into
+  `on_cancel`, which now runs for failed runs too.
+
 ## Upgrade to 0.26.0
 
 0.26.0 publishes no `cicada-tray` ([ADR 0082](../adr/0082-remove-the-tray.md)). A project that depends on it stays on

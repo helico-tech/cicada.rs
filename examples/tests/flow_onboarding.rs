@@ -8,7 +8,6 @@ use std::time::Duration;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::RegisterContractResult;
-use cicada::store::OutcomeStatus;
 use cicada::{Store, time};
 use cicada_actors::JournalEntry;
 use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Step};
@@ -57,7 +56,7 @@ impl OnboardingServices for FakeServices {
 }
 
 type Run = FlowRun<OnboardingFlow<FakeServices>>;
-type State = FlowState<OnboardingInput>;
+type State = FlowState<OnboardingInput, String>;
 
 fn bob() -> Run {
     onboarding("bob")
@@ -73,7 +72,7 @@ async fn harness(services: &FakeServices) -> TestActors {
 }
 
 async fn start(test: &TestActors) {
-    test.create(&bob(), &FlowState::new(OnboardingInput { email: "bob@example.test".into() })).await;
+    test.create(&bob(), &State::new(OnboardingInput { email: "bob@example.test".into() })).await;
     test.send(&bob(), FlowMsg::Continue).await;
 }
 
@@ -101,6 +100,7 @@ async fn each_step_commits_in_its_own_turn_until_the_run_is_done() {
     );
     let state: State = test.state(&bob()).await;
     assert_eq!((state.status, state.armed.clone()), (FlowStatus::Done, None));
+    assert_eq!(state.output.as_deref(), Some("ws-1"), "the workspace id is the run's output");
     assert_eq!(state.result::<String>("create-account").unwrap().unwrap(), "acc-1");
     assert_eq!(state.result::<()>("send-welcome").map(|r| r.is_ok()), Some(true));
     assert_eq!(state.result::<String>("provision-workspace").unwrap().unwrap(), "ws-1");
@@ -124,8 +124,10 @@ async fn an_early_continue_does_not_shorten_the_sleep() {
     assert_eq!(services.calls().len(), 3);
 }
 
+/// A step that fails on every attempt ends the run failed after its cleanup (ADR 0080), with the step's error as the
+/// reason; its saved steps stay, and a `Continue` no longer resumes it: a new job needs a new run key.
 #[tokio::test(start_paused = true)]
-async fn a_failing_step_is_retried_and_a_continue_resumes_it_without_repeating_the_committed_ones() {
+async fn a_step_that_fails_on_every_attempt_ends_the_run_failed_keeping_the_committed_ones() {
     let services = FakeServices::default();
     services.workspace_down.store(true, Ordering::SeqCst);
     let test = harness(&services).await;
@@ -134,22 +136,20 @@ async fn a_failing_step_is_retried_and_a_continue_resumes_it_without_repeating_t
     test.advance_time_by(COOL_OFF + Duration::from_secs(10)).await;
 
     let state: State = test.state(&bob()).await;
-    let failed = state.armed.clone().expect("the failed continuation stays armed");
-    let outcome = test.system().outcome(&failed).await.unwrap().unwrap();
-    assert_eq!((outcome.status, outcome.envelope.attempt), (OutcomeStatus::Failed, 3), "the flow's three attempts");
-    assert_eq!(state.status, FlowStatus::Running);
+    assert_eq!((state.status, state.armed.clone(), state.output.clone()), (FlowStatus::Failed, None, None));
+    assert_eq!(state.failure.as_deref(), Some("workspace service unavailable"));
     assert_eq!(state.journal.len(), 3, "the account, the welcome and the elapsed sleep stay saved");
+    assert!(test.failures().await.is_empty(), "no message failed");
 
     services.workspace_down.store(false, Ordering::SeqCst);
     test.send(&bob(), FlowMsg::Continue).await;
     test.run_until_idle().await;
-    let state: State = test.state(&bob()).await;
-    assert_eq!(state.status, FlowStatus::Done, "the elapsed sleep does not wait again");
+    assert_eq!(test.state::<_, State>(&bob()).await.status, FlowStatus::Failed, "a failed run ignores Continue");
     let calls = services.calls();
     assert_eq!(calls.iter().filter(|c| c.starts_with("account")).count(), 1, "{calls:?}");
     assert_eq!(calls.iter().filter(|c| c.starts_with("welcome")).count(), 1, "{calls:?}");
     let workspace: Vec<&String> = calls.iter().filter(|c| c.starts_with("workspace")).collect();
-    assert_eq!(workspace.len(), 4, "three attempts and the resumed one");
+    assert_eq!(workspace.len(), 3, "the flow's three attempts");
     assert!(workspace.iter().all(|c| *c == "workspace flows.onboarding/bob/provision-workspace"), "one key: {calls:?}");
 }
 
@@ -160,12 +160,17 @@ struct OnboardingV2(OnboardingFlow<FakeServices>);
 impl Flow for OnboardingV2 {
     const TYPE: &'static str = "flows.onboarding-v2";
     type Input = OnboardingInput;
+    type Output = String;
 
     fn retry() -> RetryPolicy {
         OnboardingFlow::<FakeServices>::retry()
     }
 
-    fn run(&self, step: &mut Step, input: OnboardingInput) -> impl Future<Output = HandlerResult> + Send {
+    fn run(
+        &self,
+        step: &mut Step,
+        input: OnboardingInput,
+    ) -> impl Future<Output = Result<String, HandlerError>> + Send {
         self.0.run(step, input)
     }
 }
@@ -204,7 +209,7 @@ async fn a_new_type_name_runs_next_to_a_registration_of_0_17_that_an_upgraded_bi
     let node = ActorSystem::builder(store.clone()).host(FlowActor::new(flow)).build();
     node.initialize().await.unwrap();
     let run = FlowRun::<OnboardingV2>::named("bob");
-    node.create(&run, &FlowState::new(OnboardingInput { email: "bob@example.test".into() })).await.unwrap();
+    node.create(&run, &FlowState::<_>::new(OnboardingInput { email: "bob@example.test".into() })).await.unwrap();
     node.send(&run, FlowMsg::Continue).await.unwrap();
     for _ in 0..2 {
         while node.run_due_turns(10).await.unwrap() > 0 {}

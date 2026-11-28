@@ -993,6 +993,7 @@ struct Napping;
 impl Flow for Napping {
     const TYPE: &'static str = "flows.napping";
     type Input = u32;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, _input: u32) -> HandlerResult {
         step.run("a", |_| async { Ok::<_, HandlerError>(1) }).await?;
@@ -1009,7 +1010,7 @@ impl Flow for Napping {
 async fn a_flows_sleeps_start_linked_roots_and_its_immediate_continuations_stay_in_the_trace() {
     let t = Telemetry::build(TraceContextPropagator::new(), |node| node.host(FlowActor::new(Napping))).await;
     let run = FlowRun::<Napping>::named("r");
-    t.test.create(&run, &FlowState::new(0_u32)).await;
+    t.test.create(&run, &FlowState::<_>::new(0_u32)).await;
     t.test.send(&run, FlowMsg::Continue).await;
     t.test.advance_time_by(Duration::from_secs(90)).await;
     let turns = spans_of(&t.spans(), "flows.napping/r", "Continue");
