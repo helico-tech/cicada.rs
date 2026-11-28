@@ -297,6 +297,11 @@ remove its containers and remove the network, then call `ensure_network` with `i
 Docker cannot change these flags in place, and `ensure_network` returns `Conflict` for the old network. A
 `ContainerRuntime` of your own should honour `isolated` in `ensure_network` or return `Unsupported`.
 
+`ReplyRoute<T>` leaves existing contracts as they are. Changing a port's field from `ReplyTo<T>` to `ReplyRoute<T>`
+keeps saved `run` and `request` payloads readable as flow routes but changes the port's contract hash: follow
+[Changing a contract](../operations.md#changing-a-contract) for that type, and send the actor form only once the port's
+hosts and workers read the new field.
+
 ## Upgrade to 0.25.0
 
 **Version 0.25.0 changes the contract of `cicada.placement`.** `PlacementMsg` gains `Duplicate` and the conflict mark

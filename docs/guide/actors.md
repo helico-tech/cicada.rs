@@ -1163,6 +1163,15 @@ The request/create/entry/Continue commit together; replay returns the saved requ
 The reply commits with the target's turn, is due now, carries that turn's correlation id and has no retry policy.
 `reply.send` rejects encoding errors, NUL and values deeper than 61 levels with `TurnError::Invalid`.
 
+For a port that serves actors as well as flows, declare `reply: ReplyRoute<T>` in its request (from 0.26.0). A flow's
+request builder puts `r.into()` in that field, and `step.wait` returns `T`; an actor puts
+`ReplyRoute::actor(turn.self_address().clone()).correlation(id)` there. The target replies to either with
+`reply.send(turn, &value).await?`. The flow form carries `run` and `request`, the actor form `actor` and an optional
+`correlation` string, which travels with a stored route into a later turn: set a distinct one when an actor must match
+several open requests, or the reply inherits the replying turn's correlation id. The rustdoc of `ReplyRoute::send` shows
+both callers and the target. The send checks the reply type name against the caller's registered contract and fails
+with `TurnError::SendRejected` when it is missing; a reply value without a message type tag is `TurnError::Invalid`.
+
 Neither wait keeps a handler open or polls. An untimed wait **parks** with `armed: null`; a timed wait saves a
 deadline and arms one Continue due then. The deadline is the wait-creating turn's claim store time plus the timeout
 (rounded up to microseconds), not the request time. Replay uses the saved deadline even if the timeout changes.

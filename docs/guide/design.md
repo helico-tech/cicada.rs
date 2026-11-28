@@ -140,6 +140,11 @@ A fake is another `impl Actor` with the same `Ref`. Choose the implementation wi
 `FixedPricing` or `RejectingPricing` and check its state. When the dependency is an outside system rather than an
 actor, pass a trait implementation into the actor instead, as `ContainerRuntime` and its `FakeRuntime` do.
 
+A port used by both flows and actors can own one request message with a
+[`ReplyRoute<PortReply>`](actors.md#requests-and-reply-waits) field. Its reply family uses `#[serde(tag = "type")]`,
+and each actor caller's own family accepts the reply variants by name and fields: encode each port reply with
+`message::encode` and decode it as the caller's family to test that match.
+
 Host one implementation per type name on a node. The contract hash comes from the type name, the message family and
 the state schema: a fake with another state type gets another hash, and one with the same state type gets the same hash
 while behaving differently. So a fake belongs in a test store, never in a shared one.
