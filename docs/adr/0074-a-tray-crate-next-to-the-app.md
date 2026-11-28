@@ -5,6 +5,7 @@ Date: 2026-11-26
 ## Status
 
 Accepted for tray-worker-control. Builds on ADR 0027 (the app layer) and ADR 0042 (app workers over HTTP).
+Superseded by [ADR 0082](0082-remove-the-tray.md).
 
 ## Context
 

@@ -7,6 +7,7 @@ Date: 2026-11-28
 Accepted for remove-inspector. Supersedes [ADR 0076](0076-a-native-macos-inspector.md). [ADR 0011](0011-library-only.md)
 holds again, apart from [ADR 0056](0056-shared-external-resource-crates.md)'s container layers; the tray keeps
 [ADR 0074](0074-a-tray-crate-next-to-the-app.md).
+The tray is removed as well by [ADR 0082](0082-remove-the-tray.md).
 
 ## Context
 
