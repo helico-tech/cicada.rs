@@ -16,13 +16,13 @@ line ([ADR 0011](0011-library-only.md), [ADR 0056](0056-shared-external-resource
 ## Decision
 
 - The repository holds no tray: `cicada-tray` and its example are removed before 0.26.0, with every `cicada-app` and
-  `cicada` item that existed only for it (`on_worker_ready`, `WorkerReady`, `StopNow`, `Worker::end_grace`) and the
-  reserved config name `tray.toml`.
+  `cicada` item that existed only for it (`on_worker_ready`, `WorkerReady`, `type_names`, `StopNow`,
+  `Worker::end_grace`) and the config-file layer its Settings window added, with the reserved config name `tray.toml`.
 - No GUI is left, so the change loop has no GUI rules (mockup boards, departures, manual GUI checks).
 - Operators run `cicada worker` and look inside with `cicada` and its terminal UI.
 
 ## Consequences
 
 - 0.26.0 publishes no `cicada-tray`; a project that uses it stays on 0.25.0 or drops it. A `cicada-app` host that used
-  `on_worker_ready` (0.25.0) drops it.
+  `on_worker_ready` or `type_names` (0.25.0) drops them.
 - A future GUI needs a new decision; none is planned.

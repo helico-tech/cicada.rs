@@ -8,10 +8,9 @@ docs session break (design, "Docs this breaks"): report `Docs: blocked` with the
   `examples/menu-bar-worker.rs` and its `[[example]]`, and the lock entries only it pulled in (decision 1). Verify:
   `cargo build --workspace`; `cargo tree --workspace | grep -c cicada-tray` gives 0.
 - [x] 2. **`cicada-app` and `cicada`.** Remove `App::on_worker_ready`, `WorkerReady`, `OnWorkerReadyFn`, `StopNow` and
-  `Worker::end_grace` with their tests; make `ContextEntry`, `ContextFile`, `Contexts` and `check_server_url` private
-  (no `pub use`; drop what becomes unused, such as `Contexts::host`, if nothing inside uses it); keep `Stopping`,
-  `App::node_config_for` and `App::type_names`; drop the `tray.toml` refusal in `config.rs` and change its test to the
-  `.lock` names only (decisions 2 and 3). Verify: `cargo test -p cicada-app`, `cargo test -p cicada`,
+  `Worker::end_grace` with their tests; return `config.rs` and `operator.rs`'s `cicada config` code to their v0.25.0
+  form (code review 1: the config-file layer, the `.lock` and `tray.toml` refusals and `check_server_url` go); remove
+  `App::type_names`; keep `Stopping` and `App::node_config_for` (decisions 2 and 3). Verify: `cargo test -p cicada-app`, `cargo test -p cicada`,
   `cargo check -p cicada-app --features tui`.
 - [x] 3. **Process and scripts.** Remove the GUI rules from `.claude/skills/change-loop/SKILL.md`, `builder.md` and the
   review briefs in `.claude/skills/review-loop/`, and the two GUI rules from `openspec/config.yaml`; drop

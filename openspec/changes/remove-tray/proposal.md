@@ -11,8 +11,9 @@ With no GUI left, the change loop's GUI rules go as well.
 - **BREAKING**: `crates/cicada-tray` is deleted from the workspace, with `examples/menu-bar-worker.rs`; 0.26.0 and later
   publish no `cicada-tray`. Projects that use it stay on 0.25.0 or drop it.
 - **BREAKING**: `cicada-app` and `cicada` lose what exists only for the tray (the design lists each item):
-  `App::on_worker_ready` and `WorkerReady` (published in 0.25.0), `StopNow`, `Worker::end_grace`, the exports of the
-  config file types, and the reserved config name `tray.toml`.
+  `App::on_worker_ready`, `WorkerReady` and `App::type_names` (published in 0.25.0), `StopNow`, `Worker::end_grace`,
+  and the config-file layer the Settings window added (with the reserved config name `tray.toml`); `cicada config`
+  works as in 0.25.0.
 - The specs `tray` and `menu-bar-tray` are removed; ADR 0082 supersedes ADR 0074.
 - The change loop's GUI rules (mockup boards, departures, the manual GUI check) are removed from the change-loop skill,
   `openspec/config.yaml` and the `change-loop` spec. 0.26.0 has no manual GUI check.
