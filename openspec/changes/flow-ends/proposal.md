@@ -25,7 +25,7 @@ the owner's A1, 2026-11-28): how a run ends. The second half, `Start { reply }` 
 
 ## Order
 
-After `reply-route`. Before `flow-request-target`.
+After `remove-tray`. Before `flow-request-target`.
 
 ## Impact
 
