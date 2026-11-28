@@ -19,19 +19,19 @@ mine, under the owner's A1.
      - `StopNow`, the handle `WorkerReady` carries (unreleased).
      - `Worker::end_grace` in `crates/cicada` (unreleased, from `worker-stop-now`). The worker's own stop path keeps
        its grace period as before.
-   - **Private now:** the exports `ContextEntry`, `ContextFile`, `Contexts` (with `Contexts::host`) and
-     `check_server_url` (unreleased, added for the tray's menu and Settings window). `cicada-app`'s operator and
-     config code keeps using them internally.
-   - **Stays:**
-     - `Stopping`, which came in 0.22.0 for `App::task` (ADR 0064).
-     - `App::node_config_for`, from Factory issue 0022.
-     - `App::type_names`, which `cicada-app` uses for its Debug output and settings.
+   - **Goes too (code review 1):** the config-file layer the tray's Settings window added (`ContextFile`,
+     `ContextEntry` and the `Context` alias, the writer lock `lock_next_to`, symlink pinning, the refusal of config
+     paths ending in `.lock`, `/` or `/.`, `check_server_url`), and `App::type_names` (0.25.0, made for the tray;
+     BREAKING). `config.rs` and `config_command` go back to their 0.25.0 form, keeping only later changes that were
+     not made for the tray.
+   - **Stays:** `Stopping` and `App::node_config_for`.
    - Removing `on_worker_ready` and `WorkerReady` is **BREAKING** for `cicada-app` hosts that used them, not only for
      tray users. The CHANGELOG names it, and the upgrade guide gets a step.
    - Not taken: keeping the removed items as general API. Each was shaped by the tray's needs, and the owner wants
      nothing left of it. A later need gets its own change.
 3. **The reserved config name `tray.toml` goes.** `config.rs` no longer refuses a config path named `tray.toml`; the
-   refusal of names ending in `.lock` (the lock files) stays. Its test changes accordingly.
+   refusal of names ending in `.lock` (the lock files) stays. Its test changes accordingly. (Code review 1: the
+   `.lock` refusal goes too, with the config-file layer of decision 2.)
 4. **Scripts.** `scripts/ci/dependency-trees.sh` drops `cicada-tray` from its crate lists and its header comment.
    `scripts/test_status.py` uses `tray` only as a sample change and crate name; it is renamed to a neutral name
    (`otel`, `cicada-otel`) so no script names the tray. The gate's feature builds name no tray (already true after
