@@ -17,41 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Env;
 
-/// The names and current selection of the app's configured contexts.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Contexts {
-    names: Vec<String>,
-    /// The host and port of each context's server, by position in `names`; never the whole URL.
-    hosts: Vec<Option<String>>,
-    current: Option<String>,
-}
-
-impl Contexts {
-    /// Loads the config file at the path resolved from `env`. A missing file has no contexts.
-    pub fn load(env: &Env) -> anyhow::Result<Self> {
-        let Config { contexts, current_context } = Config::load(&path(env)?)?;
-        let (names, hosts) = contexts.into_iter().map(|(name, entry)| (name, server_host(&entry.server))).unzip();
-        Ok(Self { names, hosts, current: current_context })
-    }
-
-    /// Returns the host of the named context's server URL, with its port when the URL names one, such as
-    /// `127.0.0.1:8080`: never its user, password, path or query. `None` for an unknown name or a URL without a host.
-    pub fn host(&self, name: &str) -> Option<&str> {
-        let index = self.names.iter().position(|known| known == name)?;
-        self.hosts.get(index)?.as_deref()
-    }
-
-    /// Returns the configured context names in alphabetical order.
-    pub fn names(&self) -> &[String] {
-        &self.names
-    }
-
-    /// Returns the current context named by the config file, if set.
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
-    }
-}
-
 /// A context of the config file: a server with its credentials. Its `Debug` shows the token and the values of the
 /// headers as `***`, and the password of the server URL as `***`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +46,9 @@ impl std::fmt::Debug for ContextEntry {
 ///
 /// A parse error names the file and the line, never the text, which can hold a token. Writers that may run next to
 /// each other go through [`Self::update`], which holds an exclusive lock while it reads, changes and saves the file;
-/// readers take no lock. A config path whose name, or whose symlink target's name, is `tray.toml` (the menu bar app's
-/// own file) or ends in `.lock` (a lock file), in any letter case, is refused, so that no write replaces either. Its
-/// `Debug` hides the credentials as [`ContextEntry`] does.
+/// readers take no lock. A config path whose name, or whose symlink target's name, ends in `.lock` (a lock file), in
+/// any letter case, is refused, so that no write replaces a lock file. Its `Debug` hides the credentials as
+/// [`ContextEntry`] does.
 #[derive(Debug, Clone)]
 pub struct ContextFile {
     path: PathBuf,
@@ -140,12 +105,6 @@ impl ContextFile {
         &self.path
     }
 
-    /// The file a save writes: [`Self::path`] made absolute with every symlink followed, those of its folders
-    /// included. It need not exist.
-    pub fn resolved_path(&self) -> std::io::Result<PathBuf> {
-        resolve_path(&self.path)
-    }
-
     /// The names of the contexts, in alphabetical order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.config.contexts.keys().map(String::as_str)
@@ -166,15 +125,6 @@ impl ContextFile {
     pub fn set_context(&mut self, name: &str, entry: ContextEntry) {
         self.config.contexts.insert(name.to_owned(), entry);
         self.config.current_context.get_or_insert_with(|| name.to_owned());
-        self.changed = true;
-    }
-
-    /// Sets the server and token of context `name`, keeping its headers, or adds it without headers. Unlike
-    /// [`Self::set_context`], it leaves `current-context` alone.
-    pub fn set_server_and_token(&mut self, name: &str, server: String, token: Option<String>) {
-        let entry = self.config.contexts.entry(name.to_owned()).or_default();
-        entry.server = server;
-        entry.token = token;
         self.changed = true;
     }
 
@@ -251,19 +201,16 @@ fn canonical_dir(dir: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// The target of the config path `path`, refused when its name or the target's is reserved: `tray.toml`, the menu bar
-/// app's file, or one ending in `.lock`, in any letter case, as a case-insensitive file system treats them alike.
+/// The target of the config path `path`, refused when its name or the target's ends in `.lock`, in any letter case, as a
+/// case-insensitive file system treats them alike.
 fn allowed_target(path: &Path) -> anyhow::Result<PathBuf> {
     let target = real_path(path)?;
     let reserved = |path: &Path| {
         let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-        name == "tray.toml" || name.ends_with(".lock")
+        name.ends_with(".lock")
     };
     if reserved(path) || reserved(&target) {
-        bail!(
-            "the config file {} has a name kept for lock files or tray.toml; set CICADA_CONFIG to another file",
-            path.display()
-        );
+        bail!("the config file {} has a name kept for lock files; set CICADA_CONFIG to another file", path.display());
     }
     Ok(target)
 }
@@ -460,30 +407,6 @@ impl std::fmt::Debug for Target {
 /// `url` with its password, if any, as `***`, read as a URL rather than scanned as text, so that no character of a
 /// password ends it early. A value that is not a URL with a host (`user:pw@host` reads as the scheme `user`) keeps
 /// only its scheme: `scheme://***`, else `***`.
-/// The host of `server` and its port as the URL parser reads them. The port shows when the URL names one in digits,
-/// its scheme's default included, which the parser drops: `https://host:443` gives `host:443`, `https://host:` gives
-/// `host`.
-fn server_host(server: &str) -> Option<String> {
-    let url = reqwest::Url::parse(server).ok()?;
-    let host = url.host_str().filter(|host| !host.is_empty())?;
-    // Read the text as the parser does: without leading and trailing spaces and control characters, and without tabs
-    // and line breaks anywhere.
-    let written: String =
-        server.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let port = url.port().or_else(|| url.port_or_known_default().filter(|_| names_port_digits(&written)));
-    Some(port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")))
-}
-
-/// Whether the authority of `server` ends in `:` and digits, as the parser reads it: after the scheme and any slashes,
-/// up to a path, query or fragment, and after the last `@`.
-fn names_port_digits(server: &str) -> bool {
-    let rest = server.split_once(':').map_or("", |(_, rest)| rest).trim_start_matches(['/', '\\']);
-    let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
-    let address = &authority[authority.rfind('@').map_or(0, |at| at + 1)..];
-    let after_host = address.rfind(']').map_or(address, |end| &address[end + 1..]);
-    after_host.rsplit_once(':').is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
-}
-
 fn redacted_url(url: &str) -> String {
     match reqwest::Url::parse(url) {
         Ok(mut parsed) if parsed.has_host() => {
@@ -684,74 +607,6 @@ mod tests {
         assert_eq!(Config::load(&file).unwrap(), config());
     }
 
-    #[test]
-    fn contexts_load_names_and_the_current_context_from_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let env = env(&[("CICADA_CONFIG", file.to_str().unwrap()), ("CICADA_CONTEXT", "b")]);
-        let contexts = Contexts::load(&env).unwrap();
-        assert!(contexts.names().is_empty());
-        assert_eq!(contexts.current(), None);
-        config().save(&file).unwrap();
-        let contexts = Contexts::load(&env).unwrap();
-        assert_eq!(contexts.names(), ["a", "b"]);
-        assert_eq!(contexts.current(), Some("a"));
-    }
-
-    #[test]
-    fn contexts_keep_only_the_host_and_port_of_each_server() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let env = env(&[("CICADA_CONFIG", file.to_str().unwrap())]);
-        let mut config = Config::default();
-        for (name, server) in [
-            ("prod", "https://user:secret@actors.internal/api?token=hidden#part"),
-            ("local", "http://127.0.0.1:8080"),
-            ("v6", "http://u@[::1]:9000/x"),
-            ("tls", "https://actors.internal:443/api"),
-            ("web", "http://u:p@web.internal:80"),
-            ("empty", "https://bare.internal:"),
-            ("slashes", "https:///odd.internal:8443/"),
-            ("v6tls", "https://u:p@[::1]:443/"),
-            ("padded", " https://padded.internal:443 "),
-            ("broken-line", "https://line.internal:4\n43/"),
-            ("broken", "not a url"),
-        ] {
-            config.contexts.insert(name.into(), Context { server: server.into(), ..Context::default() });
-        }
-        config.save(&file).unwrap();
-        let contexts = Contexts::load(&env).unwrap();
-        assert_eq!(contexts.host("prod"), Some("actors.internal"));
-        assert_eq!(contexts.host("local"), Some("127.0.0.1:8080"));
-        assert_eq!(contexts.host("v6"), Some("[::1]:9000"));
-        assert_eq!(contexts.host("tls"), Some("actors.internal:443"), "a named default port is kept");
-        assert_eq!(contexts.host("web"), Some("web.internal:80"));
-        assert_eq!(contexts.host("empty"), Some("bare.internal"), "no digits: no port");
-        assert_eq!(contexts.host("slashes"), Some("odd.internal:8443"), "the parser's own port");
-        assert_eq!(contexts.host("v6tls"), Some("[::1]:443"));
-        assert_eq!(contexts.host("padded"), Some("padded.internal:443"), "spaces around, as the parser trims them");
-        assert_eq!(
-            contexts.host("broken-line"),
-            Some("line.internal:443"),
-            "a line break inside, as the parser drops it"
-        );
-        assert_eq!(contexts.host("broken"), None);
-        assert_eq!(contexts.host("missing"), None);
-        let shown = format!("{contexts:?}");
-        for secret in ["user", "secret", "/api", "token", "hidden", "part", "https"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
-        }
-    }
-
-    #[test]
-    fn a_contexts_parse_error_does_not_expose_its_file_contents() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "[contexts.a]\ntoken = invalid-secret").unwrap();
-        let env = env(&[("CICADA_CONFIG", file.path().to_str().unwrap())]);
-        let error = Contexts::load(&env).unwrap_err();
-        assert!(error.to_string().contains("cannot read"));
-        assert!(!format!("{error:?}").contains("invalid-secret"));
-    }
     #[cfg(unix)]
     #[test]
     fn the_file_is_readable_only_by_its_owner() {
@@ -822,6 +677,11 @@ mod tests {
         env(&[("CICADA_CONFIG", file.to_str().unwrap())])
     }
 
+    /// A context of `server` without token or headers.
+    fn entry(server: &str) -> ContextEntry {
+        ContextEntry { server: server.into(), ..ContextEntry::default() }
+    }
+
     #[test]
     fn a_context_file_sets_uses_and_saves_and_keeps_headers() {
         let dir = tempfile::tempdir().unwrap();
@@ -838,8 +698,7 @@ mod tests {
 
         let mut contexts = ContextFile::load(&env).unwrap();
         assert_eq!(contexts.names().collect::<Vec<_>>(), ["a", "b"]);
-        contexts.set_server_and_token("a", "http://a2".into(), Some("t".into()));
-        contexts.set_server_and_token("c", "http://c".into(), None);
+        contexts.set_context("c", entry("http://c"));
         contexts.use_context("b").unwrap();
         let error = contexts.use_context("nope").unwrap_err().to_string();
         assert!(error.contains("no context 'nope' in") && error.contains("config.toml"), "{error}");
@@ -848,8 +707,8 @@ mod tests {
         let contexts = ContextFile::load(&env).unwrap();
         assert_eq!(contexts.current(), Some("b"));
         let a = contexts.context("a").unwrap();
-        assert_eq!((a.server.as_str(), a.token.as_deref(), &a.headers), ("http://a2", Some("t"), &headers));
-        assert_eq!(contexts.context("c").unwrap(), ContextEntry { server: "http://c".into(), ..Default::default() });
+        assert_eq!((a.server.as_str(), a.token.as_deref(), &a.headers), ("http://a", None, &headers));
+        assert_eq!(contexts.context("c").unwrap(), entry("http://c"));
         assert_eq!(contexts.context("nope"), None);
     }
 
@@ -868,7 +727,7 @@ mod tests {
                         ContextFile::update(env, |file| {
                             // Hold the read copy a while, so that an unlocked writer would lose the other's change.
                             std::thread::sleep(Duration::from_millis(1));
-                            file.set_server_and_token(&format!("{name}{i}"), format!("http://{name}"), None);
+                            file.set_context(&format!("{name}{i}"), entry(&format!("http://{name}")));
                             Ok(())
                         })
                         .unwrap();
@@ -888,7 +747,7 @@ mod tests {
         std::os::unix::fs::symlink("real.toml", &link).unwrap();
         ContextFile::update(&file_env(&link), |file| {
             file.set_context("a", ContextEntry { server: "http://a".into(), ..ContextEntry::default() });
-            assert_eq!(file.resolved_path().unwrap(), dir.path().canonicalize().unwrap().join("real.toml"));
+            assert_eq!(resolve_path(file.path()).unwrap(), dir.path().canonicalize().unwrap().join("real.toml"));
             Ok(())
         })
         .unwrap();
@@ -903,7 +762,7 @@ mod tests {
         let file = dir.path().join("config.toml");
         config().save(&file).unwrap();
         let result: anyhow::Result<()> = ContextFile::update(&file_env(&file), |file| {
-            file.set_server_and_token("c", "http://c".into(), None);
+            file.set_context("c", entry("http://c"));
             bail!("refused")
         });
         assert!(result.is_err());
@@ -920,7 +779,6 @@ mod tests {
             Config::load(&file).unwrap_err(),
             ContextFile::load(&env).unwrap_err(),
             ContextFile::update(&env, |_| Ok(())).unwrap_err(),
-            Contexts::load(&env).unwrap_err(),
         ];
         for error in errors {
             let text = format!("{error:?} {error:#}");
@@ -958,15 +816,15 @@ mod tests {
     }
 
     #[test]
-    fn a_config_named_like_a_lock_or_the_tray_file_is_refused_in_any_case() {
+    fn a_config_named_like_a_lock_file_is_refused_in_any_case() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["tray.toml", "TRAY.TOML", "Tray.Toml", "config.toml.lock", "x.LOCK", "tray.toml.lock"] {
+        for name in ["config.toml.lock", "x.LOCK", "Config.Toml.Lock"] {
             let file = dir.path().join(name);
             let env = file_env(&file);
             let error = ContextFile::load(&env).unwrap_err().to_string();
             assert!(error.contains("CICADA_CONFIG"), "{name}: {error}");
             let error = ContextFile::update(&env, |file| {
-                file.set_server_and_token("a", "http://a".into(), None);
+                file.set_context("a", entry("http://a"));
                 Ok(())
             })
             .unwrap_err();
@@ -980,7 +838,7 @@ mod tests {
     fn a_config_whose_symlink_names_a_reserved_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let link = dir.path().join("config.toml");
-        std::os::unix::fs::symlink("TRAY.toml", &link).unwrap();
+        std::os::unix::fs::symlink("config.toml.LOCK", &link).unwrap();
         let error = ContextFile::update(&file_env(&link), |_| Ok(())).unwrap_err().to_string();
         assert!(error.contains("CICADA_CONFIG"), "{error}");
     }
@@ -994,7 +852,7 @@ mod tests {
         ContextFile::update(&file_env(&link), |file| {
             std::fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink("second.toml", &link).unwrap();
-            file.set_server_and_token("a", "http://a".into(), None);
+            file.set_context("a", entry("http://a"));
             Ok(())
         })
         .unwrap();
@@ -1013,7 +871,7 @@ mod tests {
         ContextFile::update(&file_env(&current.join("config.toml")), |file| {
             std::fs::remove_file(&current).unwrap();
             std::os::unix::fs::symlink("b", &current).unwrap();
-            file.set_server_and_token("x", "http://x".into(), None);
+            file.set_context("x", entry("http://x"));
             Ok(())
         })
         .unwrap();
@@ -1035,7 +893,7 @@ mod tests {
         let env = file_env(&current.join("config.toml"));
         let writer = std::thread::spawn(move || {
             ContextFile::update(&env, |file| {
-                file.set_server_and_token("x", "http://x".into(), None);
+                file.set_context("x", entry("http://x"));
                 Ok(())
             })
         });
@@ -1091,7 +949,7 @@ mod tests {
                 .unwrap();
             assert!(Config::load(&dangling).is_err(), "dangling link to {suffix}");
             let env = Env::from([("CICADA_CONFIG".to_owned(), dangling.display().to_string())]);
-            assert!(Contexts::load(&env).is_err(), "dangling link to {suffix}");
+            assert!(ContextFile::load(&env).is_err(), "dangling link to {suffix}");
         }
         for suffix in ["/", "/."] {
             let missing = PathBuf::from(format!("{}{suffix}", dir.path().join("missing.toml").display()));

@@ -7,7 +7,7 @@ docs session break (design, "Docs this breaks"): report `Docs: blocked` with the
 - [x] 1. **Delete the crate and its example.** `crates/cicada-tray`, its workspace member and dependency,
   `examples/menu-bar-worker.rs` and its `[[example]]`, and the lock entries only it pulled in (decision 1). Verify:
   `cargo build --workspace`; `cargo tree --workspace | grep -c cicada-tray` gives 0.
-- [ ] 2. **`cicada-app` and `cicada`.** Remove `App::on_worker_ready`, `WorkerReady`, `OnWorkerReadyFn`, `StopNow` and
+- [x] 2. **`cicada-app` and `cicada`.** Remove `App::on_worker_ready`, `WorkerReady`, `OnWorkerReadyFn`, `StopNow` and
   `Worker::end_grace` with their tests; make `ContextEntry`, `ContextFile`, `Contexts` and `check_server_url` private
   (no `pub use`; drop what becomes unused, such as `Contexts::host`, if nothing inside uses it); keep `Stopping`,
   `App::node_config_for` and `App::type_names`; drop the `tray.toml` refusal in `config.rs` and change its test to the
