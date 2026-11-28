@@ -82,7 +82,7 @@ route of the current design step or review area when it needs it.
 | --- | --- |
 | The method's steps and what each step writes down | `docs/guide/design.md#from-problem-to-design` |
 | Owners, keys, creation and children | `docs/guide/design.md#choose-actors-and-identities`, `docs/guide/core.md#design-an-actor`, `docs/guide/core.md#child-actors`, `docs/guide/core.md#watches` |
-| Messages, replies, acknowledgements, state tables | `docs/guide/design.md#design-protocols` |
+| Messages, replies, acknowledgements, state tables | `docs/guide/design.md#design-protocols`, `docs/guide/design.md#ports-and-fakes` |
 | Coordination, sagas, flows, deadlines | `docs/guide/design.md#coordinate-work-and-time`, `docs/guide/actors.md#flows`, `docs/guide/core.md#timers` |
 | Failure and recovery | `docs/guide/design.md#recover-from-failure`, `docs/guide/core.md#retry`, `docs/guide/core.md#control-effects`, `docs/guide/actors.md#node-down-alerts`, `docs/reference/contracts/cicada.node-down.json`, `examples/src/node_down.rs` |
 | Outside effects, live handles held by a host | `docs/guide/design.md#work-with-outside-systems`, `docs/guide/design.md#a-websocket-session`, `examples/src/pinned_process.rs` |

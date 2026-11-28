@@ -127,6 +127,23 @@ Distinguish submission validation from application refusal. Cicada refuses NUL i
 and the receiver gets nothing and sends no reply. The session's 1024-byte application limit instead produces
 `Rejected { reason: InvalidBody, .. }`. See [value limits](core.md#how-deep-a-value-can-be).
 
+### Ports and fakes
+
+A port module owns an actor's `ActorRef`, its request family and its reply family, as
+[pricing.rs](../../examples/src/reply/pricing.rs) does with `Pricing`, `PricingMsg` and `PricingReply`. The pricing
+actor sends its reply to the address in `message().from` with `send_to`, carrying the request's correlation id, so it
+serves callers without importing their types. Each caller accepts the reply names and fields in its own message family.
+The wire match is checked only at runtime, so test it with `message::encode` and `message::decode`.
+
+A fake is another `impl Actor` with the same `Ref`. Choose the implementation with `App::host`, or in tests through
+`TestActors::builder().with(...)`: the [cart tests](../../examples/tests/reply.rs) host the real cart with either
+`FixedPricing` or `RejectingPricing` and check its state. When the dependency is an outside system rather than an
+actor, pass a trait implementation into the actor instead, as `ContainerRuntime` and its `FakeRuntime` do.
+
+Host one implementation per type name on a node. The contract hash comes from the type name, the message family and
+the state schema: a fake with another state type gets another hash, and one with the same state type gets the same hash
+while behaving differently. So a fake belongs in a test store, never in a shared one.
+
 ## Coordinate work and time
 
 An order reserves stock, charges and ships. Its state records what was requested, confirmed or remains unknown;
