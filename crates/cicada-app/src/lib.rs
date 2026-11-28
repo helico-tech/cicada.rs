@@ -114,7 +114,7 @@ impl fmt::Debug for NodeConfigSource {
 impl fmt::Debug for App {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("App")
-            .field("types", &self.type_names())
+            .field("types", &self.types.iter().map(|t| t.name).collect::<Vec<_>>())
             .field("observers", &self.observers.len())
             .field("node_config", &self.node_config)
             .field("http", &self.http.len())
@@ -153,11 +153,6 @@ impl App {
         let name = actor.type_name();
         self.types.push(HostedType { name, host: Box::new(move |hosting| hosting.host(actor)) });
         self
-    }
-
-    /// Returns the hosted type names in the order of the calls to [`Self::host`].
-    pub fn type_names(&self) -> Vec<&'static str> {
-        self.types.iter().map(|t| t.name).collect()
     }
 
     /// Adds an observer of the turns of the node or of a worker over HTTP, as
@@ -312,7 +307,7 @@ impl App {
         async move {
             let mut out = out;
             let name = command::program_name(&args);
-            let names = self.type_names();
+            let names: Vec<&'static str> = self.types.iter().map(|t| t.name).collect();
             match command::parse(&args, !names.is_empty()).map_err(AppError::usage)? {
                 Parsed::Help(help) => write!(out, "{help}").map_err(|e| AppError::Failed(e.into())),
                 Parsed::Version => {

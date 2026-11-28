@@ -14,9 +14,10 @@ actor change hints over Server-Sent Events, and `GET /stats` and `cicada stats` 
 app `cicada-tray` is removed (ADR 0082).
 
 **BREAKING**: 0.26.0 publishes no `cicada-tray`; a project that uses it stays on 0.25.0 or drops it.
-`cicada_app::App::on_worker_ready` and `cicada_app::WorkerReady` are removed. `cicada::store::StoreStats` and
-`cicada::api::StatsView` gain a `failed` field and become non-exhaustive. Replace external struct literals with stats
-returned by `ActorSystem::stats` or `ActorClient::stats`. Read fields directly or use `..` in matches.
+`cicada_app::App::on_worker_ready`, `cicada_app::WorkerReady` and `cicada_app::App::type_names` are removed.
+`cicada::store::StoreStats` and `cicada::api::StatsView` gain a `failed` field and become non-exhaustive. Replace
+external struct literals with stats returned by `ActorSystem::stats` or `ActorClient::stats`. Read fields directly or
+use `..` in matches.
 
 ### Added
 
@@ -33,25 +34,14 @@ returned by `ActorSystem::stats` or `ActorClient::stats`. Read fields directly o
   currently visible under the address prefix, using the visibility rules of `GET /outcomes`. The CLI table shows
   `-` when an older server omits the count.
 
-### Changed
-
-- `cicada-app`: an unreadable config file is reported as `cannot read <path>: not a valid config file at line N` by
-  every command, the worker included, without the parser's text, which can quote a token.
-- `cicada-app`: `cicada config use-context` and `set-context` create `<config>.lock` next to the config file (next to
-  its target when it is a symlink) and wait while another writer holds it. On a file system without file locks they
-  fail instead of writing unlocked.
-- `cicada-app`: `cicada config` refuses a config path whose name, or whose symlink target's name, ends in `.lock`, in
-  any letter case, so that a config write never replaces a lock file.
-
 ### Removed
 
 - **BREAKING**: `cicada-tray`, the macOS menu bar app (ADR 0074), with its example `menu-bar-worker`: 0.26.0 publishes
   no `cicada-tray` (ADR 0082). Stay on 0.25.0 to keep it, or run `cicada worker` as a process and control it with
   `cicada`.
-- **BREAKING**: `cicada_app::App::on_worker_ready` and `cicada_app::WorkerReady`, published in 0.25.0 for the tray.
-  Remove the calls.
-- The unreleased `cicada::runtime::Worker::end_grace`, `cicada_app::StopNow` and the exports of `cicada_app::Contexts`,
-  `ContextFile`, `ContextEntry` and `check_server_url`, made for the tray, never ship.
+- **BREAKING**: `cicada_app::App::on_worker_ready`, `cicada_app::WorkerReady` and `cicada_app::App::type_names`,
+  published in 0.25.0 for the tray. Remove the calls; keep the list of types you pass to `App::host` yourself.
+- The unreleased `cicada::runtime::Worker::end_grace` and `cicada_app::StopNow`, made for the tray, never ship.
 
 ## 0.25.0 — 2026-11-27
 
