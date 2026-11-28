@@ -109,13 +109,15 @@ Items 1 to 8 are integrated: the owner prepared them in commit `aa337f81` of the
 `docs/guide/core.md`, `docs/how-to/upgrading.md`, `skills/cicada/SKILL.md`), folded into the commit that deletes the
 crate.
 
-Items 9 and 10 block landing (code review 1): `docs/guide/app.md` (the lock paragraph and the `App::type_names`
-sentence) and `docs/how-to/upgrading.md` (`Upgrade to 0.26.0`: the `type_names` sentence and the config-lock
-paragraph) describe removed code. No check fails on them: `cargo test -p cicada-examples --doc` (53 passed),
-`--test docs` (11 passed) and `--test skill` (18 passed) pass, as no doctest, link or route names the removed items.
+Items 9 and 10 (code review 1) are integrated: the owner prepared them in commit `068d9522` of the branch `docs`
+(`docs/guide/app.md`, `docs/how-to/upgrading.md`), taken from the tip `e0955f92`, whose two files equal it, and
+folded into the commit that removes the config-file layer and `App::type_names`. The other seven paths equal
+`aa337f81`; these two equal `e0955f92`. No check failed on them before: they described removed code.
 
 ## Status
 
-Ran on the builder's head after code review 1: `cargo test -p cicada-app --features tui` (206 passed, 0 failed), the
-three docs checks above, and the finishing checks listed in the report. Items 1 to 8 are written by the owner; items 9
-and 10 are proposed text, not written.
+Ran on the builder's head after code review 1, with both owner fixes: `cargo test -p cicada-examples --doc` (53
+passed), `--test docs` (11 passed), `--test skill` (18 passed), `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings` (clean), `cargo test --workspace --no-fail-fast` with PostgreSQL (3794 passed, 0
+failed) and `openspec validate remove-tray --strict` (valid). All prose above is written by the owner; none is left to
+write.
