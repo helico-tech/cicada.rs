@@ -4,7 +4,7 @@ Normal lane, **BREAKING**, in the unreleased 0.26.0. Follow `design.md`; the spe
 `menu-bar-tray`, `remote-workers` and the `change-loop` delta; ADR 0082 is committed with the change. Docs owned by the
 docs session break (design, "Docs this breaks"): report `Docs: blocked` with the failing checks; never edit them.
 
-- [ ] 1. **Delete the crate and its example.** `crates/cicada-tray`, its workspace member and dependency,
+- [x] 1. **Delete the crate and its example.** `crates/cicada-tray`, its workspace member and dependency,
   `examples/menu-bar-worker.rs` and its `[[example]]`, and the lock entries only it pulled in (decision 1). Verify:
   `cargo build --workspace`; `cargo tree --workspace | grep -c cicada-tray` gives 0.
 - [ ] 2. **`cicada-app` and `cicada`.** Remove `App::on_worker_ready`, `WorkerReady`, `OnWorkerReadyFn`, `StopNow` and
