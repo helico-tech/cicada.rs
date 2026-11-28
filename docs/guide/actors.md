@@ -1015,11 +1015,7 @@ See the [wire contract](../reference/contracts/cicada.job-graph.json),
 
 Use a `Flow` for a job whose durable progress is an ordered sequence of results.
 Host it with `FlowActor::new(flow)` under the type name chosen by the flow.
-Create a `FlowRun<F>` with `FlowState::<_>::new(input)`, then send `FlowMsg::Continue`. From 0.27.0 a flow names its
-result type with `type Output`: `run` returns it once every step is done, and the run saves it in `FlowState::output`.
-Use `type Output = ();` for a flow without a result. The `<_>` pins the output type to `()` when nothing else does (or
-write `FlowState::<Input, Output>::new(input)`); [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) returns
-the workspace id it provisions.
+Create a `FlowRun<F>` with `FlowState::new(input)`, then send `FlowMsg::Continue`.
 
 The central part of [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) is ordinary async code:
 
@@ -1053,13 +1049,13 @@ external effects remain at least once. Never reuse a run key for a different job
 
 | Concern | Rule |
 | --- | --- |
-| Errors | `?` propagates the first new step’s suspension/error; catching it cannot continue the turn. A transient error fails the turn until the last attempt of the flow's retry policy; a permanent error, or the last attempt, ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
+| Errors | `?` propagates the first new step’s suspension/error; catching it cannot continue the turn |
 | Business decisions | Save a successful value such as `Result<T, String>` and branch on it |
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
-| Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion |
+| Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a cancelled run |
+| Completion | Done/cancelled runs ignore all flow messages; cancelling runs ignore Cancel. Progress stays until deletion |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
 | Available in 0.18.5 | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
@@ -1069,9 +1065,6 @@ waits doubling from 1 s. A replay mismatch is permanently refused. A journal sup
 Input schema changes affect the contract; step-code changes can break replay **without changing the contract**.
 Drain old runs or use a new flow type. The [0.18.0 upgrade](../how-to/upgrading.md#upgrade-flows-to-0180) changes every
 flow contract. See [the flow source](../../crates/cicada-actors/src/flow.rs) for the journal API.
-
-Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
-entry, killed turns and panics fail the turn as before: fix the cause and send a public Continue.
 
 ### Durable sleep
 
@@ -1290,21 +1283,6 @@ a write. Cleanup needs new requests, since no later wait can reuse any of the cl
 A one-request all join replays the matching single wait; a first join stays distinct even with one request.
 See [0.18.3 rollout](../how-to/upgrading.md#enable-flow-joins-in-0183) before enabling joins.
 
-### How a run ends
-
-A run's `status` is `running`, `cancelling`, `done`, `cancelled` or, from 0.27.0, `failed`:
-
-| Status | Meaning |
-| --- | --- |
-| `done` | `run` returned its output; `output` holds it (`null` for `()`) |
-| `cancelled` | A `Cancel` reached the running run, and its cleanup succeeded |
-| `failed` | The main code failed for good and the cleanup then succeeded, or the cleanup itself failed for good. `failure` holds the reason: the main code's error text, `cleanup: <error>`, or both joined by `; `, with NUL replaced by U+FFFD and cut at 1,000 characters |
-| `cancelling` with a `failure` | The main code failed and the cleanup has not finished yet |
-
-The turn that ends the main code succeeds, so its message ends done; with the default `on_cancel` the run is `failed`
-one turn later. So a failed main code still frees what the run holds, through `on_cancel`. A run whose flow code fails
-on every attempt does not notify watchers and leaves no dead letter: read its status and reason.
-
 ### Cancelling a run
 
 Send `FlowMsg::Cancel` to end a running flow and keep its progress. Sending only queues it; **read the run's status**
@@ -1319,7 +1297,6 @@ to confirm cancellation. This test cancels the sleeping flow from the [FlowMsg e
 # impl Flow for Nightly {
 #     const TYPE: &'static str = "nightly";
 #     type Input = String;
-#     type Output = ();
 #     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
 #         step.sleep("wait", Duration::from_secs(3600)).await?;
 #         step.run("report", |_key| async { Ok(()) }).await
@@ -1329,7 +1306,7 @@ to confirm cancellation. This test cancels the sleeping flow from the [FlowMsg e
 # async fn main() {
 # let test = TestActors::builder().with(|node| node.host(FlowActor::new(Nightly))).build().await.unwrap();
 # let run = FlowRun::<Nightly>::named("n1");
-# test.create(&run, &FlowState::<_>::new("n1".to_owned())).await;
+# test.create(&run, &FlowState::new("n1".to_owned())).await;
 # test.send(&run, FlowMsg::Continue).await;
 # test.run_until_idle().await;
 @@4
@@ -1354,7 +1331,7 @@ answer, reread status or resend Cancel; cancelling and cancelled runs ignore it.
 commit effects first. Earlier effects and reply/timeout decisions stay saved, but main code never resumes after
 Cancel commits. Cancel itself stops no target or child: release resources in `Flow::on_cancel` below.
 
-A cancelled run is terminal and readable until deletion; use a new key for a new job. Done and failed runs ignore Cancel.
+A cancelled run is terminal and readable until deletion; use a new key for a new job. A done run ignores Cancel.
 Any sender allowed to message the run can cancel it. Success is an ordinary done turn, with no watcher notification;
 the cancelled Continue has no turn. Change hints are best effort: reread status, even when using hints to refresh it.
 
@@ -1365,7 +1342,7 @@ the cancelled Continue has no turn. Change hints are best effort: reread status,
 | Pause | Holds pending messages, including Cancel, until resume |
 | Purge | Discards pending messages, including a queued Cancel; does not end the run |
 | Delete | Removes the run, descendants and mailbox; a queued Cancel never runs |
-| `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs |
+| `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done or cancelled runs |
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.
 [Upgrade all hosts and workers](../how-to/upgrading.md#enable-flow-cleanup-in-0185) before relying on cleanup.
@@ -1373,8 +1350,7 @@ A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run 
 ### Cleaning up after a cancel
 
 Implement `Flow::on_cancel(&self, cleanup: &mut Cleanup, input)` to release resources after cancellation.
-It defaults to success without effects and never runs after normal completion. It also runs after the main code failed
-for good (from 0.27.0), and its success then ends the run `failed`, not cancelled. Each cleanup execution receives a
+It defaults to success without effects and never runs after normal completion. Each cleanup execution receives a
 clone of the saved input and replays its own journal. `Cleanup` dereferences to `Step`: the same helpers and replay
 rules apply, one new entry per turn, with a separate 1000-entry limit and ids. Step keys are
 `<run address>/cancel/<id>`; request routes still name the run itself. Only `Ok` after replaying every cleanup entry,
@@ -1432,8 +1408,7 @@ decoding is ordinary replayed code without this protection; `main_key` checks on
 
 | Situation | Recovery or limit |
 | --- | --- |
-| Cleanup code fails for good (a permanent error, or on its last attempt) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing |
-| Cleanup refused by the runner, killed, panicking, or its Continue lost | Saved cleanup stays `cancelling`; fix the cause and send public Continue. Another Cancel does nothing |
+| Cleanup fails, exhausts attempts or loses its Continue | Saved cleanup stays `cancelling`; fix the cause and send public Continue. Another Cancel does nothing |
 | Cleanup parks on a wait | Await its reply or saved deadline; Continue alone cannot supply a reply |
 | Timed cleanup wait | Deadline starts at its own creating turn's claim, independently of the interrupted main wait |
 | Cleanup commit rejected | Saves nothing; effects may already have happened. Public Continue repeats uncommitted work with the same key |
@@ -1471,10 +1446,8 @@ create runs whose keys could collide. `.` and `..` cannot key subscribed runs. U
 An unknown/invalid subscribed target can fail the entire publication: remove stale subscriptions, then retry.
 Registration alone cannot identify a flow; subscribe only flow types. On a non-hosting node, bad input may instead
 create a run that fails its first message as `state`. Watch both events and flow types to see the two failure paths.
-From 0.27.0 a run whose flow code fails on every attempt does not notify watchers: it ends `failed`, and its status and
-reason say why. Watchers of a flow type still see turns that fail for good through a refusal, a killed turn or a panic.
 
-**Recover such a run with Continue, not another publication.** Operator retry/redrive gets a new publication id,
+**Recover a started run with Continue, not another publication.** Operator retry/redrive gets a new publication id,
 and therefore new runs. Core deduplication only lasts for the retention window; existing runs retain their first input.
 Unsubscribe stops future runs; deleting an event does not delete its independent runs. No publication history is kept.
 
