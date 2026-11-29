@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::prelude::*;
+use cicada::runtime::limits::storable_text;
 use cicada::time::{self, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
 use serde::de::DeserializeOwned;
@@ -1019,7 +1020,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         let Ok(parts) = path_parts("copy out of", name, J::PROGRESS_FILE) else { return Ok(()) };
         let path = format!("/{}", parts.join("/"));
         let Some(file) = out.files.into_iter().find(|file| file.path == path) else { return Ok(()) };
-        let text = text::plain(&String::from_utf8_lossy(&file.contents));
+        let text = storable_text(&String::from_utf8_lossy(&file.contents));
         let hash: String = Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
         let state = turn.state_mut();
         if state.progress_hash.as_deref() == Some(hash.as_str()) || (state.progress_hash.is_none() && text.is_empty()) {

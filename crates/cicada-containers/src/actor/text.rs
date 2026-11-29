@@ -1,25 +1,23 @@
 //! Text made storable where it is read (design decision 8): a container's output and the runtime's words are untrusted,
 //! and Cicada refuses a NUL in a state or a message, so a NUL becomes U+FFFD and the text is bounded. Other control
-//! characters stay: a terminal's colours are the reader's business.
+//! characters stay: a terminal's colours are the reader's business. The NUL replacement is the core's
+//! [`storable_text`].
+
+use cicada::runtime::limits::storable_text;
 
 /// The most bytes a stored reason keeps.
 pub(crate) const MAX_REASON_BYTES: usize = 1024;
 
-/// `text` with every NUL replaced by U+FFFD.
-pub(crate) fn plain(text: &str) -> String {
-    text.replace('\0', "\u{FFFD}")
-}
-
-/// Logs as stored: plain, the last `lines` lines, then the last `bytes` bytes, cut on a character boundary.
+/// Logs as stored: storable, the last `lines` lines, then the last `bytes` bytes, cut on a character boundary.
 pub(crate) fn logs(text: &str, lines: u32, bytes: usize) -> String {
-    let text = plain(text);
+    let text = storable_text(text);
     last_bytes(last_lines(&text, lines), bytes).to_owned()
 }
 
-/// A reason as stored: plain, and its first `MAX_REASON_BYTES` bytes, cut on a character boundary, as a reason's start
+/// A reason as stored: storable, and its first `MAX_REASON_BYTES` bytes, cut on a character boundary, as a reason's start
 /// says what happened.
 pub(crate) fn reason(text: &str) -> String {
-    let text = plain(text);
+    let text = storable_text(text);
     first_bytes(&text, MAX_REASON_BYTES).to_owned()
 }
 

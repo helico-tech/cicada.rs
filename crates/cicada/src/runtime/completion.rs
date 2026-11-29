@@ -459,5 +459,5 @@ pub(crate) fn log_controls(actor: &ActorAddress, message_id: &MessageId, control
 
 /// A failure reason every backend can store.
 pub(crate) fn sanitize(reason: &str) -> String {
-    reason.replace('\0', "\u{FFFD}")
+    super::limits::storable_text(reason)
 }

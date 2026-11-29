@@ -6,7 +6,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
 - [x] 1. **The helpers.** `storable_text` and `storable_value(&Value, max_depth)` with `NotStorable` (`TooDeep`,
   `KeyClash`) in `cicada::runtime::limits`, with rustdoc and a doctest. Verify: unit tests for each scenario of the spec
   (the deep value on a 256 KiB thread, leaked by the test); `cargo test -p cicada --lib`.
-- [ ] 2. **The users.** `crates/cicada-containers/src/actor/text.rs` and the core's `completion::sanitize` use the
+- [x] 2. **The users.** `crates/cicada-containers/src/actor/text.rs` and the core's `completion::sanitize` use the
   helper, with the same output as before. Verify: their existing tests unchanged and passing; `cargo test -p cicada
   -p cicada-containers --all-features`.
 - [ ] 3. **A handler stores untrusted JSON.** The runtime test of the design on virtual time with `TestActors`.
