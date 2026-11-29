@@ -431,11 +431,13 @@ named header of a turn's message to every send of the turn, timers included, so 
 and the ready-made actors that send in that work's own turn, on nodes and on HTTP workers alike. Set the header on the
 first message from outside with `SendOptions::new().header("work-id", ..)`. A send that sets the header keeps its own
 value, and `CopyHeaders::new` refuses a name with a NUL or of more than 200 characters at the start. Only the turn's
-message is copied from: a watch notification (`Failed`, `Stopped`) has no headers, so a watcher's sends lose them. For
-actors that send on behalf of several items, see [where a work id belongs](design.md#design-protocols).
+message is copied from: a watch notification (`Failed`, `Stopped`) has no headers, so a watcher's sends lose them. The
+permit pool, the placement pool and the job graph keep the headers of the request they answer in a later turn (from
+0.28.1), so their answers carry the requester's work id; a request without the header gets the value of the turn that
+answers it. For actors that send on behalf of several items, see [where a work id belongs](design.md#design-protocols).
 
 **A span per turn.** To put a work id on every log line of a turn, not only on its sends, an observer sets the
-`tracing` span the handler runs in with `TurnStart::set_span` (from 0.27.1). The node, and an HTTP worker alike, runs
+`tracing` span the handler runs in with `TurnStart::set_span` (from 0.28.1). The node, and an HTTP worker alike, runs
 the handler's future inside it, so every `tracing` line of the handler and of the code it awaits carries the span's
 fields. In `turn_started`, read the header from `turn.message().headers` and call
 `turn.set_span(tracing::info_span!("turn", work_id = %work))`; the rustdoc of `TurnStart::set_span` has the whole
@@ -484,6 +486,64 @@ assert!(test.failures().await.is_empty());
 `advance_time_by(duration)` processes work along the virtual timeline. `pending`, `outcome`, `version` and `state_json`
 inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too.
 Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
+
+### Probes
+
+To test one actor without its real neighbours, host a `cicada_test::Probe` of the neighbour's ref in its place (from
+0.28.1). It records each message it receives and can answer with a reply chosen by a closure. This test, from
+[reply.rs](../../examples/tests/reply.rs), prices the cart's lines with a pricing probe:
+
+<!-- doctest
+@@1
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@22
+# Ok(())
+# }
+-->
+```rust
+use cicada::{ActorRef, NoState};
+use cicada_examples::reply::{Cart, CartActor, CartMsg, CartState, Pricing, PricingMsg, PricingReply};
+use cicada_test::{Probe, ProbeReply, TestActors};
+
+let pricing = Probe::<Pricing>::replying(|r| {
+    let PricingMsg::QuoteRequest { sku, quantity } = &r.message;
+    Some(ProbeReply::to_sender(&PricingReply::Quote {
+        sku: sku.clone(),
+        quantity: *quantity,
+        unit_price_cents: 125,
+        total_cents: 125 * i64::from(*quantity),
+    }))
+});
+let probe = pricing.clone();
+let test = TestActors::builder().with(move |node| node.host(probe).host(CartActor)).build().await?;
+let cart = Cart { id: "alice".into() };
+test.create(&Pricing, &NoState {}).await;
+test.create(&cart, &CartState::default()).await;
+test.send(&cart, CartMsg::AddItem { sku: "apple".into(), quantity: 3 }).await;
+test.run_until_idle().await;
+let received = pricing.received();
+assert_eq!(received[0].message, PricingMsg::QuoteRequest { sku: "apple".into(), quantity: 3 });
+assert_eq!(received[0].from, Some(cart.address()?));
+```
+
+- **What it records.** `received()` lists one entry per message, in order of first arrival, with the decoded
+  `message`, its `from` (`None` for a send from outside an actor), the instance `to` and the `correlation_id`. A
+  message handled again because its turn did not commit keeps its one entry. Clones share the record, which lives in
+  the test's memory, not in the store. Its state is any JSON, so the test keeps the real actor's `create` calls.
+- **How it answers.** `Probe::new()` only records. With `Probe::replying`, the closure returns `None` to send nothing,
+  `ProbeReply::to_sender(&value)` to answer the sender, or `ProbeReply::to(address, &value)` to answer an address,
+  such as the `to` of a `ReplyRoute::Actor` in the message. The reply carries the request's correlation id unless
+  `.correlation_id(id)` sets one, and commits with the probe's turn.
+- **A reply that cannot be sent** fails the probe's turn with a `HandlerError` that names the cause, seen in
+  `test.failures()`: no sender for `to_sender`, a value that is not a message family, or a refused send (a type that
+  is not registered or does not take the value, or a reply past the message limits). A reply whose type the target
+  takes but whose fields do not fit still commits, and the target's turn then fails to decode it.
+
+A probe answers with replies only; a refusal in a protocol is an ordinary reply, such as `QuoteRejected`. For a
+neighbour whose turn must fail, time out or panic, write a fake `impl Actor` with the same `Ref`. A probe's contract
+hash differs from the real type's, so use it in a test store only. A message that cannot be decoded as the ref's
+family ends `failed` before any handler runs, and is not in `received()`.
 
 ### Contract snapshots
 

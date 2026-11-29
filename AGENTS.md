@@ -53,7 +53,7 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 | Path | What |
 | --- | --- |
 | `crates/cicada` | Core: `address`, `message`, `actor` (the `Actor` trait), `turn`, `watch` (`WatchTarget`, the notifications `Failed` and `Stopped`, the `FailureCause` of a `Failed`, the check of a watcher), `observer` (`TurnObserver`), `runtime` (node, `Worker` and its `TurnSource`, executor, the claim limit), `store` (`Store`, the private `Backend` trait, model, support; `sqlite` and `postgres` behind their features), `testing` (feature `testing`: in-memory store, clocks, `TestActors`), `contract`, `schema`, `retry`, `retention`, `time`, `api` (HTTP wire model; `leases`, the bodies of the remote turn routes), `tests` (the conformance suite, the store, fuzz and runtime tests that need the private trait) |
-| `crates/cicada-test` | Exports `TestActors`, the clocks and `claim_and_abandon`; contract snapshots and state samples |
+| `crates/cicada-test` | Exports `TestActors`, the clocks, `claim_and_abandon` and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
 | `crates/cicada-axum` | HTTP API routers |
 | `crates/cicada-client` | Typed HTTP client; `turns`, its `TurnSource` for a worker over HTTP |
 | `crates/cicada-app` | `App`: a set of actors as a binary with `serve`, `worker` and the operator commands (`command`, `settings`, `node`; the command line `cli`, `operator`, `config`, `output`, and `tui` behind its feature; `cli_reference`, the test of `docs/reference/cli.md`); the binary `cicada` |

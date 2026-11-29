@@ -34,6 +34,17 @@ Forwarded deliveries get new ids and the forwarding actor as sender. Put reply a
 A submission’s retry policy governs the forwarding turn; the target’s policy is a separate setting.
 Target retries do not pass through a limiter, debouncer or batcher again.
 
+**Headers of a request.** With a `CopyHeaders` observer on the node, an answer sent in the request's own turn carries
+the request's headers anyway. The permit pool, the placement pool and the job graph also answer in later turns, caused
+by another caller's message: a grant in another session's `Release`, a `gone` from an operator, job B's `JobStart` in
+job A's `Result`. From 0.28.1 they keep the headers and correlation id of the request and put them on their own step
+message, so the answer carries the requester's work id and correlation id. They keep every header except trace context,
+within 1 KiB; a header that does not fit is skipped with a log line that names it, never its value. A request without
+the header stores none, and its answer then gets the value of the turn that answers it: set the work id on every
+message of a piece of work. With a propagator other than W3C, the trace headers are stored too, so those answers
+continue the request's trace. The batcher, the dead letters, the supervisor and a debouncer's manual `Flush` cannot
+keep a request's headers: put the work id in the payload there.
+
 **Due time is a lower bound.** Pauses, queueing, outages and slow commits can make delivery late.
 Each turn rewrites the state it changes: keep stored values small or store references to external data.
 
@@ -160,9 +171,16 @@ Here the published message is `WorkerMsg::Note`, as in [the topic tests](../../c
 `Publish` and `Deliver` wrap that message; subscribers receive `Note`, not `Deliver`.
 Each Deliver is a separate topic turn; neither subscriber is created by the topic.
 
-Create `TopicState::default()`, send `Subscribe { subscriber }`, then `TopicMsg::publish(message)`.
+Create `TopicState::default()`, send `TopicMsg::subscribe(subscriber)`, then `TopicMsg::publish(message)`.
 `Publish` creates one self-sent `Deliver` per subscriber, so one broken subscriber does not block the others.
-Deliveries carry the publication’s correlation id. Per-subscriber publication order holds unless a delivery is retried.
+Deliveries carry the publication’s correlation id. Per-subscriber publication order holds unless a delivery, or a turn
+at the subscriber, is retried: later deliveries can overtake it.
+
+A subscriber whose handler calls something flaky, such as an outside API or a disk that can fill, subscribes with
+`TopicMsg::subscribe_with_retry(subscriber, policy)` (from 0.28.1). Each delivery to it is sent with that policy, read
+when the delivery runs, so a failed turn is tried again before the message fails into dead letters. Without a policy,
+a failed turn fails the message at once. Subscribing again keeps the subscriber's place and replaces its policy
+(`subscribe` removes it); unsubscribing removes it.
 
 A missing instance rejects its delivery and the topic drops that subscriber after the failure notification.
 An unregistered type or unsupported message permanently refuses delivery but keeps the subscription: unsubscribe it
@@ -334,7 +352,8 @@ this monitor reads Cicada's native node table. Nothing creates or starts it auto
 1. Build a reader `ActorSystem` on the same store; never start it, so it writes no node row or heartbeat.
 2. Host `NodeDownMonitorActor::new(reader)`, `TopicActor` and the receiver types. Every monitor host must read that
    same store.
-3. Create the topic with `TopicState::default()` and subscribe the receivers with `TopicMsg::Subscribe`.
+3. Create the topic with `TopicState::default()` and subscribe the receivers with `TopicMsg::subscribe(receiver)`,
+   or `TopicMsg::subscribe_with_retry` for a receiver that calls an outside system.
 4. Create `NodeDownMonitor` unpinned with `NodeDownMonitorState::new(topic)?`, then send `NodeDownMonitorMsg::Rearm`.
 
 [Example 22](../../examples/src/node_down.rs) supplies `start` for steps 3–4, including a pager that watches the
@@ -1181,6 +1200,67 @@ request builder puts `r.into()` in that field, and `step.wait` returns `T`; an a
 several open requests, or the reply inherits the replying turn's correlation id. The rustdoc of `ReplyRoute::send` shows
 both callers and the target. The send checks the reply type name against the caller's registered contract and fails
 with `TurnError::SendRejected` when it is missing; a reply value without a message type tag is `TurnError::Invalid`.
+
+**Reply from a self-message when the caller may be gone.** A reply commits with the target's turn, and its recipient
+must exist at commit. When the caller may be gone by then, deleted or a session that ended, a reply in the turn that
+does the work fails that whole turn with the cause `commit`, and its work is lost with it. Save the result instead,
+send yourself a message that carries the route, and reply from that message's turn:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use serde::{Deserialize, Serialize};
+# #[derive(Clone, Serialize, Deserialize)]
+# struct Task;
+# impl ActorRef for Task { const TYPE: &'static str = "tasks"; type Message = TaskMsg; }
+# #[derive(Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# enum TaskReply { Finished { size: u32 } }
+# #[derive(Default, Serialize, Deserialize, JsonSchema)]
+# struct TaskState { reply: Option<ReplyRoute<TaskReply>>, size: Option<u32> }
+# struct TaskActor;
+@@33
+-->
+```rust
+use cicada_actors::ReplyRoute;
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum TaskMsg {
+    Start { reply: ReplyRoute<TaskReply> },
+    Done { size: u32 },
+    SendReply { reply: ReplyRoute<TaskReply>, size: u32 },
+}
+
+impl Actor for TaskActor {
+    type Ref = Task;
+    type State = TaskState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: TaskMsg) -> HandlerResult {
+        match message {
+            // The request's turn saves the route.
+            TaskMsg::Start { reply } => turn.state_mut().reply = Some(reply),
+            // The working turn commits its result and replies one turn later.
+            TaskMsg::Done { size } => {
+                turn.state_mut().size = Some(size);
+                if let Some(reply) = turn.state_mut().reply.take() {
+                    turn.send_self(TaskMsg::SendReply { reply, size })?;
+                }
+            }
+            // Only this turn fails when the caller is gone.
+            TaskMsg::SendReply { reply, size } => {
+                reply.send(turn, &TaskReply::Finished { size }).await?;
+            }
+        }
+        Ok(())
+    }
+}
+```
+
+A missing caller then fails only `SendReply`, with the cause `commit`, which its outcome and the target's watchers
+show; the work stays committed. The reply goes out one turn later. The failed message is tried once, since a rejected
+commit is not tried again, so a caller that comes back later does not get that reply. Every send of a turn still
+commits together or not at all. The permit pool's `Notify` works this way; the source is the test actor `TaskActor` in
+[reply_route.rs](../../crates/cicada-actors/tests/reply_route.rs).
 
 Neither wait keeps a handler open or polls. An untimed wait **parks** with `armed: null`; a timed wait saves a
 deadline and arms one Continue due then. The deadline is the wait-creating turn's claim store time plus the timeout

@@ -281,6 +281,26 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.28.1
+
+**Version 0.28.1 changes the contracts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and
+`cicada.topic`.** Versions 0.27.1 and 0.28.0 were never tagged: 0.28.1 holds everything since 0.27.0. The pools and
+the job graph keep the [headers of the request](../guide/actors.md#shared-conventions) they answer, and a topic
+subscriber may give a [retry policy](../guide/actors.md#topic), so all four contract hashes change. Their type names
+are fixed, so use one maintenance window for all four; do not upgrade them one by one. Stop every host of these
+types, delete their actors and then their registrations, start the new hosts, and create the actors again. Topic
+subscriber lists and pending `Publish` and `Deliver` messages are lost: subscribe again.
+
+- Add `headers: BTreeMap::new()` and `correlation_id: None` to struct literals of `WaitingRequest`, `PermitHolder`,
+  `PlacementAsk`, `PlacementHolder` and `JobGraphState`, or build a run with `JobGraphState::new`.
+- A literal `TopicMsg::Subscribe { subscriber }` becomes `TopicMsg::subscribe(subscriber)`, or adds `retry: None`. A
+  `TopicState` literal adds `retries: vec![]`.
+- Answers of the permit pool, the placement pool and the job graph now carry the correlation id of the request they
+  answer, not that of the turn that sends them. A host that matched a grant to the `Release` that freed it by
+  correlation id must match by request id instead.
+- `ContainerSpec` gains `pull` and `sysctls`; `ContainerSpec::new` sets both defaults, and the default
+  `PullPolicy::IfMissing` keeps the old behaviour.
+
 ## Upgrade to 0.27.0
 
 **Version 0.27.0 changes every flow contract** ([ADR 0080](../adr/0080-flow-runs-end-with-an-output-or-a-failure.md),

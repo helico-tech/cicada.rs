@@ -108,10 +108,12 @@ Use a business key when that distinction must survive longer.
 A business work id that names a piece of work across many actors and days can travel as a header with
 [`CopyHeaders`](core.md#observers): every send of a turn gets it from the turn's message. That is right when each turn
 works for the item whose message it handles. An actor that sends in a turn caused by another item passes on that item's
-correlation id and headers, so a copied header then names the wrong item. That holds for the fan-in actors: the permit
-pool, placement, the batcher, the debouncer, and a scheduler shared by several items. The debouncer, for example,
-flushes with the last submission's correlation id but the headers of the submission that armed its timer. For these,
-put the work id in the payload or the actor key; watch notifications carry no headers either.
+correlation id and headers, so a copied header then names the wrong item. The permit pool, placement and the job graph
+keep the request's headers and correlation id and answer with them (from 0.28.1,
+[headers of a request](actors.md#shared-conventions)). The batcher, the debouncer's manual flush, and a scheduler
+shared by several items still pass on the headers of the turn's message. The debouncer's scheduled flush carries the
+correlation id and headers of the last submission, which armed its timer. For these, put the work id in the payload or
+the actor key; watch notifications carry no headers either.
 
 Say what each acknowledgement proves. A successful send means stored, not business acceptance. The session's
 `Accepted { request, seq }` names the `Enqueue` message id and proves that its frame committed. `Rejected { request,
@@ -143,10 +145,12 @@ actor sends its reply to the address in `message().from` with `send_to`, carryin
 serves callers without importing their types. Each caller accepts the reply names and fields in its own message family.
 The wire match is checked only at runtime, so test it with `message::encode` and `message::decode`.
 
-A fake is another `impl Actor` with the same `Ref`. Choose the implementation with `App::host`, or in tests through
-`TestActors::builder().with(...)`: the [cart tests](../../examples/tests/reply.rs) host the real cart with either
-`FixedPricing` or `RejectingPricing` and check its state. When the dependency is an outside system rather than an
-actor, pass a trait implementation into the actor instead, as `ContainerRuntime` and its `FakeRuntime` do.
+In tests, host a [`Probe`](core.md#probes) of the port's ref in place of the real actor: the
+[cart tests](../../examples/tests/reply.rs) host the real cart with a pricing probe that answers with a fixed quote or
+a rejection, then check the cart's state and what pricing received. A fake that must fail, time out or be slow is
+still another `impl Actor` with the same `Ref`; choose the implementation with `App::host`, or in tests through
+`TestActors::builder().with(...)`. When the dependency is an outside system rather than an actor, pass a trait
+implementation into the actor instead, as `ContainerRuntime` and its `FakeRuntime` do.
 
 A port used by both flows and actors can own one request message with a
 [`ReplyRoute<PortReply>`](actors.md#requests-and-reply-waits) field. Its reply family uses `#[serde(tag = "type")]`,
@@ -338,6 +342,7 @@ state each one sees, including repeats and old incarnations. Isolation removes s
 | Unclear acknowledgement | Stored is mistaken for done | Name what a reply proves; return the business result |
 | Wait cycle | Two actors wait forever | Assign each wait a deadline and a timeout owner |
 | Unsafe outside effect | A lost claim causes another charge or email | Stable effect identity, separate progress and reconciliation |
+| Reply in the working turn | A caller that is gone rejects the commit, and the target loses its work or keeps a permit | [Reply from a self-message's turn](actors.md#requests-and-reply-waits), so only that message fails |
 
 G4 makes one message's committed internal effects happen once. Submitting the same business request twice with new
 message ids still creates two operations. Neither G4 nor a successful socket write deduplicates a client-side effect.

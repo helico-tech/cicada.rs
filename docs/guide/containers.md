@@ -82,6 +82,14 @@ container actor retries).
 - A keychain helper that waits for a prompt is killed after 10 seconds, and the pull runs without credentials.
 - Cicada never logs in itself. Credentials never go into the spec, the store, a log line or an error.
 
+### Local images
+
+An image built on the machine, such as `factory/proxy:dev`, has a name that a public registry may hold for someone
+else's image: with the default pull policy, a fresh machine without it pulls that image from Docker Hub's `factory`
+namespace and runs it. Set `spec.pull = PullPolicy::Never` for local images (from 0.28.1): a missing one then fails
+`create` with `ImageNotFound`, and no registry is contacted. Use `PullPolicy::Always` when a tag such as `:latest`
+must be the registry's current image at every create.
+
 ### The runtime's machine
 
 `runtime.info().await` returns a `RuntimeInfo` with `arch` (`amd64`, `arm64`, `arm`) and `os` (`linux`), in the
@@ -105,7 +113,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 
 | Call | What it does |
 | --- | --- |
-| `create(&spec)` | Creates the container `spec.name`, pulling a missing image; keeps an existing container of that name without comparing it |
+| `create(&spec)` | Creates the container `spec.name`, pulling the image as its pull policy says; keeps an existing container of that name without comparing it or pulling |
 | `copy_in(name, files)` | Writes files into a created container; see [Copy files in](#copy-files-in) |
 | `make_dirs(name, dirs)` | Makes missing folders in a created container; see [Make folders](#make-folders) |
 | `start(name)` | Starts a created container; a running or ended one is left as it is, so a container runs at most once |
@@ -131,6 +139,20 @@ and Docker gets the values only in the body of the create call. The hardening fi
 `drop_all_capabilities`, `no_new_privileges`, `tmpfs`, `init`, `pids_limit`) are off by default. A memory limit allows
 no swap. A `tmpfs` is `noexec` unless its `exec` is set.
 
+`pull` (`PullPolicy`, from 0.28.1) says when `create` pulls the image of a container it makes: `IfMissing` (the
+default) only when the machine lacks it, `Never` not at all (a missing image is `ImageNotFound`), `Always` before every
+create that makes one (a failed pull fails the create; the local image is never used instead). A create of an existing
+container pulls nothing.
+
+`sysctls` (from 0.28.1) sets namespaced kernel parameters, such as `spec.sysctls.insert("net.ipv4.ip_forward".into(),
+"0".into())`. Allowed names are `net.*`, `fs.mqueue.*`, the IPC sysctls (`kernel.msgmax`, `kernel.msgmnb`,
+`kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni`, `kernel.shm_rmid_forced`) and
+`kernel.domainname`; Docker sets the hostname, so `kernel.hostname` is refused. Any other name, an empty one, a name
+with whitespace, `=` or a control character, or a value with a control character fails `create` with `InvalidSpec`
+before anything is made; Docker itself would fail only at start. A name in the set that the kernel lacks still fails at
+start. Host sysctls, such as `vm.*`, cannot be set per container. A value may hold spaces, and values are not secret:
+`Debug` shows them.
+
 **Isolate a network from the host.** Set both `NetworkSpec::internal` and `NetworkSpec::isolated` (from 0.26.0) when
 containers must not reach the Docker host and its published ports through this bridge. Docker 28 or later (API 1.48)
 then leaves the bridge without a host address, with its IPv4 and IPv6 gateway modes set to `isolated`; the option is off
@@ -139,7 +161,7 @@ is too old, and `Conflict` when either flag differs on an existing network: Dock
 remove the old network first.
 
 **Check a network name before trusting it.** When a caller names a network that its containers must join, read it
-with `inspect_network(name)` (from 0.27.1) and refuse it unless it is `Some` with the flags and labels you need, such
+with `inspect_network(name)` (from 0.28.1) and refuse it unless it is `Some` with the flags and labels you need, such
 as `internal`, `isolated` and your own work's label. Do not use `ensure_network` for the check: it creates a missing
 network, so a stale or mistyped name leaves a network behind. `inspect_network` matches the exact name only; on Docker
 a network whose id starts with the name counts as missing. Every failure is an error, never `None`, so the check fails
@@ -199,7 +221,7 @@ the mode in the image.
 ### Secret files
 
 A hardened container (`read_only_root`, a tmpfs) can get a few small secrets, such as an API key or a Git token, that
-never land on the Docker machine's disk (from 0.27.1). Make the container with `spec.secret_files = true` and a tmpfs
+never land on the Docker machine's disk (from 0.28.1). Make the container with `spec.secret_files = true` and a tmpfs
 where the files go, writable by the container's user (its `uid`/`gid`, or a `mode`), then start it with
 `start_with_files(name, &files)` instead of `start`. Each file goes directly into the folder of a tmpfs, with no volume
 or bind mount at or below it (`/run/secrets/key` for a tmpfs at `/run/secrets`, not `/run/secrets/sub/key`): at most
@@ -339,7 +361,7 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
   create and start, so a file can go into a fresh folder. `Inputs` is `non_exhaustive`: start from
-  `Inputs::default()`. From 0.27.1 `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
+  `Inputs::default()`. From 0.28.1 `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
   with any, the actor sets `secret_files` on the spec and starts with `start_with_files`, and a poll that finds the
   container still `Created` builds them again, so it never runs without them. A file the runtime refuses, or a runtime
   without `start_with_files`, ends the container `failed` as `notStarted` at once.
@@ -894,7 +916,8 @@ trait's defaults answer `Unsupported`.
 
 `FakeRuntime` is an in-memory runtime without timers, so it runs under paused time with
 [`TestActors`](core.md#testing-with-testactors). Clones share one state, and it refuses the same paths and pages
-the same way as the Docker backend.
+the same way as the Docker backend. It models no images, so a pull policy changes nothing there; it refuses the same
+sysctls as the Docker backend.
 
 | Method | Effect |
 | --- | --- |
