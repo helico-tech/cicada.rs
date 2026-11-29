@@ -1,10 +1,10 @@
 //! The depth of a payload and a state (value-depth, ADR 0029), on virtual time with `TestActors`: a value deeper than
-//! the limit is refused from outside a turn, at the call in a turn, and as the new state of a turn. Public API only;
-//! the retry of an operator and the values stored before are tested in
-//! `crates/cicada/src/tests/runtime/value_depth.rs`.
+//! the limit is refused from outside a turn, at the call in a turn, and as the new state of a turn; a handler keeps
+//! untrusted JSON through `storable_value`. Public API only; the retry of an operator and the values stored before are
+//! tested in `crates/cicada/src/tests/runtime/value_depth.rs`.
 
 use cicada::prelude::*;
-use cicada::runtime::limits::MAX_DEPTH;
+use cicada::runtime::limits::{MAX_DEPTH, NotStorable, storable_value};
 use cicada::runtime::{CreateActorResult, OpError, SendResult};
 use cicada::store::OutcomeStatus;
 use cicada::testing::TestActors;
@@ -329,4 +329,69 @@ async fn a_typed_watcher_reads_the_failed_of_a_payload_at_the_limit_and_keeping_
         ("witness/_".to_owned(), OutcomeStatus::Failed, Some(error)),
     ];
     assert_eq!(notices, expected, "each notice was decoded; keeping it is what fails");
+}
+
+/// `untrusted/{id}`: keeps untrusted JSON, which it reads from a text, in a field of its struct state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Untrusted {
+    id: String,
+}
+
+impl ActorRef for Untrusted {
+    const TYPE: &'static str = "untrusted";
+    type Message = UntrustedMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum UntrustedMsg {
+    /// Parses `json`, which may escape a NUL as `\u0000`, and keeps it in `kept`, or as text when it is too deep.
+    Keep { json: String },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct Kept {
+    kept: Value,
+}
+
+struct UntrustedActor;
+
+impl Actor for UntrustedActor {
+    type Ref = Untrusted;
+    type State = Kept;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: UntrustedMsg) -> HandlerResult {
+        let UntrustedMsg::Keep { json } = message;
+        let untrusted: Value = serde_json::from_str(&json).map_err(HandlerError::new)?;
+        // A field of a struct state: one level of room is taken by the state around it.
+        turn.state_mut().kept = match storable_value(&untrusted, MAX_DEPTH - 1) {
+            Ok(value) => value,
+            Err(NotStorable::TooDeep { .. }) => Value::String(untrusted.to_string()),
+            Err(other) => return Err(HandlerError::new(other)),
+        };
+        Ok(())
+    }
+}
+
+/// Scenario: A state field from untrusted JSON. A handler keeps `storable_value(untrusted, MAX_DEPTH - 1)` in a field
+/// of its state: a NUL in a key and in a string ends `done` with U+FFFD in their place; a value too deep for the field
+/// ends `done` with the value kept as text.
+#[tokio::test(start_paused = true)]
+async fn a_handler_keeps_untrusted_json_in_its_state_through_storable_value() {
+    let test = TestActors::builder().with(|node| node.host(UntrustedActor)).build().await.unwrap();
+    let a = Untrusted { id: "a".to_owned() };
+    test.create(&a, &Kept::default()).await;
+
+    let json = r#"{"k\u0000": ["v\u0000"], "b": 1}"#.to_owned();
+    let m = test.send(&a, UntrustedMsg::Keep { json }).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&m).await.unwrap().status, OutcomeStatus::Done);
+    let expected = json!({"kept": {"k\u{FFFD}": ["v\u{FFFD}"], "b": 1}});
+    assert_eq!(test.state_json(&a).await, Some(expected));
+
+    let json = nested(MAX_DEPTH).to_string();
+    let m = test.send(&a, UntrustedMsg::Keep { json: json.clone() }).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&m).await.unwrap().status, OutcomeStatus::Done);
+    assert_eq!(test.state_json(&a).await, Some(json!({"kept": json})), "kept as text");
 }

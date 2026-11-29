@@ -9,7 +9,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
 - [x] 2. **The users.** `crates/cicada-containers/src/actor/text.rs` and the core's `completion::sanitize` use the
   helper, with the same output as before. Verify: their existing tests unchanged and passing; `cargo test -p cicada
   -p cicada-containers --all-features`.
-- [ ] 3. **A handler stores untrusted JSON.** The runtime test of the design on virtual time with `TestActors`.
+- [x] 3. **A handler stores untrusted JSON.** The runtime test of the design on virtual time with `TestActors`.
   Verify: `cargo test -p cicada`.
 - [ ] 4. **Changelog and handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the design. No
   edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
