@@ -214,6 +214,76 @@ pub async fn nodes_a_heartbeat_replaces_the_details_unicode_included_and_absent_
     .await
 }
 
+/// workers - a record upserts the row with store time, keeps first_seen, replaces hosted and lists by id, apart from nodes
+pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_listed_by_id_apart_from_nodes<
+    B: FixtureFactory,
+>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = node("worker-a");
+        let b = node("worker-b");
+        let n = node("node-n");
+        store.record_worker(&b, &type_set(&[&TYPE, &OTHER])).await.unwrap();
+        store.record_worker(&a, &type_set(&[&TYPE])).await.unwrap();
+        store.heartbeat_node(&n, &type_set(&[&TYPE]), &Default::default()).await.unwrap();
+        let first = store.list_workers().await.unwrap();
+        assert_eq!(first.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), [a.clone(), b.clone()]);
+        assert_eq!(first[0].first_seen, first[0].last_seen, "both stamps on insert");
+        let mut names = first[1].hosted.clone();
+        names.sort();
+        let mut expected = vec![(*OTHER).clone(), (*TYPE).clone()];
+        expected.sort();
+        assert_eq!(names, expected);
+        assert_eq!(store.list_nodes().await.unwrap().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [n.clone()]);
+        t.advance_ticks(1).await;
+        store.record_worker(&a, &type_set(&[&OTHER])).await.unwrap();
+        let second = store.list_workers().await.unwrap();
+        assert_eq!(second[0].first_seen, first[0].first_seen, "first_seen stays");
+        assert!(second[0].last_seen > first[0].last_seen, "last_seen moves on in store time");
+        assert_eq!(second[0].hosted, vec![(*OTHER).clone()], "the latest type set replaces the earlier one");
+        assert_eq!(second[1], first[1], "another worker's row is untouched");
+        store.remove_node(&n).await.unwrap();
+        assert_eq!(store.list_workers().await.unwrap().len(), 2, "removing a node leaves worker rows");
+    })
+    .await
+}
+
+/// workers - any record removes rows last seen more than a day ago, except those of owners with a valid lease
+pub async fn workers_any_record_removes_rows_last_seen_more_than_a_day_ago_except_owners_of_a_valid_lease<
+    B: FixtureFactory,
+>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        if !t.require_virtual_time() {
+            return;
+        }
+        let store = t.store();
+        let old = node("old");
+        let busy = node("busy");
+        let live = node("live");
+        let a = t.new_actor(&TYPE, json!({})).await;
+        t.send(&a).await;
+        let two_days = std::time::Duration::from_secs(2 * 24 * 3600);
+        assert_eq!(t.claim_with(&[&TYPE], &busy, two_days, 10).await.len(), 1);
+        store.record_worker(&old, &BTreeSet::new()).await.unwrap();
+        store.record_worker(&busy, &type_set(&[&TYPE])).await.unwrap();
+        t.advance(std::time::Duration::from_secs(24 * 3600)).await;
+        store.record_worker(&live, &BTreeSet::new()).await.unwrap();
+        assert_eq!(store.list_workers().await.unwrap().len(), 3, "exactly a day old stays");
+        t.advance(std::time::Duration::from_micros(1)).await;
+        store.record_worker(&live, &BTreeSet::new()).await.unwrap();
+        assert_eq!(
+            store.list_workers().await.unwrap().iter().map(|w| w.id.clone()).collect::<Vec<_>>(),
+            [busy, live],
+            "the owner of a valid lease keeps its row"
+        );
+    })
+    .await
+}
+
 /// turns - running turns are valid leases, by node and prefix, in address order across pages
 pub async fn turns_running_turns_are_valid_leases_by_node_and_prefix_in_address_order_across_pages<
     B: FixtureFactory,

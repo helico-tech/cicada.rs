@@ -15,7 +15,7 @@ use crate::store::{
     Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus,
     OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult,
-    Store, StoreResult, StoreStats, TurnOutcome, TypeDef,
+    Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::testing::{TokioClock, default_start};
 use crate::time::{self, Timestamp};
@@ -610,6 +610,10 @@ pub trait Faults: Send + Sync + 'static {
         inner.sweep_expired().await
     }
 
+    async fn record_worker(&self, inner: &dyn Backend, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        inner.record_worker(id, hosted).await
+    }
+
     fn wake_ups(&self, inner: &dyn Backend, types: &BTreeSet<TypeName>) -> Option<BoxStream<'static, ()>> {
         inner.wake_ups(types)
     }
@@ -825,6 +829,14 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()> {
         self.inner.remove_node(id).await
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        self.faults.record_worker(&self.inner, id, hosted).await
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        self.inner.list_workers().await
     }
 
     async fn running_turns(

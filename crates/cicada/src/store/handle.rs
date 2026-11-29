@@ -21,7 +21,7 @@ use super::{
     ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StoreResult, StoreStats, TypeDef,
+    SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -350,6 +350,14 @@ impl Backend for Store {
 
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()> {
         self.backend.remove_node(id).await
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        self.backend.record_worker(id, hosted).await
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        self.backend.list_workers().await
     }
 
     async fn running_turns(

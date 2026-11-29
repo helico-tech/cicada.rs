@@ -12,7 +12,7 @@ use crate::store::{
     ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -92,6 +92,7 @@ struct State {
     types: BTreeMap<String, TypeDef>,
     actors: BTreeMap<String, ActorRow>,
     nodes: BTreeMap<String, NodeRecord>,
+    workers: BTreeMap<String, WorkerRecord>,
     messages: HashMap<MessageId, Message>,
     outcomes: HashMap<MessageId, OutcomeRow>,
     /// The watches as `(target, watcher)`, in that order.
@@ -1160,6 +1161,24 @@ impl Backend for InMemoryStore {
             s.nodes.remove(id.as_str());
             Ok(())
         })
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        self.locked(|s, now| {
+            let first_seen = s.workers.get(id.as_str()).map_or(now, |row| row.first_seen);
+            let row =
+                WorkerRecord { id: id.clone(), hosted: hosted.iter().cloned().collect(), first_seen, last_seen: now };
+            s.workers.insert(id.as_str().to_owned(), row);
+            let oldest = time::sub(now, support::WORKER_ROW_KEPT);
+            let leasing: BTreeSet<&NodeId> =
+                s.actors.values().filter(|a| a.has_valid_lease(now)).filter_map(|a| a.lease_owner.as_ref()).collect();
+            s.workers.retain(|_, r| r.last_seen >= oldest || leasing.contains(&r.id));
+            Ok(())
+        })
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        self.locked(|s, _| Ok(s.workers.values().cloned().collect()))
     }
 
     async fn running_turns(

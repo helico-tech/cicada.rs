@@ -6,7 +6,7 @@ use crate::retry::RetryPolicy;
 use crate::store::support;
 use crate::store::{
     ActorRecord, Message, MessageId, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, RunningTurn, StoreError,
-    StoreResult, TypeDef,
+    StoreResult, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use serde_json::Value;
@@ -84,6 +84,16 @@ pub(crate) fn node_record(row: &SqliteRow) -> StoreResult<NodeRecord> {
         hostname: col(row, "hostname")?,
         cicada_version: col(row, "cicada_version")?,
         label: col(row, "label")?,
+    })
+}
+
+/// A row of the columns `id, hosted, first_seen, last_seen` of `workers`.
+pub(crate) fn worker_record(row: &SqliteRow) -> StoreResult<WorkerRecord> {
+    Ok(WorkerRecord {
+        id: node_id(col(row, "id")?)?,
+        hosted: support::hosted_from_json(&parse_json(&col::<String>(row, "hosted")?, "hosted types")?)?,
+        first_seen: instant(col(row, "first_seen")?),
+        last_seen: instant(col(row, "last_seen")?),
     })
 }
 

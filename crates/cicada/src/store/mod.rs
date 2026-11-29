@@ -27,7 +27,7 @@ pub use model::{
     ActorCreate, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageId, MessageStatus, NodeId,
     OutcomeRecord, OutcomeStatus, Page, PageCursor, RunningTurn, StoreStats, TurnOutcome, TypeDef,
 };
-pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange};
+pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresOptions;
 pub use results::{CancelResult, DeleteResult, DeliverNowResult, RemoveTypeResult};
@@ -323,6 +323,14 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// Removes the row of node `id`. A no-op when it has none.
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()>;
+
+    /// Upserts the row of worker `id` (ADR 0084) with its `hosted` types, stamped with store time (`first_seen` only on
+    /// insert; `hosted` replaces the earlier set), and removes the rows of every worker last seen more than a day ago,
+    /// except those whose id owns a lease valid at store now. Worker rows live apart from node rows.
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()>;
+
+    /// Every worker row, ordered by id.
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>>;
 
     /// The turns running now: instances under `prefix` (of `node`, or of any node) with a lease valid at store now, in
     /// ascending address order, at most `limit` per page. A snapshot of running work, approximate by nature.

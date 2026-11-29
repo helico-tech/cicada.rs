@@ -17,7 +17,7 @@ use crate::store::{
     ActorCreate, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -703,6 +703,15 @@ fn node_record(row: &PgRow) -> Result<NodeRecord, TxError> {
         hostname: row.try_get("hostname")?,
         cicada_version: row.try_get("cicada_version")?,
         label: row.try_get("label")?,
+    })
+}
+
+fn worker_record(row: &PgRow) -> Result<WorkerRecord, TxError> {
+    Ok(WorkerRecord {
+        id: node_id(row.try_get("id")?)?,
+        hosted: support::hosted_from_json(&row.try_get::<Value, _>("hosted")?)?,
+        first_seen: row.try_get("first_seen")?,
+        last_seen: row.try_get("last_seen")?,
     })
 }
 
@@ -2065,6 +2074,39 @@ impl Backend for PostgresStore {
         transaction!(self, false, |tx| -> () {
             sqlx::query("DELETE FROM nodes WHERE id = $1").bind(id.as_str()).execute(&mut *tx.c).await?;
             commit(())
+        })
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        transaction!(self, false, |tx| -> () {
+            let now = tx.now().await?;
+            sqlx::query(
+                "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES ($1, $2, $3, $3)
+                 ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen",
+            )
+            .bind(id.as_str())
+            .bind(support::hosted_to_json(hosted))
+            .bind(now)
+            .execute(&mut *tx.c)
+            .await?;
+            sqlx::query(
+                "DELETE FROM workers WHERE last_seen < $1 AND NOT EXISTS (SELECT 1 FROM actors
+                   WHERE lease_owner = workers.id AND lease_until > $2)",
+            )
+            .bind(time::sub(now, support::WORKER_ROW_KEPT))
+            .bind(now)
+            .execute(&mut *tx.c)
+            .await?;
+            commit(())
+        })
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        transaction!(self, true, |tx| -> Vec<WorkerRecord> {
+            let rows = sqlx::query("SELECT id, hosted, first_seen, last_seen FROM workers ORDER BY id")
+                .fetch_all(&mut *tx.c)
+                .await?;
+            commit(rows.iter().map(worker_record).collect::<Result<Vec<_>, _>>()?)
         })
     }
 

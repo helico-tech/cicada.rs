@@ -134,6 +134,9 @@ pub fn purges(controls: &[Control]) -> BTreeSet<&ActorAddress> {
 /// How long a node's row may go without a heartbeat before any node's heartbeat removes it.
 pub const NODE_ROW_KEPT: Duration = Duration::from_secs(24 * 3600);
 
+/// How long a worker's row may go without a record before any worker's record removes it, unless it holds a lease.
+pub const WORKER_ROW_KEPT: Duration = Duration::from_secs(24 * 3600);
+
 /// The JSON form of a node's hosted types, as stored in the node table.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub fn hosted_to_json(hosted: &BTreeSet<TypeName>) -> Value {

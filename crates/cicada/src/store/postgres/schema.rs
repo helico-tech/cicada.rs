@@ -1,6 +1,6 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 8.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 9.
 //!
-//! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`) plus two sequences for the
+//! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two sequences for the
 //! store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond precision, the
 //! store's precision). Keys and addresses use the `"C"` collation, so ordering and keyset paging are by code point, as in
 //! every other backend, and prefix ranges can use the B-tree indexes.
@@ -25,7 +25,8 @@
 //! (ADR 0048), a node of version 6 that keeps running writes its row without them and leaves another writer's details
 //! in place, and it cannot open the migrated database, so it cannot restart. Migration 8 adds the pin of an actor
 //! (ADR 0052) and is not safe with old nodes: a node of version 7 that keeps running claims pinned actors whatever their
-//! pin, so every old node is stopped before the migration.
+//! pin, so every old node is stopped before the migration. Migration 9 is additive: it adds the table of workers
+//! (ADR 0084), which a node of version 8 never reads or writes.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -181,6 +182,14 @@ const MIGRATIONS: &[&[&str]] = &[
         r#"ALTER TABLE {s}.actors ADD COLUMN pinned_to text COLLATE "C""#,
         "CREATE INDEX actors_pinned_due ON {s}.actors (pinned_to, type, next_due_at) WHERE next_due_at IS NOT NULL AND NOT paused",
     ],
+    // 9: workers (ADR 0084). Display only: one row per worker id that sent an accepted lease request, with its hosted
+    // types as a JSON array, apart from `nodes`. Additive (see the module docs).
+    &[r#"CREATE TABLE {s}.workers (
+            id         text COLLATE "C" PRIMARY KEY,
+            hosted     jsonb NOT NULL,
+            first_seen timestamptz NOT NULL,
+            last_seen  timestamptz NOT NULL
+        )"#],
 ];
 
 /// The schema version this code writes.
@@ -316,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_8() {
-        assert_eq!(VERSION, 8);
+    fn the_schema_is_at_version_9() {
+        assert_eq!(VERSION, 9);
     }
 }

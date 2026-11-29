@@ -534,6 +534,20 @@ pub struct NodeRecord {
     pub label: Option<String>,
 }
 
+/// The row of one worker in the worker table (ADR 0084): written from accepted lease requests, display only, never used
+/// to decide who runs what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRecord {
+    /// The worker: the owner its lease requests name.
+    pub id: NodeId,
+    /// The names of the types of its latest recorded lease request.
+    pub hosted: Vec<TypeName>,
+    /// Store time of its first record since it last had no row.
+    pub first_seen: Timestamp,
+    /// Store time of its latest record.
+    pub last_seen: Timestamp,
+}
+
 /// What a node tells about itself at each heartbeat (ADR 0048): captured once at start, display only. Every heartbeat
 /// replaces all three fields of the row, absent ones included. Trusted internal input: the runtime bounds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

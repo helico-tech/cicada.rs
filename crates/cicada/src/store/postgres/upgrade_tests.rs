@@ -519,6 +519,36 @@ async fn a_database_of_schema_version_7_is_opened_and_its_actors_are_unpinned() 
     .await;
 }
 
+/// Scenario: Upgrade to the worker table (ADR 0084): the node rows stay, the worker table starts empty and is apart.
+#[tokio::test]
+async fn a_database_of_schema_version_8_keeps_its_nodes_and_gets_an_empty_worker_table() {
+    Old::run(8, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label)
+                VALUES ('kept', '["notes"]', now(), now(), 'host', '0.28.0', 'old')"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let nodes = store.list_nodes().await.unwrap();
+        assert_eq!(
+            nodes.iter().map(|n| (n.id.as_str(), n.label.as_deref())).collect::<Vec<_>>(),
+            [("kept", Some("old"))]
+        );
+        assert!(store.list_workers().await.unwrap().is_empty());
+        let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
+        store.record_worker(&NodeId::new("w").unwrap(), &types).await.unwrap();
+        let workers = store.list_workers().await.unwrap();
+        let after = store.list_nodes().await.unwrap();
+        store.close().await;
+        assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w"]);
+        assert_eq!(after, nodes, "a worker record leaves the node rows");
+    })
+    .await;
+}
+
 fn expect_finished(status: Option<MessageStatus>) -> OutcomeRecord {
     match status {
         Some(MessageStatus::Finished(outcome)) => outcome,

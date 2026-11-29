@@ -15,7 +15,7 @@ use crate::store::{
     ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -2095,6 +2095,50 @@ impl Backend for SqliteStore {
         let mut tx = self.write().await?;
         let result =
             execute(tx.conn(), sqlx::query("DELETE FROM nodes WHERE id = ?").bind(id.as_str())).await.map(|_| ());
+        tx.end(result).await
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        let mut tx = self.write().await?;
+        let now = micros(tx.now);
+        let result = async {
+            execute(
+                tx.conn(),
+                sqlx::query(
+                    "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES (?, ?, ?, ?)
+                     ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen",
+                )
+                .bind(id.as_str())
+                .bind(json(&support::hosted_to_json(hosted)))
+                .bind(now)
+                .bind(now),
+            )
+            .await?;
+            let oldest = micros(time::sub(tx.now, support::WORKER_ROW_KEPT));
+            execute(
+                tx.conn(),
+                sqlx::query(
+                    "DELETE FROM workers WHERE last_seen < ? AND NOT EXISTS (SELECT 1 FROM actors
+                       WHERE lease_owner = workers.id AND lease_until > ?)",
+                )
+                .bind(oldest)
+                .bind(now),
+            )
+            .await
+            .map(|_| ())
+        }
+        .await;
+        tx.end(result).await
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        let mut tx = self.read().await?;
+        let result = fetch_all(
+            tx.conn(),
+            sqlx::query("SELECT id, hosted, first_seen, last_seen FROM workers ORDER BY id"),
+            rows::worker_record,
+        )
+        .await;
         tx.end(result).await
     }
 

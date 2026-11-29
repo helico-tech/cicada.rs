@@ -22,7 +22,7 @@ use crate::store::{
     ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -67,6 +67,8 @@ pub enum Method {
     HeartbeatNode,
     ListNodes,
     RemoveNode,
+    RecordWorker,
+    ListWorkers,
     RunningTurns,
     RunningTurn,
     RequestCancel,
@@ -75,7 +77,7 @@ pub enum Method {
 
 impl Method {
     /// Every method.
-    pub const ALL: [Method; 36] = [
+    pub const ALL: [Method; 38] = [
         Method::Now,
         Method::Register,
         Method::ListTypes,
@@ -108,6 +110,8 @@ impl Method {
         Method::HeartbeatNode,
         Method::ListNodes,
         Method::RemoveNode,
+        Method::RecordWorker,
+        Method::ListWorkers,
         Method::RunningTurns,
         Method::RunningTurn,
         Method::RequestCancel,
@@ -821,6 +825,14 @@ impl Backend for FaultStore {
 
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()> {
         self.gate(Method::RemoveNode, || self.inner.remove_node(id)).await
+    }
+
+    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+        self.gate(Method::RecordWorker, || self.inner.record_worker(id, hosted)).await
+    }
+
+    async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
+        self.gate(Method::ListWorkers, || self.inner.list_workers()).await
     }
 
     async fn running_turns(
