@@ -53,9 +53,10 @@ pub struct ContainerSpec {
     /// [`start_with_files`](crate::ContainerRuntime::start_with_files) writes onto a tmpfs of it before its command
     /// runs; [`start`](crate::ContainerRuntime::start) then runs the command with none. The files never land on the
     /// runtime's disk and are gone with the container. The image needs `/bin/sh`, `dd` and `chmod` (busybox or
-    /// coreutils; a distroless image fails at start, as its exit and stderr say). The tmpfs must be writable by the
-    /// container's [`user`](Self::user), through its [`uid`](Tmpfs::uid), [`gid`](Tmpfs::gid) or
-    /// [`mode`](Tmpfs::mode); the files are owned by that user.
+    /// coreutils). On Docker an image without `/bin/sh`, such as a distroless one, fails the start with `InvalidSpec`;
+    /// one without `dd` or `chmod` exits 1 with a `cicada:` message in its logs before its command runs. The tmpfs must
+    /// be writable by the container's [`user`](Self::user), through its [`uid`](Tmpfs::uid), [`gid`](Tmpfs::gid) or
+    /// [`mode`](Tmpfs::mode); the files are owned by that user. The command keeps the image's umask.
     pub secret_files: bool,
 }
 

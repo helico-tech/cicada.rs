@@ -58,7 +58,8 @@ Why not `copy_in`: it writes before start, and a tmpfs is mounted at start over 
 container with a read-only root fails, and with a writable root it lands in the container's layer on disk.
 How Docker does it: the entrypoint becomes a fixed `/bin/sh` script that reads the files from the container's stdin,
 writes them, then runs the real command (the spec's or the image's) in its place. The image needs `/bin/sh`, `dd` and
-`chmod` (busybox or coreutils); a distroless image fails at start. The contents travel only over Docker's attach
+`chmod` (busybox or coreutils). An image without `/bin/sh` (distroless) fails the start with `InvalidSpec`; one
+without `dd` or `chmod` exits 1 with a `cicada:` message in its logs. The command keeps the image's umask. The contents travel only over Docker's attach
 stream: never in the config, the command line, the logs or a layer. A Rust block can follow the E2E test
 `secret_files_reach_a_tmpfs_of_a_hardened_container` (a tmpfs at `/run/secrets` with `uid = Some(1000)`,
 `mode = Some(0o700)`, `user = Some("1000:1000")`, two files of modes `0o400` and `0o440`); no file of `examples/` has it.

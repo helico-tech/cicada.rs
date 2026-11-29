@@ -957,7 +957,7 @@ fn secret_file(path: &str, contents: &str, mode: u32) -> CopyFile {
 
 /// Scenarios: Files on a tmpfs, and A hardened container gets its files on a tmpfs.
 async fn secret_files_reach_a_tmpfs_of_a_hardened_container() {
-    let script = "grep -q ' /run/secrets tmpfs ' /proc/mounts && echo on a tmpfs; \
+    let script = "grep -q ' /run/secrets tmpfs ' /proc/mounts && echo on a tmpfs; echo umask $(umask); \
                   for f in /run/secrets/key /run/secrets/token; do stat -c '%n %u:%g %a' $f; cat $f; echo; done";
     let spec = secret_spec("secret-files", 1000, script);
     runtime().create(&spec).await.unwrap();
@@ -967,6 +967,7 @@ async fn secret_files_reach_a_tmpfs_of_a_hardened_container() {
     assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
     let logs = runtime().logs(&spec.name, 100).await.unwrap();
     assert!(logs.contains("on a tmpfs\n"), "{logs}");
+    assert!(logs.contains("umask 0022\n"), "the command keeps the image's umask: {logs}");
     assert!(logs.contains("/run/secrets/key 1000:1000 400\ns3cret-key\n"), "{logs}");
     assert!(logs.contains("/run/secrets/token 1000:1000 440\nt0ken\n"), "{logs}");
     let diff = docker(&["diff", &spec.name], secs(60), true).await.unwrap().text;

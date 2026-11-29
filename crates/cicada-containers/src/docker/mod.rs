@@ -304,7 +304,12 @@ impl DockerRuntime {
         let options = AttachContainerOptionsBuilder::new().stdin(true).stream(true).build();
         let AttachContainerResults { mut output, mut input } =
             docker.attach_container(&found.id, Some(options)).await.map_err(|e| fail("start", name, &e))?;
-        Self::start_id(docker, name, &found.id).await?;
+        match docker.start_container(&found.id, None::<StartContainerOptions>).await {
+            Ok(()) => {}
+            // Started by someone else since the inspect: that caller writes the files; a container runs at most once.
+            Err(e) if status_code(&e) == Some(304) => return Ok(()),
+            Err(e) => return Err(fail("start", name, &e)),
+        }
         let write_failed = |e: std::io::Error| {
             ContainerError::new(ErrorKind::Other, format!("start {name}: cannot write the secret files: {e}"))
         };

@@ -245,12 +245,12 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
 
 /// The script that the entrypoint of a container with secret files runs: it reads `<mode> <len> <path>` lines, each
 /// followed by `len` bytes, from stdin, writes each file with its mode, and at the line `end` runs its arguments in
-/// its place. A constant: nothing from a caller goes into shell code.
-pub(super) const SECRET_SCRIPT: &str = r#"umask 077
-fail() { echo "cicada: $1" >&2; exit 1; }
+/// its place. A constant: nothing from a caller goes into shell code. The umask `077` holds only in the subshell of
+/// `dd`, so the command keeps the image's umask.
+pub(super) const SECRET_SCRIPT: &str = r#"fail() { echo "cicada: $1" >&2; exit 1; }
 while read -r mode len path; do
   if [ "$mode" = end ]; then exec "$@"; fi
-  dd of="$path" bs=1 count="$len" 2>/dev/null || fail "cannot write the secret file $path"
+  (umask 077; dd of="$path" bs=1 count="$len" 2>/dev/null) || fail "cannot write the secret file $path"
   chmod "$mode" "$path" || fail "cannot set the mode of the secret file $path"
 done
 fail "the secret files did not arrive""#;
@@ -623,9 +623,10 @@ mod tests {
 
     #[test]
     fn the_script_is_the_designed_one() {
-        assert!(SECRET_SCRIPT.starts_with("umask 077\n"));
+        assert!(SECRET_SCRIPT.starts_with("fail() {"));
+        assert!(!SECRET_SCRIPT.lines().any(|line| line.trim_start().starts_with("umask")));
         assert!(SECRET_SCRIPT.contains(r#"if [ "$mode" = end ]; then exec "$@"; fi"#));
-        assert!(SECRET_SCRIPT.contains(r#"dd of="$path" bs=1 count="$len" 2>/dev/null"#));
+        assert!(SECRET_SCRIPT.contains(r#"(umask 077; dd of="$path" bs=1 count="$len" 2>/dev/null) || fail"#));
         assert!(SECRET_SCRIPT.ends_with(r#"fail "the secret files did not arrive""#));
     }
 
