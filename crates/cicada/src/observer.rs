@@ -22,6 +22,9 @@
 //! runtime, in the turn, and must not block. A panic in an observer is caught and logged, and the turn goes on as if
 //! that observer were not there. The observers of a node are called in the order they were added, at the start and at
 //! the end.
+//!
+//! [`CopyHeaders`] is a ready-made observer: it carries chosen headers of a turn's message, such as a business work id,
+//! on to every send of the turn.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -212,6 +215,61 @@ impl<'a> TurnStart<'a> {
                 "A header of an observer is left out of the sends of the turn: {e}"
             ),
         }
+    }
+}
+
+/// A header name that the limits of a message refuse, given to [`CopyHeaders::new`]; it prints which and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct HeaderNameError(String);
+
+/// An observer that copies the named headers of a turn's message to every send of the turn, timers included
+/// ([`Sends::All`]). A business work id, such as `work-id: jira:ABC-123`, then follows a piece of work through the
+/// actors, their replies and their timers. It runs wherever observers run: on a node and on a worker over HTTP.
+///
+/// The rules of [`TurnStart::add_send_header`] hold: a send that sets the header itself keeps its own value, and a
+/// message without the header adds nothing. A watch notification, which the store writes, carries no headers. An
+/// actor that sends for another piece of work than the one whose message it handles (one that batches, debounces or
+/// hands out permits) passes on that message's headers, so there the work id belongs in the payload or the actor key.
+///
+/// ```
+/// use cicada::observer::CopyHeaders;
+///
+/// // Add it with `ActorSystem::builder(store).observe(copy)`, or with the observer hook of an `App`.
+/// let copy = CopyHeaders::new(["work-id"]).unwrap();
+/// assert!(CopyHeaders::new(["bad\0name"]).is_err());
+/// ```
+#[derive(Clone, Debug)]
+pub struct CopyHeaders {
+    names: Vec<String>,
+}
+
+impl CopyHeaders {
+    /// An observer that copies the headers `names`. A name that the limits of a message refuse (more than 200
+    /// characters, or a NUL character) is an error that names it, so that a typo fails at the start.
+    pub fn new<I, S>(names: I) -> Result<Self, HeaderNameError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let names = names.into_iter().map(Into::into).collect::<Vec<String>>();
+        for name in &names {
+            limits::check_header(name, "")
+                .map_err(|e| HeaderNameError(format!("Header {name:?} cannot be copied: {e}")))?;
+        }
+        Ok(Self { names })
+    }
+}
+
+impl TurnObserver for CopyHeaders {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        let headers = &turn.message().headers;
+        let copied: Vec<(String, String)> =
+            self.names.iter().filter_map(|n| headers.get(n).map(|v| (n.clone(), v.clone()))).collect();
+        for (name, value) in copied {
+            turn.add_header_for(Sends::All, name, value);
+        }
+        Box::new(())
     }
 }
 

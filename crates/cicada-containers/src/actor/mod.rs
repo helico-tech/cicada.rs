@@ -498,6 +498,10 @@ fn retry_policy() -> RetryPolicy {
 /// Every node that can claim these actors must reach the same daemon: pin them with a claim owner when only some do
 /// (ADR 0052). A create's image pull, a stop's grace and an output copy run inside one turn and its maximum duration,
 /// the job's [`MAX_TURN`](ContainerJob::MAX_TURN) or else the node's default.
+///
+/// Its polls, its end and its progress messages carry the correlation id of the turn that sends them, so they carry
+/// that of the message that last armed the poll: the `Start`, or a later `Stop`, `Remove`, `Check` or `Start`. A
+/// caller that needs the starter's id on the end gives its later messages to the job the same correlation id.
 pub struct ContainerActor<J> {
     job: J,
     runtime: Arc<dyn ContainerRuntime>,
@@ -643,13 +647,19 @@ fn arm<J: ContainerJob>(turn: &mut ContainerTurn<J>, at: Timestamp) -> HandlerRe
     {
         turn.cancel(&old)?;
     }
-    let mut options = SendOptions::new().at(at).retry(retry_policy());
-    options.correlation_id = turn.message().correlation_id.clone();
+    let options = correlated(turn).at(at).retry(retry_policy());
     let id = turn.send_self_with(ContainerMsg::Poll, options).map_err(HandlerError::permanent_from)?;
     let state = turn.state_mut();
     state.armed = Some(id);
     state.due = Some(at);
     Ok(())
+}
+
+/// Send options with the correlation id of the turn's message, if it has one.
+fn correlated<J: ContainerJob>(turn: &ContainerTurn<J>) -> SendOptions {
+    let mut options = SendOptions::new();
+    options.correlation_id = turn.message().correlation_id.clone();
+    options
 }
 
 /// Arms the next poll `wait` from now.
@@ -663,7 +673,7 @@ fn arm_after<J: ContainerJob>(turn: &mut ContainerTurn<J>, wait: Duration) -> Ha
 /// blocked; a failed read of the registry fails the turn, to be tried again.
 async fn deliver<J: ContainerJob>(turn: &mut ContainerTurn<J>, target: &EndTarget, end: ContainerEnd) -> HandlerResult {
     let payload = serde_json::to_value(ContainerEnded { key: turn.self_ref().key.clone(), end })?;
-    let options = SendOptions::new().retry(retry_policy());
+    let options = correlated(turn).retry(retry_policy());
     match turn.send_raw(&target.to, &target.message_type, payload, options).await {
         Ok(_) => turn.state_mut().undelivered = None,
         Err(e @ TurnError::Store(_)) => return Err(e.into()),
@@ -972,7 +982,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         state.progress_hash = Some(hash);
         let seq = state.progress_seq;
         let payload = serde_json::to_value(ContainerProgress { key: turn.self_ref().key.clone(), seq, text })?;
-        let options = SendOptions::new().retry(retry_policy());
+        let options = correlated(turn).retry(retry_policy());
         match turn.send_raw(&to, &progress_type, payload, options).await {
             Ok(_) => {}
             Err(e @ TurnError::Store(_)) => return Err(e.into()),

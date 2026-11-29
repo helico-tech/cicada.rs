@@ -1,7 +1,7 @@
 //! The same actors run locally and through a worker over the reference source (spec `remote-workers`, ADR 0039), and
 //! the faults of a worker's completion, on virtual time. Parity: state, effects, outcomes and observer ends for typed
 //! and raw sends and creates, watches, controls, a stop, retry, handler errors and panics, undecodable messages,
-//! MAX_TURN, states that cannot be stored, envelope fields and observer headers. Faults: a lost acknowledgement (also
+//! MAX_TURN, states that cannot be stored, envelope fields and observer headers, `CopyHeaders` included. Faults: a lost acknowledgement (also
 //! with a retention-hidden outcome), a rejection and the failure that replaces it for good, a refused retry of a
 //! failure, malformed results, hung completions, the fixed budget, and operator cancellation through renewal, also
 //! followed by a shutdown. No path runs a handler twice or releases a lease after its handler ended.
@@ -16,7 +16,7 @@ use tokio::time::{Instant, sleep};
 use super::common::*;
 use super::remote_worker::{Complete, Scripted, TTL, secs, send, server, setup, total, worker};
 use crate::address::ActorAddress;
-use crate::observer::{ObservedTurn, TurnObserver, TurnStart};
+use crate::observer::{CopyHeaders, ObservedTurn, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::retention::Retention;
 use crate::retry::{Backoff, RetryPolicy};
@@ -144,6 +144,7 @@ impl Rig {
             let mut builder = Worker::builder(Scripted::new(&system))
                 .observe(Recorder::new(&events))
                 .observe(Via)
+                .observe(CopyHeaders::new(["work-id"]).unwrap())
                 .config(WorkerConfig { worker_id: NodeId::new("worker").unwrap(), ..WorkerConfig::default() });
             builder = if quick { builder.host(QuickCounter) } else { builder.host(CounterActor).host(ProbeActor) };
             let worker = builder.build();
@@ -153,6 +154,7 @@ impl Rig {
             let mut builder = ActorSystem::builder(store.clone())
                 .observe(Recorder::new(&events))
                 .observe(Via)
+                .observe(CopyHeaders::new(["work-id"]).unwrap())
                 .config(NodeConfig { node_id: NodeId::new("node").unwrap(), lease_ttl: TTL, ..NodeConfig::default() });
             builder = if quick { builder.host(QuickCounter) } else { builder.host(CounterActor).host(ProbeActor) };
             let node = builder.build();
@@ -217,10 +219,11 @@ async fn scenario(remote: bool) -> (Vec<String>, Vec<(String, Value, i64, Vec<St
         probe(ProbeMsg::Panic).await,
         probe(ProbeMsg::WatchIt { target: "d".into() }).await,
         probe(ProbeMsg::PauseIt { target: "b".into() }).await,
-        probe(ProbeMsg::Hop { target: "a".into() }).await,
         probe(ProbeMsg::CreateRaw { id: "r".into() }).await,
         probe(ProbeMsg::Deepen).await,
     ];
+    let hop = ProbeMsg::Hop { target: "a".into() };
+    more.push(accepted(system.send_with(&p, hop, SendOptions::new().header("work-id", "w-1")).await.unwrap()).id);
     let policy = RetryPolicy::new(2, Backoff::fixed(secs(1)).unwrap()).unwrap();
     more.push(accepted(system.send_with(&p, ProbeMsg::Flaky, SendOptions::new().retry(policy)).await.unwrap()).id);
     ids.extend(more);
@@ -259,7 +262,14 @@ async fn a_worker_ends_every_turn_as_a_local_node_does() {
         assert!(joined.contains(expected), "no outcome with {expected}:\n{joined}");
     }
     let state = format!("{local_state:?}");
-    for expected in ["rejected:Nope", "corr=corr-1", r#"\"via\": \"Hop\""#, "stopped:counter/d", "counter/r"] {
+    for expected in [
+        "rejected:Nope",
+        "corr=corr-1",
+        r#"\"via\": \"Hop\""#,
+        r#"\"work-id\": \"w-1\""#,
+        "stopped:counter/d",
+        "counter/r",
+    ] {
         assert!(state.contains(expected), "no {expected} in {state}");
     }
     assert!(local_events.iter().any(|e| e.starts_with("end:Rescheduled")), "{local_events:?}");
