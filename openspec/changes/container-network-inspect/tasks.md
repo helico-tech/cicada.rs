@@ -4,7 +4,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
 `specs/container-runtime/spec.md` and `specs/container-docker/spec.md`. Run the crate's tests with every feature:
 `cargo test -p cicada-containers --all-features`.
 
-- [ ] 1. **The type, the trait call and the fake.** `NetworkInfo` (`#[non_exhaustive]`, public `name`, `internal`,
+- [x] 1. **The type, the trait call and the fake.** `NetworkInfo` (`#[non_exhaustive]`, public `name`, `internal`,
   `isolated`, `labels`; `NetworkInfo::new(name)`) and `ContainerRuntime::inspect_network(name)` with its default
   (`Unsupported`) and a doc that names `None` for a missing network and the errors (decisions 1–4). `FakeRuntime`
   answers from its stored specs, logs the call, and gets `Method::InspectNetwork` (decision 5). Verify: unit tests for

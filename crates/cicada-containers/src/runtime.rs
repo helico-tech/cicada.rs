@@ -1,5 +1,6 @@
 //! The [`ContainerRuntime`] trait and what it reports.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -207,6 +208,27 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// must honour `isolated` or fail with `Unsupported`.
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError>;
 
+    /// The network named exactly `name`, with its `internal` and `isolated` flags and its labels; `None` when there is
+    /// none, not an error. It creates and changes nothing, so a host can check a network name from a caller, such as
+    /// that it is an internal, isolated network of its own work, before trusting it: unlike
+    /// [`ensure_network`](Self::ensure_network), a stale or mistyped name leaves no network behind.
+    ///
+    /// Fails with `DaemonUnavailable` when the runtime cannot be reached, and with `Other` for any other failure, so a
+    /// check that needs a network fails closed.
+    ///
+    /// Docker's inspect also matches a network's id or a prefix of it: the Docker backend reports a network whose name
+    /// differs as `None`. It reads `isolated` as `false` from a daemon below API 1.48 (Docker 28), which keeps the
+    /// isolated gateway modes in a network's options without implementing them.
+    ///
+    /// The default fails with `Unsupported`, so a runtime written before this method compiles unchanged; the fake and
+    /// the Docker backend implement it.
+    async fn inspect_network(&self, name: &str) -> Result<Option<NetworkInfo>, ContainerError> {
+        Err(ContainerError::new(
+            ErrorKind::Unsupported,
+            format!("inspect network {name}: inspect_network is not supported by this runtime"),
+        ))
+    }
+
     /// Creates the volume `spec.name`, or finds it.
     async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError>;
 
@@ -264,6 +286,27 @@ impl RuntimeInfo {
     /// The same info with the runtime instance's id `id`.
     pub fn with_id(self, id: impl Into<String>) -> Self {
         Self { id: Some(id.into()), ..self }
+    }
+}
+
+/// A network as [`inspect_network`](ContainerRuntime::inspect_network) reads it.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkInfo {
+    /// The network's name.
+    pub name: String,
+    /// Whether its containers have no route outside the network.
+    pub internal: bool,
+    /// Whether the bridge has no host address, so its containers cannot reach the host through it.
+    pub isolated: bool,
+    /// Its labels.
+    pub labels: BTreeMap<String, String>,
+}
+
+impl NetworkInfo {
+    /// The network `name` with `internal` and `isolated` both false and no labels.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), internal: false, isolated: false, labels: BTreeMap::new() }
     }
 }
 

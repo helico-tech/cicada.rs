@@ -79,7 +79,8 @@ pub use outputs::{
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};
 pub use runtime::{
-    ContainerRuntime, ContainerStatus, ContainerSummary, OUT_OF_MEMORY, Resource, RuntimeInfo, Skipped, Swept,
+    ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, OUT_OF_MEMORY, Resource, RuntimeInfo, Skipped,
+    Swept,
 };
 pub use spec::{
     ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, Tmpfs,

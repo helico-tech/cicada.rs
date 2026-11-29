@@ -16,8 +16,8 @@ use crate::logs::{check_max_lines, page};
 use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogLine, LogPage, LogStream, MountKind, NetworkSpec, Networking, Resource,
-    RuntimeInfo, Skipped, Swept, VolumeSpec,
+    CopyOut, ErrorKind, Label, LogCursor, LogLine, LogPage, LogStream, MountKind, NetworkInfo, NetworkSpec, Networking,
+    Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The exit code of a container the fake stops, as Docker reports one ended by SIGTERM.
@@ -121,6 +121,8 @@ pub enum Method {
     List,
     /// [`ContainerRuntime::ensure_network`].
     EnsureNetwork,
+    /// [`ContainerRuntime::inspect_network`].
+    InspectNetwork,
     /// [`ContainerRuntime::ensure_volume`].
     EnsureVolume,
     /// [`ContainerRuntime::sweep`].
@@ -198,6 +200,8 @@ pub enum Call {
     List(Label),
     /// [`ContainerRuntime::ensure_network`].
     EnsureNetwork(NetworkSpec),
+    /// [`ContainerRuntime::inspect_network`] with the name asked for.
+    InspectNetwork(String),
     /// [`ContainerRuntime::ensure_volume`].
     EnsureVolume(VolumeSpec),
     /// [`ContainerRuntime::sweep`].
@@ -222,6 +226,7 @@ impl Call {
             Self::Remove(_) => Method::Remove,
             Self::List(_) => Method::List,
             Self::EnsureNetwork(_) => Method::EnsureNetwork,
+            Self::InspectNetwork(_) => Method::InspectNetwork,
             Self::EnsureVolume(_) => Method::EnsureVolume,
             Self::Sweep(_) => Method::Sweep,
             Self::Info => Method::Info,
@@ -559,6 +564,16 @@ impl ContainerRuntime for FakeRuntime {
                 Ok(())
             }
         }
+    }
+
+    async fn inspect_network(&self, name: &str) -> Result<Option<NetworkInfo>, ContainerError> {
+        let state = self.enter(Call::InspectNetwork(name.into()))?;
+        Ok(state.networks.get(name).map(|spec| NetworkInfo {
+            internal: spec.internal,
+            isolated: spec.isolated,
+            labels: spec.labels.clone(),
+            ..NetworkInfo::new(name)
+        }))
     }
 
     async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
@@ -946,8 +961,8 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_without_logs_since_copy_out_make_dirs_or_info_compiles_and_fails_with_unsupported() {
-        /// A host's runtime written before `logs_since`, `copy_out`, `make_dirs` and `info`.
+    fn a_runtime_without_logs_since_copy_out_make_dirs_info_or_inspect_network_compiles_and_fails_with_unsupported() {
+        /// A host's runtime written before `logs_since`, `copy_out`, `make_dirs`, `info` and `inspect_network`.
         struct Older;
 
         #[async_trait]
@@ -1000,6 +1015,48 @@ mod tests {
         let error = now(runtime.info()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
         assert!(error.message.contains("not supported"), "{error}");
+        let error = now(runtime.inspect_network("net")).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        assert!(error.message.contains("not supported"), "{error}");
+    }
+
+    /// Scenario: A missing network.
+    #[test]
+    fn inspect_network_of_a_missing_name_is_none_and_creates_nothing() {
+        let fake = FakeRuntime::new();
+        assert_eq!(now(fake.inspect_network("net")).unwrap(), None);
+        assert_eq!(now(fake.inspect_network("net")).unwrap(), None);
+        assert!(fake.lock().networks.is_empty());
+        assert_eq!(fake.calls(), [Call::InspectNetwork("net".into()), Call::InspectNetwork("net".into())]);
+    }
+
+    /// Scenario: An isolated network with a label.
+    #[test]
+    fn inspect_network_reports_the_flags_and_labels_of_the_ensured_network() {
+        let fake = FakeRuntime::new();
+        let mut spec = NetworkSpec::new("net-w1");
+        spec.internal = true;
+        spec.isolated = true;
+        spec.labels.insert("work".into(), "w1".into());
+        now(fake.ensure_network(&spec)).unwrap();
+        now(fake.ensure_network(&NetworkSpec::new("plain"))).unwrap();
+        let info = now(fake.inspect_network("net-w1")).unwrap().unwrap();
+        assert_eq!((info.name.as_str(), info.internal, info.isolated), ("net-w1", true, true));
+        assert_eq!(info.labels, BTreeMap::from([("work".into(), "w1".into())]));
+        assert_eq!(now(fake.inspect_network("plain")).unwrap(), Some(NetworkInfo::new("plain")));
+        assert_eq!(now(fake.inspect_network("net-w")).unwrap(), None, "only the exact name");
+    }
+
+    #[test]
+    fn inspect_network_fails_as_scripted_without_effect() {
+        let fake = FakeRuntime::new();
+        now(fake.ensure_network(&NetworkSpec::new("net"))).unwrap();
+        fake.fail_next(Method::InspectNetwork, ErrorKind::DaemonUnavailable);
+        assert_eq!(kind(now(fake.inspect_network("net"))), ErrorKind::DaemonUnavailable);
+        assert_eq!(now(fake.inspect_network("net")).unwrap(), Some(NetworkInfo::new("net")));
+        fake.fail_always(Method::InspectNetwork, ErrorKind::Other);
+        assert_eq!(kind(now(fake.inspect_network("net"))), ErrorKind::Other);
+        assert_eq!(fake.calls().len(), 4, "failed calls are recorded too");
     }
 
     fn dir(path: &str, mode: u32) -> CopyDir {
