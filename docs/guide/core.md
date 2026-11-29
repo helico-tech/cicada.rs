@@ -434,6 +434,19 @@ value, and `CopyHeaders::new` refuses a name with a NUL or of more than 200 char
 message is copied from: a watch notification (`Failed`, `Stopped`) has no headers, so a watcher's sends lose them. For
 actors that send on behalf of several items, see [where a work id belongs](design.md#design-protocols).
 
+**A span per turn.** To put a work id on every log line of a turn, not only on its sends, an observer sets the
+`tracing` span the handler runs in with `TurnStart::set_span` (from 0.27.1). The node, and an HTTP worker alike, runs
+the handler's future inside it, so every `tracing` line of the handler and of the code it awaits carries the span's
+fields. In `turn_started`, read the header from `turn.message().headers` and call
+`turn.set_span(tracing::info_span!("turn", work_id = %work))`; the rustdoc of `TurnStart::set_span` has the whole
+observer. Pair it with `CopyHeaders`, which carries the header on to the sends. A turn has one span: the last observer
+that sets one wins, so build one span with all the fields you want. Only the handler runs in it: loading, the checks
+of its effects and the commit do not, and the span ends when the handler returns or times out. A span the log filter
+disables takes its fields off every line inside it, warnings included: an `info_span!` under `RUST_LOG=warn` gives
+warnings without `work_id`. Make the span at the level of the lowest line that needs its fields, or use `error_span!`.
+Spans from `turn_started` have no parent, so two observers' spans do not nest. `cicada-otel` builds its spans with the
+OpenTelemetry SDK, not `tracing`, and is not affected.
+
 ### OpenTelemetry
 
 Add `.observe(cicada_otel::ActorTelemetry::global())` and install the host’s SDK providers/exporters.

@@ -304,7 +304,10 @@ A proxy’s timeouts/body limit must accommodate those requests and whole comple
 
 ### Logs
 
-Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`.
+Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`. To put a work id or another
+field of the message on every log line of a handler, add an observer that
+[sets the turn's span](guide/core.md#observers). Mind the filter: a span below the `RUST_LOG` level is disabled, and
+its fields are then on no line.
 
 | Signal | Likely cause / response |
 | --- | --- |

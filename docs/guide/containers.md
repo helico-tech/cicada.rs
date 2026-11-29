@@ -117,6 +117,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `remove(name)` | Removes it by force, with its anonymous volumes; a missing one is `Ok` |
 | `list(&label)` | The containers with that label whose status it can report |
 | `ensure_network(&spec)`, `ensure_volume(&spec)` | Makes a named network or volume unless it exists |
+| `inspect_network(name)` | Reads a network's `internal` and `isolated` flags and labels as a `NetworkInfo`, or `None` when there is none; creates nothing |
 | `sweep(&label)` | Removes the containers, then networks, then volumes with that label, best effort |
 | `info()` | The machine; see [The runtime's machine](#the-runtimes-machine) |
 
@@ -136,6 +137,15 @@ then leaves the bridge without a host address, with its IPv4 and IPv6 gateway mo
 by default. `ensure_network` returns `InvalidSpec` for `isolated` without `internal`, `Unsupported` when the Docker API
 is too old, and `Conflict` when either flag differs on an existing network: Docker cannot change them in place, so
 remove the old network first.
+
+**Check a network name before trusting it.** When a caller names a network that its containers must join, read it
+with `inspect_network(name)` (from 0.27.1) and refuse it unless it is `Some` with the flags and labels you need, such
+as `internal`, `isolated` and your own work's label. Do not use `ensure_network` for the check: it creates a missing
+network, so a stale or mistyped name leaves a network behind. `inspect_network` matches the exact name only; on Docker
+a network whose id starts with the name counts as missing. Every failure is an error, never `None`, so the check fails
+closed: `DaemonUnavailable` when Docker cannot be reached, `InvalidSpec` for a name that matches several networks.
+On Docker older than 28 (API 1.48) `isolated` is always `false`, so a check that requires it refuses every network
+there. A network can change or vanish between the check and its use: the check is not a lock.
 
 ### Errors
 
@@ -867,17 +877,18 @@ message, spawn a task or push into a channel from it. `OrphanWatch::new` refuses
 
 ## Write or wrap a runtime
 
-Implement `ContainerRuntime` for another engine. `logs_since`, `copy_out`, `make_dirs` and `info` have defaults that
-fail with `Unsupported`, so a runtime written for an older version compiles unchanged; `start_with_files` has a default
-that calls `start` when there are no files and fails with `Unsupported` otherwise. The container actor ends a container
-`notStarted` only when `make_dirs` is unsupported, or `start_with_files` for a container with secret files. Report a container killed for lack of memory as
-`ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
-`ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag
-and create a weaker network.
+Implement `ContainerRuntime` for another engine. `logs_since`, `copy_out`, `make_dirs`, `info` and `inspect_network`
+have defaults that fail with `Unsupported`, so a runtime written for an older version compiles unchanged;
+`start_with_files` has a default that calls `start` when there are no files and fails with `Unsupported` otherwise.
+The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or `start_with_files` for a
+container with secret files. Report a container killed for lack of memory as `ContainerStatus::Failed` with the reason
+`OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make `ensure_network` honour
+`NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag and create a weaker
+network.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
-forward `info`, `logs_since`, `copy_out`, `make_dirs` and `start_with_files` too; otherwise the trait's defaults
-answer `Unsupported`.
+forward `info`, `logs_since`, `copy_out`, `make_dirs`, `inspect_network` and `start_with_files` too; otherwise the
+trait's defaults answer `Unsupported`.
 
 ## Test with the fake
 
@@ -895,6 +906,9 @@ the same way as the Docker backend.
 | `fail_next(Method, kind)`, `fail_always(Method, kind)`, `clear_failures()` | Scripts failures per call |
 | `secret_files(name)` | The secret files `start_with_files` gave the container |
 | `calls()` | Every call, as `Call` values; `StartWithFiles` lists paths and lengths only |
+
+`inspect_network` answers from the networks given to `ensure_network`; script its failures with
+`Method::InspectNetwork`.
 
 This test hosts the container actor on the fake, with a target that keeps the ends, and drives one container to its
 exit on virtual time (the `Tests` job of [Define a job](#define-a-job)):
