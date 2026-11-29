@@ -1,10 +1,14 @@
 //! Flow and actor callers of the same port, with replies sent in a later turn.
 
+mod common;
+
+use cicada::FailureCause;
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
 use cicada::turn::TurnError;
 use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, ReplyRoute, Step};
 use cicada_test::TestActors;
+use common::{WitnessActor, told, witness};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -206,4 +210,130 @@ async fn a_reply_whose_type_name_the_caller_lacks_is_rejected() {
     assert_eq!(test.run_until_idle().await, 1);
     assert_eq!(test.outcome(&rejected).await.unwrap().status, OutcomeStatus::Done);
     assert!(test.pending(&Job).await.is_empty());
+}
+
+// A reply to a caller that may be gone goes out from a self-message's turn.
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Task;
+
+impl ActorRef for Task {
+    const TYPE: &'static str = "tasks";
+    type Message = TaskMsg;
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum TaskMsg {
+    /// Saves the caller's route.
+    Begin { reply: ReplyRoute<JobReply> },
+    /// Records the result; replies in this turn when `inline`, else from a `SendReply` to itself.
+    Done { inline: bool },
+    /// Sends the reply in a turn of its own.
+    SendReply { reply: ReplyRoute<JobReply>, size: u32 },
+    /// Any later work.
+    Ping,
+}
+
+#[derive(Default, Serialize, Deserialize, JsonSchema)]
+struct TaskState {
+    reply: Option<ReplyRoute<JobReply>>,
+    done: bool,
+    pings: u32,
+}
+
+struct TaskActor;
+
+impl Actor for TaskActor {
+    type Ref = Task;
+    type State = TaskState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: TaskMsg) -> HandlerResult {
+        match message {
+            TaskMsg::Begin { reply } => turn.state_mut().reply = Some(reply),
+            TaskMsg::Done { inline } => {
+                let reply = turn.state_mut().reply.take().expect("the request was saved");
+                turn.state_mut().done = true;
+                if inline {
+                    reply.send(turn, &JobReply::Finished { size: 7 }).await?;
+                } else {
+                    turn.send_self(TaskMsg::SendReply { reply, size: 7 })?;
+                }
+            }
+            TaskMsg::SendReply { reply, size } => {
+                reply.send(turn, &JobReply::Finished { size }).await?;
+            }
+            TaskMsg::Ping => turn.state_mut().pings += 1,
+        }
+        Ok(())
+    }
+}
+
+/// A node with `tasks/_`, which `caller/_` asked with the correlation id `c7`, and the witness, which watches the
+/// tasks.
+async fn asked() -> TestActors {
+    let test = TestActors::builder()
+        .with(|node| node.host(TaskActor).host(CallerActor).host(WitnessActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Task, &TaskState::default()).await;
+    test.create(&Caller, &CallerState::default()).await;
+    witness(&test, Task::TYPE).await;
+    let reply = ReplyRoute::actor(Caller.address().unwrap()).correlation("c7");
+    test.send(&Task, TaskMsg::Begin { reply }).await;
+    test.run_until_idle().await;
+    test
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_from_a_self_message_to_a_gone_caller_fails_only_that_message() {
+    let test = asked().await;
+    test.system().delete_actor(&Caller.address().unwrap()).await.unwrap();
+    let done = test.send(&Task, TaskMsg::Done { inline: false }).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&done).await.unwrap().status, OutcomeStatus::Done);
+    let state: TaskState = test.state(&Task).await;
+    assert!(state.done && state.reply.is_none());
+
+    let failed = told(&test).await;
+    let [failure] = failed.as_slice() else { panic!("expected one failure: {failed:?}") };
+    assert_eq!((failure.message_type.as_str(), failure.cause), ("SendReply", FailureCause::Commit));
+    assert_eq!(failure.from.as_ref(), Some(&Task.address().unwrap()));
+    let outcomes = test.failures().await;
+    assert_eq!(outcomes.iter().map(|o| &o.message_id).collect::<Vec<_>>(), [&failure.message_id]);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Failed);
+
+    let ping = test.send(&Task, TaskMsg::Ping).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&ping).await.unwrap().status, OutcomeStatus::Done);
+    assert_eq!(test.state::<_, TaskState>(&Task).await.pings, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_from_a_self_message_reaches_a_present_caller_with_the_routes_correlation_id() {
+    let test = asked().await;
+    test.send_with(&Task, TaskMsg::Done { inline: false }, SendOptions::new().correlation_id("done")).await;
+    test.run_until_idle().await;
+    let received: CallerState = test.state(&Caller).await;
+    assert_eq!(received.size, Some(7));
+    assert_eq!(received.correlation.as_deref(), Some("c7"));
+    assert!(test.state::<_, TaskState>(&Task).await.done);
+    assert!(told(&test).await.is_empty());
+    assert!(test.failures().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_in_the_working_turn_to_a_gone_caller_fails_that_turn_and_its_work() {
+    let test = asked().await;
+    test.system().delete_actor(&Caller.address().unwrap()).await.unwrap();
+    let done = test.send(&Task, TaskMsg::Done { inline: true }).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&done).await.unwrap().status, OutcomeStatus::Failed);
+    let state: TaskState = test.state(&Task).await;
+    assert!(!state.done && state.reply.is_some(), "nothing of the turn committed");
+
+    let failed = told(&test).await;
+    let [failure] = failed.as_slice() else { panic!("expected one failure: {failed:?}") };
+    assert_eq!((failure.message_id.clone(), failure.cause), (done.id.clone(), FailureCause::Commit));
 }
