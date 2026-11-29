@@ -21,12 +21,12 @@ cicada-actors`.
   service's `flows.onboarding` snapshot and any contract reference with `CICADA_UPDATE_CONTRACTS=true cargo test
   --workspace`, and commit what it writes. Verify: decode tests for each broken invariant; `cargo test -p cicada-actors
   --test wire_formats`.
-- [ ] 4. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md` (the version the change loop named)
+- [x] 4. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md` (the version the change loop named)
   gets the change under Changed with **BREAKING**: `type Output`, `FlowState`'s parameter, `FlowStatus::Failed`, no
   `Failed` notice for a flow-code failure, the contract change and ADR 0080. `docs-handoff.md` lists every doc block
   that stops compiling as blocking (design, Docs this breaks), plus the statuses text, the watch advice, the
   architecture paragraph and the upgrade note. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --doc` and `--test docs`; report `Docs: blocked` with the failing blocks.
-- [ ] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate flow-ends --strict`, commit, then `python3 scripts/gate.py run --e2e`
   (the sample service's contract changes).

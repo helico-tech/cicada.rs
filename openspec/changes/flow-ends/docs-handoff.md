@@ -151,15 +151,13 @@ failures, killed turns and panics leave the run in its phase (ADR 0080)". Change
 
 ## Blocking
 
-1. `cargo test -p cicada-examples --doc`: `ActorsGuideDoctests` (the block at `examples/src/lib.rs` line 1317, built
-   from `docs/guide/actors.md`, `Cancelling a run`) fails: `missing Output in implementation` for `impl Flow for
-   Nightly`, and `cannot infer type of the type parameter O` for `FlowState::new("n1".to_owned())`. Proposed
-   replacement: section 1 above. No other guide, README, operations or upgrade block fails.
+1. `cargo test -p cicada-examples --doc`, `ActorsGuideDoctests` (`docs/guide/actors.md`, `Cancelling a run`): fixed by
+   the owner in `docs` commit 74e42cad, paths `docs/guide/actors.md`, `docs/architecture.md` and
+   `docs/how-to/upgrading.md`, integrated into the commit that adds `type Output`. The three files equal 74e42cad.
 
 ## Status
 
-Run on this branch: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass;
-`cargo test --workspace` with PostgreSQL: 3919 passed, 1 failed (the blocking doctest above);
-`cargo test -p cicada-examples --test docs` (11 passed) and `--test skill` (18 passed); `cargo test -p cicada-examples
---doc`: 54 passed, 1 failed (the same block); `openspec validate flow-ends --strict` is valid. The gate has not run:
-it stops at the doctest until the owner's fix is integrated. All prose above is proposed text; none is written.
+Sections 1 to 8 are written by the owner (74e42cad) and integrated; no prose is left to write. On the rebased branch
+(on `main` at f28c20a0): `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass;
+`cargo test --workspace` with PostgreSQL: 3805 passed, 0 failed; `cargo test -p cicada-examples --doc` 53 passed,
+`--test docs` 11 passed, `--test skill` 18 passed; `openspec validate flow-ends --strict` is valid.
