@@ -25,6 +25,7 @@ turn caused by another work item, so a copied header names that item: there the 
 - Keeping OpenTelemetry baggage through timers.
 - Any header Cicada adds or keeps without an observer the host chose.
 - Labels or environment for containers from headers: they come from the job spec.
+- Headers on watch notifications (`Failed`, `Stopped`), which the store writes without them.
 
 ## Order
 
