@@ -26,6 +26,11 @@ answers with a reply chosen by a closure.
 - `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
   fakes, and check what pricing received.
 
+### Fixed
+
+- `cicada-app`: a config file that does not parse gives `cannot read <path>: not a valid config at line <l>, column
+  <c>`, and no longer quotes the file's text, so a token in it cannot reach a log through the error.
+
 ## 0.28.0 — 2026-11-29
 
 A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
