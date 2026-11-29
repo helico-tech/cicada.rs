@@ -24,7 +24,7 @@ After `server-token-scopes`.
 
 ## Impact
 
-Crates: cicada-client, cicada-app.
+Crates: cicada-client, cicada-app, cicada-sample-service, cicada-e2e.
 
 `cicada-client`, `cicada-app`'s worker command, ADR 0042 and 0064 superseded in part by a new ADR; E2E: a worker over
 HTTP runs a start hook that creates, sends and watches.
