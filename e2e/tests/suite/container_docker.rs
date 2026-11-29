@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull from a private registry, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull policies, the pull from a private registry, the sysctls, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, Label, LogCursor, LogLine, LogStream, Mount, MountKind, NetworkAttachment, NetworkInfo,
-    NetworkSpec, Networking, Resource, RuntimeInfo, Tmpfs, VolumeSpec,
+    NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -24,6 +24,10 @@ const IMAGE: &str = "postgres:18";
 const SECRETS_IMAGE: &str = "alpine:3";
 /// The image of the pull, removed first when no container uses it, and of the stop test: it names no stop signal.
 const PULLED: &str = "busybox:1.37.0";
+/// A public image that no other test uses, removed first, so a create with the pull policy `Never` finds it missing.
+const NEVER_PULLED: &str = "busybox:1.36.1";
+/// A tag of [`SECRETS_IMAGE`] that exists only on this machine: Docker Hub has no `cicada-e2e-local-only`.
+const LOCAL_ONLY: &str = "cicada-e2e-local-only:always";
 
 pub fn class() -> Class {
     Class {
@@ -58,6 +62,9 @@ pub fn class() -> Class {
                 step!(a_missing_executable_fails_start_once),
                 step!(an_unknown_tag_is_image_not_found),
                 step!(a_missing_image_is_pulled_and_a_repeated_create_needs_none),
+                step!(never_fails_on_a_missing_image_and_pulls_nothing),
+                step!(always_pulls_so_a_local_only_image_fails_and_if_missing_uses_it),
+                step!(sysctls_reach_the_container_and_a_refused_one_makes_nothing),
                 step!(a_public_image_is_pulled_past_a_helper_that_is_not_installed),
                 step!(a_private_image_is_pulled_with_the_login_of_config_json),
                 step!(a_hardened_container_gets_its_limits_and_secret),
@@ -716,6 +723,80 @@ async fn a_missing_image_is_pulled_and_a_repeated_create_needs_none() {
     runtime().remove(&spec.name).await.unwrap();
 }
 
+/// Scenario: Never with a missing image.
+async fn never_fails_on_a_missing_image_and_pulls_nothing() {
+    docker(&["image", "rm", "-f", NEVER_PULLED], secs(60), false).await.unwrap();
+    assert!(docker_inspect("{{.Id}}", NEVER_PULLED).await.is_none(), "{NEVER_PULLED} is not local");
+    let mut spec = spec("pull-never", "true");
+    spec.image = NEVER_PULLED.into();
+    spec.pull = PullPolicy::Never;
+    let error = runtime().create(&spec).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ImageNotFound, "{error}");
+    assert_eq!(status(&spec.name).await, ContainerStatus::Missing);
+    assert!(docker_inspect("{{.Id}}", NEVER_PULLED).await.is_none(), "nothing pulled");
+}
+
+/// The tag [`LOCAL_ONLY`] of [`SECRETS_IMAGE`], removed when dropped.
+struct LocalTag;
+
+impl LocalTag {
+    async fn new() -> Self {
+        if docker_inspect("{{.Id}}", SECRETS_IMAGE).await.is_none() {
+            docker(&["pull", SECRETS_IMAGE], secs(120), true).await.unwrap();
+        }
+        docker(&["tag", SECRETS_IMAGE, LOCAL_ONLY], secs(60), true).await.unwrap();
+        Self
+    }
+}
+
+impl Drop for LocalTag {
+    fn drop(&mut self) {
+        docker_blocking(&["image", "rm", "-f", LOCAL_ONLY]);
+    }
+}
+
+/// Scenarios: Always with a local-only image, and An existing container (no pull, whatever the policy).
+async fn always_pulls_so_a_local_only_image_fails_and_if_missing_uses_it() {
+    let _tag = LocalTag::new().await;
+    let mut spec = spec("pull-always", "true");
+    spec.image = LOCAL_ONLY.into();
+    spec.pull = PullPolicy::Always;
+    let error = runtime().create(&spec).await.unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::ImageNotFound | ErrorKind::Other), "the pull's error: {error}");
+    assert!(error.message.starts_with(&format!("pull {LOCAL_ONLY}:")), "{error}");
+    assert_eq!(status(&spec.name).await, ContainerStatus::Missing, "no fallback to the local image");
+
+    spec.pull = PullPolicy::IfMissing;
+    runtime().create(&spec).await.unwrap();
+    assert_eq!(status(&spec.name).await, ContainerStatus::Created);
+    // The container exists: a create with `Always` keeps it and pulls nothing, so it cannot fail on the pull.
+    spec.pull = PullPolicy::Always;
+    runtime().create(&spec).await.unwrap();
+    assert_eq!(status(&spec.name).await, ContainerStatus::Created);
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenarios: ip_forward off, A value with a space, A bad name and A sysctl outside the namespaced set.
+async fn sysctls_reach_the_container_and_a_refused_one_makes_nothing() {
+    let mut spec = spec("sysctls", "cat /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv4/ip_local_port_range");
+    spec.sysctls.insert("net.ipv4.ip_forward".into(), "0".into());
+    spec.sysctls.insert("net.ipv4.ip_local_port_range".into(), "40000 50000".into());
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+    let logs = runtime().logs(&spec.name, 100).await.unwrap();
+    assert_eq!(logs, "0\n40000\t50000\n");
+    runtime().remove(&spec.name).await.unwrap();
+
+    for name in ["vm.swappiness", "net.ipv4 .ip_forward"] {
+        let mut refused = self::spec("sysctl-refused", "true");
+        refused.sysctls.insert(name.into(), "10".into());
+        let error = runtime().create(&refused).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}: {error}");
+        assert_eq!(status(&refused.name).await, ContainerStatus::Missing, "{name}");
+    }
+}
+
 /// The user, password and `htpasswd -Bbn` line of the private registry.
 const REGISTRY_USER: &str = "cicada-e2e";
 const REGISTRY_PASSWORD: &str = "e2e-registry-pass";
@@ -1124,14 +1205,30 @@ async fn an_isolated_network_keeps_containers_from_reaching_the_host() {
         .lines()
         .find_map(|address| address.parse::<Ipv4Addr>().ok())
         .expect("the internal network has an IPv4 gateway");
+    // What isolation means: the bridge has no host address, so the network has no gateway, and a container on it
+    // has a route to its subnet only. (A probe that dials an address of the subnet proves nothing: Docker hands the
+    // first one to the first container on the network, so the refusal would come from a container, not the host.)
+    // The JSON, as the template prints a missing gateway as `invalid IP`.
+    let config = inspect(&isolated, "{{json .IPAM.Config}}").await;
+    let config: Vec<serde_json::Value> = serde_json::from_str(&config).unwrap();
+    assert!(!config.is_empty() && config.iter().all(|c| c.get("Gateway").is_none()), "no gateway: {config:?}");
     let subnet = inspect(&isolated, "{{range .IPAM.Config}}{{println .Subnet}}{{end}}")
         .await
         .lines()
         .filter_map(|subnet| subnet.split_once('/'))
         .find_map(|(address, _)| address.parse::<Ipv4Addr>().ok())
         .expect("the isolated network has an IPv4 subnet");
-    // An isolated bridge has no gateway address. Try the first usable address of its subnet.
-    let first = Ipv4Addr::from_bits(subnet.to_bits() + 1);
+    let mut routes = spec("isolation-routes", "cat /proc/net/route");
+    routes.image = PULLED.into();
+    routes.network = Networking::Attach(vec![NetworkAttachment::new(&isolated.name)]);
+    runtime().create(&routes).await.unwrap();
+    runtime().start(&routes.name).await.unwrap();
+    assert_eq!(ended(&routes.name).await, ContainerStatus::Exited { code: 0 });
+    let table = runtime().logs(&routes.name, 100).await.unwrap();
+    // `/proc/net/route` writes each destination as the hex of its bytes in memory order: 192.168.171.0 is 00ABA8C0.
+    let destinations: Vec<&str> = table.lines().skip(1).filter_map(|line| line.split_whitespace().nth(1)).collect();
+    assert_eq!(destinations, [format!("{:08X}", u32::from_le_bytes(subnet.octets()))], "{table}");
+    runtime().remove(&routes.name).await.unwrap();
 
     const PORT: &str = "39483";
     let listener = name("isolation-listener");
@@ -1149,22 +1246,14 @@ async fn an_isolated_network_keeps_containers_from_reaching_the_host() {
     })
     .await;
 
-    for (suffix, network, address, code) in
-        [("isolation-control", internal, gateway, 0), ("isolation-probe", isolated, first, 1)]
-    {
-        let mut probe = spec(suffix, &format!("exec nc -n -z -w 3 {address} {PORT}"));
-        probe.image = PULLED.into();
-        probe.network = Networking::Attach(vec![NetworkAttachment::new(&network.name)]);
-        runtime().create(&probe).await.unwrap();
-        runtime().start(&probe.name).await.unwrap();
-        assert_eq!(
-            ended(&probe.name).await,
-            ContainerStatus::Exited { code },
-            "probe to {address} from {}",
-            network.name
-        );
-        runtime().remove(&probe.name).await.unwrap();
-    }
+    // The control: on a plain internal network the host listener answers through the gateway.
+    let mut probe = spec("isolation-control", &format!("exec nc -n -z -w 3 {gateway} {PORT}"));
+    probe.image = PULLED.into();
+    probe.network = Networking::Attach(vec![NetworkAttachment::new(&internal.name)]);
+    runtime().create(&probe).await.unwrap();
+    runtime().start(&probe.name).await.unwrap();
+    assert_eq!(ended(&probe.name).await, ContainerStatus::Exited { code: 0 }, "probe to {gateway}");
+    runtime().remove(&probe.name).await.unwrap();
     runtime().remove(&listener).await.unwrap();
 }
 

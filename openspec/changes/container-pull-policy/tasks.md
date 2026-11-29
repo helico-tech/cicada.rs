@@ -14,10 +14,10 @@ Follow `design.md`; the specs are `specs/container-runtime/spec.md` and `specs/c
   an existing container pulls nothing. Pure parts in `docker/map.rs`. Verify: map unit tests; `cargo test -p
   cicada-containers --all-features`.
 - [x] 3. **Docker: sysctls.** Passed as `HostConfig.Sysctls`. Verify: a map unit test of the create body.
-- [ ] 4. **E2E of both.** In `e2e/tests/suite/container_docker.rs`, the pull and sysctl cases of the design's E2E
+- [x] 4. **E2E of both.** In `e2e/tests/suite/container_docker.rs`, the pull and sysctl cases of the design's E2E
   section. Label everything for the suite's sweep. Verify: `CICADA_E2E=1 CICADA_E2E_ONLY=ContainerDockerTest cargo test
   -p cicada-e2e -- --nocapture`.
-- [ ] 5. **The isolation probe fix** (decision 5): the isolated network's inspect has no gateway and the probe has no
+- [x] 5. **The isolation probe fix** (decision 5): the isolated network's inspect has no gateway and the probe has no
   default route; the plain internal control stays; the comment says why. Verify: the same E2E class.
 - [ ] 6. **Changelog and docs handoff.** Two Added lines under `## 0.28.0 — unreleased`; `docs-handoff.md` from the
   design's "Docs this breaks"; no edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p
