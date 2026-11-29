@@ -75,3 +75,8 @@ None.
 `cargo test -p cicada-examples --test docs` (11 passed), `cargo fmt --all --check`, `cargo clippy -p cicada-actors
 --all-targets --all-features -- -D warnings`, `cargo test -p cicada-actors --all-features` (821 passed, 0 failed) and
 `openspec validate reply-best-effort --strict` pass. All prose above is proposed; none is written yet.
+
+## From code review 1
+
+- In the guide example, avoid `.expect(...)` in a handler (a missing route would fail the turn); show `if let Some(..)`
+  or a handler error, and add one line about the turn that first saves the route.
