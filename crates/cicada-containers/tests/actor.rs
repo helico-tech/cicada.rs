@@ -20,7 +20,7 @@ use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
     ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, Method, NetworkSpec,
-    OUT_OF_MEMORY, Outcome, PREFIX_LABEL, Phase, Swept, VolumeSpec,
+    OUT_OF_MEMORY, Outcome, PREFIX_LABEL, Phase, Swept, Tmpfs, VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,8 @@ const PROGRESS_ENV: &str = "CICADA_PROGRESS_FILE";
 const PROGRESS_FILE: &str = "/tmp/cicada-progress";
 /// The secret the job puts in every spec; it must never reach the store.
 const SECRET: &str = "s3cret-token";
+/// The image whose spec has a tmpfs at `/run/secrets`, for secret files.
+const SECRETS_IMAGE: &str = "secrets:1";
 
 /// The request of a test container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -67,6 +69,9 @@ impl ContainerJob for TestJob {
         let mut spec = ContainerSpec::new(name, run.image.clone());
         spec.secret_env.insert("TOKEN".into(), SECRET.into());
         spec.labels.insert("made".into(), "actor".into());
+        if run.image == SECRETS_IMAGE {
+            spec.tmpfs.push(Tmpfs::new("/run/secrets"));
+        }
         if run.image == "thief" {
             spec.labels.insert(PREFIX_LABEL.into(), "other-".into()); // the actor's own label wins
             spec.env.insert(PROGRESS_ENV.into(), "/elsewhere".into()); // and so does its progress file
@@ -184,6 +189,7 @@ fn methods(fake: &FakeRuntime) -> Vec<&'static str> {
             Call::MakeDirs { .. } => "make_dirs",
             Call::CopyIn { .. } => "copy_in",
             Call::Start(_) => "start",
+            Call::StartWithFiles { .. } => "start_with_files",
             Call::Inspect(_) => "inspect",
             Call::Logs { .. } => "logs",
             Call::Stop { .. } => "stop",
@@ -1019,6 +1025,141 @@ async fn inputs_are_made_and_written_between_create_and_start_and_never_stored()
     assert_eq!((state.phase, state.errors), (Phase::Started, 0));
     let stored = test.state_json(&job).await.unwrap().to_string();
     assert!(!stored.contains(SECRET) && !stored.contains("/out") && !stored.contains("config.json"), "{stored}");
+}
+
+/// Inputs with the secret file `path`, which holds the secret.
+fn secret_at(path: &str) -> Inputs {
+    let mut inputs = Inputs::default();
+    let mut key = CopyFile::new(path, SECRET);
+    key.mode = 0o400;
+    inputs.secret_files.push(key);
+    inputs
+}
+
+/// A container of the job `j1` of [`SECRETS_IMAGE`] with `inputs` on `runtime`, after its first poll.
+async fn started_with_secrets(runtime: Arc<dyn ContainerRuntime>, inputs: Inputs) -> (TestActors, Container<TestJob>) {
+    let test = harness_on(runtime, settings(), with(Ok(inputs))).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    (test, job)
+}
+
+/// Scenario: Secret files at start.
+#[tokio::test(start_paused = true)]
+async fn secret_files_are_given_at_the_start_and_never_stored() {
+    let fake = FakeRuntime::new();
+    let (test, job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/run/secrets/key")).await;
+    assert_eq!(methods(&fake), ["inspect", "create", "start_with_files"]);
+    let calls = fake.calls();
+    let Call::Create(spec) = &calls[1] else { panic!("{calls:?}") };
+    assert!(spec.secret_files, "set after the job's spec");
+    assert_eq!(calls[2], Call::StartWithFiles { name: "app-j1".into(), files: vec![("/run/secrets/key".into(), 12)] });
+    assert_eq!(fake.secret_files("app-j1"), secret_at("/run/secrets/key").secret_files);
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors), (Phase::Started, 0));
+    let stored = test.state_json(&job).await.unwrap().to_string();
+    assert!(!stored.contains(SECRET) && !stored.contains("/run/secrets"), "{stored}");
+}
+
+/// A job without secret files leaves the flag as its spec has it and calls `start`.
+#[tokio::test(start_paused = true)]
+async fn a_job_without_secret_files_keeps_the_flag_off() {
+    let fake = FakeRuntime::new();
+    let (_test, _job) = started_with_secrets(Arc::new(fake.clone()), Inputs::default()).await;
+    assert_eq!(methods(&fake), ["inspect", "create", "start"]);
+    let Call::Create(spec) = &fake.calls()[1] else { panic!() };
+    assert!(!spec.secret_files);
+}
+
+/// Scenario: A secret file the runtime refuses.
+#[tokio::test(start_paused = true)]
+async fn a_secret_file_the_runtime_refuses_ends_failed_without_retries() {
+    let fake = FakeRuntime::new();
+    let (test, job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/etc/key")).await;
+    let state: State = test.state(&job).await;
+    let end = state.end.unwrap();
+    assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+    assert!(end.reason.starts_with("invalid spec: start app-j1: the secret file /etc/key "), "{}", end.reason);
+    assert!(!end.reason.contains(SECRET), "{}", end.reason);
+    assert_eq!((state.errors, state.armed), (0, None), "no backoff");
+    test.advance_time_by(120 * SECOND).await;
+    assert_eq!(methods(&fake), ["inspect", "create", "start_with_files"], "no retry");
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created, "kept until Remove");
+}
+
+/// A secret file with a relative path ends the container before the create.
+#[tokio::test(start_paused = true)]
+async fn a_relative_secret_file_ends_failed_before_the_create() {
+    let fake = FakeRuntime::new();
+    let (test, job) = started_with_secrets(Arc::new(fake.clone()), secret_at("run/secrets/key")).await;
+    let end = test.state::<_, State>(&job).await.end.unwrap();
+    assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+    assert!(end.reason.starts_with("invalid spec: start app-j1: relative path"), "{}", end.reason);
+    assert_eq!(methods(&fake), ["inspect"]);
+}
+
+/// Scenario: A runtime without start_with_files.
+#[tokio::test(start_paused = true)]
+async fn a_runtime_without_start_with_files_ends_failed_at_once() {
+    let fake = FakeRuntime::new();
+    let runtime = Arc::new(Older { fake: fake.clone() });
+    let (test, job) = started_with_secrets(runtime, secret_at("/run/secrets/key")).await;
+    let state: State = test.state(&job).await;
+    let end = state.end.unwrap();
+    assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+    assert!(end.reason.starts_with("unsupported: start app-j1: start_with_files"), "{}", end.reason);
+    assert_eq!((state.errors, state.armed), (0, None), "no retries");
+    test.advance_time_by(120 * SECOND).await;
+    assert_eq!(methods(&fake), ["inspect", "create"], "the default refuses before any call");
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created);
+}
+
+/// A replayed create step that finds the container `Created` keeps it and starts it with its secret files again.
+#[tokio::test(start_paused = true)]
+async fn a_replayed_create_step_starts_a_created_container_with_its_secret_files() {
+    let fake = FakeRuntime::new();
+    let mut made = ContainerSpec::new("app-j1", SECRETS_IMAGE);
+    made.secret_files = true;
+    made.tmpfs.push(Tmpfs::new("/run/secrets"));
+    fake.create(&made).await.unwrap();
+    let (_test, _job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/run/secrets/key")).await;
+    assert_eq!(methods(&fake)[1..], ["inspect", "create", "start_with_files"]);
+    assert_eq!(fake.secret_files("app-j1").len(), 1);
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+}
+
+/// A poll that finds a started container still `Created` builds the inputs again and starts it with its secret
+/// files, so it never runs without them; a refusal then ends it `notStarted`.
+#[tokio::test(start_paused = true)]
+async fn a_created_container_being_followed_is_started_with_its_secret_files() {
+    for (inputs, refused) in [(secret_at("/run/secrets/key"), false), (secret_at("/etc/key"), true)] {
+        let fake = FakeRuntime::new();
+        let mut made = ContainerSpec::new("app-j1", SECRETS_IMAGE);
+        made.secret_files = true;
+        made.tmpfs.push(Tmpfs::new("/run/secrets"));
+        fake.create(&made).await.unwrap();
+        let test = harness_on(Arc::new(fake.clone()), settings(), with(Ok(inputs))).await;
+        let job = Container::<TestJob>::named("j1");
+        let mut state = ContainerState::new(Run { image: SECRETS_IMAGE.into() });
+        state.goal = Some(Goal::Run);
+        state.phase = Phase::Started;
+        test.create(&job, &state).await;
+        test.send(&job, ContainerMsg::Check).await;
+        test.run_until_idle().await;
+        assert_eq!(methods(&fake)[1..3], ["inspect", "start_with_files"]);
+        let state: State = test.state(&job).await;
+        if refused {
+            let end = state.end.unwrap();
+            assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+            assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created);
+        } else {
+            assert_eq!((state.end, state.errors), (None, 0));
+            assert_eq!(fake.secret_files("app-j1").len(), 1);
+            assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+        }
+    }
 }
 
 /// Scenario: No inputs: only `inspect`, `create` and `start`.

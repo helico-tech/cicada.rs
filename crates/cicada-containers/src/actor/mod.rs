@@ -221,8 +221,15 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// has no `make_dirs` (`Unsupported`); the created container then stays until `Remove`. Any other runtime error,
     /// `Other` too, counts and backs off, and the next poll puts the inputs in again.
     ///
-    /// Put secret files on the container's own file system, not on a volume: `Remove` deletes the container with its
-    /// files, while a named volume outlives it. A tmpfs is refused, as it is mounted only at start.
+    /// Put files on the container's own file system, not on a volume: `Remove` deletes the container with its files,
+    /// while a named volume outlives it. A tmpfs is refused, as it is mounted only at start.
+    ///
+    /// Secret files that must never land on disk go into [`Inputs::secret_files`] instead: with any, the actor sets
+    /// [`secret_files`](ContainerSpec::secret_files) on the job's spec and starts the container with
+    /// [`start_with_files`](ContainerRuntime::start_with_files), which writes them onto a tmpfs of the spec before the
+    /// command runs; a later poll that finds the container still `Created` builds the inputs again and starts it the
+    /// same way, so it never runs without them. The container ends `failed` as `notStarted` when the runtime refuses
+    /// them (`InvalidSpec`, such as a file outside every tmpfs) or cannot give them (`Unsupported`).
     fn inputs(&self, name: &str, request: &Self::Request) -> Result<Inputs, String> {
         let _ = (name, request);
         Ok(Inputs::default())
@@ -291,7 +298,7 @@ impl Outputs {
 }
 
 /// The folders and files of a container, from [`ContainerJob::inputs`]: put in between its create and its start, the
-/// folders first. Make it with [`Inputs::default`] and push to the lists. `Debug` shows no file contents.
+/// folders first, and the secret files given at its start. Make it with [`Inputs::default`] and push to the lists. `Debug` shows no file contents.
 ///
 /// ```
 /// use cicada_containers::{CopyDir, CopyFile, Inputs};
@@ -301,7 +308,11 @@ impl Outputs {
 /// out.mode = 0o777;
 /// inputs.dirs.push(out);
 /// inputs.files.push(CopyFile::new("/in/config.json", "{}"));
+/// let mut token = CopyFile::new("/run/secrets/token", "s3cret");
+/// token.mode = 0o400;
+/// inputs.secret_files.push(token);
 /// assert!(!format!("{inputs:?}").contains("{}"));
+/// assert!(!format!("{inputs:?}").contains("s3cret"));
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -310,11 +321,15 @@ pub struct Inputs {
     pub dirs: Vec<CopyDir>,
     /// The files to write, after the folders.
     pub files: Vec<CopyFile>,
+    /// The secret files, written onto a tmpfs of the container at its start by
+    /// [`start_with_files`](ContainerRuntime::start_with_files): each in the folder of a tmpfs of the spec, at most 16
+    /// of at most 64 KiB.
+    pub secret_files: Vec<CopyFile>,
 }
 
 /// Checks the inputs of the container `name` before anything is made: every path parsed by the shared path rule, and
 /// no file at a folder's path or above it, as `copy_in` would replace the folder. The reason is the runtime's for a
-/// path the rule refuses.
+/// path the rule refuses. The runtime checks the rest of the rules of a secret file at the start.
 fn check_inputs(name: &str, inputs: &Inputs) -> Result<(), String> {
     let mut dirs = Vec::with_capacity(inputs.dirs.len());
     for dir in &inputs.dirs {
@@ -328,6 +343,9 @@ fn check_inputs(name: &str, inputs: &Inputs) -> Result<(), String> {
                 file.path, dir.path
             ));
         }
+    }
+    for file in &inputs.secret_files {
+        path_parts("start", name, &file.path).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -479,8 +497,9 @@ fn retry_policy() -> RetryPolicy {
 /// step started it, else built by the job's spec, created, given the job's inputs and started; a started one is
 /// inspected until it ends (started again while created, stopped at its deadline); for stop or remove before the end,
 /// it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end, it is
-/// removed. `ImageNotFound` and `InvalidSpec` from `create`, and `InvalidSpec` from `start`, end it `failed` at once,
-/// with the kind `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval
+/// removed. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from `start`, and `InvalidSpec` or
+/// `Unsupported` from `start_with_files` (secret files, [`Inputs::secret_files`]), end it `failed` at once, with the
+/// kind `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval
 /// doubled per error, up to the maximum; at the maximum errors in a row a container without an end ends `failed`
 /// with the kind `runtimeErrors`.
 ///
@@ -757,6 +776,9 @@ impl<J: ContainerJob> ContainerActor<J> {
             spec.secret_env.remove(PROGRESS_ENV);
             spec.env.insert(PROGRESS_ENV.to_owned(), J::PROGRESS_FILE.to_owned());
         }
+        if !inputs.secret_files.is_empty() {
+            spec.secret_files = true;
+        }
         if let Err(e) = self.runtime.create(&spec).await {
             if matches!(e.kind, ErrorKind::ImageNotFound | ErrorKind::InvalidSpec) {
                 return self.refuse(turn, e.to_string()).await;
@@ -774,10 +796,19 @@ impl<J: ContainerJob> ContainerActor<J> {
         {
             return self.refused(turn, name, e, false).await;
         }
-        if let Err(e) = self.runtime.start(name).await {
-            return self.start_failed(turn, e).await;
+        if let Err(e) = self.start(name, &inputs.secret_files).await {
+            return self.start_failed(turn, e, !inputs.secret_files.is_empty()).await;
         }
         self.started(turn)
+    }
+
+    /// Starts the container `name`, with `secret_files` when there are any.
+    async fn start(&self, name: &str, secret_files: &[CopyFile]) -> Result<(), ContainerError> {
+        if secret_files.is_empty() {
+            self.runtime.start(name).await
+        } else {
+            self.runtime.start_with_files(name, secret_files).await
+        }
     }
 
     /// Saves the container as started with its deadline from now, and arms the next poll.
@@ -794,9 +825,15 @@ impl<J: ContainerJob> ContainerActor<J> {
         arm_after(turn, self.settings.poll_interval)
     }
 
-    /// Handles `error` from `start`: ends the container `failed` as `notStarted` for `InvalidSpec`, else counts it.
-    async fn start_failed(&self, turn: &mut ContainerTurn<J>, error: ContainerError) -> HandlerResult {
-        if error.kind == ErrorKind::InvalidSpec {
+    /// Handles `error` from a start, `with_files` when of `start_with_files`: ends the container `failed` as
+    /// `notStarted` for `InvalidSpec`, and for `Unsupported` with files (a runtime without the call), else counts it.
+    async fn start_failed(
+        &self,
+        turn: &mut ContainerTurn<J>,
+        error: ContainerError,
+        with_files: bool,
+    ) -> HandlerResult {
+        if error.kind == ErrorKind::InvalidSpec || (with_files && error.kind == ErrorKind::Unsupported) {
             return self.refuse(turn, error.to_string()).await;
         }
         self.error(turn, error).await
@@ -810,10 +847,20 @@ impl<J: ContainerJob> ContainerActor<J> {
         };
         match status {
             ContainerStatus::Running | ContainerStatus::Created => {
-                if status == ContainerStatus::Created
-                    && let Err(e) = self.runtime.start(name).await
-                {
-                    return self.start_failed(turn, e).await;
+                if status == ContainerStatus::Created {
+                    // Its secret files are never stored: built again, so the container never runs without them.
+                    let request = &turn.state().request;
+                    let inputs = self.job.inputs(name, request).and_then(|inputs| {
+                        check_inputs(name, &inputs)?;
+                        Ok(inputs)
+                    });
+                    let secret_files = match inputs {
+                        Ok(inputs) => inputs.secret_files,
+                        Err(reason) => return self.refuse(turn, reason).await,
+                    };
+                    if let Err(e) = self.start(name, &secret_files).await {
+                        return self.start_failed(turn, e, !secret_files.is_empty()).await;
+                    }
                 }
                 turn.state_mut().errors = 0;
                 if status == ContainerStatus::Running {
@@ -1331,7 +1378,18 @@ mod tests {
         Inputs {
             dirs: dirs.iter().map(|path| CopyDir::new(*path)).collect(),
             files: files.iter().map(|path| CopyFile::new(*path, "x")).collect(),
+            secret_files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_secret_file_needs_an_absolute_path() {
+        let mut secret = inputs(&[], &[]);
+        secret.secret_files.push(CopyFile::new("/run/secrets/key", "x"));
+        assert_eq!(check_inputs("app-j1", &secret), Ok(()));
+        secret.secret_files.push(CopyFile::new("run/secrets/key", "x"));
+        let refused = check_inputs("app-j1", &secret).unwrap_err();
+        assert!(refused.starts_with("invalid spec: start app-j1: relative path"), "{refused}");
     }
 
     #[test]
