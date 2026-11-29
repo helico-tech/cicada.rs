@@ -11,7 +11,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
 - [x] 2. **Replies.** `Probe::replying(closure)`, `ProbeReply::to_sender`, `ProbeReply::to`, `.correlation_id`; the
   error paths of decision 7 fail the turn with the cause named and keep the record. Verify: the reply scenarios of the
   spec, the three error paths included; `cargo test -p cicada-test`.
-- [ ] 3. **The example uses it.** The `actor-ports` example's tests use the probe where it replaces a hand-written fake.
+- [x] 3. **The example uses it.** The `actor-ports` example's tests use the probe where it replaces a hand-written fake.
   Verify: `cargo test -p cicada-examples`.
 - [ ] 4. **Changelog and docs handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the
   design's "Docs this breaks", with the note that an undecodable message never reaches the probe. No edit to

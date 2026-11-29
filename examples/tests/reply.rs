@@ -4,54 +4,35 @@ use std::collections::BTreeMap;
 
 use cicada::message::{decode, encode};
 use cicada::store::OutcomeStatus;
-use cicada::{Actor, NoState, SendOptions};
+use cicada::{Actor, ActorRef, NoState, SendOptions};
 use cicada_examples::reply::{
     Cart, CartActor, CartLine, CartMsg, CartState, PriceList, Pricing, PricingActor, PricingMsg, PricingReply,
 };
-use cicada_test::TestActors;
+use cicada_test::{Probe, ProbeReply, TestActors};
 
-// The cart depends only on the pricing port, so either fake can stand in for the real pricing actor.
-mod fake_pricing {
-    use cicada::{Actor, HandlerResult, NoState, SendOptions, Turn};
-    use cicada_examples::reply::{Pricing, PricingMsg, PricingReply};
+// The cart depends only on the pricing port, so a probe can stand in for the real pricing actor.
+fn fixed_pricing() -> Probe<Pricing> {
+    Probe::replying(|r| {
+        let PricingMsg::QuoteRequest { sku, quantity } = &r.message;
+        let unit_price_cents = 125;
+        Some(ProbeReply::to_sender(&PricingReply::Quote {
+            sku: sku.clone(),
+            quantity: *quantity,
+            unit_price_cents,
+            total_cents: unit_price_cents * i64::from(*quantity),
+        }))
+    })
+}
 
-    pub(super) struct FixedPricing;
+fn rejecting_pricing() -> Probe<Pricing> {
+    Probe::replying(|r| {
+        let PricingMsg::QuoteRequest { sku, .. } = &r.message;
+        Some(ProbeReply::to_sender(&PricingReply::QuoteRejected { sku: sku.clone(), reason: "not for sale".into() }))
+    })
+}
 
-    impl Actor for FixedPricing {
-        type Ref = Pricing;
-        type State = NoState;
-
-        async fn handle(&self, turn: &mut Turn<Self>, message: PricingMsg) -> HandlerResult {
-            let PricingMsg::QuoteRequest { sku, quantity } = message;
-            let Some(requester) = turn.message().from.clone() else { return Ok(()) };
-            let unit_price_cents = 125;
-            let reply = PricingReply::Quote {
-                sku,
-                quantity,
-                unit_price_cents,
-                total_cents: unit_price_cents * i64::from(quantity),
-            };
-            let options = SendOptions { correlation_id: turn.message().correlation_id.clone(), ..SendOptions::new() };
-            turn.send_to(&requester, &reply, options).await?;
-            Ok(())
-        }
-    }
-
-    pub(super) struct RejectingPricing;
-
-    impl Actor for RejectingPricing {
-        type Ref = Pricing;
-        type State = NoState;
-
-        async fn handle(&self, turn: &mut Turn<Self>, message: PricingMsg) -> HandlerResult {
-            let PricingMsg::QuoteRequest { sku, .. } = message;
-            let Some(requester) = turn.message().from.clone() else { return Ok(()) };
-            let reply = PricingReply::QuoteRejected { sku, reason: "not for sale".into() };
-            let options = SendOptions { correlation_id: turn.message().correlation_id.clone(), ..SendOptions::new() };
-            turn.send_to(&requester, &reply, options).await?;
-            Ok(())
-        }
-    }
+fn quote_request(sku: &str, quantity: i32) -> PricingMsg {
+    PricingMsg::QuoteRequest { sku: sku.into(), quantity }
 }
 
 struct Prices;
@@ -70,7 +51,7 @@ fn cart() -> Cart {
     Cart { id: "alice".into() }
 }
 
-async fn harness(pricing: impl Actor<Ref = Pricing, State = NoState>) -> TestActors {
+async fn harness(pricing: impl Actor<Ref = Pricing>) -> TestActors {
     TestActors::builder().with(move |node| node.host(pricing).host(CartActor)).build().await.unwrap()
 }
 
@@ -105,7 +86,8 @@ async fn the_cart_prices_its_lines_through_request_and_reply() {
 
 #[tokio::test(start_paused = true)]
 async fn the_cart_prices_lines_with_a_fixed_pricing_fake() {
-    let test = harness(fake_pricing::FixedPricing).await;
+    let pricing = fixed_pricing();
+    let test = harness(pricing.clone()).await;
     test.create(&Pricing, &NoState {}).await;
     test.create(&cart(), &CartState::default()).await;
     test.send(&cart(), add_item("apple", 3)).await;
@@ -122,11 +104,17 @@ async fn the_cart_prices_lines_with_a_fixed_pricing_fake() {
     );
     assert!(state.awaiting.is_empty());
     assert!(state.rejected.is_empty());
+
+    let received = pricing.received();
+    let requests: Vec<_> = received.iter().map(|r| r.message.clone()).collect();
+    assert_eq!(requests, vec![quote_request("apple", 3), quote_request("pear", 2)]);
+    assert!(received.iter().all(|r| r.from == Some(cart().address().unwrap())));
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_cart_records_a_rejection_from_a_pricing_fake() {
-    let test = harness(fake_pricing::RejectingPricing).await;
+    let pricing = rejecting_pricing();
+    let test = harness(pricing.clone()).await;
     test.create(&Pricing, &NoState {}).await;
     test.create(&cart(), &CartState::default()).await;
     test.send(&cart(), add_item("apple", 3)).await;
@@ -136,6 +124,11 @@ async fn the_cart_records_a_rejection_from_a_pricing_fake() {
     assert_eq!(state.rejected, BTreeMap::from([("apple".into(), "not for sale".into())]));
     assert!(state.awaiting.is_empty());
     assert!(state.lines.is_empty());
+
+    let received = pricing.received();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].message, quote_request("apple", 3));
+    assert_eq!(received[0].from, Some(cart().address().unwrap()));
 }
 
 #[test]
