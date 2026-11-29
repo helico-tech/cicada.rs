@@ -3,7 +3,7 @@
 Normal lane, in the version the change loop names (0.27.0, with `flow-ends` and `flow-request-target`). Follow
 `design.md`; the specs are `specs/turn-observer`, `specs/scheduler` and `specs/container-actor`. No ADR.
 
-- [ ] 1. **`CopyHeaders`.** In `cicada::observer`: `CopyHeaders::new(names)` checking each name with the header limits
+- [x] 1. **`CopyHeaders`.** In `cicada::observer`: `CopyHeaders::new(names)` checking each name with the header limits
   and returning an error for a bad one; a `TurnObserver` that adds each named header of the turn's message with
   `Sends::All` (decision 1). Verify: unit tests for a send, a timer, a send's own value, an absent name and a refused
   name; a worker parity test over HTTP; `cargo test -p cicada`.
