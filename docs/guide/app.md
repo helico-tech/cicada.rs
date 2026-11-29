@@ -176,6 +176,8 @@ For HTTP mode, resolve server/context/token as for [operator commands](#command-
 The server owns TTL, heartbeat, claim limit, retention and store configuration: their flags are rejected and their
 variables ignored. Worker id, concurrency, poll interval, maximum turn and grace period still apply.
 An HTTP worker has no node row: `--node-label` is refused, while `CICADA_NODE_LABEL` and the host's label are ignored.
+It does appear by its worker id in `GET /workers` on its server from its first lease request (from 0.28.1), which has
+no label either.
 `on_start` and `App::task` are refused before any request (exit code 2); bootstrap and run tasks through serve or a
 local-store worker instead.
 

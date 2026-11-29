@@ -103,36 +103,37 @@ Claims admit only actors that are unpinned or pinned to the requesting owner, be
 mutation of the actor, its lease or message counters. `next_due_at` uses the same owner filter. A foreign pin does
 not consume a slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility.
 
-The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, plus sequences) is versioned and
-migrated when a store opens a database; it is at version 8. `actors.state` is required in both stores, so a store
-refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and removed the
-registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
+The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
+is versioned and migrated when a store opens a database; it is at version 9. `actors.state` is required in both stores,
+so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
+removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
 `messages.actor_address` and `outcomes.actor_address` (ADR 0021); two old addresses that become one stop it. Migration 4
 added the nullable column `actors.parent` and the index `actors_parent (parent, address)` (ADR 0019); every existing
 actor is independent. It has no foreign key: the store removes a tree itself, as every removed mailbox needs its
 `purged` outcomes. Migration 5 added the table `watches (target, watcher)`, both the primary key, with an index on
-`(watcher, target)`, and the column `messages.notification` (ADR 0023); no existing message is a notification.
-Migration 6 added the column `messages.lost_claims` (ADR 0025); no existing message has a lost claim. Unlike the first,
-these five are not additive: every node of the previous version is stopped before the first new one starts (a node of
-version 3 that keeps running deletes a parent without its children; one of version 4 writes no notifications; one of
-version 5 counts no lost claim, and on PostgreSQL its statements that read with `*` fail on the changed table). From
-version 6 on both stores name the columns they read, so a later migration that only adds a column with a default can be
-additive again.
-Migration 7 adds nullable `nodes.hostname`, `nodes.cicada_version` and `nodes.label`
-([ADR 0048](adr/0048-node-details.md)); existing rows have none. It is additive: running schema-6 nodes keep working,
-but a schema-6 binary refuses to open the migrated database, so it cannot restart or roll back. See the
-[node table](operations.md#node-table) for these observability details and the limits of shared node ids. The table
-feeds displays and optional [node-down alerts](guide/actors.md#node-down-alerts)
-([ADR 0054](adr/0054-node-down-alerts-through-a-monitor-actor.md)); pins select eligible owners and leases fence
-turns, independently of node status. Alerts neither change row retention nor turn the table into a death history.
-Migration 8 adds nullable `actors.pinned_to` and the partial index `actors_pinned_due` on
-`(pinned_to, type, next_due_at)` for unpaused actors with a due time, beside `actors_due` (ADR 0052). Existing actors
-are unpinned. It is not safe with old direct-store nodes: an already-running schema-7 node ignores pins, and a
-schema-7 binary refuses the migrated store. Stop every old direct-store node and worker before migration; see
-[upgrading to 0.20.0](how-to/upgrading.md#upgrade-to-0200).
-The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
-another program, and opening it fails and leaves it as it was (ADR 0017).
+`(watcher, target)`, and the column `messages.notification` (ADR 0023); no existing message is a notification. Migration
+6 added the column `messages.lost_claims` (ADR 0025); no existing message has a lost claim. Unlike the first, these five
+are not additive: every node of the previous version is stopped before the first new one starts (a node of version 3
+that keeps running deletes a parent without its children; one of version 4 writes no notifications; one of version 5
+counts no lost claim, and on PostgreSQL its statements that read with `*` fail on the changed table). From version 6 on
+both stores name the columns they read, so a later migration that only adds a column with a default can be additive
+again. Migration 7 adds nullable `nodes.hostname`, `nodes.cicada_version` and `nodes.label` ([ADR
+0048](adr/0048-node-details.md)); existing rows have none. It is additive: running schema-6 nodes keep working, but a
+schema-6 binary refuses to open the migrated database, so it cannot restart or roll back. See the [node
+table](operations.md#node-table) for these observability details and the limits of shared node ids. The table feeds
+displays and optional [node-down alerts](guide/actors.md#node-down-alerts) ([ADR
+0054](adr/0054-node-down-alerts-through-a-monitor-actor.md)); pins select eligible owners and leases fence turns,
+independently of node status. Alerts neither change row retention nor turn the table into a death history. Migration 8
+adds nullable `actors.pinned_to` and the partial index `actors_pinned_due` on `(pinned_to, type, next_due_at)` for
+unpaused actors with a due time, beside `actors_due` (ADR 0052). Existing actors are unpinned. It is not safe with old
+direct-store nodes: an already-running schema-7 node ignores pins, and a schema-7 binary refuses the migrated store.
+Stop every old direct-store node and worker before migration; see [upgrading to
+0.20.0](how-to/upgrading.md#upgrade-to-0200). Migration 9 adds the table `workers`, the display-only list of executors
+outside the node ([ADR 0084](adr/0084-a-worker-list-from-lease-requests.md)). It is additive: running schema-8 nodes
+keep working, but a schema-8 binary refuses the migrated database, so it cannot restart or roll back. The SQLite store
+sets up only a new or empty database: one without a schema version that already holds tables belongs to another program,
+and opening it fails and leaves it as it was (ADR 0017).
 
 ## Turn semantics
 
@@ -269,6 +270,12 @@ hash refuses the request with nothing claimed; the check is not atomic with the 
 contract is replaced. The claim uses the serving system's `lease_ttl` and claim limit and records `owner` as lease
 owner: the turn shows in the running turns under that id, with no node row and no count in the local concurrency.
 The requested `owner` also filters pins, never the serving system's node id; it needs no node row.
+Each accepted `lease_turns` records `owner` and its type names in the display-only `workers` table
+([ADR 0084](adr/0084-a-worker-list-from-lease-requests.md)), after the claim, also for an empty batch, at most once per
+10 s per serving system, in store time and in a task of its own. A refused request records nothing, and a failed write
+never fails the lease. `ActorSystem::workers` lists the rows with the node status rule from `last_seen`, except that a
+worker holding a valid lease is `alive`. Rows last seen more than a day ago go, unless the worker holds a lease.
+Leases, renewals, sweeps, node liveness, node-down alerts and placement never read the table.
 A `TurnLease` is the claim (actor, epoch, message, state, version, store times) plus the TTL the store was asked for.
 
 - **Admission.** A message at the serving system's claim limit is never handed out: one fenced commit fails it, as a

@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 8 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 9 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -290,6 +290,10 @@ subscriber may give a [retry policy](../guide/actors.md#topic), so all four cont
 are fixed, so use one maintenance window for all four; do not upgrade them one by one. Stop every host of these
 types, delete their actors and then their registrations, start the new hosts, and create the actors again. Topic
 subscriber lists and pending `Publish` and `Deliver` messages are lost: subscribe again.
+
+Schema migration 9 adds the `workers` table behind [`GET /workers`](../guide/http.md#run-a-worker-over-http). It is
+additive: running 0.27.0 nodes keep working, so start the new nodes first, then stop the old ones. A 0.27.0 binary
+refuses the migrated database, so it cannot restart or roll back against it.
 
 - Add `headers: BTreeMap::new()` and `correlation_id: None` to struct literals of `WaitingRequest`, `PermitHolder`,
   `PlacementAsk`, `PlacementHolder` and `JobGraphState`, or build a run with `JobGraphState::new`.

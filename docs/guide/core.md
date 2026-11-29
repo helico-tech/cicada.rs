@@ -129,6 +129,27 @@ Payloads and states can contain at most **64 nested arrays/objects**, with no NU
 Sends and creates reject invalid values; a handler producing invalid state fails without changing stored state.
 Registered schemas have a separate limit of 120 levels.
 
+For untrusted text and JSON, such as agent output, files or a repository's content, use
+`cicada::runtime::limits::storable_text` and `storable_value` (from 0.28.1). Both replace each NUL with U+FFFD.
+`storable_value(&value, max_depth)` also refuses a value deeper than `max_depth` with `NotStorable::TooDeep`, never
+cutting it, and two keys that become equal with `NotStorable::KeyClash`. Pass the room left at the value's place, such
+as `MAX_DEPTH - 1` for a field of a struct state, and keep the JSON as text (`value.to_string()`) when it is refused:
+
+```rust
+use cicada::runtime::limits::{MAX_DEPTH, storable_value};
+use serde_json::{Value, json};
+
+let untrusted = json!({ "note": "a\u{0}b" });
+let kept = match storable_value(&untrusted, MAX_DEPTH - 1) {
+    Ok(value) => value,
+    Err(_) => Value::String(untrusted.to_string()),
+};
+assert_eq!(kept, json!({ "note": "a\u{FFFD}b" }));
+```
+
+Neither helper bounds length: the store does not bound the strings of a payload or a state. A value nested inside
+other levels, such as a field inside a field or a `Failed`, has less room than `MAX_DEPTH`.
+
 A `Failed` wraps a payload one level deeper. If you keep it in state, account for that wrapping; the ready-made
 [dead letters](actors.md#dead-letters) store deep payloads as text. Legacy data is covered in the
 [upgrade procedure](../how-to/upgrading.md).
@@ -325,9 +346,11 @@ owns type checks and buffering. Read [the protocol](../architecture.md#leases-ou
 Call `start()` to register and poll, `stop()` to drain, and observe `stopped()` for fatal errors. `stop()` gives running
 turns the grace period and then cancels them. A turn that ignores cancellation is left behind after the cancel timeout.
 
-Workers have no node row, retention sweep or claim limit of their own. The source grants TTLs and applies its claim
-limit. Concurrency includes in-flight lease requests. A worker never closes or stops its source. Its `worker_id`
-selects the pins it may claim; use a stable id for pinned work, independent of the server's node id.
+Workers have no node row, retention sweep or claim limit of their own. A worker does get a row in the worker list
+(`ActorSystem::workers`, `GET /workers`, from 0.28.1) from its lease requests: display only, written at most once per 10
+s per serving system. The source grants TTLs and applies its claim limit. Concurrency includes in-flight lease requests.
+A worker never closes or stops its source. Its `worker_id` selects the pins it may claim; use a stable id for pinned
+work, independent of the server's node id.
 
 ### Configuration
 

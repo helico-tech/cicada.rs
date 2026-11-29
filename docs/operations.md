@@ -119,6 +119,9 @@ Store opening applies missing migrations; it refuses a newer schema. Only additi
 old nodes to continue. Start new nodes first for an additive migration, then stop old ones; do not restart/roll back
 old nodes against the migrated schema. A non-additive migration requires stopping all old nodes first.
 Upgrade nodes before clients unless the release requires coordinated replacement.
+Version 0.28.1's schema 9 only adds the `workers` table and is additive: start new nodes first, then stop old ones,
+and do not restart 0.27.0 nodes against the migrated schema. The worker list is not a liveness signal for alerts; the
+node-down monitor still watches nodes only.
 Version 0.20.0's schema 8 requires draining every old direct-store node and worker before migration; old claimers
 ignore pins. Follow the [0.20.0 procedure](how-to/upgrading.md#upgrade-to-0200).
 Version 0.21.0 changes the contract of every container job type and of every type that takes a `ContainerEnded`;
@@ -171,9 +174,11 @@ cicada get mailbox "$actor"
 cicada get nodes
 ```
 
-The chosen owner must poll that type. A node row can help find it, but a live heartbeat proves neither eligibility
-nor polling; workers over HTTP have no node row. Other owners leave the work pending without new attempts, lost
-claims, failures or automatic reassignment. Start the owner with its original id and the needed type.
+The chosen owner must poll that type. A node row can help find it, but a live heartbeat proves neither eligibility nor
+polling. Workers over HTTP have no node row, but `GET /workers` shows when each last asked for work, which tells an
+owner that is away from one that finds no work; it does not prove eligibility either. Other owners leave the work
+pending without new attempts, lost claims, failures or automatic reassignment. Start the owner with its original id and
+the needed type.
 
 To change a pin, first plan for the actor's state and pending work: delete and recreate is a new life, and deletion
 purges its mailbox and removes descendants. A repeated create cannot move it. Pause, purge, cancel and delete can

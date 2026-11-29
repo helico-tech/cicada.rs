@@ -139,6 +139,7 @@ Use `{type}/{key}` from the canonical address, preserving its percent-encoded ke
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
 | Bulk cancel/retry | `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` |
 | Inspect nodes/counts | `GET /nodes`, `GET /nodes/{node}`, `GET /stats` |
+| Inspect workers | `GET /workers` |
 | Inspect/register/remove types | `GET /types`; `GET`, `PUT`, `DELETE /types/{name}` |
 | Manage watches | `GET`, `PUT`, `DELETE /watches` |
 | Follow state changes | `GET /changes` (SSE) |
@@ -218,6 +219,21 @@ worker.stop().await;
 Set a stable, unique `WorkerConfig::worker_id` for pinned work. Leases use that id, never the server's: a worker
 runs actors pinned to it and unpinned actors of its types. `Turn::node_id()` returns the worker's id. Returned creates
 in a `/leases/complete` report accept optional `pinnedTo` with the same bounds and absent/null rules as HTTP creates.
+
+From 0.28.1 a worker leaves a row in `GET /workers` (`ActorClient::workers()`) from its first lease request on, also
+when it finds no work, so an operator can tell a worker that is down from one that polls and finds nothing. Each row
+has the types of its latest request, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s since
+`lastSeen` or while it holds a lease, `suspect` under 2 min, else `dead`. A server writes a worker's row at most once
+per 10 s, so `lastSeen` lags by up to 10 s. The list is for display only: it grants nothing, and nothing reads it to
+decide who runs what. A worker never deregisters; rows last seen more than a day ago go.
+
+- A worker whose `poll_interval` is over about 20 s reads `suspect` while healthy: the 10 s throttle plus its poll gap
+  reach 30 s.
+- A dead worker reads `alive` until its leases expire.
+- A worker id equal to a node id merges their running turns in both views, and `apply_to_worker` defaults the worker id
+  to the host's `node_id`: give workers their own ids.
+- A random worker id leaves a dead row for up to a day after each restart; a stable `worker_id` avoids that.
+- An older server answers `404`, which `ActorClient::workers()` returns as an error.
 
 Upgrade all servers before sending `pinnedTo`; 0.19 servers reject it as an unknown field. A 0.19 worker over HTTP
 can still use a 0.20 server, which enforces pins, but cannot create pinned actors. This does not permit mixing old
