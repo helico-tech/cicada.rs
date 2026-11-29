@@ -18,9 +18,21 @@ when `create` makes a container; `create` of an existing container SHALL pull no
 ### Requirement: A spec can set namespaced sysctls
 
 `ContainerSpec` SHALL have `sysctls`, empty by default. Every runtime SHALL fail `create` with `InvalidSpec`, before
-anything is made, for an empty name, or a name or value with whitespace, `=` or a control character.
+anything is made, for a name outside the namespaced set (`net.*`, `fs.mqueue.*`, the IPC `kernel.*` sysctls,
+`kernel.hostname`, `kernel.domainname`), an empty name, a name with whitespace, `=` or a control character, or a value
+with a control character.
 
 #### Scenario: A bad name
 
 - **WHEN** `create` is called with the sysctl `net.ipv4 .ip_forward=0`
 - **THEN** it fails with `InvalidSpec` and makes nothing, on the fake and on Docker
+
+#### Scenario: A sysctl outside the namespaced set
+
+- **WHEN** `create` is called with the sysctl `vm.swappiness=10`
+- **THEN** it fails with `InvalidSpec` and makes nothing, on the fake and on Docker
+
+#### Scenario: A value with a space
+
+- **WHEN** `create` is called with the sysctl `net.ipv4.ip_local_port_range=40000 50000`
+- **THEN** it is accepted

@@ -18,15 +18,22 @@ the pull's error, never falling back to a local image.
 
 ### Requirement: Docker passes the sysctls
 
-The Docker runtime SHALL pass `sysctls` as the container's sysctls, and a name Docker refuses SHALL fail `create`
-with `InvalidSpec`.
+The Docker runtime SHALL pass `sysctls` as the container's sysctls.
 
 #### Scenario: ip_forward off
 
 - **WHEN** a container is created with the sysctl `net.ipv4.ip_forward=0` and started
 - **THEN** its `/proc/sys/net/ipv4/ip_forward` reads `0`
 
-#### Scenario: A sysctl Docker refuses
+## MODIFIED Requirements
 
-- **WHEN** `create` is called with the sysctl `vm.swappiness=10`
-- **THEN** it fails with `InvalidSpec`
+### Requirement: A missing image is pulled
+
+With the pull policy `IfMissing` (the default), `create` SHALL pull the image when the daemon does not have it, and
+SHALL fail with `ImageNotFound` and create no container when the registry does not have it. The policies `Never` and
+`Always` follow their own requirement.
+
+#### Scenario: An unknown tag
+
+- **WHEN** `create` is called with an image tag that no registry has
+- **THEN** it fails with kind `ImageNotFound` and `inspect` of the name returns `Missing`
