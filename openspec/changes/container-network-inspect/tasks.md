@@ -10,7 +10,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   answers from its stored specs, logs the call, and gets `Method::InspectNetwork` (decision 5). Verify: unit tests for
   each scenario of `specs/container-runtime/spec.md`, including a hand-written runtime that keeps the default;
   `cargo test -p cicada-containers --all-features`.
-- [ ] 2. **The Docker backend.** In `docker/map.rs`, a pure function from an inspected network, the asked name and the
+- [x] 2. **The Docker backend.** In `docker/map.rs`, a pure function from an inspected network, the asked name and the
   agreed API version to `Option<NetworkInfo>`: a network whose name differs is `None`, flags from `network_flags`,
   `isolated` false below 1.48 (decision 4). `inspect_network` in `docker/mod.rs` maps a 404 to `None`.
   `ensure_network` keeps its behaviour, including on an old daemon. Verify: map unit tests for the id-prefix case,

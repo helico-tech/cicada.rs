@@ -17,7 +17,7 @@ use crate::dirs::{Make, Stat};
 use crate::paths::{MountTarget, Mounted, place};
 use crate::{
     ContainerError, ContainerSpec, ContainerStatus, ContainerSummary, CopyFile, ErrorKind, LogCursor, LogLine,
-    LogStream, MountKind, NetworkSpec, Networking, OUT_OF_MEMORY, Resource, RuntimeInfo, Tmpfs,
+    LogStream, MountKind, NetworkInfo, NetworkSpec, Networking, OUT_OF_MEMORY, Resource, RuntimeInfo, Tmpfs,
 };
 
 const API_ISOLATED_NETWORK: ClientVersion = ClientVersion { major_version: 1, minor_version: 48 };
@@ -57,6 +57,24 @@ pub(super) fn network_flags(network: &NetworkInspect) -> (bool, bool) {
         GATEWAY_MODES.iter().all(|&key| options.get(key).is_some_and(|mode| mode == "isolated"))
     });
     (network.internal.unwrap_or(false), isolated)
+}
+
+/// The network `name` as [`inspect_network`](crate::ContainerRuntime::inspect_network) reports it from Docker's
+/// inspect at the agreed API `version`: `None` when the inspected network's name is not exactly `name`, as Docker
+/// matches an id or its prefix too. A daemon below API 1.48 keeps the isolated gateway modes in the options without
+/// implementing them, so `isolated` is `false` there: a check fails closed.
+pub(super) fn network_info(network: &NetworkInspect, name: &str, version: ClientVersion) -> Option<NetworkInfo> {
+    if network.name.as_deref() != Some(name) {
+        return None;
+    }
+    let (internal, isolated) = network_flags(network);
+    let labels = network.labels.iter().flatten().map(|(key, value)| (key.clone(), value.clone())).collect();
+    Some(NetworkInfo {
+        internal,
+        isolated: isolated && version >= API_ISOLATED_NETWORK,
+        labels,
+        ..NetworkInfo::new(name)
+    })
 }
 
 /// The HTTP status of a refusal by the daemon; `None` for every other error.
@@ -683,6 +701,57 @@ mod tests {
         assert_eq!(network_flags(&network), (true, false));
         network.options.as_mut().unwrap().insert(ipv6.into(), "isolated".into());
         assert_eq!(network_flags(&network), (true, true));
+    }
+
+    fn isolated_network(name: &str) -> NetworkInspect {
+        NetworkInspect {
+            name: Some(name.into()),
+            id: Some("4f1c2a9b7e".into()),
+            internal: Some(true),
+            options: Some(GATEWAY_MODES.map(|key| (key.to_owned(), "isolated".to_owned())).into()),
+            labels: Some(HashMap::from([("work".into(), "w1".into())])),
+            ..Default::default()
+        }
+    }
+
+    /// Scenario: A name that is an id prefix.
+    #[test]
+    fn an_inspected_network_whose_name_differs_is_missing() {
+        let api_1_48 = ClientVersion { major_version: 1, minor_version: 48 };
+        let network = isolated_network("net-w1");
+        for asked in ["4f1c2a9b7e", "4f1c", "net-w", "net-w1 ", "NET-W1"] {
+            assert_eq!(network_info(&network, asked, api_1_48), None, "{asked}");
+        }
+        assert_eq!(network_info(&NetworkInspect::default(), "net-w1", api_1_48), None, "no name");
+        assert!(network_info(&network, "net-w1", api_1_48).is_some());
+    }
+
+    #[test]
+    fn an_inspected_network_reports_its_flags_and_labels() {
+        let api_1_48 = ClientVersion { major_version: 1, minor_version: 48 };
+        let info = network_info(&isolated_network("net-w1"), "net-w1", api_1_48).unwrap();
+        assert_eq!((info.name.as_str(), info.internal, info.isolated), ("net-w1", true, true));
+        assert_eq!(info.labels, BTreeMap::from([("work".into(), "w1".into())]));
+        let api_1_49 = ClientVersion { major_version: 1, minor_version: 49 };
+        assert!(network_info(&isolated_network("net-w1"), "net-w1", api_1_49).unwrap().isolated);
+    }
+
+    /// Scenario: An old daemon.
+    #[test]
+    fn an_old_daemon_reports_no_isolated_network() {
+        let api_1_47 = ClientVersion { major_version: 1, minor_version: 47 };
+        let info = network_info(&isolated_network("net-w1"), "net-w1", api_1_47).unwrap();
+        assert_eq!((info.internal, info.isolated), (true, false));
+        assert_eq!(info.labels.len(), 1, "the labels stay");
+    }
+
+    #[test]
+    fn a_network_without_options_or_labels_reports_both_flags_false() {
+        let api_1_48 = ClientVersion { major_version: 1, minor_version: 48 };
+        let network = NetworkInspect { name: Some("plain".into()), ..Default::default() };
+        assert_eq!(network_info(&network, "plain", api_1_48), Some(NetworkInfo::new("plain")));
+        let network = NetworkInspect { labels: Some(HashMap::new()), options: Some(HashMap::new()), ..network };
+        assert_eq!(network_info(&network, "plain", api_1_48), Some(NetworkInfo::new("plain")));
     }
 
     fn server(status_code: u16, message: &str) -> DockerError {

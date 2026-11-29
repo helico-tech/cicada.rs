@@ -33,7 +33,8 @@ use crate::logs::{Pager, check_max_lines};
 use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogPage, NetworkSpec, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    CopyOut, ErrorKind, Label, LogCursor, LogPage, NetworkInfo, NetworkSpec, Resource, RuntimeInfo, Skipped, Swept,
+    VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -86,6 +87,8 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 ///   cannot be read (`none`; Docker's 501) fail with `Unsupported`.
 /// - [`info`](ContainerRuntime::info) asks `GET /version` and gives its `Arch` and `Os` as they are, with bollard's
 ///   request timeout (120 s) and no limit of its own.
+/// - [`inspect_network`](ContainerRuntime::inspect_network) asks Docker's network inspect, keeps only a network named
+///   exactly as asked, and reports `isolated` as `false` below API 1.48 (Docker 28).
 /// - [`copy_out`](ContainerRuntime::copy_out) reads Docker's archive of the path as a stream, on a blocking thread of
 ///   the host's Tokio runtime, and holds only the kept files. An error during the stream fails the whole call.
 /// - Secret environment goes to Docker only in the body of the create call, and an error message never holds a secret
@@ -591,6 +594,15 @@ impl ContainerRuntime for DockerRuntime {
                 None => Err(fail("create network", name, &e)),
             },
             Err(e) => Err(fail("create network", name, &e)),
+        }
+    }
+
+    async fn inspect_network(&self, name: &str) -> Result<Option<NetworkInfo>, ContainerError> {
+        let docker = self.docker().await?;
+        match docker.inspect_network(name, None::<InspectNetworkOptions>).await {
+            Ok(network) => Ok(map::network_info(&network, name, docker.client_version())),
+            Err(e) if status_code(&e) == Some(404) => Ok(None),
+            Err(e) => Err(fail("inspect network", name, &e)),
         }
     }
 
