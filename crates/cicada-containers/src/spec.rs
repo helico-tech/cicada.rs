@@ -49,6 +49,14 @@ pub struct ContainerSpec {
     pub init: bool,
     /// The most processes the container may run.
     pub pids_limit: Option<u64>,
+    /// Makes the container wait for secret files, which
+    /// [`start_with_files`](crate::ContainerRuntime::start_with_files) writes onto a tmpfs of it before its command
+    /// runs; [`start`](crate::ContainerRuntime::start) then runs the command with none. The files never land on the
+    /// runtime's disk and are gone with the container. The image needs `/bin/sh`, `dd` and `chmod` (busybox or
+    /// coreutils; a distroless image fails at start, as its exit and stderr say). The tmpfs must be writable by the
+    /// container's [`user`](Self::user), through its [`uid`](Tmpfs::uid), [`gid`](Tmpfs::gid) or
+    /// [`mode`](Tmpfs::mode); the files are owned by that user.
+    pub secret_files: bool,
 }
 
 impl ContainerSpec {
@@ -74,6 +82,7 @@ impl ContainerSpec {
             tmpfs: Vec::new(),
             init: false,
             pids_limit: None,
+            secret_files: false,
         }
     }
 }
@@ -100,6 +109,7 @@ impl fmt::Debug for ContainerSpec {
             .field("tmpfs", &self.tmpfs)
             .field("init", &self.init)
             .field("pids_limit", &self.pids_limit)
+            .field("secret_files", &self.secret_files)
             .finish()
     }
 }
@@ -257,7 +267,8 @@ impl VolumeSpec {
     }
 }
 
-/// A file for [`copy_in`](crate::ContainerRuntime::copy_in). `Debug` shows its path, mode and length, not its contents.
+/// A file for [`copy_in`](crate::ContainerRuntime::copy_in) or
+/// [`start_with_files`](crate::ContainerRuntime::start_with_files). `Debug` shows its path, mode and length, not its contents.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct CopyFile {
@@ -333,6 +344,7 @@ mod tests {
     #[test]
     fn a_new_spec_is_plain() {
         let spec = ContainerSpec::new("job-1", "alpine:3");
+        assert!(format!("{spec:?}").contains("secret_files: false"));
         assert_eq!((spec.name.as_str(), spec.image.as_str()), ("job-1", "alpine:3"));
         assert_eq!((spec.entrypoint, spec.command, spec.workdir, spec.user), (None, None, None, None));
         assert!(spec.env.is_empty() && spec.secret_env.is_empty() && spec.labels.is_empty());
@@ -340,6 +352,6 @@ mod tests {
         assert_eq!(spec.network, Networking::Default);
         assert_eq!((spec.cpu_millis, spec.memory_bytes, spec.pids_limit), (None, None, None));
         assert!(!spec.read_only_root && !spec.drop_all_capabilities && !spec.no_new_privileges && !spec.init);
-        assert!(spec.tmpfs.is_empty());
+        assert!(spec.tmpfs.is_empty() && !spec.secret_files);
     }
 }

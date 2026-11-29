@@ -74,6 +74,34 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// container runs at most once. Fails with `Conflict` for a missing one.
     async fn start(&self, name: &str) -> Result<(), ContainerError>;
 
+    /// Starts the created container `name` and gives it `files` before its command runs: for a container made with
+    /// [`secret_files`](ContainerSpec::secret_files), which gets small secrets, such as a token, on a tmpfs. The files
+    /// never land on the runtime's disk, are owned by the container's user, have their [`mode`](CopyFile::mode), and
+    /// are gone with the container. [`copy_in`](Self::copy_in) cannot do this: it writes only before start, below the
+    /// tmpfs that start mounts over it. For a container made with `secret_files`, [`start`](Self::start) is this call
+    /// with no files: its command runs without any.
+    ///
+    /// **The state first.** For a running, exited or failed container it is `Ok` and gives no files, without checking
+    /// them, as for `start`: a container runs at most once. Fails with `Conflict` for a missing one.
+    ///
+    /// **Checked before start.** Fails with `InvalidSpec`, nothing started, when the container was made without
+    /// `secret_files` and `files` is not empty, or when a file breaks a rule: the path rule of `copy_in` (absolute,
+    /// no `..` part, not `/`); no control character and no trailing space in its path; its folder is the target of a
+    /// tmpfs of the container, with no volume or bind mount at or below that target; a mode of at most `0o777`; at
+    /// most 16 files, each at most 64 KiB, with distinct paths. No message names a file's contents.
+    ///
+    /// The default calls `start` when `files` is empty and fails with `Unsupported` otherwise, so a runtime written
+    /// before this method compiles unchanged; the fake and the Docker backend implement it.
+    async fn start_with_files(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        if files.is_empty() {
+            return self.start(name).await;
+        }
+        Err(ContainerError::new(
+            ErrorKind::Unsupported,
+            format!("start {name}: start_with_files is not supported by this runtime"),
+        ))
+    }
+
     /// The status of the container `name`; [`ContainerStatus::Missing`] when there is none, not an error.
     async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError>;
 

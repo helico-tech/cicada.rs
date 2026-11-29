@@ -85,6 +85,64 @@ pub(crate) fn place_as<'p, 'm>(
     Ok((parts, mount))
 }
 
+/// The most secret files of one start.
+pub(crate) const SECRET_FILES_MAX: usize = 16;
+/// The most bytes of one secret file.
+pub(crate) const SECRET_FILE_MAX_BYTES: usize = 64 * 1024;
+
+/// The cleaned paths of the secret `files` for a start of the container `name` with `mounts`, in order; `InvalidSpec`
+/// for any file that breaks a rule of
+/// [`start_with_files`](crate::ContainerRuntime::start_with_files): the shared path rule, a control character or a
+/// trailing space in its path, a folder that is not the target of a tmpfs or has a volume or bind mount at or below
+/// it, a mode above `0o777`, more than [`SECRET_FILES_MAX`] files, one over [`SECRET_FILE_MAX_BYTES`], or a path
+/// given twice. Messages name paths and sizes, never contents.
+pub(crate) fn secret_paths(
+    name: &str,
+    files: &[crate::CopyFile],
+    mounts: &[MountTarget],
+) -> Result<Vec<String>, ContainerError> {
+    const ACTION: &str = "start";
+    let invalid = |why: String| ContainerError::new(ErrorKind::InvalidSpec, format!("{ACTION} {name}: {why}"));
+    if files.len() > SECRET_FILES_MAX {
+        return Err(invalid(format!("{} secret files, more than {SECRET_FILES_MAX}", files.len())));
+    }
+    let mut paths: Vec<String> = Vec::with_capacity(files.len());
+    for file in files {
+        let path = &file.path;
+        if path.chars().any(char::is_control) || path.ends_with(' ') {
+            return Err(invalid(format!("the secret file {path:?} has a control character or a trailing space")));
+        }
+        let parts = path_parts(ACTION, name, path)?;
+        let folder = &parts[..parts.len() - 1];
+        let tmpfs = mounts.iter().any(|m| m.mounted == Mounted::Tmpfs && m.parts == folder);
+        let mount_at_or_below = mounts.iter().any(|m| {
+            matches!(m.mounted, Mounted::Mount { .. })
+                && m.parts.len() >= folder.len()
+                && folder.iter().zip(&m.parts).all(|(a, b)| a == b)
+        });
+        if !tmpfs || mount_at_or_below {
+            return Err(invalid(format!(
+                "the secret file {path} is not in the folder of a tmpfs without a volume or bind mount at or below it"
+            )));
+        }
+        if file.mode > 0o777 {
+            return Err(invalid(format!("the secret file {path} has the mode {:#o}, above 0o777", file.mode)));
+        }
+        if file.contents.len() > SECRET_FILE_MAX_BYTES {
+            return Err(invalid(format!(
+                "the secret file {path} has {} bytes, more than {SECRET_FILE_MAX_BYTES}",
+                file.contents.len()
+            )));
+        }
+        let cleaned = format!("/{}", parts.join("/"));
+        if paths.contains(&cleaned) {
+            return Err(invalid(format!("the secret file {cleaned} is given twice")));
+        }
+        paths.push(cleaned);
+    }
+    Ok(paths)
+}
+
 /// The deepest mount strictly above the file of `parts`; `None` for the root.
 pub(crate) fn deepest_mount<'m>(parts: &[&str], mounts: &'m [MountTarget]) -> Option<&'m MountTarget> {
     mounts
@@ -110,6 +168,70 @@ mod tests {
         for bad in ["work/a", "/work/../etc/passwd", "/", "/./", "//", ""] {
             assert_eq!(path_parts("copy out of", "c", bad).unwrap_err().kind, ErrorKind::InvalidSpec, "{bad:?}");
         }
+    }
+
+    fn secret(path: &str, len: usize, mode: u32) -> crate::CopyFile {
+        crate::CopyFile { mode, ..crate::CopyFile::new(path, vec![b's'; len]) }
+    }
+
+    fn secret_error(files: &[crate::CopyFile], mounts: &[MountTarget]) -> String {
+        let error = secret_paths("c", files, mounts).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidSpec, "{error}");
+        assert!(error.message.starts_with("start c: "), "{error}");
+        error.message
+    }
+
+    #[test]
+    fn secret_files_go_into_the_folder_of_a_tmpfs() {
+        let mounts = [MountTarget::new("/run/secrets/", Mounted::Tmpfs), MountTarget::new("/work", RW)];
+        let files = [secret("/run/secrets/key", 3, 0o400), secret("/run//secrets/./token", 0, 0o777)];
+        assert_eq!(secret_paths("c", &files, &mounts).unwrap(), ["/run/secrets/key", "/run/secrets/token"]);
+        assert_eq!(secret_paths("c", &[], &[]).unwrap(), Vec::<String>::new());
+        let full = vec![secret("/run/secrets/a", SECRET_FILE_MAX_BYTES, 0o400)];
+        secret_paths("c", &full, &mounts).unwrap();
+    }
+
+    #[test]
+    fn a_secret_file_off_the_folder_of_a_tmpfs_is_refused() {
+        let mounts = [
+            MountTarget::new("/run/secrets", Mounted::Tmpfs),
+            MountTarget::new("/work", RW),
+            MountTarget::new("/scratch", Mounted::Tmpfs),
+            MountTarget::new("/scratch/cache", RW),
+            MountTarget::new("/shared", Mounted::Tmpfs),
+            MountTarget::new("/shared", RO),
+        ];
+        for path in [
+            "/etc/key",
+            "/run/key",
+            "/run/secrets/deeper/key",
+            "/work/key",
+            "/scratch/key",
+            "/shared/key",
+            "/run/secrets",
+            "relative/key",
+            "/run/../run/secrets/key",
+        ] {
+            secret_error(&[secret(path, 1, 0o400)], &mounts);
+        }
+    }
+
+    #[test]
+    fn a_secret_file_breaking_a_limit_is_refused_naming_no_contents() {
+        let mounts = [MountTarget::new("/run/secrets", Mounted::Tmpfs)];
+        for path in ["/run/secrets/a\nb", "/run/secrets/a\tb", "/run/secrets/key "] {
+            secret_error(&[secret(path, 1, 0o400)], &mounts);
+        }
+        let message = secret_error(&[secret("/run/secrets/key", 1, 0o1777)], &mounts);
+        assert!(message.contains("0o1777"), "{message}");
+        let big = secret("/run/secrets/key", SECRET_FILE_MAX_BYTES + 1, 0o400);
+        let message = secret_error(&[big], &mounts);
+        assert!(!message.contains("sss"), "{message}");
+        let twice = [secret("/run/secrets/key", 1, 0o400), secret("/run/secrets/./key", 1, 0o400)];
+        secret_error(&twice, &mounts);
+        let many: Vec<_> = (0..=SECRET_FILES_MAX).map(|i| secret(&format!("/run/secrets/{i}"), 1, 0o400)).collect();
+        secret_error(&many, &mounts);
+        secret_paths("c", &many[..SECRET_FILES_MAX], &mounts).unwrap();
     }
 
     #[test]

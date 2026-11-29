@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use crate::copy::{Collector, EntryKind};
 use crate::dirs::{Stat, ToMake, named, walk};
 use crate::logs::{check_max_lines, page};
-use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place};
+use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
     CopyOut, ErrorKind, Label, LogCursor, LogLine, LogPage, LogStream, MountKind, NetworkSpec, Networking, Resource,
@@ -29,6 +29,8 @@ const STOPPED_CODE: i64 = 143;
 /// timer, so it runs under paused time. A test scripts it: [`exit_with`](Self::exit_with) ends a running container,
 /// [`set_logs`](Self::set_logs) and [`push_log`](Self::push_log) give it output, [`put_file`](Self::put_file) gives
 /// it a file to copy out, [`make_dirs`](ContainerRuntime::make_dirs) keeps the folders it makes with their modes,
+/// [`start_with_files`](ContainerRuntime::start_with_files) keeps the secret files it gives, which
+/// [`secret_files`](Self::secret_files) reads back,
 /// [`set_info`](Self::set_info) sets what [`info`](ContainerRuntime::info) answers (`amd64` on `linux` until then),
 /// [`fail_next`](Self::fail_next) and [`fail_always`](Self::fail_always) make calls of a
 /// method fail without effect, and [`calls`](Self::calls) lists every call in order. A started
@@ -60,6 +62,8 @@ struct FakeContainer {
     files: BTreeMap<String, CopyFile>,
     /// The folders `make_dirs` made, by cleaned path, with their modes.
     dirs: BTreeMap<String, u32>,
+    /// The secret files `start_with_files` gave it, under their cleaned paths, in order.
+    secret_files: Vec<CopyFile>,
 }
 
 impl FakeContainer {
@@ -99,6 +103,8 @@ pub enum Method {
     MakeDirs,
     /// [`ContainerRuntime::start`].
     Start,
+    /// [`ContainerRuntime::start_with_files`].
+    StartWithFiles,
     /// [`ContainerRuntime::inspect`].
     Inspect,
     /// [`ContainerRuntime::logs`].
@@ -145,6 +151,13 @@ pub enum Call {
     },
     /// [`ContainerRuntime::start`].
     Start(String),
+    /// [`ContainerRuntime::start_with_files`] with the path and length of each file, as given, never its contents.
+    StartWithFiles {
+        /// The container.
+        name: String,
+        /// The path and the length in bytes of each file.
+        files: Vec<(String, usize)>,
+    },
     /// [`ContainerRuntime::inspect`].
     Inspect(String),
     /// [`ContainerRuntime::logs`].
@@ -200,6 +213,7 @@ impl Call {
             Self::CopyIn { .. } => Method::CopyIn,
             Self::MakeDirs { .. } => Method::MakeDirs,
             Self::Start(_) => Method::Start,
+            Self::StartWithFiles { .. } => Method::StartWithFiles,
             Self::Inspect(_) => Method::Inspect,
             Self::Logs { .. } => Method::Logs,
             Self::LogsSince { .. } => Method::LogsSince,
@@ -273,6 +287,18 @@ impl FakeRuntime {
         self.change(name, "put_file", |container| {
             container.files.insert(file.path.clone(), file);
         });
+    }
+
+    /// The secret files [`start_with_files`](ContainerRuntime::start_with_files) gave the container `name`, under their
+    /// cleaned paths, in order; none when it was started without them.
+    ///
+    /// # Panics
+    ///
+    /// When there is no container `name`.
+    pub fn secret_files(&self, name: &str) -> Vec<CopyFile> {
+        let state = self.lock();
+        let container = state.containers.get(name).unwrap_or_else(|| panic!("secret_files: no container {name:?}"));
+        container.secret_files.clone()
     }
 
     /// Sets what [`info`](ContainerRuntime::info) answers from now on, in place of `amd64` on `linux` without an id.
@@ -355,6 +381,7 @@ impl ContainerRuntime for FakeRuntime {
             logs: Vec::new(),
             files: BTreeMap::new(),
             dirs: BTreeMap::new(),
+            secret_files: Vec::new(),
         });
         Ok(())
     }
@@ -404,6 +431,26 @@ impl ContainerRuntime for FakeRuntime {
         if container.status == ContainerStatus::Created {
             container.status = ContainerStatus::Running;
         }
+        Ok(())
+    }
+
+    async fn start_with_files(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        let listed = files.iter().map(|file| (file.path.clone(), file.contents.len())).collect();
+        let mut state = self.enter(Call::StartWithFiles { name: name.into(), files: listed })?;
+        let container = state.containers.get_mut(name).ok_or_else(|| conflict(format!("no container {name}")))?;
+        if container.status != ContainerStatus::Created {
+            return Ok(()); // running or ended: a container runs at most once
+        }
+        if !container.spec.secret_files && !files.is_empty() {
+            return Err(ContainerError::new(
+                ErrorKind::InvalidSpec,
+                format!("start {name}: the container was made without secret_files"),
+            ));
+        }
+        let paths = secret_paths(name, files, &mount_targets(&container.spec))?;
+        container.secret_files =
+            files.iter().zip(paths).map(|(file, path)| CopyFile { path, ..file.clone() }).collect();
+        container.status = ContainerStatus::Running;
         Ok(())
     }
 
@@ -1367,5 +1414,156 @@ mod tests {
         started(&clone, "job-1");
         assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Running);
         assert_eq!(fake.calls(), clone.calls());
+    }
+
+    /// A container made with `secret_files` and a tmpfs at `/run/secrets`.
+    fn with_secrets(fake: &FakeRuntime, name: &str) {
+        let mut spec = ContainerSpec::new(name, "alpine:3");
+        spec.secret_files = true;
+        spec.read_only_root = true;
+        spec.user = Some("1000:1000".into());
+        spec.tmpfs.push(Tmpfs { uid: Some(1000), mode: Some(0o700), ..Tmpfs::new("/run/secrets") });
+        now(fake.create(&spec)).unwrap();
+    }
+
+    fn secret(path: &str, contents: &str, mode: u32) -> CopyFile {
+        CopyFile { mode, ..CopyFile::new(path, contents) }
+    }
+
+    /// Scenario: Files on a tmpfs.
+    #[test]
+    fn start_with_files_runs_the_container_with_its_files_on_a_tmpfs() {
+        let fake = FakeRuntime::new();
+        with_secrets(&fake, "job-1");
+        let files = [secret("/run/secrets/./key", "s3cret", 0o400), secret("/run/secrets/token", "t0ken", 0o440)];
+        now(fake.start_with_files("job-1", &files)).unwrap();
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Running);
+        assert_eq!(
+            fake.secret_files("job-1"),
+            [secret("/run/secrets/key", "s3cret", 0o400), secret("/run/secrets/token", "t0ken", 0o440)]
+        );
+    }
+
+    /// Scenario: Started without files.
+    #[test]
+    fn start_of_a_container_with_secret_files_runs_it_without_any() {
+        let fake = FakeRuntime::new();
+        with_secrets(&fake, "job-1");
+        now(fake.start("job-1")).unwrap();
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Running);
+        assert!(fake.secret_files("job-1").is_empty());
+        with_secrets(&fake, "job-2");
+        now(fake.start_with_files("job-2", &[])).unwrap();
+        assert_eq!(now(fake.inspect("job-2")).unwrap(), ContainerStatus::Running);
+    }
+
+    /// Scenario: Files for a running container.
+    #[test]
+    fn a_started_container_gets_no_secret_files_and_none_is_checked() {
+        let fake = FakeRuntime::new();
+        with_secrets(&fake, "job-1");
+        now(fake.start("job-1")).unwrap();
+        let outside = [secret("/etc/key", "x", 0o400)];
+        now(fake.start_with_files("job-1", &outside)).unwrap();
+        assert!(fake.secret_files("job-1").is_empty());
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        now(fake.start_with_files("job-1", &outside)).unwrap();
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Exited { code: 0 });
+        assert_eq!(kind(now(fake.start_with_files("gone", &outside))), ErrorKind::Conflict);
+    }
+
+    /// Scenarios: A file outside a tmpfs; Files without the flag.
+    #[test]
+    fn a_refused_secret_file_starts_nothing() {
+        let fake = FakeRuntime::new();
+        with_secrets(&fake, "job-1");
+        let files = [secret("/run/secrets/key", "x", 0o400), secret("/etc/key", "x", 0o400)];
+        assert_eq!(kind(now(fake.start_with_files("job-1", &files))), ErrorKind::InvalidSpec);
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Created);
+        assert!(fake.secret_files("job-1").is_empty());
+
+        let mut spec = ContainerSpec::new("plain", "alpine:3");
+        spec.tmpfs.push(Tmpfs::new("/run/secrets"));
+        now(fake.create(&spec)).unwrap();
+        let error = now(fake.start_with_files("plain", &files[..1])).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidSpec);
+        assert_eq!(error.message, "start plain: the container was made without secret_files");
+        assert_eq!(now(fake.inspect("plain")).unwrap(), ContainerStatus::Created);
+        now(fake.start_with_files("plain", &[])).unwrap();
+        assert_eq!(now(fake.inspect("plain")).unwrap(), ContainerStatus::Running, "no files: a plain start");
+    }
+
+    /// Scenario: The fake's call log.
+    #[test]
+    fn the_call_log_names_paths_and_lengths_only() {
+        let fake = FakeRuntime::new();
+        with_secrets(&fake, "job-1");
+        fake.fail_next(Method::StartWithFiles, ErrorKind::DaemonUnavailable);
+        let files = [secret("/run/secrets/key", "s3cret", 0o400)];
+        assert_eq!(kind(now(fake.start_with_files("job-1", &files))), ErrorKind::DaemonUnavailable);
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Created, "a scripted failure has no effect");
+        now(fake.start_with_files("job-1", &files)).unwrap();
+        let call = Call::StartWithFiles { name: "job-1".into(), files: vec![("/run/secrets/key".into(), 6)] };
+        assert_eq!(fake.calls()[1..], [call.clone(), Call::Inspect("job-1".into()), call]);
+        for output in
+            [format!("{:?}", fake.calls()), format!("{:#?}", fake), format!("{:?}", fake.secret_files("job-1"))]
+        {
+            assert!(!output.contains("s3cret"), "{output}");
+        }
+    }
+
+    /// A host's runtime written before `start_with_files`: only the required methods, forwarded to the fake.
+    struct Old(FakeRuntime);
+
+    #[async_trait]
+    impl ContainerRuntime for Old {
+        async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+            self.0.create(spec).await
+        }
+        async fn copy_in(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+            self.0.copy_in(name, files).await
+        }
+        async fn start(&self, name: &str) -> Result<(), ContainerError> {
+            self.0.start(name).await
+        }
+        async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+            self.0.inspect(name).await
+        }
+        async fn logs(&self, name: &str, tail_lines: u32) -> Result<String, ContainerError> {
+            self.0.logs(name, tail_lines).await
+        }
+        async fn stop(&self, name: &str, grace: Duration) -> Result<(), ContainerError> {
+            self.0.stop(name, grace).await
+        }
+        async fn remove(&self, name: &str) -> Result<(), ContainerError> {
+            self.0.remove(name).await
+        }
+        async fn list(&self, label: &Label) -> Result<Vec<ContainerSummary>, ContainerError> {
+            self.0.list(label).await
+        }
+        async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
+            self.0.ensure_network(spec).await
+        }
+        async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
+            self.0.ensure_volume(spec).await
+        }
+        async fn sweep(&self, label: &Label) -> Result<Swept, ContainerError> {
+            self.0.sweep(label).await
+        }
+    }
+
+    /// Scenario: A runtime written before start_with_files.
+    #[test]
+    fn a_runtime_without_start_with_files_refuses_files_and_starts_without() {
+        let fake = FakeRuntime::new();
+        let old = Old(fake.clone());
+        with_secrets(&fake, "job-1");
+        let error = now(old.start_with_files("job-1", &[secret("/run/secrets/key", "s3cret", 0o400)])).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert!(!error.message.contains("s3cret"), "{error}");
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Created);
+        now(old.start_with_files("job-1", &[])).unwrap();
+        assert_eq!(fake.calls().last(), Some(&Call::Start("job-1".into())), "the default calls start");
+        assert_eq!(now(fake.inspect("job-1")).unwrap(), ContainerStatus::Running);
     }
 }
