@@ -1,0 +1,496 @@
+//! A flow run as the target of a request (ADR 0081), on virtual time with `TestActors`: `Start` and its saved route,
+//! one caller per run, the outcome of each end sent in a turn of its own to a flow caller and to an actor caller, late
+//! starts, a deleted caller, a lost outcome sent again, the deepest output, and a run without a route.
+
+use std::time::Duration;
+
+use cicada::prelude::*;
+use cicada::store::{Message, OutcomeStatus};
+use cicada_actors::{
+    Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, ReplyRoute, ReplyTo, Step, Target,
+};
+use cicada_test::TestActors;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// What a child run does: sleeps `sleep` seconds when not zero, fails for good when `fail`, else returns `output`
+/// wrapped in `depth` arrays.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Job {
+    output: Value,
+    depth: u32,
+    fail: bool,
+    sleep: u64,
+}
+
+fn returning(output: Value) -> Job {
+    Job { output, ..Job::default() }
+}
+
+/// `test.child`: the reusable flow that callers start and wait for; its cleanup is the step `undo`.
+struct Child;
+
+impl Flow for Child {
+    const TYPE: &'static str = "test.child";
+    type Input = Job;
+    type Output = Value;
+
+    async fn run(&self, step: &mut Step, job: Job) -> Result<Value, HandlerError> {
+        if job.sleep > 0 {
+            step.sleep("nap", Duration::from_secs(job.sleep)).await?;
+        }
+        step.run("work", |_key| async { Ok(()) }).await?;
+        if job.fail {
+            return Err(HandlerError::permanent("the job failed"));
+        }
+        Ok((0..job.depth).fold(job.output, |inner, _| Value::Array(vec![inner])))
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, _job: Job) -> HandlerResult {
+        cleanup.run("undo", |_key| async { Ok(()) }).await
+    }
+}
+
+fn child(key: &str) -> FlowRun<Child> {
+    FlowRun::named(key)
+}
+
+async fn child_state(test: &TestActors, key: &str) -> FlowState<Job, Value> {
+    test.state(&child(key)).await
+}
+
+/// What `test.parent` starts: the child run `key` doing `job`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+struct Call {
+    key: String,
+    job: Job,
+}
+
+/// `test.parent`: starts its child run with `request_flow`, waits for it and returns the outcome, with a done output
+/// more than three levels deep replaced by its depth, so the parent's own output can be saved.
+struct Parent;
+
+impl Flow for Parent {
+    const TYPE: &'static str = "test.parent";
+    type Input = Call;
+    type Output = FlowOutcome<Value>;
+
+    async fn run(&self, step: &mut Step, call: Call) -> Result<FlowOutcome<Value>, HandlerError> {
+        let run = child(&call.key);
+        let initial = FlowState::new(call.job);
+        let request = step.request_flow::<Child>("start", Target::child(&run, &initial)).await?;
+        Ok(match step.wait("outcome", &request).await? {
+            FlowOutcome::FlowDone { run, output } if depth(&output) > 3 => {
+                FlowOutcome::FlowDone { run, output: json!({"depth": depth(&output)}) }
+            }
+            outcome => outcome,
+        })
+    }
+}
+
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn parent(key: &str) -> FlowRun<Parent> {
+    FlowRun::named(key)
+}
+
+async fn parent_state(test: &TestActors, key: &str) -> FlowState<Call, FlowOutcome<Value>> {
+    test.state(&parent(key)).await
+}
+
+/// `callers/<key>`: an actor that starts child runs and keeps the outcomes it gets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Caller(String);
+
+impl ActorRef for Caller {
+    const TYPE: &'static str = "callers";
+    type Message = CallerMsg;
+}
+
+/// The caller's family: its own command and the three outcome variants of `FlowOutcome`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum CallerMsg {
+    /// Creates the run `key`, independent of the caller, and starts it with an actor route, with `correlation` when
+    /// given, in one turn.
+    Ask {
+        key: String,
+        job: Job,
+        correlation: Option<String>,
+    },
+    FlowDone {
+        run: ActorAddress,
+        output: Value,
+    },
+    FlowCancelled {
+        run: ActorAddress,
+    },
+    FlowFailed {
+        run: ActorAddress,
+        reason: String,
+    },
+}
+
+/// One outcome a caller got, with the correlation id of its message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+struct Got {
+    outcome: Value,
+    correlation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+struct CallerState {
+    got: Vec<Got>,
+}
+
+struct CallerActor;
+
+impl Actor for CallerActor {
+    type Ref = Caller;
+    type State = CallerState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: CallerMsg) -> HandlerResult {
+        let outcome = match message {
+            CallerMsg::Ask { key, job, correlation } => {
+                turn.create(&child(&key), &FlowState::<_>::new(job))?;
+                let mut route = ReplyRoute::<FlowOutcome<Value>>::actor(turn.self_address().clone());
+                if let Some(id) = correlation {
+                    route = route.correlation(id);
+                }
+                turn.send(&child(&key), FlowMsg::start(route))?;
+                return Ok(());
+            }
+            CallerMsg::FlowDone { run, output } => json!({"type": "FlowDone", "run": run, "output": output}),
+            CallerMsg::FlowCancelled { run } => json!({"type": "FlowCancelled", "run": run}),
+            CallerMsg::FlowFailed { run, reason } => json!({"type": "FlowFailed", "run": run, "reason": reason}),
+        };
+        let correlation = turn.message().correlation_id.clone();
+        turn.state_mut().got.push(Got { outcome, correlation });
+        Ok(())
+    }
+}
+
+async fn got(test: &TestActors, key: &str) -> Vec<Got> {
+    test.state::<_, CallerState>(&Caller(key.to_owned())).await.got
+}
+
+async fn node() -> TestActors {
+    TestActors::builder()
+        .with(|node| node.host(FlowActor::new(Child)).host(FlowActor::new(Parent)).host(CallerActor))
+        .build()
+        .await
+        .unwrap()
+}
+
+fn addr(run: &impl ActorRef) -> ActorAddress {
+    run.address().unwrap()
+}
+
+fn actor_route(caller: &str, correlation: Option<&str>) -> ReplyRoute<FlowOutcome<Value>> {
+    let route = ReplyRoute::actor(ActorAddress::parse(&format!("callers/{caller}")).unwrap());
+    match correlation {
+        Some(id) => route.correlation(id),
+        None => route,
+    }
+}
+
+async fn start_with(test: &TestActors, key: &str, route: ReplyRoute<FlowOutcome<Value>>) -> Message {
+    test.send(&child(key), FlowMsg::start(route)).await
+}
+
+/// Scenario: A flow starts and awaits a child run.
+#[tokio::test(start_paused = true)]
+async fn a_flow_starts_and_awaits_a_child_run_and_gets_its_output() {
+    let test = node().await;
+    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: returning(json!(7)) })).await;
+    test.send(&parent("p"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+
+    let parent = parent_state(&test, "p").await;
+    assert_eq!(parent.status, FlowStatus::Done);
+    assert_eq!(parent.output, Some(FlowOutcome::FlowDone { run: addr(&child("c")), output: json!(7) }));
+    let child = child_state(&test, "c").await;
+    assert_eq!(
+        (child.status, child.output, child.armed, child.replied),
+        (FlowStatus::Done, Some(json!(7)), None, true)
+    );
+    let route =
+        ReplyTo::<FlowOutcome<Value>>::deserialize(json!({"run": "test.parent/p", "request": request_of(&parent)}))
+            .unwrap();
+    assert_eq!(child.reply, Some(route.into()));
+    assert!(test.failures().await.is_empty(), "nothing failed");
+}
+
+/// The message id of the parent's request `start`.
+fn request_of(state: &FlowState<Call, FlowOutcome<Value>>) -> String {
+    match &state.journal[0] {
+        cicada_actors::JournalEntry::Send { message, reply: true, create, .. } => {
+            assert_eq!(*create, Some(cicada_actors::CreateKind::Child), "the run is the caller's child");
+            message.as_str().to_owned()
+        }
+        other => panic!("not a request: {other:?}"),
+    }
+}
+
+/// The other two ends reach a flow caller: failed with the reason, after the cleanup; cancelled after the cleanup.
+#[tokio::test(start_paused = true)]
+async fn a_flow_caller_gets_the_failed_and_the_cancelled_ends() {
+    let test = node().await;
+    let failing = Job { fail: true, ..Job::default() };
+    test.create(&parent("f"), &FlowState::<_>::new(Call { key: "cf".into(), job: failing })).await;
+    test.send(&parent("f"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let reason = "the job failed".to_owned();
+    assert_eq!(
+        parent_state(&test, "f").await.output,
+        Some(FlowOutcome::FlowFailed { run: addr(&child("cf")), reason })
+    );
+    assert_eq!(child_state(&test, "cf").await.cleanup.len(), 1, "the cleanup ran first");
+
+    let sleeping = Job { sleep: 60, ..Job::default() };
+    test.create(&parent("x"), &FlowState::<_>::new(Call { key: "cx".into(), job: sleeping })).await;
+    test.send(&parent("x"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(child_state(&test, "cx").await.status, FlowStatus::Running, "the child sleeps");
+    test.send(&child("cx"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(parent_state(&test, "x").await.output, Some(FlowOutcome::FlowCancelled { run: addr(&child("cx")) }));
+    let cancelled = child_state(&test, "cx").await;
+    assert_eq!((cancelled.status, cancelled.cleanup.len(), cancelled.replied), (FlowStatus::Cancelled, 1, true));
+}
+
+/// Scenario: An actor caller.
+#[tokio::test(start_paused = true)]
+async fn an_actor_caller_gets_the_outcome_in_its_own_family_with_its_correlation_id() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    let failing = Job { fail: true, ..Job::default() };
+    test.send(&Caller("a".into()), CallerMsg::Ask { key: "k1".into(), job: failing, correlation: Some("c1".into()) })
+        .await;
+    test.send(&Caller("a".into()), CallerMsg::Ask { key: "k2".into(), job: returning(json!("ok")), correlation: None })
+        .await;
+    test.run_until_idle().await;
+
+    let mut outcomes = got(&test, "a").await;
+    outcomes.sort_by_key(|g| g.outcome["run"].as_str().unwrap().to_owned());
+    assert_eq!(
+        outcomes,
+        vec![
+            Got {
+                outcome: json!({"type": "FlowFailed", "run": "test.child/k1", "reason": "the job failed"}),
+                correlation: Some("c1".into()),
+            },
+            Got { outcome: json!({"type": "FlowDone", "run": "test.child/k2", "output": "ok"}), correlation: None },
+        ]
+    );
+    assert_eq!(child_state(&test, "k1").await.cleanup.len(), 1, "after the cleanup");
+}
+
+/// An actor route without a correlation id is saved with the `Start`'s, which the outcome then carries, whatever turn
+/// sends it.
+#[tokio::test(start_paused = true)]
+async fn an_actor_route_without_a_correlation_id_is_saved_with_the_starts() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.create(&child("k"), &FlowState::<_>::new(Job { sleep: 60, ..returning(json!(1)) })).await;
+    let mut options = SendOptions::new();
+    options.correlation_id = Some("from-start".into());
+    test.send_with(&child("k"), FlowMsg::start(actor_route("a", None)), options).await;
+    test.run_until_idle().await;
+    assert_eq!(child_state(&test, "k").await.reply, Some(actor_route("a", Some("from-start"))));
+    test.send(&child("k"), FlowMsg::Continue).await; // a poke without a correlation id
+    test.advance_time_by(Duration::from_secs(60)).await;
+    test.run_until_idle().await;
+    let outcomes = got(&test, "a").await;
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].correlation.as_deref(), Some("from-start"));
+}
+
+/// Scenario: A second caller.
+#[tokio::test(start_paused = true)]
+async fn a_second_start_keeps_the_first_route_and_another_route_fails_for_good() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.create(&Caller("b".into()), &CallerState::default()).await;
+    test.create(&child("k"), &FlowState::<_>::new(Job { sleep: 60, ..returning(json!(1)) })).await;
+    start_with(&test, "k", actor_route("a", Some("c1"))).await;
+    test.run_until_idle().await;
+    let first = child_state(&test, "k").await;
+
+    let same = start_with(&test, "k", actor_route("a", Some("c1"))).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&same).await.unwrap().status, OutcomeStatus::Done);
+    let restarted = child_state(&test, "k").await;
+    assert_eq!(restarted.reply, first.reply, "the same route changes nothing");
+    assert_ne!(restarted.armed, first.armed, "but the restart, as a host `Continue`");
+
+    let other = start_with(&test, "k", actor_route("b", Some("c2"))).await;
+    test.run_until_idle().await;
+    let record = test.outcome(&other).await.unwrap();
+    assert_eq!(record.status, OutcomeStatus::Failed);
+    assert!(record.error.as_deref().unwrap().contains("has a caller already"), "{record:?}");
+    assert_eq!(record.envelope.failures, 0, "for good");
+    let kept = child_state(&test, "k").await;
+    assert_eq!((kept.reply, kept.armed), (restarted.reply, restarted.armed), "the saved route and the timer stay");
+
+    test.advance_time_by(Duration::from_secs(60)).await;
+    test.run_until_idle().await;
+    assert_eq!(got(&test, "a").await.len(), 1);
+    assert_eq!(got(&test, "b").await, vec![]);
+    let late = start_with(&test, "k", actor_route("b", None)).await;
+    test.run_until_idle().await;
+    assert_eq!(test.outcome(&late).await.unwrap().status, OutcomeStatus::Failed, "also once ended");
+    assert_eq!(got(&test, "b").await, vec![]);
+}
+
+/// Scenario: A late start.
+#[tokio::test(start_paused = true)]
+async fn a_start_to_an_ended_run_without_a_route_replies_in_that_turn() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.create(&child("k"), &FlowState::<_>::new(returning(json!(5)))).await;
+    test.send(&child("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let done = child_state(&test, "k").await;
+    assert_eq!((done.status, done.armed, done.reply.clone()), (FlowStatus::Done, None, None), "a host start");
+
+    start_with(&test, "k", actor_route("a", Some("late"))).await;
+    assert_eq!(test.run_until_idle().await, 2, "the start, then the caller's turn");
+    let outcomes = got(&test, "a").await;
+    assert_eq!(
+        outcomes,
+        vec![Got {
+            outcome: json!({"type": "FlowDone", "run": "test.child/k", "output": 5}),
+            correlation: Some("late".into())
+        }]
+    );
+    let replied = child_state(&test, "k").await;
+    assert_eq!((replied.replied, replied.armed), (true, None));
+    test.send(&child("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(got(&test, "a").await.len(), 1, "replied once");
+}
+
+/// Scenario: A deleted caller; and a later public `Continue` that sends the outcome again.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_caller_does_not_keep_the_run_from_ending_and_a_public_continue_sends_again() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.send(
+        &Caller("a".into()),
+        CallerMsg::Ask {
+            key: "k".into(),
+            job: Job { sleep: 60, ..returning(json!(3)) },
+            correlation: Some("c1".into()),
+        },
+    )
+    .await;
+    test.run_until_idle().await;
+    test.system().delete_actor(&addr(&Caller("a".into()))).await.unwrap();
+    test.advance_time_by(Duration::from_secs(60)).await;
+    test.run_until_idle().await;
+    for _ in 0..10 {
+        test.advance_time_by(Duration::from_secs(60)).await;
+    }
+    test.run_until_idle().await;
+
+    let ended = child_state(&test, "k").await;
+    assert_eq!((ended.status, ended.output.clone(), ended.replied), (FlowStatus::Done, Some(json!(3)), false));
+    let lost = ended.armed.clone().expect("the outcome's `Continue` stays armed");
+    let record = test.system().outcome(&lost).await.unwrap().expect("its outcome");
+    assert_eq!(record.status, OutcomeStatus::Failed, "the outcome message failed");
+    assert!(test.pending(&child("k")).await.is_empty());
+
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.send(&child("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let outcomes = got(&test, "a").await;
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].outcome, json!({"type": "FlowDone", "run": "test.child/k", "output": 3}));
+    assert_eq!(outcomes[0].correlation.as_deref(), Some("c1"));
+    let replied = child_state(&test, "k").await;
+    assert_eq!((replied.replied, replied.armed), (true, None));
+}
+
+/// Scenario: A lost outcome sent again.
+#[tokio::test(start_paused = true)]
+async fn a_purged_outcome_continue_is_sent_again_by_a_public_continue() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.create(&child("k"), &FlowState::<_>::new(returning(json!(1)))).await;
+    start_with(&test, "k", actor_route("a", Some("c1"))).await;
+    // The start, the step, then the end that arms the outcome's `Continue`.
+    while child_state(&test, "k").await.status != FlowStatus::Done {
+        test.system().run_due_turns(1).await.unwrap();
+    }
+    let ended = child_state(&test, "k").await;
+    assert_eq!((ended.status, ended.replied), (FlowStatus::Done, false));
+    let armed = ended.armed.expect("the outcome's `Continue`");
+    assert_eq!(test.pending(&child("k")).await.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), vec![armed]);
+    test.system().purge_mailbox(&addr(&child("k"))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(got(&test, "a").await, vec![]);
+
+    test.send(&child("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(got(&test, "a").await.len(), 1);
+    let replied = child_state(&test, "k").await;
+    assert_eq!((replied.replied, replied.armed), (true, None));
+}
+
+/// An output 60 levels deep, the most a run saves, still fits in the outcome that wraps it.
+#[tokio::test(start_paused = true)]
+async fn an_output_sixty_levels_deep_is_replied() {
+    let test = node().await;
+    let deep = Job { depth: 60, ..returning(json!(1)) };
+    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: deep })).await;
+    test.send(&parent("p"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert!(test.failures().await.is_empty(), "nothing failed");
+    let output = parent_state(&test, "p").await.output;
+    assert_eq!(output, Some(FlowOutcome::FlowDone { run: addr(&child("c")), output: json!({"depth": 60}) }));
+}
+
+/// A run started by a host `Continue` sends nothing when it ends.
+#[tokio::test(start_paused = true)]
+async fn a_run_without_a_route_sends_nothing() {
+    let test = node().await;
+    test.create(&child("k"), &FlowState::<_>::new(returning(json!(1)))).await;
+    test.send(&child("k"), FlowMsg::Continue).await;
+    assert_eq!(test.run_until_idle().await, 3, "the start, the step, the end; no outcome turn");
+    let done = child_state(&test, "k").await;
+    assert_eq!((done.status, done.armed, done.reply, done.replied), (FlowStatus::Done, None, None, false));
+    let written = test.state_json(&child("k")).await.unwrap();
+    assert_eq!((written.get("reply"), written.get("replied")), (None, None));
+}
+
+/// The outcome's variants decode as a caller's family, and the typed outcome as a flow's reply.
+#[test]
+fn the_outcome_variants_decode_as_a_callers_family() {
+    let run = ActorAddress::parse("test.child/k").unwrap();
+    for outcome in [
+        FlowOutcome::FlowDone { run: run.clone(), output: json!({"n": 1}) },
+        FlowOutcome::FlowCancelled { run: run.clone() },
+        FlowOutcome::FlowFailed { run: run.clone(), reason: "why".into() },
+    ] {
+        let encoded = cicada::message::encode(&outcome).unwrap();
+        let family: CallerMsg = serde_json::from_value(serde_json::to_value(&outcome).unwrap()).unwrap();
+        let round = match family {
+            CallerMsg::FlowDone { run, output } => FlowOutcome::FlowDone { run, output },
+            CallerMsg::FlowCancelled { run } => FlowOutcome::FlowCancelled { run },
+            CallerMsg::FlowFailed { run, reason } => FlowOutcome::FlowFailed { run, reason },
+            CallerMsg::Ask { .. } => unreachable!(),
+        };
+        assert_eq!(round, outcome);
+        assert_eq!(encoded.message_type, serde_json::to_value(&outcome).unwrap()["type"]);
+    }
+    let typed: FlowOutcome<u32> =
+        serde_json::from_value(json!({"type": "FlowDone", "run": "test.child/k", "output": 7})).unwrap();
+    assert_eq!(typed, FlowOutcome::FlowDone { run, output: 7 });
+}

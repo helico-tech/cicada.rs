@@ -48,6 +48,16 @@ impl<T> ReplyRoute<T> {
     }
 }
 
+impl<T> ReplyRoute<T> {
+    /// The same route for replies of another type: the wire does not name the type.
+    pub(crate) fn retype<U>(self) -> ReplyRoute<U> {
+        match self {
+            Self::Flow(route) => ReplyRoute::Flow(ReplyTo::new(route.run, route.request)),
+            Self::Actor { to, correlation } => ReplyRoute::Actor { to, correlation },
+        }
+    }
+}
+
 impl<T: Serialize> ReplyRoute<T> {
     /// Sends `value` in the target's turn. A flow route sends as [`ReplyTo::send`]. An actor route needs a value
     /// from a message family tagged with `#[serde(tag = "type")]`. The caller's family must accept its type name
