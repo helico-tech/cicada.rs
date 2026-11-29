@@ -20,7 +20,7 @@ for a flow run); the contract change of every container job type; a `Step` helpe
 
 ## Order
 
-After `storable-values`.
+After `storable-values`. Before `actor-system-trait`.
 
 ## Impact
 
