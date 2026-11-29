@@ -21,7 +21,7 @@ container actor's `text.rs` uses it.
 
 ## Order
 
-After `reply-best-effort`.
+After `reply-best-effort`. Before `container-start-reply-route`.
 
 ## Impact
 

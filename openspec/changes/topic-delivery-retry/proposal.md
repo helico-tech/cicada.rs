@@ -21,7 +21,7 @@ crate's shared policy); the contract change of `cicada.topic` (a new optional fi
 
 ## Order
 
-After `container-network-inspect`. Before `container-pull-policy`.
+After `answer-keeps-request-headers`. Before `container-pull-policy`.
 
 ## Impact
 

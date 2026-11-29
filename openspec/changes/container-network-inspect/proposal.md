@@ -25,7 +25,7 @@ a host's own runtime written before it (`Unsupported`, as for the other later ca
 
 ## Order
 
-After `container-secret-files`. Before `topic-delivery-retry`.
+After `container-secret-files`. Before `turn-span-headers`.
 
 ## Impact
 
