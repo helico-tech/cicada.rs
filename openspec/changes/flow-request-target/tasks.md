@@ -24,6 +24,6 @@ Build on `flow-ends` as landed. Run the crate's tests: `cargo test -p cicada-act
   flow contract, and `FlowMsg`'s new variant for exhaustive matches) and ADR 0081. `docs-handoff.md` carries the items
   of "Docs this breaks" in the design; nothing new blocks. No edit to `README.md`, `AGENTS.md` or the handwritten docs.
   Verify: `cargo test -p cicada-examples --doc` and `--test docs`.
-- [ ] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate flow-request-target --strict`, commit, then
   `python3 scripts/gate.py run --e2e` (the sample service's contract changes).

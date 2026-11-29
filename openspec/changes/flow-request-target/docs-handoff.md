@@ -121,5 +121,7 @@ None. No doctest, link, guarantee row or skill route fails.
 
 ## Status
 
-The sections above are proposed text; none is written yet. Checks run on this branch are listed in the build report;
-`cargo test -p cicada-examples --doc` and `--test docs` pass without prose changes.
+Sections 1 to 5 are proposed text; none is written yet, and nothing blocks. On this branch (on `main` at 4989dd42):
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo test --workspace`
+with PostgreSQL: 3820 passed, 0 failed; `cargo test -p cicada-examples --doc` 53 passed, `--test docs` 11 passed,
+`--test skill` 18 passed; `openspec validate flow-request-target --strict` is valid.
