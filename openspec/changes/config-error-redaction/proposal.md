@@ -8,7 +8,7 @@ so nothing got worse, but a credential in a log is a leak (code review 2 of `rem
 
 ## What Changes
 
-- An error about a config file names the file, the line and what is wrong, but never quotes the file's values.
+- An error about a config file names the file, the line and the column, but never quotes the file's values.
 
 ## Out of scope
 
