@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.27.0 — unreleased
+## 0.27.0 — 2026-11-29
 
 A flow run now ends in one of three ways: done with the output its code returns, cancelled, or failed with a reason.
 An error of the flow code on the last attempt no longer leaves the run running with nothing armed. A run can be the
