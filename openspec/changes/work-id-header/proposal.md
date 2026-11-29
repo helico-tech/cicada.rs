@@ -29,7 +29,7 @@ turn caused by another work item, so a copied header names that item: there the 
 
 ## Order
 
-After `flow-request-target`. Before `topic-delivery-retry`.
+After `flow-request-target`. Before `container-secret-files`.
 
 ## Impact
 

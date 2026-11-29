@@ -16,7 +16,7 @@ so nothing got worse, but a credential in a log is a leak (code review 2 of `rem
 
 ## Order
 
-After `worker-view`.
+After `worker-view`. Before `reply-best-effort`.
 
 ## Impact
 
