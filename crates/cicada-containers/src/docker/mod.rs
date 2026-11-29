@@ -11,23 +11,26 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bollard::container::AttachContainerResults;
 use bollard::errors::Error as DockerError;
 use bollard::models::{ContainerInspectResponse, VolumeCreateRequest};
 use bollard::query_parameters::{
-    ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
-    DownloadFromContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
-    RemoveVolumeOptions, StartContainerOptions, StopContainerOptionsBuilder, UploadToContainerOptionsBuilder,
+    AttachContainerOptionsBuilder, ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
+    CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
+    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder, RemoveVolumeOptions, StartContainerOptions, StopContainerOptionsBuilder,
+    UploadToContainerOptionsBuilder,
 };
 use bollard::{ClientVersion, Docker};
 use futures::StreamExt;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 
 use self::map::{Upload, fail, kind_of, message_of, status_code};
 use crate::copy::Collector;
 use crate::dirs::{self, MAKE, Stat, ToMake};
 use crate::logs::{Pager, check_max_lines};
-use crate::paths::MountTarget;
+use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
     CopyOut, ErrorKind, Label, LogCursor, LogPage, NetworkSpec, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
@@ -64,6 +67,16 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 ///   unless the image names another, such as SIGINT (130) for `postgres`.
 /// - [`copy_in`](ContainerRuntime::copy_in) writes with a read-only root only below a volume or bind mount. It never
 ///   writes at or below a tmpfs, which Docker mounts only at start, over the file, and never onto a mount target.
+/// - A container made with [`secret_files`](ContainerSpec::secret_files) has stdin open once and an entrypoint that
+///   runs a fixed `/bin/sh` script before the command Docker would otherwise run (the spec's or the image's
+///   entrypoint, then the spec's command, or the image's when the spec sets no entrypoint); a spec and image with
+///   nothing to run fail `create` with `InvalidSpec`. [`start_with_files`](ContainerRuntime::start_with_files)
+///   attaches to stdin, starts the container and writes each file's mode, length and path, its bytes, and an end line.
+///   The script writes each file onto the tmpfs with its mode, then runs the command in its place, with stdin at its
+///   end. If stdin ends before the end line, as when the host dies between start and write, or a file cannot be
+///   written, the container exits 1 with a message that starts with `cicada:` on stderr, before its command runs; its
+///   logs tell that from the command's own exit 1. The contents travel only over the attach stream: never in the
+///   container's config, command line, logs or a layer.
 /// - [`make_dirs`](ContainerRuntime::make_dirs) asks Docker's archive stat for each part of a named folder from the
 ///   root, follows links itself, and uploads a tar of only the missing folders under their paths without links, owned
 ///   by uid and gid 0, so no existing folder's owner or mode changes. Docker's stat answers a link with its target
@@ -233,8 +246,15 @@ impl DockerRuntime {
             ));
         }
         self.pull_if_missing(docker, &spec.image).await?;
+        let body = if spec.secret_files {
+            let image = docker.inspect_image(&spec.image).await.map_err(|e| fail("inspect image", &spec.image, &e))?;
+            let config = image.config.unwrap_or_default();
+            map::secret_create_body(spec, config.entrypoint.as_deref(), config.cmd.as_deref())?
+        } else {
+            map::create_body(spec)
+        };
         let options = CreateContainerOptionsBuilder::new().name(name).build();
-        match docker.create_container(Some(options), map::create_body(spec)).await {
+        match docker.create_container(Some(options), body).await {
             Ok(_) => Ok(()),
             Err(e) if status_code(&e) == Some(409) => Ok(()), // created by someone else since the inspect
             Err(e) => Err(fail("create", name, &e)),
@@ -262,6 +282,48 @@ impl DockerRuntime {
         let tmpfs = host_config.and_then(|h| h.tmpfs.as_ref());
         let mounts = map::mount_targets(found.info.mounts.as_deref().unwrap_or_default(), tmpfs);
         Ok((found, read_only_root, mounts))
+    }
+
+    /// Starts the created container `found`, writing `files` to the stdin of its wrapper when it was made with
+    /// secret files; the state and the checks are the caller's.
+    async fn start_found(docker: &Docker, name: &str, found: &Found, files: &[CopyFile]) -> Result<(), ContainerError> {
+        let config = found.info.config.as_ref();
+        if !map::has_secret_wrapper(config.and_then(|c| c.entrypoint.as_deref())) {
+            if !files.is_empty() {
+                return Err(ContainerError::new(
+                    ErrorKind::InvalidSpec,
+                    format!("start {name}: the container was made without secret_files"),
+                ));
+            }
+            return Self::start_id(docker, name, &found.id).await;
+        }
+        let host_config = found.info.host_config.as_ref();
+        let tmpfs = host_config.and_then(|h| h.tmpfs.as_ref());
+        let mounts = map::mount_targets(found.info.mounts.as_deref().unwrap_or_default(), tmpfs);
+        let paths = secret_paths(name, files, &mounts)?;
+        let options = AttachContainerOptionsBuilder::new().stdin(true).stream(true).build();
+        let AttachContainerResults { mut output, mut input } =
+            docker.attach_container(&found.id, Some(options)).await.map_err(|e| fail("start", name, &e))?;
+        Self::start_id(docker, name, &found.id).await?;
+        let write_failed = |e: std::io::Error| {
+            ContainerError::new(ErrorKind::Other, format!("start {name}: cannot write the secret files: {e}"))
+        };
+        input.write_all(&map::secret_stdin(files, &paths)).await.map_err(write_failed)?;
+        input.shutdown().await.map_err(write_failed)?;
+        // Docker ends the attach once it has copied stdin; the container closes its stdin then (`StdinOnce`).
+        while let Some(frame) = output.next().await {
+            frame.map_err(|e| fail("start", name, &e))?;
+        }
+        Ok(())
+    }
+
+    /// Starts the container `id`; started by someone else since the inspect is `Ok`.
+    async fn start_id(docker: &Docker, name: &str, id: &str) -> Result<(), ContainerError> {
+        match docker.start_container(id, None::<StartContainerOptions>).await {
+            Ok(()) => Ok(()),
+            Err(e) if status_code(&e) == Some(304) => Ok(()),
+            Err(e) => Err(fail("start", name, &e)),
+        }
     }
 
     /// Sends each of `uploads` into the container `id`, for `action` on `name`.
@@ -365,16 +427,16 @@ impl ContainerRuntime for DockerRuntime {
     }
 
     async fn start(&self, name: &str) -> Result<(), ContainerError> {
+        self.start_with_files(name, &[]).await
+    }
+
+    async fn start_with_files(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
         let docker = self.docker().await?;
         let found = self.find(docker, name).await?.ok_or_else(|| conflict("start", name))?;
         if Self::status(name, &found)? != ContainerStatus::Created {
             return Ok(()); // running or ended: a container runs at most once
         }
-        match docker.start_container(&found.id, None::<StartContainerOptions>).await {
-            Ok(()) => Ok(()),
-            Err(e) if status_code(&e) == Some(304) => Ok(()), // started by someone else since the inspect
-            Err(e) => Err(fail("start", name, &e)),
-        }
+        Self::start_found(docker, name, &found, files).await
     }
 
     async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {

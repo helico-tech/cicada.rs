@@ -243,6 +243,78 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
     }
 }
 
+/// The script that the entrypoint of a container with secret files runs: it reads `<mode> <len> <path>` lines, each
+/// followed by `len` bytes, from stdin, writes each file with its mode, and at the line `end` runs its arguments in
+/// its place. A constant: nothing from a caller goes into shell code.
+pub(super) const SECRET_SCRIPT: &str = r#"umask 077
+fail() { echo "cicada: $1" >&2; exit 1; }
+while read -r mode len path; do
+  if [ "$mode" = end ]; then exec "$@"; fi
+  dd of="$path" bs=1 count="$len" 2>/dev/null || fail "cannot write the secret file $path"
+  chmod "$mode" "$path" || fail "cannot set the mode of the secret file $path"
+done
+fail "the secret files did not arrive""#;
+
+/// The `$0` of [`SECRET_SCRIPT`].
+const SECRET_ARGV0: &str = "cicada-secret-files";
+
+/// The wrapper's part of an entrypoint, before the command it runs.
+fn secret_wrapper() -> [&'static str; 4] {
+    ["/bin/sh", "-c", SECRET_SCRIPT, SECRET_ARGV0]
+}
+
+/// Whether the entrypoint of an inspected container is the wrapper of a container with secret files.
+pub(super) fn has_secret_wrapper(entrypoint: Option<&[String]>) -> bool {
+    entrypoint.is_some_and(|e| e.len() > 4 && e.iter().zip(secret_wrapper()).all(|(a, b)| a == b))
+}
+
+/// The body of Docker's create call for `spec` with [`secret_files`](ContainerSpec::secret_files): the body of
+/// [`create_body`] with stdin open once and the entrypoint `/bin/sh -c SCRIPT cicada-secret-files <argv>...`, and an
+/// empty command. `<argv>` is what Docker would run: the spec's entrypoint or else the image's, then the spec's
+/// command, or the image's only when the spec sets no entrypoint. An empty list counts as not set, as in Docker.
+/// `InvalidSpec` when `<argv>` is empty.
+pub(super) fn secret_create_body(
+    spec: &ContainerSpec,
+    image_entrypoint: Option<&[String]>,
+    image_command: Option<&[String]>,
+) -> Result<ContainerCreateBody, ContainerError> {
+    let set = |list: Option<&[String]>| list.filter(|l| !l.is_empty()).map(<[String]>::to_vec);
+    let spec_entrypoint = set(spec.entrypoint.as_deref());
+    let command = match (&spec_entrypoint, set(spec.command.as_deref())) {
+        (_, Some(command)) => command,
+        (None, None) => set(image_command).unwrap_or_default(),
+        (Some(_), None) => Vec::new(),
+    };
+    let entrypoint = spec_entrypoint.or_else(|| set(image_entrypoint)).unwrap_or_default();
+    let argv: Vec<String> = entrypoint.into_iter().chain(command).collect();
+    if argv.is_empty() {
+        return Err(ContainerError::new(
+            ErrorKind::InvalidSpec,
+            format!("create {}: secret files need a command, and neither the spec nor the image sets one", spec.name),
+        ));
+    }
+    Ok(ContainerCreateBody {
+        entrypoint: Some(secret_wrapper().into_iter().map(str::to_owned).chain(argv).collect()),
+        cmd: Some(Vec::new()),
+        open_stdin: Some(true),
+        stdin_once: Some(true),
+        attach_stdin: Some(true),
+        ..create_body(spec)
+    })
+}
+
+/// What [`SECRET_SCRIPT`] reads from stdin for `files` under their cleaned `paths`: per file `<mode in octal> <len>
+/// <path>\n` and its bytes, then `end\n`.
+pub(super) fn secret_stdin(files: &[CopyFile], paths: &[String]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (file, path) in files.iter().zip(paths) {
+        bytes.extend_from_slice(format!("{:o} {} {path}\n", file.mode, file.contents.len()).as_bytes());
+        bytes.extend_from_slice(&file.contents);
+    }
+    bytes.extend_from_slice(b"end\n");
+    bytes
+}
+
 /// The status of a container from Docker's state; `None` for a state Docker did not report.
 pub(super) fn status_of(state: &ContainerState) -> Option<ContainerStatus> {
     use ContainerStateStatusEnum as S;
@@ -452,6 +524,110 @@ pub(super) fn runtime_info(version: &SystemVersion, system: &SystemInfo) -> Resu
 mod tests {
     use super::*;
     use crate::{Mount, NetworkAttachment};
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The command the wrapper of `spec` runs, after the script and its `$0`, with the image's `entrypoint` and `cmd`.
+    fn wrapped(spec: &ContainerSpec, entrypoint: &[&str], cmd: &[&str]) -> Result<Vec<String>, ContainerError> {
+        let (entrypoint, cmd) = (strings(entrypoint), strings(cmd));
+        let body = secret_create_body(spec, Some(&entrypoint), Some(&cmd))?;
+        let full = body.entrypoint.unwrap();
+        assert_eq!(full[..4], secret_wrapper().map(str::to_owned));
+        assert!(has_secret_wrapper(Some(&full)));
+        assert_eq!(body.cmd, Some(vec![]), "an empty command: the image's would follow the wrapper");
+        assert_eq!((body.open_stdin, body.stdin_once, body.attach_stdin), (Some(true), Some(true), Some(true)));
+        Ok(full[4..].to_vec())
+    }
+
+    /// Scenarios: The image's command is kept; Nothing to run.
+    #[test]
+    fn the_wrapper_runs_what_docker_would_run() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.secret_files = true;
+        let image_ep = ["/entry", "-x"];
+        let image_cmd = ["serve", "--port=1"];
+        assert_eq!(wrapped(&spec, &image_ep, &image_cmd).unwrap(), ["/entry", "-x", "serve", "--port=1"]);
+        assert_eq!(wrapped(&spec, &[], &image_cmd).unwrap(), ["serve", "--port=1"]);
+
+        spec.command = Some(strings(&["run", "job"]));
+        assert_eq!(wrapped(&spec, &image_ep, &image_cmd).unwrap(), ["/entry", "-x", "run", "job"]);
+
+        spec.entrypoint = Some(strings(&["/bin/job"]));
+        assert_eq!(wrapped(&spec, &image_ep, &image_cmd).unwrap(), ["/bin/job", "run", "job"]);
+        spec.command = None;
+        assert_eq!(
+            wrapped(&spec, &image_ep, &image_cmd).unwrap(),
+            ["/bin/job"],
+            "no image command after an entrypoint"
+        );
+        spec.command = Some(vec![]);
+        assert_eq!(wrapped(&spec, &image_ep, &image_cmd).unwrap(), ["/bin/job"]);
+
+        spec.entrypoint = Some(vec![]);
+        spec.command = None;
+        assert_eq!(
+            wrapped(&spec, &image_ep, &image_cmd).unwrap(),
+            ["/entry", "-x", "serve", "--port=1"],
+            "empty is not set"
+        );
+        assert_eq!(secret_create_body(&spec, None, Some(&strings(&["sh"]))).unwrap().entrypoint.unwrap()[4..], ["sh"]);
+
+        for (entrypoint, cmd) in [(None, None), (Some(vec![]), Some(vec![]))] {
+            let error = secret_create_body(&spec, entrypoint.as_deref(), cmd.as_deref()).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidSpec);
+            assert!(error.message.starts_with("create job-1: "), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_secret_body_keeps_the_rest_of_the_spec() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.secret_files = true;
+        spec.command = Some(strings(&["cat", "/run/secrets/key"]));
+        spec.user = Some("1000:1000".into());
+        spec.read_only_root = true;
+        spec.tmpfs.push(Tmpfs { uid: Some(1000), ..Tmpfs::new("/run/secrets") });
+        let body = secret_create_body(&spec, None, None).unwrap();
+        let plain = create_body(&spec);
+        assert_eq!((body.image, body.user, body.host_config), (plain.image, plain.user, plain.host_config));
+        assert_eq!((plain.open_stdin, plain.entrypoint), (None, None), "a plain body has no stdin and no wrapper");
+    }
+
+    #[test]
+    fn only_the_wrapper_with_a_command_is_the_wrapper() {
+        let full: Vec<String> = secret_wrapper().into_iter().map(str::to_owned).chain(["true".to_owned()]).collect();
+        assert!(has_secret_wrapper(Some(&full)));
+        assert!(!has_secret_wrapper(Some(&full[..4])));
+        assert!(!has_secret_wrapper(None));
+        let mut other = full.clone();
+        other[2] = "echo hi".into();
+        assert!(!has_secret_wrapper(Some(&other)));
+        assert!(!has_secret_wrapper(Some(&strings(&["/bin/sh", "-c", "echo hi", "x", "y"]))));
+    }
+
+    #[test]
+    fn the_stdin_of_two_files_is_their_lines_and_bytes_then_end() {
+        let files = [
+            CopyFile { mode: 0o400, ..CopyFile::new("/run/secrets/./key", "s3cret") },
+            CopyFile { mode: 0o440, ..CopyFile::new("/run/secrets/token", "a\nb c\n") },
+        ];
+        let paths = strings(&["/run/secrets/key", "/run/secrets/token"]);
+        assert_eq!(
+            secret_stdin(&files, &paths),
+            b"400 6 /run/secrets/key\ns3cret440 6 /run/secrets/token\na\nb c\nend\n".to_vec()
+        );
+        assert_eq!(secret_stdin(&[], &[]), b"end\n".to_vec());
+    }
+
+    #[test]
+    fn the_script_is_the_designed_one() {
+        assert!(SECRET_SCRIPT.starts_with("umask 077\n"));
+        assert!(SECRET_SCRIPT.contains(r#"if [ "$mode" = end ]; then exec "$@"; fi"#));
+        assert!(SECRET_SCRIPT.contains(r#"dd of="$path" bs=1 count="$len" 2>/dev/null"#));
+        assert!(SECRET_SCRIPT.ends_with(r#"fail "the secret files did not arrive""#));
+    }
 
     #[test]
     fn isolated_networks_require_internal_and_api_1_48() {
