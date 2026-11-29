@@ -12,7 +12,7 @@ Normal lane, in the version the change loop names (0.27.0, with `flow-ends` and 
   comment changes, regenerate with `CICADA_UPDATE_CONTRACTS=true cargo test --workspace` and commit what it writes.
   Verify: the scenarios of `specs/scheduler` and `specs/container-actor` on virtual time, plus a schedule with
   `CopyHeaders` that keeps `work-id`; `cargo test -p cicada-actors`, `cargo test -p cicada-containers --all-features`.
-- [ ] 3. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md`: Added `CopyHeaders`, Changed the
+- [x] 3. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md`: Added `CopyHeaders`, Changed the
   scheduler's and container actor's correlation ids. `docs-handoff.md` carries the items of "Docs this breaks". No edit
   to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --doc` and `--test docs`.
 - [ ] 4. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,

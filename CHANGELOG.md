@@ -11,7 +11,9 @@ moves: a correction is a new version.
 
 A flow run now ends in one of three ways: done with the output its code returns, cancelled, or failed with a reason.
 An error of the flow code on the last attempt no longer leaves the run running with nothing armed. A run can be the
-target of a request: a flow or an actor starts it with a reply route and gets one outcome when it ends.
+target of a request: a flow or an actor starts it with a reply route and gets one outcome when it ends. The observer
+`CopyHeaders` carries a business work id header through every send of a piece of work, and the scheduler and the
+container actor keep the correlation id.
 
 **BREAKING** for every flow: each `Flow` impl adds `type Output` (`()` for none), `FlowMsg` has a new variant `Start`,
 and the contract of every flow type changes. Follow `docs/operations.md`, "Changing a contract": a new type name, or a
@@ -34,6 +36,11 @@ maintenance window.
   `Request<FlowOutcome<F::Output>>`; the target is a `Target::child` or `Target::create` of the run with its
   `FlowState<F::Input, F::Output>`, so the run and its `Start` commit with the request entry. Covered by
   `crates/cicada-actors/tests/flow_request.rs`.
+- `cicada`: `observer::CopyHeaders`, a ready-made observer. `CopyHeaders::new(["work-id"])` copies each named header
+  of a turn's message to every send of the turn, timers included, so a business work id follows a piece of work
+  through actors, replies and timers, on nodes and on HTTP workers. A send that sets the header keeps its own value; a
+  name the header limits refuse is a `HeaderNameError` at the start. Covered by `crates/cicada-test/tests/copy_headers.rs`
+  and the worker parity test.
 
 ### Changed
 
@@ -71,6 +78,12 @@ maintenance window.
   `; cleanup: …` part of the 1,000-character reason stays visible.
 - `cicada-examples`: the onboarding flow returns the provisioned workspace id as its output, and a step that fails on
   every attempt ends its run failed (`examples/tests/flow_onboarding.rs`, `examples/tests/flow_events.rs`).
+- `cicada-actors`: the scheduler's ticks, runs and deliveries carry the correlation id of the turn that sends them, so
+  a schedule's deliveries carry that of the message that last armed it (`Start`, or an `Update` with a schedule); a
+  client's `Run` carries its own. They had none before.
+- `cicada-containers`: the container actor's end and progress messages carry the turn's correlation id, as its polls
+  already did: that of the message that last armed the poll (`Start`, or a later `Stop`, `Remove`, `Check` or `Start`).
+  They had none before.
 
 ## 0.26.0 — 2026-11-29
 
