@@ -13,7 +13,8 @@ A ready-made actor that answers a request in a later turn now keeps the requeste
 placement pool and the job graph store the headers and correlation id of the request and put them on their own step
 message, so with `CopyHeaders` a grant sent in another session's `Release` carries the requester's work id, not the
 releaser's. A topic subscriber can give a retry policy in its `Subscribe`, so a delivery whose turn fails is tried
-again before the message fails.
+again before the message fails. A container spec can choose when its image is pulled, so a local image is never
+fetched from a public registry, and can set namespaced sysctls.
 
 **BREAKING** for hosts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and `cicada.topic`: their contracts
 change. Their type names are fixed, so follow `docs/operations.md`, "Changing a contract", with one maintenance window
@@ -21,6 +22,21 @@ for all four.
 
 ### Added
 
+- `cicada-containers`: a pull policy. `ContainerSpec::pull` is a `PullPolicy`: `IfMissing` (the default, as before),
+  `Never` or `Always`. It acts only when `create` makes a container; a create of an existing name pulls nothing. With
+  `Never` a missing image fails with `ImageNotFound` and no registry is contacted, so a local image such as
+  `factory/proxy:dev` is never pulled from someone else's namespace on Docker Hub. With `Always` every create that
+  makes a container pulls first, and a failed pull fails it, never falling back to the local image. The fake models no
+  images, so the policy changes nothing there. Covered by the unit tests of `docker/map.rs` and the E2E class
+  `ContainerDockerTest`.
+- `cicada-containers`: sysctls. `ContainerSpec::sysctls` is a map of namespaced kernel parameters, such as
+  `net.ipv4.ip_forward` = `0`, passed to Docker's create; empty by default. Allowed: `net.*`, `fs.mqueue.*`, the IPC
+  sysctls `kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`,
+  `kernel.shmmni`, `kernel.shm_rmid_forced`, and `kernel.hostname` and `kernel.domainname`. Both runtimes fail
+  `create` with `InvalidSpec`, before anything is looked up or made, for another name (Docker would accept it at create
+  and fail only at start), an empty one, one with whitespace, `=` or a control character, or a value with a control
+  character; a value may hold spaces. Covered by the unit tests of `spec.rs`, `fake.rs` and `docker/map.rs` and the E2E
+  class `ContainerDockerTest`.
 - `cicada-actors`: a topic subscriber's retry policy. `TopicMsg::Subscribe` has `retry: Option<RetryPolicy>`, built
   with `TopicMsg::subscribe(subscriber)` or `TopicMsg::subscribe_with_retry(subscriber, policy)`; none by default, as
   before. The topic stores it in `TopicState::retries`, a list of `SubscriberRetry { subscriber, retry }` read with

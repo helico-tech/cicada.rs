@@ -19,7 +19,7 @@ Follow `design.md`; the specs are `specs/container-runtime/spec.md` and `specs/c
   -p cicada-e2e -- --nocapture`.
 - [x] 5. **The isolation probe fix** (decision 5): the isolated network's inspect has no gateway and the probe has no
   default route; the plain internal control stays; the comment says why. Verify: the same E2E class.
-- [ ] 6. **Changelog and docs handoff.** Two Added lines under `## 0.28.0 — unreleased`; `docs-handoff.md` from the
+- [x] 6. **Changelog and docs handoff.** Two Added lines under `## 0.28.0 — unreleased`; `docs-handoff.md` from the
   design's "Docs this breaks"; no edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p
   cicada-examples --test docs`.
 - [ ] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
