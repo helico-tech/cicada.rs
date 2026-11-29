@@ -169,7 +169,7 @@ async fn node() -> (TestActors, Scripted) {
     source.0.lock().unwrap().clock = Some(test.clock().clone());
     test.create(&topic(), &TopicState::default()).await;
     test.create(&Sink, &SinkState::default()).await;
-    test.send(&topic(), TopicMsg::Subscribe { subscriber: addr(&Sink) }).await;
+    test.send(&topic(), TopicMsg::subscribe(addr(&Sink))).await;
     test.create(&NodeDownMonitor, &NodeDownMonitorState::new(topic()).unwrap()).await;
     witness(&test, "cicada.node-down").await;
     test.run_until_idle().await;
@@ -448,7 +448,7 @@ async fn a_missing_topic_rolls_the_check_back_and_repair_with_rearm_delivers_onc
     assert_eq!(source.reads(), 2, "the timer is lost");
 
     test.create(&topic(), &TopicState::default()).await;
-    test.send(&topic(), TopicMsg::Subscribe { subscriber: addr(&Sink) }).await;
+    test.send(&topic(), TopicMsg::subscribe(addr(&Sink))).await;
     send(&test, NodeDownMonitorMsg::Rearm).await;
     test.advance_time_by(secs(30)).await;
     assert_eq!(alerted_ids(&test).await, ["n1"]);
@@ -548,7 +548,7 @@ async fn an_unstarted_system_reads_the_real_node_rows_without_a_row_of_its_own()
 
     host.create(&topic(), &TopicState::default()).await.unwrap();
     host.create(&Sink, &SinkState::default()).await.unwrap();
-    host.send(&topic(), TopicMsg::Subscribe { subscriber: addr(&Sink) }).await.unwrap();
+    host.send(&topic(), TopicMsg::subscribe(addr(&Sink))).await.unwrap();
     host.create(&NodeDownMonitor, &NodeDownMonitorState::new(topic()).unwrap()).await.unwrap();
     host.send(&NodeDownMonitor, NodeDownMonitorMsg::Rearm).await.unwrap();
     let run = || async { while host.run_due_turns(8).await.unwrap() > 0 {} };

@@ -132,7 +132,7 @@ async fn a_delivery_whose_read_of_the_store_fails_is_tried_again_and_arrives_onc
     let topic = Topic::named("orders");
     db.system.create(&topic, &TopicState::default()).await.unwrap();
     db.system.create(&worker("a"), &WorkerState::default()).await.unwrap();
-    db.system.send(&topic, TopicMsg::Subscribe { subscriber: addr(&worker("a")) }).await.unwrap();
+    db.system.send(&topic, TopicMsg::subscribe(addr(&worker("a")))).await.unwrap();
     db.run_until_idle().await;
     let publish = TopicMsg::publish(WorkerMsg::Note { text: "shipped".into() }).unwrap();
     db.system.send(&topic, publish).await.unwrap();

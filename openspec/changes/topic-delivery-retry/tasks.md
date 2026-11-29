@@ -3,12 +3,12 @@
 Normal lane, **BREAKING** (the next minor). Follow `design.md`; the spec is `specs/topic/spec.md`. Built together with
 `answer-keeps-request-headers` by one builder (ADR 0083, siblings), after it.
 
-- [ ] 1. **The policy in `Subscribe` and the state.** `TopicMsg::Subscribe` gets `retry: Option<RetryPolicy>` (serde
+- [x] 1. **The policy in `Subscribe` and the state.** `TopicMsg::Subscribe` gets `retry: Option<RetryPolicy>` (serde
   default, skipped when `None`); `TopicState` gets `retries: Vec<SubscriberRetry>` (serde default, skipped when empty);
   `TopicMsg::subscribe` and `TopicMsg::subscribe_with_retry`. A repeated `Subscribe` keeps the place and replaces the
   policy; `Unsubscribe` and a dropped subscriber remove it (decisions 1–5). Verify: unit tests for the state rules;
   `cargo test -p cicada-actors --lib topic`.
-- [ ] 2. **Delivery with the policy.** `deliver` reads the subscriber's policy from the state and sets it on the send;
+- [x] 2. **Delivery with the policy.** `deliver` reads the subscriber's policy from the state and sets it on the send;
   the rustdoc says that a retried turn can be overtaken (decision 7). The examples and tests use the constructors
   (`examples/src/node_down.rs` included). Verify: the scenarios of `specs/topic/spec.md` with `TestActors` on virtual
   time; `cargo test -p cicada-actors --test topic`; `cargo test -p cicada-examples`.

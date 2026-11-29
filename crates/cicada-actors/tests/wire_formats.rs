@@ -265,7 +265,7 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
     let note = TopicMsg::publish(WorkerMsg::Note { text: "hi".into() }).unwrap();
     let message = json!({"type": "Note", "payload": {"text": "hi"}});
     let topic = [
-        (TopicMsg::Subscribe { subscriber: a.clone() }, json!({"type": "Subscribe", "subscriber": "worker/a"})),
+        (TopicMsg::subscribe(a.clone()), json!({"type": "Subscribe", "subscriber": "worker/a"})),
         (TopicMsg::Unsubscribe { subscriber: a.clone() }, json!({"type": "Unsubscribe", "subscriber": "worker/a"})),
         (note.clone(), json!({"type": "Publish", "message": message})),
     ];
@@ -1693,7 +1693,7 @@ async fn the_states_the_actors_write_pass_their_samples() {
 
     let topic = Topic::named("orders");
     test.create(&topic, &TopicState::default()).await;
-    test.send(&topic, TopicMsg::Subscribe { subscriber: addr(&worker("a")) }).await;
+    test.send(&topic, TopicMsg::subscribe(addr(&worker("a")))).await;
     test.run_until_idle().await;
     let written = test.state_json(&topic).await.unwrap();
     assert_eq!(written, json!({"subscribers": ["worker/a"]}));

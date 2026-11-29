@@ -1,9 +1,12 @@
 //! The topic, on virtual time with `TestActors` (ADR 0028): subscribers, a delivery to each in a turn of its own, the
-//! drop of a subscriber that is not there, and a refused delivery that fails for good.
+//! drop of a subscriber that is not there, and a refused delivery that fails for good. And a subscriber's retry policy.
 
 mod common;
 
+use std::time::Duration;
+
 use cicada::prelude::*;
+use cicada::retry::Backoff;
 use cicada::store::OutcomeStatus;
 use cicada::{FailureCause, WatchTarget};
 use cicada_actors::{StoredMessage, Topic, TopicActor, TopicMsg, TopicState};
@@ -40,7 +43,7 @@ async fn node() -> TestActors {
 
 async fn subscribe(test: &TestActors, subscriber: &str) {
     let subscriber = ActorAddress::parse(subscriber).unwrap();
-    test.send(&topic(), TopicMsg::Subscribe { subscriber }).await;
+    test.send(&topic(), TopicMsg::subscribe(subscriber)).await;
     test.run_until_idle().await;
 }
 
@@ -271,4 +274,146 @@ async fn a_topic_watches_itself_and_not_its_subscribers() {
     subscribe(&test, "worker/a").await;
     let watches = test.system().watches(None, Some(&WatchTarget::from(addr(&worker("a")))), None, 10).await.unwrap();
     assert!(watches.items.is_empty());
+}
+
+// A subscriber's deliveries can be retried.
+
+/// `flaky/{id}`: fails the first two turns of each message, then notes its text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Flaky {
+    id: String,
+}
+
+impl ActorRef for Flaky {
+    const TYPE: &'static str = "flaky";
+    type Message = FlakyMsg;
+}
+
+fn flaky(id: &str) -> Flaky {
+    Flaky { id: id.into() }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum FlakyMsg {
+    Note { text: String },
+}
+
+struct FlakyActor;
+
+impl Actor for FlakyActor {
+    type Ref = Flaky;
+    type State = WorkerState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: FlakyMsg) -> HandlerResult {
+        if turn.message().failures < 2 {
+            return Err(HandlerError::msg("the outside system is down"));
+        }
+        let FlakyMsg::Note { text } = message;
+        turn.state_mut().log.push(text);
+        Ok(())
+    }
+}
+
+/// [`node`] with `flaky/a`, which the witness watches too.
+async fn flaky_node() -> TestActors {
+    let test = TestActors::builder()
+        .with(|node| node.host(TopicActor).host(WorkerActor).host(WitnessActor).host(FlakyActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&topic(), &TopicState::default()).await;
+    test.create(&worker("b"), &WorkerState::default()).await;
+    test.create(&flaky("a"), &WorkerState::default()).await;
+    witness(&test, "cicada.topic").await;
+    test.system().watch(&WatchTarget::parse("flaky").unwrap(), &addr(&Witness)).await.unwrap();
+    test
+}
+
+fn attempts(n: u32) -> RetryPolicy {
+    RetryPolicy::new(n, Backoff::Fixed { delay: Duration::from_secs(1) }).unwrap()
+}
+
+async fn send_and_run(test: &TestActors, message: TopicMsg) {
+    test.send(&topic(), message).await;
+    test.run_until_idle().await;
+}
+
+/// The `Failed` the witness was told of `flaky/a`.
+async fn flaky_failures(test: &TestActors) -> Vec<cicada::Failed> {
+    told(test).await.into_iter().filter(|f| f.actor == addr(&flaky("a"))).collect()
+}
+
+/// The retry policies of the deliveries pending for `flaky/a`, whose mailbox is paused.
+async fn pending_retries(test: &TestActors) -> Vec<Option<RetryPolicy>> {
+    test.pending(&flaky("a")).await.into_iter().map(|m| m.retry).collect()
+}
+
+/// Scenario: A subscriber that fails twice.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_with_three_attempts_handles_the_message_on_its_third_turn() {
+    let test = flaky_node().await;
+    send_and_run(&test, TopicMsg::subscribe_with_retry(addr(&flaky("a")), attempts(3))).await;
+    publish(&test, "shipped").await;
+    test.advance_time_by(Duration::from_secs(10)).await;
+    assert_eq!(test.state::<_, WorkerState>(&flaky("a")).await.log, ["shipped"]);
+    assert!(flaky_failures(&test).await.is_empty(), "nothing failed, so nothing reaches the dead letters");
+}
+
+/// Scenario: No policy.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_without_a_policy_fails_the_message_at_once() {
+    let test = flaky_node().await;
+    send_and_run(&test, TopicMsg::subscribe(addr(&flaky("a")))).await;
+    publish(&test, "shipped").await;
+    test.advance_time_by(Duration::from_secs(10)).await;
+    let failed = flaky_failures(&test).await;
+    assert_eq!(failed.iter().map(|f| (f.cause, f.attempts)).collect::<Vec<_>>(), [(FailureCause::Handler, 1)]);
+    assert!(test.state::<_, WorkerState>(&flaky("a")).await.log.is_empty());
+}
+
+/// Scenario: Subscribe again without a policy. A policy changed after a publish applies to its delivery, as the
+/// delivery reads it when it runs.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_that_subscribes_again_without_a_policy_keeps_its_place_and_loses_the_retry() {
+    let test = flaky_node().await;
+    send_and_run(&test, TopicMsg::subscribe_with_retry(addr(&flaky("a")), attempts(3))).await;
+    send_and_run(&test, TopicMsg::subscribe(addr(&worker("b")))).await;
+    test.system().pause_mailbox(&addr(&flaky("a"))).await.unwrap();
+    publish(&test, "first").await;
+    assert_eq!(pending_retries(&test).await, [Some(attempts(3))]);
+    test.system().pause_mailbox(&addr(&topic())).await.unwrap();
+    test.send(&topic(), note("second")).await;
+    test.send(&topic(), TopicMsg::subscribe(addr(&flaky("a")))).await;
+    test.system().resume_mailbox(&addr(&topic())).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(subscribers(&test).await, ["flaky/a", "worker/b"], "its place is kept");
+    assert!(test.state::<_, TopicState>(&topic()).await.retries.is_empty());
+    assert_eq!(pending_retries(&test).await, [Some(attempts(3)), None]);
+}
+
+/// Scenario: Unsubscribe or a dropped subscriber.
+#[tokio::test(start_paused = true)]
+async fn unsubscribe_and_a_dropped_subscriber_remove_the_policy() {
+    let test = flaky_node().await;
+    send_and_run(&test, TopicMsg::subscribe_with_retry(addr(&flaky("a")), attempts(3))).await;
+    send_and_run(&test, TopicMsg::subscribe_with_retry(addr(&worker("ghost")), attempts(2))).await;
+    assert_eq!(test.state::<_, TopicState>(&topic()).await.retries.len(), 2);
+    send_and_run(&test, TopicMsg::Unsubscribe { subscriber: addr(&flaky("a")) }).await;
+    publish(&test, "shipped").await;
+    let state = test.state::<_, TopicState>(&topic()).await;
+    assert!(state.subscribers.is_empty() && state.retries.is_empty(), "{state:?}");
+    let json = test.state_json(&topic()).await.unwrap();
+    assert_eq!(json, serde_json::json!({"subscribers": []}), "no retries left in the stored state");
+}
+
+/// Scenario: Old state.
+#[tokio::test(start_paused = true)]
+async fn a_topic_stored_without_retries_delivers_without_a_retry() {
+    let test = flaky_node().await;
+    test.system().delete_actor(&addr(&topic())).await.unwrap();
+    test.create(&topic(), &serde_json::json!({"subscribers": ["flaky/a"]})).await;
+    test.system().pause_mailbox(&addr(&flaky("a"))).await.unwrap();
+    publish(&test, "shipped").await;
+    assert_eq!(pending_retries(&test).await, [None]);
 }

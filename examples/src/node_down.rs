@@ -73,7 +73,7 @@ pub async fn read_problem(system: &ActorSystem) -> Result<Option<NodeReadProblem
 
 async fn subscribe(system: &ActorSystem) -> Result<(), OpError> {
     system.create(&alerts(), &TopicState::default()).await?;
-    system.send(&alerts(), TopicMsg::Subscribe { subscriber: address(&Pager)? }).await?;
+    system.send(&alerts(), TopicMsg::subscribe(address(&Pager)?)).await?;
     Ok(())
 }
 
