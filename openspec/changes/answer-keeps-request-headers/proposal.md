@@ -12,8 +12,11 @@ scheduler and the container actor. Factory asked on 2026-11-29 (its stories 0009
 ## What Changes
 
 - The permit pool, and each other ready-made actor that answers a request in a later turn, keeps the chosen headers
-  of the request it answers: it stores them with the waiter and sets them on its answer. `CopyHeaders` leaves a header
-  that a send already sets, so the answer keeps the requester's work id.
+  of the request it answers: it stores them with the waiter and puts them on the message it sends itself before
+  answering, so `CopyHeaders` carries them on to the answer and the answer keeps the requester's work id.
+
+- **BREAKING:** the state contracts of `cicada.permits`, `cicada.placement` and `cicada.job-graph` change (design,
+  decision 3), so this ships in a minor version, after 0.27.1 is released.
 
 To decide in the design: which actors this covers (permit pool for sure; job graph, placement pool, rate limiter,
 debouncer, batcher and topic each checked: who answers whom, in whose turn); which headers are kept (those of
@@ -31,7 +34,7 @@ After `turn-span-headers`. Before `topic-delivery-retry`.
 
 ## Impact
 
-Crates: cicada-actors.
+Crates: cicada-actors, cicada.
 
 `crates/cicada-actors/src/permits.rs` and the other actors the design names, their contracts and the files in
 `docs/reference/contracts`. Docs handoff: the actors guide's part on work ids and `CopyHeaders`.
