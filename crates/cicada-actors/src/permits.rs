@@ -1,7 +1,7 @@
 //! The permit pool (ADR 0058): an actor that lets at most its capacity of requests hold a permit at once, queues the
 //! rest in FIFO order, and fences each grant with a number that only goes up.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
@@ -9,6 +9,7 @@ use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
 use serde::{Deserialize, Serialize};
 
+use crate::headers;
 use crate::supervisor::retry_policy;
 
 /// The largest capacity and queue bound of a pool.
@@ -189,6 +190,13 @@ pub struct PermitHolder {
     pub grant: u64,
     /// True once a `granted` notice to it committed; while false, a failed grant `Notify` frees the permit.
     pub notified: bool,
+    /// The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets
+    /// them on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// A request waiting for a permit.
@@ -203,6 +211,13 @@ pub struct WaitingRequest {
     /// The message type of its notices; not empty, at most 200 characters, without NUL.
     #[schemars(length(min = 1, max = 200))]
     pub message_type: String,
+    /// The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets
+    /// them on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// A state or a message of a pool out of its bounds; it prints why.
@@ -310,10 +325,12 @@ impl PermitsState {
             )));
         }
         let mut seen = HashSet::new();
-        let held = self.holders.iter().map(|h| (&h.request, &h.message_type));
-        for (request, message_type) in held.chain(self.waiting.iter().map(|w| (&w.request, &w.message_type))) {
+        let held = self.holders.iter().map(|h| (&h.request, &h.message_type, &h.headers, &h.correlation_id));
+        let waiting = self.waiting.iter().map(|w| (&w.request, &w.message_type, &w.headers, &w.correlation_id));
+        for (request, message_type, kept, correlation_id) in held.chain(waiting) {
             check_request(request)?;
             check_message_type(message_type)?;
+            headers::check(kept, correlation_id.as_deref()).map_err(InvalidPermits)?;
             if !seen.insert(request.as_str()) {
                 return Err(InvalidPermits(format!("the request '{request}' is in the books twice")));
             }
@@ -365,6 +382,11 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPermits> {
 /// made room; its `granted` notice follows in a `Notify` that the pool sends itself, and so does each `check` of an
 /// `Audit`. A `Notify` reads the state when it runs, so a holder that is gone fails only its own notice.
 ///
+/// A request keeps the headers of its first `Acquire`, without trace context and within 1,024 bytes, and its
+/// correlation id. Each `Notify` for it carries them, so with `CopyHeaders` on the node a notice sent in a later turn,
+/// such as a grant in another session's `Release`, carries the requester's work id, not the releaser's. A request
+/// without a header stores none, and its notices then take that header of the turn that sends them.
+///
 /// A delivered permit comes back only by a `Release` that names its grant number, from the holder or an operator; no
 /// timeout and no audit frees one. A holder that is gone before its `granted` notice ever committed costs nothing: the
 /// pool watches itself, and the `Failed` of its own grant `Notify` frees that permit and grants the next waiter. A
@@ -405,8 +427,11 @@ impl Actor for PermitsActor {
             }
             PermitsMsg::Audit => {
                 let state = turn.state();
-                let held = state.holders.iter().filter(|h| h.notified).map(|h| h.request.clone());
-                let requests: Vec<String> = held.chain(state.waiting.iter().map(|w| w.request.clone())).collect();
+                let held = state.holders.iter().filter(|h| h.notified);
+                let held = held.map(|h| (h.request.clone(), h.headers.clone(), h.correlation_id.clone()));
+                let waiting =
+                    state.waiting.iter().map(|w| (w.request.clone(), w.headers.clone(), w.correlation_id.clone()));
+                let requests: Vec<Notice> = held.chain(waiting).collect();
                 notify_later(turn, requests, true)?;
             }
             PermitsMsg::Notify { request, check } => {
@@ -445,16 +470,20 @@ async fn acquire(
         let (to, message_type) = (waiting.to.clone(), waiting.message_type.clone());
         return tell(turn, &to, &message_type, &request, PermitNoticeKind::Queued, None).await;
     }
+    let kept = headers::kept(&turn.message().headers, turn.self_address());
+    let correlation_id = turn.message().correlation_id.clone();
+    let state = turn.state();
     if state.holders.len() < state.capacity as usize && state.waiting.is_empty() {
         let grant = state.next_grant;
         let next_grant = next_grant(grant)?;
         tell(turn, &to, &message_type, &request, PermitNoticeKind::Granted, Some(grant)).await?;
         let state = turn.state_mut();
         state.next_grant = next_grant;
-        state.holders.push(PermitHolder { request, to, message_type, grant, notified: true });
+        let holder = PermitHolder { request, to, message_type, grant, notified: true, headers: kept, correlation_id };
+        state.holders.push(holder);
     } else if state.waiting.len() < state.max_waiting as usize {
         tell(turn, &to, &message_type, &request, PermitNoticeKind::Queued, None).await?;
-        turn.state_mut().waiting.push(WaitingRequest { request, to, message_type });
+        turn.state_mut().waiting.push(WaitingRequest { request, to, message_type, headers: kept, correlation_id });
     } else {
         tell(turn, &to, &message_type, &request, PermitNoticeKind::Refused, None).await?;
     }
@@ -478,23 +507,25 @@ fn grant_waiting(turn: &mut Turn<PermitsActor>) -> HandlerResult {
         let grant = state.next_grant;
         let next_grant = next_grant(grant)?;
         let state = turn.state_mut();
-        let WaitingRequest { request, to, message_type } = state.waiting.remove(0);
+        let WaitingRequest { request, to, message_type, headers, correlation_id } = state.waiting.remove(0);
         state.next_grant = next_grant;
-        state.holders.push(PermitHolder { request: request.clone(), to, message_type, grant, notified: false });
-        granted.push(request);
+        granted.push((request.clone(), headers.clone(), correlation_id.clone()));
+        state.holders.push(PermitHolder { request, to, message_type, grant, notified: false, headers, correlation_id });
     }
     notify_later(turn, granted, false)
 }
 
-/// Sends the pool one `Notify` for each request, with the shared retry policy and this message's correlation id, and
-/// watches the pool itself, so it hears of a `Notify` that fails.
-fn notify_later(turn: &mut Turn<PermitsActor>, requests: Vec<String>, check: bool) -> HandlerResult {
+/// A request to notify, with the headers and the correlation id of its `Acquire`.
+type Notice = (String, BTreeMap<String, String>, Option<String>);
+
+/// Sends the pool one `Notify` for each request, with the shared retry policy and the headers and correlation id of
+/// the request's `Acquire`, and watches the pool itself, so it hears of a `Notify` that fails.
+fn notify_later(turn: &mut Turn<PermitsActor>, requests: Vec<Notice>, check: bool) -> HandlerResult {
     if requests.is_empty() {
         return Ok(());
     }
-    for request in requests {
-        let mut options = SendOptions::new().retry(retry_policy());
-        options.correlation_id = turn.message().correlation_id.clone();
+    for (request, kept, correlation_id) in requests {
+        let options = headers::step_options(&kept, correlation_id.as_deref());
         turn.send_self_with(PermitsMsg::Notify { request, check }, options)?;
     }
     let itself = turn.self_address().clone();

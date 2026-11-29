@@ -4,6 +4,7 @@
 
 mod common;
 
+use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
 use cicada::{FailureCause, WatchTarget};
@@ -59,8 +60,19 @@ fn pool() -> Permits {
 /// A node with the pool `cicada.permits/builds` of `capacity` and `max_waiting`, the holders `holder/a` through
 /// `holder/e`, the worker `worker/a`, and the witness, which watches the pool.
 async fn node(capacity: u32, max_waiting: u32) -> TestActors {
+    node_observed(capacity, max_waiting, None).await
+}
+
+/// [`node`] with `copy` observing its turns.
+async fn node_observed(capacity: u32, max_waiting: u32, copy: Option<CopyHeaders>) -> TestActors {
     let test = TestActors::builder()
-        .with(|node| node.host(PermitsActor).host(HolderActor).host(WorkerActor).host(WitnessActor))
+        .with(|node| {
+            let node = node.host(PermitsActor).host(HolderActor).host(WorkerActor).host(WitnessActor);
+            match copy {
+                Some(copy) => node.observe(copy),
+                None => node,
+            }
+        })
         .build()
         .await
         .unwrap();
@@ -516,20 +528,125 @@ async fn a_waiter_granted_before_its_check_runs_gets_only_its_grant() {
     assert_eq!(holders(&test).await, [("a".to_owned(), 2)]);
 }
 
-/// A notice of a `Notify` carries the correlation id of the message that made it.
+/// A notice of a `Notify` carries the correlation id of the request's `Acquire`, not that of the release that made it.
 #[tokio::test(start_paused = true)]
-async fn a_grant_notice_carries_the_correlation_id_of_the_release() {
+async fn a_grant_notice_carries_the_correlation_id_of_its_acquire_not_of_the_release() {
     let test = node(1, 10).await;
     ask(&test, "a").await;
-    ask(&test, "b").await;
+    test.send_with(&pool(), acquire("b"), SendOptions::new().correlation_id("b-1")).await;
+    test.run_until_idle().await;
     test.system().pause_mailbox(&addr(&holder("b"))).await.unwrap();
     let release = PermitsMsg::Release { request: "a".into(), grant: 1 };
     test.send_with(&pool(), release, SendOptions::new().correlation_id("c1")).await;
     test.run_until_idle().await;
     let pending = test.pending(&holder("b")).await;
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].correlation_id.as_deref(), Some("c1"));
+    assert_eq!(pending[0].correlation_id.as_deref(), Some("b-1"));
     assert!(pending[0].retry.is_some(), "with the shared retry policy");
+}
+
+// A grant carries the headers of its request.
+
+/// A node of capacity 1 that copies `work-id` and `traceparent`, where `holder/a` holds the only permit and `holder/b`
+/// waits, its `Acquire` sent with `options`; `holder/b`'s mailbox is paused, so its notices stay pending.
+async fn b_waits(options: SendOptions) -> TestActors {
+    let test = node_observed(1, 10, Some(CopyHeaders::new(["work-id", "traceparent"]).unwrap())).await;
+    test.send_with(&pool(), acquire("a"), SendOptions::new().header("work-id", "a")).await;
+    test.run_until_idle().await;
+    test.system().pause_mailbox(&addr(&holder("b"))).await.unwrap();
+    test.send_with(&pool(), acquire("b"), options).await;
+    test.run_until_idle().await;
+    test
+}
+
+/// `holder/a` releases with `work-id=a`, a correlation id of its own and the trace context `00-a…`.
+async fn a_releases(test: &TestActors) {
+    let options = SendOptions::new().correlation_id("a-release").header("work-id", "a").header("traceparent", A_TRACE);
+    test.send_with(&pool(), PermitsMsg::Release { request: "a".into(), grant: 1 }, options).await;
+    test.run_until_idle().await;
+}
+
+const A_TRACE: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-aaaaaaaaaaaaaaaa-01";
+const B_TRACE: &str = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-bbbbbbbbbbbbbbbb-01";
+
+/// The correlation id and the `work-id` and `traceparent` headers of each notice pending for `holder/b`.
+async fn b_notices(test: &TestActors) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+    let pending = test.pending(&holder("b")).await;
+    pending
+        .into_iter()
+        .map(|m| (m.correlation_id, m.headers.get("work-id").cloned(), m.headers.get("traceparent").cloned()))
+        .collect()
+}
+
+/// Scenario: A grant sent in another session's release.
+#[tokio::test(start_paused = true)]
+async fn a_grant_sent_in_another_sessions_release_carries_the_headers_of_its_acquire() {
+    let test = b_waits(SendOptions::new().correlation_id("b-1").header("work-id", "b")).await;
+    a_releases(&test).await;
+    let notices = b_notices(&test).await;
+    assert_eq!(notices[1..], [(Some("b-1".into()), Some("b".into()), Some(A_TRACE.into()))]);
+    assert_eq!(notices[0], (Some("b-1".into()), Some("b".into()), None), "queued in its own turn");
+    let held = &state(&test).await.holders[0];
+    assert_eq!(
+        (held.headers.get("work-id").map(String::as_str), held.correlation_id.as_deref()),
+        (Some("b"), Some("b-1"))
+    );
+}
+
+/// Scenario: Trace context is not kept.
+#[tokio::test(start_paused = true)]
+async fn the_trace_context_of_an_acquire_is_not_kept_and_its_grant_continues_the_releasing_turn() {
+    let options = SendOptions::new().correlation_id("b-1").header("work-id", "b").header("traceparent", B_TRACE);
+    let test = b_waits(options).await;
+    assert_eq!(state(&test).await.waiting[0].headers.keys().collect::<Vec<_>>(), ["work-id"]);
+    a_releases(&test).await;
+    assert_eq!(b_notices(&test).await[1], (Some("b-1".into()), Some("b".into()), Some(A_TRACE.into())));
+}
+
+/// Scenario: A request without the header.
+#[tokio::test(start_paused = true)]
+async fn a_request_without_the_header_gets_the_releasers_value_the_known_limit() {
+    let test = b_waits(SendOptions::new()).await;
+    a_releases(&test).await;
+    assert_eq!(b_notices(&test).await[1], (None, Some("a".into()), Some(A_TRACE.into())));
+}
+
+/// A repeated `Acquire` keeps the headers of the first, and an audit's `check` carries them too.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_acquire_keeps_the_first_headers_and_a_check_carries_them() {
+    let test = b_waits(SendOptions::new().correlation_id("b-1").header("work-id", "b")).await;
+    test.send_with(&pool(), acquire("b"), SendOptions::new().correlation_id("b-2").header("work-id", "b2")).await;
+    test.run_until_idle().await;
+    let audit = SendOptions::new().correlation_id("op").header("work-id", "operator");
+    test.send_with(&pool(), PermitsMsg::Audit, audit).await;
+    test.run_until_idle().await;
+    let notices = b_notices(&test).await;
+    assert_eq!(notices[1], (Some("b-2".into()), Some("b2".into()), None), "answered in its own turn");
+    assert_eq!(notices[2], (Some("b-1".into()), Some("b".into()), None), "the check of the audit");
+}
+
+/// Scenario: State from before the change.
+#[tokio::test(start_paused = true)]
+async fn waiters_stored_without_headers_get_the_headers_of_the_turn_that_grants_them() {
+    let test = node_observed(1, 10, Some(CopyHeaders::new(["work-id"]).unwrap())).await;
+    test.system().delete_actor(&addr(&pool())).await.unwrap();
+    let old = serde_json::json!({"capacity": 1, "maxWaiting": 10, "nextGrant": 2,
+        "holders": [{"request": "a", "to": "holder/a", "messageType": "Permit", "grant": 1, "notified": true}],
+        "waiting": [{"request": "b", "to": "holder/b", "messageType": "Permit"}]});
+    test.create(&pool(), &old).await;
+    assert!(state(&test).await.waiting[0].headers.is_empty());
+    test.system().pause_mailbox(&addr(&holder("b"))).await.unwrap();
+    a_releases(&test).await;
+    assert_eq!(b_notices(&test).await, [(None, Some("a".into()), None)]);
+}
+
+/// A created pool with a stored header that breaks the rules is refused.
+#[tokio::test(start_paused = true)]
+async fn a_create_with_stored_trace_context_is_refused() {
+    let json = serde_json::json!({"capacity": 1, "maxWaiting": 10,
+        "waiting": [{"request": "b", "to": "holder/b", "messageType": "Permit", "headers": {"traceparent": "x"}}]});
+    let decoded = serde_json::from_value::<PermitsState>(json);
+    assert!(decoded.is_err_and(|e| e.to_string().contains("trace header")));
 }
 
 async fn pool_watches(test: &TestActors) -> Vec<cicada::watch::Watch> {

@@ -4,12 +4,12 @@ Normal lane, **BREAKING** (the next minor). Follow `design.md`; the specs are `s
 `specs/placement-pool/spec.md` and `specs/job-graph/spec.md`. Built together with `topic-delivery-retry` by one
 builder (ADR 0083, siblings).
 
-- [ ] 1. **The stored headers.** A shared helper in `cicada-actors` that takes a message's headers and returns those to
+- [x] 1. **The stored headers.** A shared helper in `cicada-actors` that takes a message's headers and returns those to
   keep: trace context left out (`traceparent`, `tracestate`, `baggage`, `cicada-link-*`), name order, at most 1,024
   UTF-8 bytes of names and values, a skipped header logged at `warn` by name only (decision 2), and a check used by
   the actors' `check()`. Verify: unit tests for the exclusions, the bound (a big header skipped, a smaller later one
   kept) and the check; `cargo test -p cicada-actors --lib`.
-- [ ] 2. **Permit pool.** `WaitingRequest` and `PermitHolder` get `headers` and `correlation_id` (serde default, skipped
+- [x] 2. **Permit pool.** `WaitingRequest` and `PermitHolder` get `headers` and `correlation_id` (serde default, skipped
   when empty), filled from the `Acquire`, kept by a repeated `Acquire`, carried to the holder, and set on the `Notify`
   self-send of each notice; `check()` refuses bad stored headers. Verify: the scenarios of `specs/permit-pool/spec.md`
   with `TestActors` on virtual time and `CopyHeaders::new(["work-id"])`; `cargo test -p cicada-actors --test permits`.

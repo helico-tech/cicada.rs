@@ -30,6 +30,7 @@ pub mod debouncer;
 mod error;
 pub mod event;
 pub mod flow;
+mod headers;
 pub mod heartbeat_watch;
 pub mod job_graph;
 pub mod node_down;
