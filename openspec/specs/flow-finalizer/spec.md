@@ -143,14 +143,15 @@ accepted replies in cancelling SHALL affect only the active cleanup wait, preser
 
 ### Requirement: Cleanup failures and observations follow ordinary flow recovery
 
-Cleanup continuations SHALL use Flow::retry; handler failures SHALL keep cancelling progress, while unapplied/unknown
-commits follow core lease and claim-limit rules. Public Continue SHALL recover the active cleanup phase; repeated
+Cleanup continuations SHALL use Flow::retry; handler failures SHALL keep cancelling progress until the cleanup code's
+error is permanent or on the last attempt, which ends the run as failed, while unapplied/unknown commits follow core
+lease and claim-limit rules. Public Continue SHALL recover the active cleanup phase; repeated
 Cancel SHALL not. Delete SHALL stay immediate without finalization and pause SHALL delay cleanup. No automatic
 resource cleanup or synthetic core notification SHALL be promised. Application sends and terminal status are separate turns.
 
 #### Scenario: Exhausted or lost cleanup continuation
 
-- **WHEN** cleanup retries exhaust or its armed message is purged
+- **WHEN** cleanup retries exhaust through a refusal, a killed turn or a panic, or its armed message is purged
 - **THEN** the run stays cancelling and public Continue normalizes then replays saved cleanup progress
 - **AND** a parked cleanup wait remains parked until its reply or supported timeout, without polling
 
@@ -167,6 +168,12 @@ resource cleanup or synthetic core notification SHALL be promised. Application s
 - **WHEN** the run is deleted while cancelling
 - **THEN** deletion runs no hook; ordinary core child/removal semantics apply
 - **AND** successful finalization emits no synthetic Failed/Stopped
+
+#### Scenario: Cleanup code out of retries
+
+- **WHEN** a cancelling run's `on_cancel` fails on every attempt its policy allows
+- **THEN** the last attempt commits status `failed` with a reason holding `cleanup: ` and the error, and later `Cancel`
+  and `Continue` change nothing
 
 ### Requirement: Cleanup guidance covers uncertain external effects and mixed implementations
 

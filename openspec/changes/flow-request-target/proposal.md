@@ -21,6 +21,10 @@ with nothing armed). So Factory writes these parts as actors with explicit state
 To decide in the design: the outcome's wire shape; the route as `ReplyRoute<FlowOutcome<O>>` (from `reply-route`); what
 a run without a route does at its end (nothing); and a `Start` that reaches a run that has already ended.
 
+- Also, from the code review of `flow-ends` (note 1): when the main reason already fills 1,000 characters, the joined
+  `; cleanup: …` part is cut off. Keep room for it (cut the main reason first), so an operator sees that the cleanup
+  failed.
+
 ## Out of scope
 
 - Waiting for a run that was started without a route (a host `Continue`).

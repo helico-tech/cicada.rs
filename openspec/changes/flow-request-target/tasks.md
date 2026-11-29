@@ -15,7 +15,8 @@ Build on `flow-ends` as landed. Run the crate's tests: `cargo test -p cicada-act
   ended run whose route is not replied sends the outcome, marks it replied and clears `armed`; a `Start` on an ended
   run without a route replies at once; a run without a route sends nothing (decisions 4 and 5). Verify: the tests of
   decision 7 on virtual time with `TestActors`, including the deleted actor caller, the lost outcome sent again, the
-  late start and the 60-level output; `cargo test -p cicada-actors`.
+  late start and the 60-level output. Also keep room for the `; cleanup: …` part of a failure reason (cut the main reason
+  first; proposal, from the code review of `flow-ends`), with a test. Verify: `cargo test -p cicada-actors`.
 - [ ] 3. **The contract.** Decode checks the invariants of decision 6; regenerate the test flow's contract and the sample
   service's `flows.onboarding` snapshot with `CICADA_UPDATE_CONTRACTS=true cargo test --workspace`, and commit what it
   writes. Verify: decode tests for each broken invariant; `cargo test -p cicada-actors --test wire_formats`.
