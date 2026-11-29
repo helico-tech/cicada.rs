@@ -8,11 +8,12 @@ A flow cannot take a container actor's end message, so Factory writes a small ac
 
 ## What Changes
 
-- The container actor's `Start` can take a reply route (`ReplyRoute<ContainerEnd>`), and the actor sends the end
-  through it, so a flow can own a container directly, for example with a `Step` request.
+- **BREAKING:** the container actor takes `StartWithReply` with a reply route (`ReplyTo<ContainerEnd>`), and sends
+  the end through it, so a flow can own a container directly with `Step::request`. The contract of every container
+  job type changes, so this ships in the next minor, 0.29.0, after 0.28.1 (design).
 
-To decide in the design: the route next to or instead of today's watcher/notify path; one caller per container (as
-for a flow run); the contract change of every container job type; a `Step` helper like `request_flow`.
+Decided in the design: the route next to today's `Start` and its target; one caller per container once a route is
+involved (as for a flow run); the contract change of every container job type; no `Step` helper.
 
 ## Out of scope
 
@@ -24,8 +25,8 @@ After `storable-values`. Before `actor-system-trait`.
 
 ## Impact
 
-Crates: cicada-containers, cicada-actors.
+Crates: cicada-containers.
 
-The container actor (`crates/cicada-containers/src/actor`), its contract and `docs/reference/contracts`; maybe a
-`Step` helper in `cicada-actors`. Docs handoff: the containers guide's actor part and the flows part of the actors
-guide.
+The container actor (`crates/cicada-containers/src/actor`) and its test contract; `cicada-containers` now depends on
+`cicada-actors`, which does not change (no `Step` helper, design). A new ADR. **BREAKING** for every container job
+type's contract. Docs handoff: the containers guide's actor part and the flows part of the actors guide.
