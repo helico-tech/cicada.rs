@@ -197,7 +197,9 @@ sequenceDiagram
 
 Here the configured target message is `WorkerMsg::Note`, as in [the scheduler tests](../../crates/cicada-actors/tests/scheduler.rs).
 Set `state.retry` for failures at the target. Scheduled deliveries carry `cicada-slot` in UTC to the second;
-a manual `Run` has no slot. Correlation ids are not forwarded. Internal ticks must be self-sent and armed.
+a manual `Run` has no slot. From 0.27.0 each delivery carries the correlation id of the message that last armed the
+chain: `Start`, or an `Update` with a schedule (an `Update` without one does not re-arm); a manual `Run` carries its
+own, and copied headers from a `CopyHeaders` observer follow the same chain. Internal ticks must be self-sent and armed.
 
 A late tick delivers once, then skips missed slots. A failed Run does not stop future ticks; pause/delete an orphaned
 schedule to stop repeated failures. Cancelling/purging the armed tick can stall the chain; send Start to repair it.
@@ -232,7 +234,8 @@ The interval rounds up to microseconds, and idle time restores the burst.
 
 A slot exactly at `maxDelay` is allowed; a later slot is refused permanently. The limit counts from handling time,
 excluding mailbox wait/commit. A failed forward reserves nothing; cancelling a forwarded message returns no capacity.
-Forwarded messages keep the submission’s correlation id but not its headers or retention.
+Forwarded messages keep the submission’s correlation id, but not its retention, and no header of it except those a
+`CopyHeaders` observer on the node copies, as the forward is sent in the submission's turn.
 
 **This shapes due times, not external API calls.** A paused or slow target can run several overdue deliveries close
 together. Enforce strict external quotas at the call site. Replace the actor to change settings; existing forwards

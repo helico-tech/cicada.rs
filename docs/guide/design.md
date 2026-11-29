@@ -105,6 +105,14 @@ the claim attempt. A repeated message id is a duplicate only within the [dedupli
 G4 applies committed effects once; it does not recognize the same business intent submitted under two new message ids.
 Use a business key when that distinction must survive longer.
 
+A business work id that names a piece of work across many actors and days can travel as a header with
+[`CopyHeaders`](core.md#observers): every send of a turn gets it from the turn's message. That is right when each turn
+works for the item whose message it handles. An actor that sends in a turn caused by another item passes on that item's
+correlation id and headers, so a copied header then names the wrong item. That holds for the fan-in actors: the permit
+pool, placement, the batcher, the debouncer, and a scheduler shared by several items. The debouncer, for example,
+flushes with the last submission's correlation id but the headers of the submission that armed its timer. For these,
+put the work id in the payload or the actor key; watch notifications carry no headers either.
+
 Say what each acknowledgement proves. A successful send means stored, not business acceptance. The session's
 `Accepted { request, seq }` names the `Enqueue` message id and proves that its frame committed. `Rejected { request,
 reason }` is an ordinary business reply. Returning `Err` fails a turn; `turn.fail(..)` makes the failure permanent.

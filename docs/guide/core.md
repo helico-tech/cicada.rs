@@ -425,6 +425,15 @@ not block; panics are caught and logged.
 Observers can add send headers, but cannot refuse a turn. Explicit message headers win; invalid or excess observer
 headers are omitted. `add_header_for(Sends::Timers, ..)` targets delayed self-sends; `Sends::Others` targets the rest.
 
+**Copy headers.** To carry a business work id, such as `work-id: jira:ABC-123`, through every message of a piece of
+work, add `.observe(CopyHeaders::new(["work-id"])?)` (`cicada::observer::CopyHeaders`, from 0.27.0). It copies each
+named header of a turn's message to every send of the turn, timers included, so the id follows replies, flows, timers
+and the ready-made actors that send in that work's own turn, on nodes and on HTTP workers alike. Set the header on the
+first message from outside with `SendOptions::new().header("work-id", ..)`. A send that sets the header keeps its own
+value, and `CopyHeaders::new` refuses a name with a NUL or of more than 200 characters at the start. Only the turn's
+message is copied from: a watch notification (`Failed`, `Stopped`) has no headers, so a watcher's sends lose them. For
+actors that send on behalf of several items, see [where a work id belongs](design.md#design-protocols).
+
 ### OpenTelemetry
 
 Add `.observe(cicada_otel::ActorTelemetry::global())` and install the host’s SDK providers/exporters.

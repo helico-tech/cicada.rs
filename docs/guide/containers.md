@@ -409,6 +409,11 @@ taking the message) is saved as `undelivered`, and the actor goes on.
 
 Match `FailureKind` with a wildcard arm, as it is `non_exhaustive`. A `failed` end saved before 0.21.0 has no kind.
 
+From 0.27.0 the end and progress messages carry the correlation id of the message that last armed the actor's poll:
+the `Start`, or a later `Stop`, `Remove`, `Check` or `Start`; a `Start` on an ended job sends the saved end in its own
+turn, with its own id. A caller that needs the starter's id on the end gives its later messages to the job the same
+correlation id. With `CopyHeaders`, copied headers follow the same way.
+
 **Treat a repeated end as one.** A `Start` sent after the end sends the saved end again to that `Start`'s target, so a
 target can get the same end more than once. Keep the first end per key.
 
