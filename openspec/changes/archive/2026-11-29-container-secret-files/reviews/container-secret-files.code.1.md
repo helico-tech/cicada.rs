@@ -1,0 +1,12 @@
+---
+id: container-secret-files.code.1
+kind: code
+change: container-secret-files
+round: 1
+base: 9a3188a27a3f3af633ff9088d6cc6963e0325165
+head: 46a80b4e8ed1bfa1777899a7c0fc3f9439f4bfeb
+built-by: claude-opus-5-5
+requested: 2026-11-29T12:00:50+01:00
+---
+
+Follow `.claude/skills/review-loop/code.md`, and hand in the report with `python3 scripts/review.py done container-secret-files.code.1 <file>`.
