@@ -26,7 +26,7 @@ or a wrapper entrypoint); owner and mode on a tmpfs; size limits; how `Debug`, l
 
 ## Order
 
-After `work-id-header`. Before `topic-delivery-retry`.
+After `work-id-header`. Before `container-network-inspect`.
 
 ## Impact
 
