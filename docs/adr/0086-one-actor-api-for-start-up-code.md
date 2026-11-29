@@ -1,0 +1,47 @@
+# 0086. One actor API for start-up code
+
+Date: 2026-11-29
+
+## Status
+
+Proposed for `actor-system-trait`. Amends [ADR 0064](0064-background-tasks-of-an-app.md) and
+[ADR 0042](0042-app-workers-over-http.md) in the argument of `App::on_start` and `App::task`; a worker over HTTP
+still refuses them until `http-actor-system`. No guarantee or wire format changes.
+
+## Context
+
+`App::on_start` and `App::task` hand their functions an `ActorSystem`, the node on the store, so a worker over HTTP
+cannot run them. Factory wants the same start-up code (create, send, watch) in workers without database access. The
+owner asked for one API with two implementations: the store node now, HTTP later.
+
+## Decision
+
+- An object-safe trait `ActorApi` (`async_trait`, `Send + Sync`) sits next to the struct `ActorSystem`, which keeps
+  its name and its methods. It has `node_id`, `hosted_types`, `create_actor_with`, `send_message`, `watch`, and
+  `store_node`, the node on the store when there is one (`None` by default). A call is added when a user needs it and
+  HTTP has its route.
+- Its results are what both sides can give: `true` when created, a `SendReceipt { id, deliver_at, duplicate }`, `true`
+  when a watch is new. An existing actor and a repeated send id are `Ok`. `SendReceipt` has the client's fields and
+  derives, so the client's can become a re-export.
+- One error, `ActorApiError` (`#[non_exhaustive]`), each kind with its detail and defined by what failed, the same
+  in every implementation: `NoSuchType`, the type is not registered; `NoSuchInstance`, the target instance does not
+  exist; `Invalid`, the request is malformed or refused by a check (payload, schema, limits); `Unavailable`, a
+  temporary failure a retry can fix (a mutation may have applied); `Fatal`, a failure a retry cannot fix that is not
+  the caller's input (credentials refused, corrupt stored data). Refusals are errors. HTTP classifies statuses as
+  `cicada-client`'s turn source does.
+- Typed calls (`create`, `create_with`, `send`, `send_with`) are inherent methods of `dyn ActorApi`, so a hook needs
+  no extra import.
+- `App::on_start` and `App::task` give their functions an `Arc<dyn ActorApi>`. `App::http` keeps `&ActorSystem`.
+
+## Consequences
+
+- Start-up code written against `ActorApi` runs on any implementation; store-only work asks `store_node()` and must
+  handle `None`.
+- BREAKING for hosts: a hook that matched `CreateActorResult`, `SendResult` or `WatchResult`, or used a store-only
+  call, changes; a refusal that passed a `?` now fails the hook.
+- A required method added to the trait breaks other implementations; new calls ship in a release that names them.
+- The trait is open, not sealed: `cicada-client` implements it in `http-actor-system`, through a wrapper of the
+  client, the worker's id and its hosted types.
+- For types the node does not host, the HTTP side is stricter: it checks state and payload against the registered
+  schema (ADR 0026), and the store side does not.
+- Corrupt stored data is `Fatal` here and `Unavailable` in `SourceError`; the two errors serve different callers.

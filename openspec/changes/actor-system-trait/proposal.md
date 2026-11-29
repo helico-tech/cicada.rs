@@ -27,7 +27,7 @@ After `container-start-reply-route`. Before `server-token-scopes`.
 
 ## Impact
 
-Crates: cicada, cicada-app.
+Crates: cicada, cicada-app, cicada-sample-service.
 
 `crates/cicada/src/runtime/system.rs`, `cicada-app`'s hooks and tasks, the guides' doctests that take an
 `ActorSystem` (fixes by the docs session).
