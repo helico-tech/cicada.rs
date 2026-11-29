@@ -7,6 +7,25 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.27.1 — unreleased
+
+A container can get small secret files on a tmpfs at its start, so a hardened container with a read-only root gets
+its tokens without them ever landing on the Docker machine's disk.
+
+### Added
+
+- `cicada-containers`: secret files on a tmpfs. `ContainerSpec::secret_files` makes a container wait for them, and
+  `ContainerRuntime::start_with_files(name, files)` starts it and writes each file onto a tmpfs of it, owned by the
+  container's user with its mode, before the command runs; `start` of such a container runs it with none. At most 16
+  files of at most 64 KiB, each in the folder of a tmpfs; a started container gets none. Docker wraps the entrypoint in
+  a fixed `/bin/sh` script that reads the files from the container's stdin, so the image needs `/bin/sh`, `dd` and
+  `chmod` (busybox or coreutils); a broken stream or an unwritable tmpfs exits 1 with a `cicada:` message before the
+  command runs. The contents never reach the container's config, command line, logs or a layer. The container actor
+  takes them from `Inputs::secret_files`, built at each start and never stored; its contract does not change.
+  `FakeRuntime` keeps them (`secret_files(name)`) and logs paths and lengths only. A host's own runtime gets a default
+  `start_with_files`, which calls `start` without files and fails with `Unsupported` with any; the actor then ends
+  the container `notStarted`.
+
 ## 0.27.0 — 2026-11-29
 
 A flow run now ends in one of three ways: done with the output its code returns, cancelled, or failed with a reason.
