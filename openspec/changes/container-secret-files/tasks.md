@@ -38,6 +38,6 @@ crate's tests with every feature: `cargo test -p cicada-containers --all-feature
   own runtime gets the default method. `docs-handoff.md` carries the section from the design's "Docs this breaks";
   nothing blocks. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 6. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate container-secret-files --strict`, commit, then
   `python3 scripts/gate.py run --e2e` (the change touches `e2e/`).
