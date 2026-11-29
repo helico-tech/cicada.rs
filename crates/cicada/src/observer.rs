@@ -258,8 +258,12 @@ pub struct HeaderNameError(String);
 ///
 /// The rules of [`TurnStart::add_send_header`] hold: a send that sets the header itself keeps its own value, and a
 /// message without the header adds nothing. A watch notification, which the store writes, carries no headers. An
-/// actor that sends for another piece of work than the one whose message it handles (one that batches, debounces or
-/// hands out permits) passes on that message's headers, so there the work id belongs in the payload or the actor key.
+/// actor that sends for another piece of work than the one whose message it handles passes on that message's headers,
+/// unless it sets its own. The permit pool, the placement pool and the job graph of `cicada-actors` keep the headers of
+/// the request they answer in a later turn and put them on their own step message, so the answer carries the
+/// requester's work id; a request without the header still gets the value of the turn that answers it. The batcher
+/// (one batch, many adders), the dead letters, the supervisor's restarts and a debouncer's manual `Flush` cannot: there
+/// the work id belongs in the payload or the actor key.
 ///
 /// ```
 /// use cicada::observer::CopyHeaders;

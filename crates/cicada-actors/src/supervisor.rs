@@ -253,6 +253,9 @@ impl<R: ActorRef> fmt::Debug for Child<R> {
 /// every other cause restarts nothing. After too many restarts it gives up on the child and fails a message of its
 /// own, so that a supervisor above it restarts it. Host it on nodes that host the types of its children: they check an
 /// entry when the child starts.
+///
+/// A restart runs in the turn of a `Failed`, which carries no headers, so the start message carries none of the failed
+/// work's headers through `CopyHeaders`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SupervisorActor;
 

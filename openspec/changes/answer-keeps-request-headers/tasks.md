@@ -16,7 +16,7 @@ builder (ADR 0083, siblings).
 - [x] 3. **Placement pool.** The same for `PlacementAsk` and `PlacementHolder`, on `Notify` and `TellGone` (whose holder
   is removed before it runs: the headers go on the self-send). Verify: the scenarios of `specs/placement-pool/spec.md`;
   `cargo test -p cicada-actors --test placement` (or the placement tests where they live).
-- [ ] 4. **Job graph.** `JobGraphState` gets the two fields, filled by a `Start` while both are empty, set on the
+- [x] 4. **Job graph.** `JobGraphState` gets the two fields, filled by a `Start` while both are empty, set on the
   `Dispatch`, `SendCancel` and `Report` self-sends, and directly on a `JobGraphEnd` sent in an outside `Report`'s turn.
   The `CopyHeaders` doc in `crates/cicada/src/observer.rs` names which actors keep the request's headers (decision 4).
   Verify: the scenarios of `specs/job-graph/spec.md`; `cargo test -p cicada-actors --test job_graph`.

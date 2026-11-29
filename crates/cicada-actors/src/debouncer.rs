@@ -275,6 +275,9 @@ impl DebouncerState {
 /// Due times are not run times: the longest wait bounds the scheduled flush from the first handled submission, not a
 /// flush delayed by a pause, an outage or a slow commit. The kept payload sits three levels deep in the state, so it
 /// may be at most 61 levels deep; a deeper one fails its `Submit` (the cause `handler`) and keeps the earlier burst.
+///
+/// With `CopyHeaders` on the node, a scheduled flush carries the headers of the last `Submit`, which armed it, while a
+/// manual `Flush` carries those of its own sender, such as an operator's.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DebouncerActor;
 

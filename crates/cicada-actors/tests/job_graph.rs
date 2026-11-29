@@ -1,10 +1,11 @@
 //! The job graph, on virtual time with `TestActors` (ADR 0059, ADR 0060): ready jobs in graph order up to the in-flight
 //! limit, each job message in a turn of its own, a failed dispatch that fails only its attempt, the attempt fence on
 //! results, a failed job that skips its dependents, the watch on each target, `Cancel` and the cancel message, `Retry`
-//! and the numbered end report.
+//! and the numbered end report. And a run's messages carry the headers and correlation id of its first `Start`.
 
 mod common;
 
+use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::store::{Message, OutcomeStatus};
 use cicada::{FailureCause, WatchTarget};
@@ -959,11 +960,13 @@ async fn a_failed_dispatch_reported_after_the_cancel_leaves_the_job_cancelled() 
 }
 
 /// Scenario: A worker is told: its target gets the cancel type with the run, the job and the attempt, in a later turn
-/// of the run, with the shared retry policy and the correlation id of the `Cancel`.
+/// of the run, with the shared retry policy and the correlation id of the run's `Start`, not that of the `Cancel`.
 #[tokio::test(start_paused = true)]
 async fn a_worker_is_told_through_the_jobs_cancel_type_in_a_later_turn() {
     let test = node().await;
-    start(&test, vec![job("a", &[]).with_cancel_type("CancelBuild")], 2).await;
+    create(&test, vec![job("a", &[]).with_cancel_type("CancelBuild")], 2).await;
+    test.send_with(&run(), JobGraphMsg::Start, SendOptions::new().correlation_id("r1")).await;
+    test.run_until_idle().await;
     test.system().pause_mailbox(&addr(&builder("a"))).await.unwrap();
     test.send_with(&run(), cancel("a"), SendOptions::new().correlation_id("c9")).await;
     assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
@@ -977,7 +980,7 @@ async fn a_worker_is_told_through_the_jobs_cancel_type_in_a_later_turn() {
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].message_type, "CancelBuild");
     assert_eq!(told[0].payload, json!({"run": "run-7", "job": "a", "attempt": 1}));
-    assert_eq!(told[0].correlation_id.as_deref(), Some("c9"));
+    assert_eq!(told[0].correlation_id.as_deref(), Some("r1"));
     assert!(told[0].retry.is_some(), "with the shared retry policy");
     test.system().resume_mailbox(&addr(&builder("a"))).await.unwrap();
     test.run_until_idle().await;
@@ -1370,4 +1373,120 @@ async fn retry_without_an_attempt_or_end_number_left_is_refused_for_good() {
         let error = assert_refused(&test, retry("a")).await;
         assert!(error.contains(why), "{error}");
     }
+}
+
+// A run's sends carry the headers of the Start that began it.
+
+/// A node like [`node`] that copies `work-id`.
+async fn copying_node() -> TestActors {
+    let test = TestActors::builder()
+        .with(|node| {
+            node.host(JobGraphActor)
+                .host(BuilderActor)
+                .host(CiActor)
+                .host(WorkerActor)
+                .host(WitnessActor)
+                .observe(CopyHeaders::new(["work-id"]).unwrap())
+        })
+        .build()
+        .await
+        .unwrap();
+    for id in ["a", "b", "other"] {
+        test.create(&builder(id), &Starts::default()).await;
+    }
+    test.create(&ci("main"), &Reports::default()).await;
+    test.create(&worker("a"), &WorkerState::default()).await;
+    witness(&test, "cicada.job-graph").await;
+    test
+}
+
+/// Options with the correlation id `{work}-c` and `work-id={work}`.
+fn as_work(work: &str) -> SendOptions {
+    SendOptions::new().correlation_id(format!("{work}-c")).header("work-id", work)
+}
+
+/// The message type, correlation id and `work-id` of each message pending at `address`.
+async fn pending_tags(test: &TestActors, address: &ActorAddress) -> Vec<(String, Option<String>, Option<String>)> {
+    let pending = test.pending_at(address).await;
+    pending.into_iter().map(|m| (m.message_type, m.correlation_id, m.headers.get("work-id").cloned())).collect()
+}
+
+fn tagged(message_type: &str, work: &str) -> (String, Option<String>, Option<String>) {
+    (message_type.to_owned(), Some(format!("{work}-c")), Some(work.to_owned()))
+}
+
+/// Scenario: A job dispatched in another job's result. And the end report after the last result, and a repeated
+/// `Start`, which keeps the stored headers.
+#[tokio::test(start_paused = true)]
+async fn a_job_dispatched_in_another_jobs_result_carries_the_headers_of_the_start() {
+    let test = copying_node().await;
+    create(&test, vec![job("a", &[]), job("b", &["a"])], 2).await;
+    test.system().pause_mailbox(&addr(&builder("a"))).await.unwrap();
+    test.system().pause_mailbox(&addr(&ci("main"))).await.unwrap();
+    test.send_with(&run(), JobGraphMsg::Start, as_work("r")).await;
+    test.run_until_idle().await;
+    test.send_with(&run(), JobGraphMsg::Start, as_work("again")).await;
+    test.run_until_idle().await;
+    let held = state(&test).await;
+    assert_eq!(
+        (held.headers.get("work-id").map(String::as_str), held.correlation_id.as_deref()),
+        (Some("r"), Some("r-c"))
+    );
+    test.send_with(&run(), result("a", 1), as_work("w")).await;
+    test.run_until_idle().await;
+    assert_eq!(pending_tags(&test, &addr(&builder("a"))).await, [tagged("Build", "r"), tagged("Build", "r")]);
+    test.send_with(&run(), result("b", 1), as_work("w2")).await;
+    test.run_until_idle().await;
+    assert_eq!(run_status(&test).await, JobGraphStatus::Succeeded);
+    assert_eq!(pending_tags(&test, &addr(&ci("main"))).await, [tagged("GraphEnded", "r")]);
+}
+
+/// Scenario: The report after an operator's cancel. The worker's cancel message carries the run's headers too.
+#[tokio::test(start_paused = true)]
+async fn the_report_and_the_cancel_message_after_an_operators_cancel_carry_the_headers_of_the_start() {
+    let test = copying_node().await;
+    create(&test, vec![job("a", &[]).with_cancel_type("CancelBuild")], 2).await;
+    test.send_with(&run(), JobGraphMsg::Start, as_work("r")).await;
+    test.run_until_idle().await;
+    assert_eq!(started(&test, "a").await, ["a"]);
+    test.system().pause_mailbox(&addr(&builder("a"))).await.unwrap();
+    test.system().pause_mailbox(&addr(&ci("main"))).await.unwrap();
+    test.send_with(&run(), cancel_all(), as_work("operator")).await;
+    test.run_until_idle().await;
+    assert_eq!(run_status(&test).await, JobGraphStatus::Cancelled);
+    assert_eq!(pending_tags(&test, &addr(&builder("a"))).await, [tagged("CancelBuild", "r")]);
+    assert_eq!(pending_tags(&test, &addr(&ci("main"))).await, [tagged("GraphEnded", "r")]);
+}
+
+/// Scenario: An outside report. Another actor sends the `Report` with its own work id: the end report, sent in that
+/// actor's turn, gets the run's headers and correlation id directly.
+#[tokio::test(start_paused = true)]
+async fn an_outside_report_sends_the_end_with_the_headers_of_the_start() {
+    let test = copying_node().await;
+    create(&test, vec![job("a", &[])], 2).await;
+    test.send_with(&run(), JobGraphMsg::Start, as_work("r")).await;
+    test.run_until_idle().await;
+    test.send_with(&run(), result("a", 1), as_work("w")).await;
+    test.run_until_idle().await;
+    assert_eq!(reports(&test, "main").await.len(), 1);
+    test.system().pause_mailbox(&addr(&ci("main"))).await.unwrap();
+    let relay = BuilderMsg::Relay { run: "run-7".into(), result: JobGraphMsg::Report };
+    test.send_with(&builder("b"), relay, as_work("o")).await;
+    test.run_until_idle().await;
+    assert_eq!(pending_tags(&test, &addr(&ci("main"))).await, [tagged("GraphEnded", "r")]);
+}
+
+/// A run created with stored headers that break the rules is refused.
+#[test]
+fn a_run_with_stored_trace_context_is_refused() {
+    let mut json =
+        serde_json::to_value(JobGraphState::new(vec![job("a", &[])], 2, &ci("main"), "GraphEnded").unwrap()).unwrap();
+    assert!(json.get("headers").is_none() && json.get("correlationId").is_none(), "left out when empty");
+    json["headers"] = json!({"work-id": "r"});
+    json["correlationId"] = json!("r-c");
+    let decoded: JobGraphState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(decoded.correlation_id.as_deref(), Some("r-c"));
+    json["headers"] = json!({"tracestate": "k=v"});
+    let refused = serde_json::from_value::<JobGraphState>(json);
+    assert!(refused.is_err_and(|e| e.to_string().contains("trace header")));
 }

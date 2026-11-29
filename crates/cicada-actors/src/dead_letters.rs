@@ -281,7 +281,8 @@ pub struct DeadLettersState {
 ///
 /// A host creates the actor and sets its watch, on every type (`*`) or on the types it cares for, with
 /// [`ActorSystem::watch`], `PUT /watches` or `cicada create watch`. Its own failures (a redrive to an actor that is
-/// gone) make no letters.
+/// gone) make no letters. A `Failed` carries no headers, so a letter keeps none, and a redrive carries those of its own
+/// sender through `CopyHeaders`.
 ///
 /// ```
 /// # async fn node(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {

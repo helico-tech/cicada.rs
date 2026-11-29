@@ -263,6 +263,9 @@ impl BatcherState {
 /// pause, an outage or a slow commit. The items sit two levels deep in the state and the batch, so an item may be at
 /// most 62 levels deep; a deeper one fails its `Add` (the cause `handler`, or `refused` when it would be sent at once)
 /// and keeps the earlier batch. `maxItems` bounds the count of items, not their bytes.
+///
+/// One batch holds the items of many adders, so it keeps no adder's headers: with `CopyHeaders` on the node, a flush
+/// carries the headers of the message whose turn sends it. Put a work id in the items.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BatcherActor;
 

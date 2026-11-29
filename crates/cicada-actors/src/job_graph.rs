@@ -1,7 +1,7 @@
 //! The job graph (ADR 0059): one actor per run that holds a graph of jobs given as data, starts each job once every job
 //! it needs succeeded, up to an in-flight limit, takes an explicit result per attempt, and reports the run's end.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::EncodeError;
+use crate::headers;
 use crate::supervisor::retry_policy;
 
 /// The most jobs of a graph.
@@ -486,6 +487,14 @@ pub struct JobGraphState {
     pub ends: u32,
     /// The jobs, in graph order: the order ready jobs start in.
     pub jobs: Vec<JobEntry>,
+    /// The headers of the first `Start` that carried headers or a correlation id, without trace context and within
+    /// 1,024 bytes of names and values: the run sets them on its own `Dispatch`, `SendCancel` and `Report`, so
+    /// `CopyHeaders` carries them on to every `JobStart`, `JobCancel` and `JobGraphEnd`. A create may set them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The correlation id of that `Start`, given to the run's messages; a create may set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// The wire form of a [`JobGraphState`], unchecked: its schema is the contract's.
@@ -516,6 +525,14 @@ struct RawState {
     /// was skipped or cancelled.
     #[schemars(length(min = 1, max = 100))]
     jobs: Vec<JobEntry>,
+    /// The headers the run's messages carry: those of its first `Start` with headers or a correlation id, without
+    /// trace context (`traceparent`, `tracestate`, `baggage`, `cicada-link-*`), at most 1,024 bytes of names and
+    /// values. Absent: none.
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    /// The correlation id the run's messages carry: that of the same `Start`, at most 1,000 characters. Absent: none.
+    #[serde(default)]
+    correlation_id: Option<String>,
 }
 
 fn running() -> JobGraphStatus {
@@ -534,6 +551,8 @@ impl TryFrom<RawState> for JobGraphState {
             ended_at: raw.ended_at,
             ends: raw.ends,
             jobs: raw.jobs,
+            headers: raw.headers,
+            correlation_id: raw.correlation_id,
         };
         state.check()?;
         Ok(state)
@@ -585,6 +604,8 @@ impl JobGraphState {
             ended_at: None,
             ends: 0,
             jobs: jobs.into_iter().map(JobEntry::from).collect(),
+            headers: BTreeMap::new(),
+            correlation_id: None,
         };
         state.check()?;
         Ok(state)
@@ -595,6 +616,7 @@ impl JobGraphState {
             return Err(invalid(format!("maxInFlight must be 1 through {MAX_IN_FLIGHT}, was {}", self.max_in_flight)));
         }
         check_type("reportType", &self.report_type)?;
+        headers::check(&self.headers, self.correlation_id.as_deref()).map_err(invalid)?;
         if self.jobs.is_empty() || self.jobs.len() > MAX_JOBS {
             return Err(invalid(format!("a graph has 1 through {MAX_JOBS} jobs, had {}", self.jobs.len())));
         }
@@ -991,7 +1013,10 @@ impl Actor for JobGraphActor {
 
     async fn handle(&self, turn: &mut Turn<Self>, message: JobGraphMsg) -> HandlerResult {
         match message {
-            JobGraphMsg::Start => settle(turn, &[]),
+            JobGraphMsg::Start => {
+                keep_headers(turn);
+                settle(turn, &[])
+            }
             JobGraphMsg::Cancel { job } => {
                 if let Some(job) = &job {
                     check_name(job).map_err(HandlerError::permanent)?;
@@ -1050,6 +1075,28 @@ fn options(turn: &Turn<JobGraphActor>) -> SendOptions {
     options
 }
 
+/// The send options of the run's own step messages and of a report sent in another's turn: the shared retry policy and
+/// the run's stored headers and correlation id.
+fn step_options(turn: &Turn<JobGraphActor>) -> SendOptions {
+    let state = turn.state();
+    headers::step_options(&state.headers, state.correlation_id.as_deref())
+}
+
+/// Stores the headers and correlation id of this `Start` while the run has neither, so a repeated `Start` keeps them.
+fn keep_headers(turn: &mut Turn<JobGraphActor>) {
+    let state = turn.state();
+    if !state.headers.is_empty() || state.correlation_id.is_some() {
+        return;
+    }
+    let kept = headers::kept(&turn.message().headers, turn.self_address());
+    let correlation_id = turn.message().correlation_id.clone();
+    if !kept.is_empty() || correlation_id.is_some() {
+        let state = turn.state_mut();
+        state.headers = kept;
+        state.correlation_id = correlation_id;
+    }
+}
+
 /// The one rule after every change of a job's status, in its commit, on a running run: skips the waiting jobs that need
 /// a failed, skipped or cancelled one; starts the ready jobs in graph order up to the in-flight limit, each with a new
 /// attempt and a `Dispatch`; ends the run when no job runs and none can start; and unwatches each target in `ended`, the
@@ -1075,7 +1122,7 @@ fn settle(turn: &mut Turn<JobGraphActor>, ended: &[ActorAddress]) -> HandlerResu
         }
     }
     for &i in &started {
-        let options = options(turn);
+        let options = step_options(turn);
         let job = &mut turn.state_mut().jobs[i];
         let attempt = match job.attempts.last() {
             None => 1,
@@ -1101,7 +1148,7 @@ fn settle(turn: &mut Turn<JobGraphActor>, ended: &[ActorAddress]) -> HandlerResu
         state.ends = state.ends.checked_add(1).ok_or_else(|| HandlerError::permanent("no end numbers left"))?;
         state.status = state.end_status();
         state.ended_at = Some(now);
-        let options = options(turn);
+        let options = step_options(turn);
         turn.send_self_with(JobGraphMsg::Report, options)?;
     }
     let mut unwatched: Vec<&ActorAddress> = Vec::new();
@@ -1252,8 +1299,9 @@ fn fail_current(turn: &mut Turn<JobGraphActor>, i: usize, reason: String) -> Act
     entry.to.clone()
 }
 
-/// Sends the end report of an ended run to its report target; nothing on a running run. A send the registry refuses is
-/// refused for good; a failed read of the store is tried again.
+/// Sends the end report of an ended run to its report target; nothing on a running run. A `Report` from anyone but the
+/// run sends it with the run's stored headers and correlation id, not those of the sender's turn. A send the registry
+/// refuses is refused for good; a failed read of the store is tried again.
 async fn report(turn: &mut Turn<JobGraphActor>) -> HandlerResult {
     let state = turn.state();
     if state.status == JobGraphStatus::Running {
@@ -1274,7 +1322,9 @@ async fn report(turn: &mut Turn<JobGraphActor>) -> HandlerResult {
     let end =
         JobGraphEnd { run: turn.self_ref().run.clone(), end: state.ends, status: state.status, jobs: jobs.collect() };
     let (to, message_type) = (state.report_to.clone(), state.report_type.clone());
-    send(turn, &to, &message_type, serde_json::to_value(end)?).await
+    let options =
+        if turn.message().from.as_ref() == Some(turn.self_address()) { options(turn) } else { step_options(turn) };
+    send_with(turn, &to, &message_type, serde_json::to_value(end)?, options).await
 }
 
 /// The status a job takes from an attempt that ended so.
@@ -1291,6 +1341,17 @@ fn status_of(outcome: AttemptOutcome) -> JobStatus {
 /// store is tried again by the retry policy of the incoming message.
 async fn send(turn: &mut Turn<JobGraphActor>, to: &ActorAddress, message_type: &str, payload: Value) -> HandlerResult {
     let options = options(turn);
+    send_with(turn, to, message_type, payload, options).await
+}
+
+/// [`send`] with `options`.
+async fn send_with(
+    turn: &mut Turn<JobGraphActor>,
+    to: &ActorAddress,
+    message_type: &str,
+    payload: Value,
+    options: SendOptions,
+) -> HandlerResult {
     match turn.send_raw(to, message_type, payload, options).await {
         Ok(_) => Ok(()),
         Err(e @ TurnError::Store(_)) => Err(e.into()),
@@ -1322,7 +1383,7 @@ fn cancel(turn: &mut Turn<JobGraphActor>, job: Option<&str>) -> HandlerResult {
     let now = turn.now();
     let mut ended = Vec::new();
     for i in cancelled {
-        let options = options(turn);
+        let options = step_options(turn);
         let entry = &mut turn.state_mut().jobs[i];
         let mut tell = None;
         if entry.status == JobStatus::Running {
@@ -1909,6 +1970,8 @@ mod tests {
                 ended_at: raw.ended_at,
                 ends: raw.ends,
                 jobs: raw.jobs,
+                headers: raw.headers,
+                correlation_id: raw.correlation_id,
             }
             .end_status()
         };
