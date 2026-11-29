@@ -13,7 +13,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   spec, the three error paths included; `cargo test -p cicada-test`.
 - [x] 3. **The example uses it.** The `actor-ports` example's tests use the probe where it replaces a hand-written fake.
   Verify: `cargo test -p cicada-examples`.
-- [ ] 4. **Changelog and docs handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the
+- [x] 4. **Changelog and docs handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the
   design's "Docs this breaks", with the note that an undecodable message never reaches the probe. No edit to
   `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
 - [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-test

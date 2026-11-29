@@ -7,6 +7,25 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.28.1 — unreleased
+
+A test of one actor can host a probe in place of a neighbour: a ready-made fake that records what it receives and
+answers with a reply chosen by a closure.
+
+### Added
+
+- `cicada-test`: `Probe<R>`, a fake actor for any `ActorRef`, hosted in `TestActors` in place of the real type with
+  `node.host(probe.clone())`. Its state is a `serde_json::Value` it never writes, so any initial state is accepted.
+  `probe.received()` returns one `Received { message, from, to, correlation_id }` per message, decoded as `R::Message`,
+  in order of first arrival; a message handled again keeps its one entry, and clones share the record.
+  `Probe::new()` only records; `Probe::replying(|r| ..)` answers with `Option<ProbeReply>`, built with
+  `ProbeReply::to_sender(&value)` or `ProbeReply::to(address, &value)` and carrying the request's correlation id
+  unless `.correlation_id(id)` sets one. A reply that cannot be sent (no sender, a value that does not encode, an
+  address the registry refuses) fails the turn with an error naming the cause. A message that cannot be decoded never
+  reaches the probe. Covered by `crates/cicada-test/tests/probe.rs`.
+- `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
+  fakes, and check what pricing received.
+
 ## 0.28.0 — 2026-11-29
 
 A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
