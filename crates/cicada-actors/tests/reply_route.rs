@@ -300,6 +300,7 @@ async fn a_reply_from_a_self_message_to_a_gone_caller_fails_only_that_message() 
     let [failure] = failed.as_slice() else { panic!("expected one failure: {failed:?}") };
     assert_eq!((failure.message_type.as_str(), failure.cause), ("SendReply", FailureCause::Commit));
     assert_eq!(failure.from.as_ref(), Some(&Task.address().unwrap()));
+    assert_eq!(failure.attempts, 1, "a rejected commit is not tried again");
     let outcomes = test.failures().await;
     assert_eq!(outcomes.iter().map(|o| &o.message_id).collect::<Vec<_>>(), [&failure.message_id]);
     assert_eq!(outcomes[0].status, OutcomeStatus::Failed);

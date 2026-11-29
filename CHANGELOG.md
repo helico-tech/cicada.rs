@@ -26,6 +26,13 @@ answers with a reply chosen by a closure.
 - `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
   fakes, and check what pricing received.
 
+### Changed
+
+- `cicada-actors`, docs only: the rustdoc of `ReplyRoute::send` says to send a reply to a caller that may be gone from
+  a self-message's turn, so a missing caller fails only that message (cause `commit`) and the turn that did the work
+  commits; a reply sent in the working turn makes the whole turn fail. Covered by
+  `crates/cicada-actors/tests/reply_route.rs`.
+
 ### Fixed
 
 - `cicada-app`: a config file that does not parse gives `cannot read <path>: not a valid config at line <l>, column
