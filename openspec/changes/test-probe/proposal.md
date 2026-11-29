@@ -12,7 +12,7 @@ fake in `cicada-test` removes that work and makes tests of one actor quick to wr
 - `cicada-test` gains a probe: a fake actor for any `ActorRef`, hosted in `TestActors` in place of the real actor. It
   records each message it receives (decoded as the ref's message family, with its sender) and can answer each one
   with a reply chosen by a closure, sent to an address taken from the message or to its sender.
-- Tests read what a probe received through `TestActors`, in arrival order.
+- Tests read what a probe received from the probe itself (`probe.received()`), in arrival order.
 - The `actor-ports` example's tests use the probe where it replaces a hand-written fake.
 
 To decide in the design: where the recorded messages live (the probe's own state, read with `state`, or memory shared
@@ -33,6 +33,6 @@ After `container-pull-policy`. Before `worker-view`.
 
 Crates: cicada-test, cicada-examples.
 
-A new public API in `cicada-test` (and in `cicada::testing` behind the `testing` feature, if that is where it lives),
+A new public API in `cicada-test` (`Probe`, no core change),
 its tests on virtual time, and the `actor-ports` example's tests. Docs handoff: the core guide's testing section and
 the design guide's ports section.
