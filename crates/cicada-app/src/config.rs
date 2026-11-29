@@ -44,9 +44,18 @@ pub struct Context {
 
 impl Config {
     /// Reads the file at `path`; a missing file is an empty config.
+    ///
+    /// A file that does not parse gives the line and column of the problem, never the file's text: `toml`'s own error
+    /// quotes the line and can quote a value, a token among them.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).with_context(|| format!("cannot read {}", path.display())),
+            Ok(text) => toml::from_str(&text).map_err(|e| match e.span() {
+                Some(span) => {
+                    let (line, column) = line_and_column(&text, span.start);
+                    anyhow!("cannot read {}: not a valid config at line {line}, column {column}", path.display())
+                }
+                None => anyhow!("cannot read {}: not a valid config", path.display()),
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
@@ -93,6 +102,13 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
+/// The line and column of byte `offset` in `text`, both counted from 1; the column counts characters.
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = text.get(..offset).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
 }
 
 /// The config file's path: `$CICADA_CONFIG`, else `$XDG_CONFIG_HOME/cicada/config.toml`, else
@@ -421,6 +437,33 @@ mod tests {
         assert_eq!(saved.contexts.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(saved.contexts["a"], config().contexts["a"], "with its token and headers");
         assert_eq!(names(dir.path()), ["config.toml"]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_gives_where_but_never_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let cases = [
+            ("[contexts.a]\nserver = \"http://a\"\ntoken = s3cret\n", "line 3, column 9"),
+            ("[contexts.a]\nserver = \"http://a\"\nheaders = \"s3cret\"\n", "line 3, column 11"),
+        ];
+        for (text, place) in cases {
+            std::fs::write(&file, text).unwrap();
+            let error = Config::load(&file).unwrap_err();
+            for printed in [format!("{error}"), format!("{error:#}"), format!("{error:?}")] {
+                assert!(printed.contains(&file.display().to_string()), "{printed}");
+                assert!(printed.contains(place), "{printed}");
+                assert!(!printed.contains("s3cret"), "{printed}");
+            }
+        }
+    }
+
+    #[test]
+    fn line_and_column_count_from_one() {
+        assert_eq!(line_and_column("ab\ncdé\nf", 0), (1, 1));
+        assert_eq!(line_and_column("ab\ncdé\nf", 3), (2, 1));
+        assert_eq!(line_and_column("ab\ncdé\nf", 8), (3, 1));
+        assert_eq!(line_and_column("ab\ncdé\nf", 7), (2, 4));
     }
 
     #[test]
