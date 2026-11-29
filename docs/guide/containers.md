@@ -186,6 +186,33 @@ made:
 You cannot set the mode of a volume's own root, as a mount target is refused: make a folder inside the volume, or set
 the mode in the image.
 
+### Secret files
+
+A hardened container (`read_only_root`, a tmpfs) can get a few small secrets, such as an API key or a Git token, that
+never land on the Docker machine's disk (from 0.27.1). Make the container with `spec.secret_files = true` and a tmpfs
+where the files go, writable by the container's user (its `uid`/`gid`, or a `mode`), then start it with
+`start_with_files(name, &files)` instead of `start`. Each file goes directly into the folder of a tmpfs, with no volume
+or bind mount at or below it (`/run/secrets/key` for a tmpfs at `/run/secrets`, not `/run/secrets/sub/key`): at most
+16 files of at most 64 KiB, with distinct paths and modes up to `0o777`. The files are owned by the container's user and
+are gone with the container. `start` of such a container runs it with no files, and a container already started gets
+no files and none is checked, so a repeat is safe. Files for a container made without `secret_files`, or a file that
+breaks a rule, are `InvalidSpec` and start nothing; no message names contents.
+
+Why not `copy_in`: it writes before start, and a tmpfs is mounted at start over what was written; a copy into a running
+container with a read-only root fails, and with a writable root it lands in the container's layer on disk.
+
+On Docker the entrypoint becomes a fixed `/bin/sh` script that reads the files from the container's stdin, writes them,
+then runs the real command (the spec's or the image's) in its place. The contents travel only over Docker's attach
+stream: never in the config, the command line, the logs or a layer.
+
+- The image needs `/bin/sh`, `dd` and `chmod` (busybox or coreutils). One without `/bin/sh`, such as a distroless
+  image, fails the start with `InvalidSpec`; one without `dd` or `chmod` exits 1 with a `cicada:` message in its logs.
+- If the stream breaks (the host dies between start and write) or a file cannot be written, the container exits 1
+  before its command runs, with a `cicada:` message on stderr; the container actor sees that as the command's own
+  exit 1, and the logs tell them apart.
+- The command keeps the image's umask, and its stdin is at its end, not a terminal or a pipe it can read.
+- Rotating a secret in a running container, and secret stores, are not covered.
+
 ### Follow a log
 
 To keep a run's output outside the container while it runs, call `logs_since(name, cursor, max_lines)` with the cursor
@@ -302,7 +329,10 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
   create and start, so a file can go into a fresh folder. `Inputs` is `non_exhaustive`: start from
-  `Inputs::default()`.
+  `Inputs::default()`. From 0.27.1 `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
+  with any, the actor sets `secret_files` on the spec and starts with `start_with_files`, and a poll that finds the
+  container still `Created` builds them again, so it never runs without them. A file the runtime refuses, or a runtime
+  without `start_with_files`, ends the container `failed` as `notStarted` at once.
 - `timeout(request, settings)`, optional, returns the request's time limit; the default returns the settings'
   `timeout`, and `None` is no limit.
 - `outputs(request)`, optional (from 0.23.0), names the output folder the actor keeps at the end; see
@@ -314,8 +344,8 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   operator cannot lower it, and zero is refused at registration. It is not part of the contract.
 
 `spec` and `inputs` are sync and run at each create; their results are never stored. **Put secrets there, never in the
-request**: the request is in the state. Put secret files on the container's own file system, not on a volume, as
-`Remove` deletes the container's files while a named volume outlives it.
+request**: the request is in the state. Put secret `files` on the container's own file system, not on a volume, as
+`Remove` deletes the container's files while a named volume outlives it; for a hardened container, use `secret_files`.
 
 A job that runs a commit's tests, gives the program a writable `/out` and the commit as a file, and lets a slow pull
 fit one turn:
@@ -838,14 +868,16 @@ message, spawn a task or push into a channel from it. `OrphanWatch::new` refuses
 ## Write or wrap a runtime
 
 Implement `ContainerRuntime` for another engine. `logs_since`, `copy_out`, `make_dirs` and `info` have defaults that
-fail with `Unsupported`, so a runtime written for an older version compiles unchanged; the container actor ends a
-container `notStarted` only when `make_dirs` is unsupported. Report a container killed for lack of memory as
+fail with `Unsupported`, so a runtime written for an older version compiles unchanged; `start_with_files` has a default
+that calls `start` when there are no files and fails with `Unsupported` otherwise. The container actor ends a container
+`notStarted` only when `make_dirs` is unsupported, or `start_with_files` for a container with secret files. Report a container killed for lack of memory as
 `ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
 `ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag
 and create a weaker network.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
-forward `info`, `logs_since`, `copy_out` and `make_dirs` too; otherwise the trait's defaults answer `Unsupported`.
+forward `info`, `logs_since`, `copy_out`, `make_dirs` and `start_with_files` too; otherwise the trait's defaults
+answer `Unsupported`.
 
 ## Test with the fake
 
@@ -861,7 +893,8 @@ the same way as the Docker backend.
 | `put_file(name, CopyFile)` | Adds a file as if the program wrote it |
 | `set_info(RuntimeInfo)` | Changes the machine; `amd64` on `linux` before |
 | `fail_next(Method, kind)`, `fail_always(Method, kind)`, `clear_failures()` | Scripts failures per call |
-| `calls()` | Every call, as `Call` values |
+| `secret_files(name)` | The secret files `start_with_files` gave the container |
+| `calls()` | Every call, as `Call` values; `StartWithFiles` lists paths and lengths only |
 
 This test hosts the container actor on the fake, with a target that keeps the ends, and drives one container to its
 exit on virtual time (the `Tests` job of [Define a job](#define-a-job)):
