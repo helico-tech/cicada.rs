@@ -20,7 +20,7 @@ Build on `flow-ends` as landed. Run the crate's tests: `cargo test -p cicada-act
 - [x] 3. **The contract.** Decode checks the invariants of decision 6; regenerate the test flow's contract and the sample
   service's `flows.onboarding` snapshot with `CICADA_UPDATE_CONTRACTS=true cargo test --workspace`, and commit what it
   writes. Verify: decode tests for each broken invariant; `cargo test -p cicada-actors --test wire_formats`.
-- [ ] 4. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md` gets the change with **BREAKING** (the
+- [x] 4. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md` gets the change with **BREAKING** (the
   flow contract, and `FlowMsg`'s new variant for exhaustive matches) and ADR 0081. `docs-handoff.md` carries the items
   of "Docs this breaks" in the design; nothing new blocks. No edit to `README.md`, `AGENTS.md` or the handwritten docs.
   Verify: `cargo test -p cicada-examples --doc` and `--test docs`.

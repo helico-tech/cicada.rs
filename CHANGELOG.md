@@ -10,10 +10,30 @@ moves: a correction is a new version.
 ## 0.27.0 — unreleased
 
 A flow run now ends in one of three ways: done with the output its code returns, cancelled, or failed with a reason.
-An error of the flow code on the last attempt no longer leaves the run running with nothing armed.
+An error of the flow code on the last attempt no longer leaves the run running with nothing armed. A run can be the
+target of a request: a flow or an actor starts it with a reply route and gets one outcome when it ends.
 
-**BREAKING** for every flow: each `Flow` impl adds `type Output` (`()` for none), and the contract of every flow type
-changes. Follow `docs/operations.md`, "Changing a contract": a new type name, or a maintenance window.
+**BREAKING** for every flow: each `Flow` impl adds `type Output` (`()` for none), `FlowMsg` has a new variant `Start`,
+and the contract of every flow type changes. Follow `docs/operations.md`, "Changing a contract": a new type name, or a
+maintenance window.
+
+### Added
+
+- `cicada-actors`: `FlowMsg::Start { reply }` starts a run with a reply route (ADR 0081). The route is a
+  `ReplyRoute<FlowOutcome<Value>>`, the same wire for every output type; `FlowMsg::start(route)` builds it from a typed
+  `ReplyTo<FlowOutcome<O>>` or `ReplyRoute<FlowOutcome<O>>`. A run has one caller: it saves the first route (an actor
+  route without a correlation id with the `Start`'s), a `Start` with the same route only restarts, and one with another
+  route fails for good. On a running or cancelling run `Start` then acts as a host `Continue`; on an ended run without
+  a route it saves the route and replies at once.
+- `cicada-actors`: `FlowOutcome<O>`, tagged by `type`: `FlowDone { run, output }`, `FlowCancelled { run }` and
+  `FlowFailed { run, reason }`, where `run` is the run's address. The turn that ends a run with a route arms a
+  `Continue`, and that `Continue`, or any later one while the outcome is not sent, sends the outcome through the route
+  in a turn of its own, so a deleted caller fails only that message and a public `Continue` sends it again. A run
+  without a route sends nothing. An actor caller's family holds the three variants by name and fields.
+- `cicada-actors`: `Step::request_flow::<F>(id, target)` sends the `Start` as a request and returns a
+  `Request<FlowOutcome<F::Output>>`; the target is a `Target::child` or `Target::create` of the run with its
+  `FlowState<F::Input, F::Output>`, so the run and its `Start` commit with the request entry. Covered by
+  `crates/cicada-actors/tests/flow_request.rs`.
 
 ### Changed
 
@@ -42,6 +62,13 @@ changes. Follow `docs/operations.md`, "Changing a contract": a new type name, or
   `failed`, so its contract hash changes: a `ContractConflict` with nodes on older code. Decoding checks that only a
   done run has an output, that only a failed run (which always has one) or a cancelling run has a reason, and that a
   failed run has nothing armed. ADR 0080 partly supersedes ADR 0031 and ADR 0044.
+- **BREAKING** `cicada-actors`: `FlowMsg` has the variant `Start`, so an exhaustive `match` on it needs an arm, and
+  `FlowState` gains `reply: Option<ReplyRoute<FlowOutcome<Value>>>` and `replied: bool`, left out of the JSON when
+  `None` and `false`. The message family and the state schema of every flow type change with them, in the same version
+  as ADR 0080, so flow contracts break once. Decoding checks that only a run with a route has replied, and that a done,
+  cancelled or failed run has an armed `Continue` only while its outcome is to be sent (ADR 0081).
+- `cicada-actors`: when the main code and then the cleanup of a run fail, the main reason is cut first, so the
+  `; cleanup: …` part of the 1,000-character reason stays visible.
 - `cicada-examples`: the onboarding flow returns the provisioned workspace id as its output, and a step that fails on
   every attempt ends its run failed (`examples/tests/flow_onboarding.rs`, `examples/tests/flow_events.rs`).
 
