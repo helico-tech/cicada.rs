@@ -23,8 +23,11 @@ pub const OUT_OF_MEMORY: &str = "out of memory";
 /// runtime must use it too.
 #[async_trait]
 pub trait ContainerRuntime: Send + Sync + 'static {
-    /// Creates the container `spec.name`, pulling its image when the backend has to. An existing container of that
-    /// name is kept as it is, without comparing it to `spec`, and the call is `Ok`: the name is its identity.
+    /// Creates the container `spec.name`, pulling its image when the backend has to, as its
+    /// [`pull`](ContainerSpec::pull) policy says. An existing container of that name is kept as it is, without
+    /// comparing it to `spec` and without a pull, and the call is `Ok`: the name is its identity. Fails with
+    /// `InvalidSpec` first, before anything is looked up or made, for a sysctl that
+    /// [`sysctls`](ContainerSpec::sysctls) does not allow.
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError>;
 
     /// Writes `files` into the container `name`, which must be `Created`: meant for a container before

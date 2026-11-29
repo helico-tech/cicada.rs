@@ -1,6 +1,6 @@
 //! The pure half of the Docker backend: a spec onto Docker's create body, Docker's state onto a status, its errors
 //! onto kinds, the secret scrub, the paths and tars of `copy_in` and `make_dirs`, the archive stat, and the frames of a
-//! timed log read and Docker's version onto the runtime info. Nothing here talks to the daemon.
+//! timed log read, Docker's version onto the runtime info, and the pull step of a pull policy. Nothing here talks to the daemon.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -17,7 +17,8 @@ use crate::dirs::{Make, Stat};
 use crate::paths::{MountTarget, Mounted, place};
 use crate::{
     ContainerError, ContainerSpec, ContainerStatus, ContainerSummary, CopyFile, ErrorKind, LogCursor, LogLine,
-    LogStream, MountKind, NetworkInfo, NetworkSpec, Networking, OUT_OF_MEMORY, Resource, RuntimeInfo, Tmpfs,
+    LogStream, MountKind, NetworkInfo, NetworkSpec, Networking, OUT_OF_MEMORY, PullPolicy, Resource, RuntimeInfo,
+    Tmpfs,
 };
 
 const API_ISOLATED_NETWORK: ClientVersion = ClientVersion { major_version: 1, minor_version: 48 };
@@ -159,6 +160,31 @@ pub(super) fn bad_env_name(spec: &ContainerSpec) -> Option<&str> {
     spec.env.keys().chain(spec.secret_env.keys()).map(String::as_str).find(|name| name.is_empty() || name.contains('='))
 }
 
+/// What [`create`](crate::ContainerRuntime::create) does about the image of a container it makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PullStep {
+    /// Uses the image on the machine.
+    Keep,
+    /// Pulls the image.
+    Pull,
+    /// Fails with `ImageNotFound`, contacting no registry.
+    Missing,
+}
+
+/// Whether `policy` needs to know if the machine has the image: `Always` pulls without looking.
+pub(super) fn looks_locally(policy: PullPolicy) -> bool {
+    policy != PullPolicy::Always
+}
+
+/// The step for `policy` when the machine has the image (`present`) or not; `present` is ignored for `Always`.
+pub(super) fn pull_step(policy: PullPolicy, present: bool) -> PullStep {
+    match (policy, present) {
+        (PullPolicy::Always, _) | (PullPolicy::IfMissing, false) => PullStep::Pull,
+        (PullPolicy::IfMissing | PullPolicy::Never, true) => PullStep::Keep,
+        (PullPolicy::Never, false) => PullStep::Missing,
+    }
+}
+
 /// The reference to pull: `image` with `:latest` when it names no tag or digest, as Docker pulls every tag of a bare
 /// repository.
 pub(super) fn pull_reference(image: &str) -> String {
@@ -245,6 +271,7 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
             .then(|| spec.tmpfs.iter().map(|t| (t.target.clone(), tmpfs_options(t))).collect()),
         init: spec.init.then_some(true),
         pids_limit: spec.pids_limit.map(saturating),
+        sysctls: (!spec.sysctls.is_empty()).then(|| hash_map(&spec.sysctls)),
         ..Default::default()
     };
     ContainerCreateBody {
@@ -863,6 +890,29 @@ mod tests {
         assert_eq!(tmpfs["/tmp"], "size=1048576,mode=1777,uid=1000,gid=1000,exec");
         assert_eq!(tmpfs["/run"], "");
         assert_eq!((host.init, host.pids_limit), (Some(true), Some(256)));
+        assert_eq!(host.sysctls, None, "no sysctls, no map");
+    }
+
+    #[test]
+    fn the_sysctls_of_a_spec_are_the_host_configs_sysctls() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.sysctls.insert("net.ipv4.ip_forward".into(), "0".into());
+        spec.sysctls.insert("net.ipv4.ip_local_port_range".into(), "40000 50000".into());
+        let host = create_body(&spec).host_config.unwrap();
+        let expected = [("net.ipv4.ip_forward", "0"), ("net.ipv4.ip_local_port_range", "40000 50000")];
+        assert_eq!(host.sysctls, Some(expected.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()));
+    }
+
+    #[test]
+    fn the_pull_policy_decides_the_pull_step() {
+        assert!(looks_locally(PullPolicy::IfMissing) && looks_locally(PullPolicy::Never));
+        assert!(!looks_locally(PullPolicy::Always), "always pulls without looking");
+        assert_eq!(pull_step(PullPolicy::IfMissing, true), PullStep::Keep);
+        assert_eq!(pull_step(PullPolicy::IfMissing, false), PullStep::Pull);
+        assert_eq!(pull_step(PullPolicy::Never, true), PullStep::Keep);
+        assert_eq!(pull_step(PullPolicy::Never, false), PullStep::Missing, "no registry contacted");
+        assert_eq!(pull_step(PullPolicy::Always, true), PullStep::Pull);
+        assert_eq!(pull_step(PullPolicy::Always, false), PullStep::Pull);
     }
 
     #[test]

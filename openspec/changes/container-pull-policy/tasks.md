@@ -9,11 +9,11 @@ Follow `design.md`; the specs are `specs/container-runtime/spec.md` and `specs/c
   check. Verify: unit tests for the default, each allowed prefix and name, refused names (`vm.swappiness`, empty,
   whitespace, `=`), a value with a space accepted and one with a control character refused; `cargo test -p
   cicada-containers --all-features`.
-- [ ] 2. **Docker: the pull policy.** `create` that makes a container: `IfMissing` as today; `Never` fails with
+- [x] 2. **Docker: the pull policy.** `create` that makes a container: `IfMissing` as today; `Never` fails with
   `ImageNotFound` for a missing image without a pull; `Always` pulls first and fails with the pull's error. `create` of
   an existing container pulls nothing. Pure parts in `docker/map.rs`. Verify: map unit tests; `cargo test -p
   cicada-containers --all-features`.
-- [ ] 3. **Docker: sysctls.** Passed as `HostConfig.Sysctls`. Verify: a map unit test of the create body.
+- [x] 3. **Docker: sysctls.** Passed as `HostConfig.Sysctls`. Verify: a map unit test of the create body.
 - [ ] 4. **E2E of both.** In `e2e/tests/suite/container_docker.rs`, the pull and sysctl cases of the design's E2E
   section. Label everything for the suite's sweep. Verify: `CICADA_E2E=1 CICADA_E2E_ONLY=ContainerDockerTest cargo test
   -p cicada-e2e -- --nocapture`.

@@ -26,7 +26,7 @@ use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 
-use self::map::{Upload, fail, kind_of, message_of, status_code};
+use self::map::{PullStep, Upload, fail, kind_of, message_of, status_code};
 use crate::copy::Collector;
 use crate::dirs::{self, MAKE, Stat, ToMake};
 use crate::logs::{Pager, check_max_lines};
@@ -217,12 +217,31 @@ impl DockerRuntime {
 
     /// Pulls `image` unless Docker has it, with the credentials of [`auth::lookup`]: `ImageNotFound` when the
     /// registry does not have it.
-    async fn pull_if_missing(&self, docker: &Docker, image: &str) -> Result<(), ContainerError> {
-        match docker.inspect_image(image).await {
-            Ok(_) => return Ok(()),
-            Err(e) if status_code(&e) == Some(404) => {}
-            Err(e) => return Err(fail("inspect image", image, &e)),
+    /// Gets the image of `spec` onto the machine as its [`pull`](ContainerSpec::pull) policy says.
+    async fn get_image(&self, docker: &Docker, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        let image = spec.image.as_str();
+        let present = map::looks_locally(spec.pull) && Self::has_image(docker, image).await?;
+        match map::pull_step(spec.pull, present) {
+            PullStep::Keep => Ok(()),
+            PullStep::Missing => Err(ContainerError::new(
+                ErrorKind::ImageNotFound,
+                format!("create {}: image {image} is not on the machine, and the pull policy is never", spec.name),
+            )),
+            PullStep::Pull => self.pull(docker, image).await,
         }
+    }
+
+    /// Whether the machine has `image`.
+    async fn has_image(docker: &Docker, image: &str) -> Result<bool, ContainerError> {
+        match docker.inspect_image(image).await {
+            Ok(_) => Ok(true),
+            Err(e) if status_code(&e) == Some(404) => Ok(false),
+            Err(e) => Err(fail("inspect image", image, &e)),
+        }
+    }
+
+    /// Pulls `image` with the credentials found for it; a failed pull is the error, never a local image.
+    async fn pull(&self, docker: &Docker, image: &str) -> Result<(), ContainerError> {
         let reference = map::pull_reference(image);
         let options = CreateImageOptionsBuilder::new().from_image(&reference).build();
         let auth::Lookup { credentials, source } =
@@ -237,6 +256,7 @@ impl DockerRuntime {
     }
 
     async fn create_unscrubbed(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        spec.check_sysctls()?;
         let name = spec.name.as_str();
         let docker = self.docker().await?;
         if self.find(docker, name).await?.is_some() {
@@ -248,7 +268,7 @@ impl DockerRuntime {
                 format!("create {name}: environment variable name {bad:?} is empty or holds `=`"),
             ));
         }
-        self.pull_if_missing(docker, &spec.image).await?;
+        self.get_image(docker, spec).await?;
         let body = if spec.secret_files {
             let image = docker.inspect_image(&spec.image).await.map_err(|e| fail("inspect image", &spec.image, &e))?;
             let config = image.config.unwrap_or_default();
