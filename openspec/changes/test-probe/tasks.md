@@ -3,12 +3,12 @@
 Normal lane. Version: the one the change loop gives you (builder.md, Version). Follow `design.md`; the spec is
 `specs/test-support/spec.md`.
 
-- [ ] 1. **The probe and its record.** `cicada_test::Probe<R: ActorRef>` with the shared record, `Received<M>`
+- [x] 1. **The probe and its record.** `cicada_test::Probe<R: ActorRef>` with the shared record, `Received<M>`
   (`message`, `from`, `to`, `correlation_id`), one entry per message id in order of first arrival, `Probe::new()` and
   `probe.received()`, `Send + Sync`, as the design says. Verify: tests on virtual time with `TestActors`
   (`#[tokio::test(start_paused = true)]`) for "Messages from two senders", "A probe without a reply" and "A message
   handled twice"; `cargo test -p cicada-test`.
-- [ ] 2. **Replies.** `Probe::replying(closure)`, `ProbeReply::to_sender`, `ProbeReply::to`, `.correlation_id`; the
+- [x] 2. **Replies.** `Probe::replying(closure)`, `ProbeReply::to_sender`, `ProbeReply::to`, `.correlation_id`; the
   error paths of decision 7 fail the turn with the cause named and keep the record. Verify: the reply scenarios of the
   spec, the three error paths included; `cargo test -p cicada-test`.
 - [ ] 3. **The example uses it.** The `actor-ports` example's tests use the probe where it replaces a hand-written fake.
