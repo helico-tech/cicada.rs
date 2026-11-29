@@ -26,6 +26,6 @@ After `actor-system-trait`. Before `http-actor-system`.
 
 ## Impact
 
-Crates: cicada-app, cicada-axum.
+Crates: cicada, cicada-app, cicada-e2e.
 
 `serve`'s router and settings, the CLI reference; an ADR (a security rule others follow); E2E with a worker token.

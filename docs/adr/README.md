@@ -91,6 +91,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0084](0084-a-worker-list-from-lease-requests.md) | Lease requests record their worker, throttled to one write per 10 s per server, in a display-only `workers` table (migration 9); `GET /workers` lists them with the node status rule. Amends 0048 and 0040. |
 | [0085](0085-a-flow-as-the-caller-of-a-container-actor.md) | `ContainerMsg::StartWithReply` takes a `ReplyTo<ContainerEnd>`, saved as the one caller, and the end goes through it in the commit that records it; keep the run until its container is removed. Adds to 0057 and 0081. |
 | [0086](0086-one-actor-api-for-start-up-code.md) | An object-safe trait `ActorApi` next to `ActorSystem` (node id, hosted types, create, send, watch, `store_node`), with results both store and HTTP can give and one `ActorApiError`; `App::on_start` and `App::task` take an `Arc<dyn ActorApi>`. Amends 0042 and 0064. |
+| [0087](0087-scoped-bearer-tokens-for-serve.md) | `serve --tokens-file` checks bearer tokens stored as SHA-256 hashes, compared in constant time: `worker` reaches types, leases, create, send and watch, `operator` everything, health stays open; 401 `unauthorized`, 403 `forbidden`; without the file `serve` stays open. Adds to 0040 and 0042. |
 
 ## Design questions
 
