@@ -213,8 +213,9 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// that it is an internal, isolated network of its own work, before trusting it: unlike
     /// [`ensure_network`](Self::ensure_network), a stale or mistyped name leaves no network behind.
     ///
-    /// Fails with `DaemonUnavailable` when the runtime cannot be reached, and with `Other` for any other failure, so a
-    /// check that needs a network fails closed.
+    /// Fails with `DaemonUnavailable` when the runtime cannot be reached, and otherwise with the kind its backend maps the
+    /// failure to (on Docker, `InvalidSpec` for a name that matches more than one network, else mostly `Other`). Every
+    /// failure is an error, never `None`, so a check that needs a network fails closed.
     ///
     /// Docker's inspect also matches a network's id or a prefix of it: the Docker backend reports a network whose name
     /// differs as `None`. It reads `isolated` as `false` from a daemon below API 1.48 (Docker 28), which keeps the

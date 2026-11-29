@@ -41,7 +41,8 @@ pub enum ErrorKind {
     /// `max_lines` of 0 for `logs_since` or a zero limit for `copy_out`.
     InvalidSpec,
     /// The runtime does not implement the call, or cannot do it for this container: the trait's default
-    /// [`logs_since`], [`copy_out`], [`make_dirs`] and [`info`] of a runtime written before them, or [`logs`] and
+    /// [`logs_since`], [`copy_out`], [`make_dirs`], [`info`], [`start_with_files`] (with files) and [`inspect_network`]
+    /// of a runtime written before them, or [`logs`] and
     /// [`logs_since`] of a container whose log driver keeps none, or [`ensure_network`] on a runtime that cannot
     /// isolate the network. A retry cannot help.
     ///
@@ -50,6 +51,8 @@ pub enum ErrorKind {
     /// [`copy_out`]: crate::ContainerRuntime::copy_out
     /// [`make_dirs`]: crate::ContainerRuntime::make_dirs
     /// [`info`]: crate::ContainerRuntime::info
+    /// [`start_with_files`]: crate::ContainerRuntime::start_with_files
+    /// [`inspect_network`]: crate::ContainerRuntime::inspect_network
     /// [`ensure_network`]: crate::ContainerRuntime::ensure_network
     Unsupported,
     /// Anything else the backend reports.

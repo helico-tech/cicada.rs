@@ -6,7 +6,9 @@ Version: 0.27.1. Refresh the dependency pins of `docs/how-to/install.md` once it
 
 - `ContainerRuntime::inspect_network(name) -> Result<Option<NetworkInfo>, ContainerError>` reads the network named
   exactly `name` without creating or changing anything; `None` when there is none, not an error. Errors:
-  `DaemonUnavailable` when the runtime cannot be reached, `Other` for any other failure, so a check fails closed.
+  `DaemonUnavailable` when the runtime cannot be reached, otherwise the kind the backend maps the failure to (on Docker
+  `InvalidSpec` for a name that matches several networks); every failure is an error, never `None`, so a check fails
+  closed.
 - `NetworkInfo` (`#[non_exhaustive]`, `Clone, Debug, PartialEq, Eq`) with public fields `name`, `internal`,
   `isolated` and `labels: BTreeMap<String, String>`; `NetworkInfo::new(name)` has both flags false and no labels, for
   a host's own runtime or test double.
