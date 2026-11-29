@@ -9,10 +9,10 @@ allows, reached their state or a payload. The container actor already replaces N
 
 ## What Changes
 
-- A public helper that makes a string or a `serde_json::Value` storable: NUL replaced, depth checked (or cut) against
+- A public helper that makes a string or a `serde_json::Value` storable: NUL replaced, depth checked against
   the store's limits, so untrusted text can go into state and payloads safely.
 
-To decide in the design: where it lives (`cicada::message` next to the limits); replace or refuse on depth; whether the
+To decide in the design: where it lives (next to the limits); replace or refuse on depth; whether the
 container actor's `text.rs` uses it.
 
 ## Out of scope
@@ -27,5 +27,5 @@ After `reply-best-effort`. Before `container-start-reply-route`.
 
 Crates: cicada, cicada-containers.
 
-A small public module and its tests; the container actor's `text.rs` if it moves. Docs handoff: the core guide's text on
+A small public module and its tests; the container actor's `text.rs`, which uses it. Docs handoff: the core guide's text on
 message and state limits.
