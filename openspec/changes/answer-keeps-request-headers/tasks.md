@@ -20,7 +20,7 @@ builder (ADR 0083, siblings).
   `Dispatch`, `SendCancel` and `Report` self-sends, and directly on a `JobGraphEnd` sent in an outside `Report`'s turn.
   The `CopyHeaders` doc in `crates/cicada/src/observer.rs` names which actors keep the request's headers (decision 4).
   Verify: the scenarios of `specs/job-graph/spec.md`; `cargo test -p cicada-actors --test job_graph`.
-- [ ] 5. **Contracts, changelog, handoff.** Regenerate the contract references (`CICADA_UPDATE_CONTRACTS=true cargo
+- [x] 5. **Contracts, changelog, handoff.** Regenerate the contract references (`CICADA_UPDATE_CONTRACTS=true cargo
   test --workspace`) and commit what changes; a **BREAKING** CHANGELOG entry under the next minor (contracts of
   `cicada.permits`, `cicada.placement`, `cicada.job-graph`; struct literals of the five structs; the maintenance
   window); `docs-handoff.md` with the design's "Docs this breaks". No edit to `README.md`, `AGENTS.md` or the

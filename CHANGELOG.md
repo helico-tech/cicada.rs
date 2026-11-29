@@ -7,6 +7,40 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.28.0 — unreleased
+
+A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
+placement pool and the job graph store the headers and correlation id of the request and put them on their own step
+message, so with `CopyHeaders` a grant sent in another session's `Release` carries the requester's work id, not the
+releaser's.
+
+**BREAKING** for hosts of `cicada.permits`, `cicada.placement` and `cicada.job-graph`: their state contracts change.
+Follow `docs/operations.md`, "Changing a contract": a maintenance window, or new type names.
+
+### Changed
+
+- **BREAKING** `cicada-actors`: the permit pool, the placement pool and the job graph keep the headers of the request
+  they answer in a later turn. `WaitingRequest`, `PermitHolder`, `PlacementAsk`, `PlacementHolder` and `JobGraphState`
+  gain `headers: BTreeMap<String, String>` and `correlation_id: Option<String>`, so a struct literal of one must add
+  them. They hold the headers of the `Acquire`, the `Ask` or the run's first `Start`, without trace context
+  (`traceparent`, `tracestate`, `baggage`, `cicada-link-*`), taken in name order within 1,024 bytes of names and
+  values (a header that does not fit is skipped with a `warn` line that names it), and its correlation id. A repeated
+  `Acquire` or `Ask` keeps the first one's, and so does a repeated `Start`. Each `Notify` and `TellGone` of a pool, and
+  each `Dispatch`, `SendCancel` and `Report` of a run, carries them, so `CopyHeaders` carries them on to the notice,
+  answer, `JobStart`, `JobCancel` or `JobGraphEnd`; a `Report` sent by another actor sends the `JobGraphEnd` with them
+  directly. Those answers now take the correlation id of the request, not that of the turn that sends them. A request
+  without a header stores none, so its answer still gets that header of the turn that sends it: set the work id on
+  every message of a piece of work. Trace context is set again by the telemetry on the step message, so the answer's
+  trace continues from the turn that caused it; a host whose propagator writes other trace headers (B3, Jaeger) has
+  those stored, and its answers continue the request's trace. Covered by `crates/cicada-actors/tests/permits.rs`,
+  `placement.rs` and `job_graph.rs` and the unit tests of `crates/cicada-actors/src/headers.rs`.
+- **BREAKING** `cicada-actors`: the state schemas of `cicada.permits`, `cicada.placement` and `cicada.job-graph` gain
+  the two fields, optional, left out of the JSON when empty, so stored state decodes; their contract hashes change, so
+  a node with the old code meets a `ContractConflict`. Decoding refuses stored headers with trace context, past the
+  1,024-byte bound, or out of the limits of a message's headers and correlation id.
+- `cicada`: the doc of `CopyHeaders` names which ready-made actors keep a request's headers and which cannot (the
+  batcher, the dead letters, the supervisor's restarts and a debouncer's manual `Flush`).
+
 ## 0.27.1 — 2026-11-29
 
 A container can get small secret files on a tmpfs at its start, so a hardened container with a read-only root gets

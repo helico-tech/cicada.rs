@@ -577,6 +577,20 @@
       "PlacementAsk": {
         "description": "An ask waiting in the line of a pool.",
         "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them\non its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.",
+            "type": "object"
+          },
           "holder": {
             "description": "The holder; 1 through 200 characters without NUL.",
             "maxLength": 200,
@@ -696,11 +710,25 @@
       "PlacementHolder": {
         "description": "A holder of a place on a node of a pool.",
         "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "grant": {
             "description": "Its grant number: at least 1, below the pool's `nextGrant`.",
             "format": "uint64",
             "minimum": 1,
             "type": "integer"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them\non its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.",
+            "type": "object"
           },
           "holder": {
             "description": "The holder; 1 through 200 characters without NUL.",

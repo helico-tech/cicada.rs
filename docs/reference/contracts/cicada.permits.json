@@ -273,11 +273,25 @@
       "PermitHolder": {
         "description": "A holder of a permit.",
         "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "grant": {
             "description": "Its grant number: at least 1, below the pool's `nextGrant`.",
             "format": "uint64",
             "minimum": 1,
             "type": "integer"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets\nthem on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.",
+            "type": "object"
           },
           "messageType": {
             "description": "The message type of its notices; not empty, at most 200 characters, without NUL.",
@@ -313,6 +327,20 @@
       "WaitingRequest": {
         "description": "A request waiting for a permit.",
         "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets\nthem on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.",
+            "type": "object"
+          },
           "messageType": {
             "description": "The message type of its notices; not empty, at most 200 characters, without NUL.",
             "maxLength": 200,
