@@ -17,7 +17,8 @@ picked a store-backed list on 2026-11-28 (W1).
 ## Decision
 
 - `ActorSystem::lease_turns` records the owner and its type names in a new `workers` table after the claim, stamped
-  with store time (`first_seen`, `last_seen`), so a slow write never shortens the lease deadline. A refused request
+  with store time (`first_seen`, `last_seen`), in a task of its own that the answer does not wait for, so a slow write
+  never shortens the lease deadline and a cancelled request never strands its claims. A refused request
   records nothing; a failed write is logged and the lease still returns its turns. The lease request does not change.
 - Each serving system writes a worker's row at most once per 10 s, kept in memory; polling never means a write per
   request. It reserves the worker's slot before the write, so concurrent requests write once, and restores the old
