@@ -1,8 +1,8 @@
 //! The same actors run locally and through a worker over the reference source (spec `remote-workers`, ADR 0039), and
 //! the faults of a worker's completion, on virtual time. Parity: state, effects, outcomes and observer ends for typed
 //! and raw sends and creates, watches, controls, a stop, retry, handler errors and panics, undecodable messages,
-//! MAX_TURN, states that cannot be stored, envelope fields and observer headers, `CopyHeaders` included, and the span an
-//! observer sets for a handler. Faults: a lost acknowledgement (also
+//! MAX_TURN, states that cannot be stored, envelope fields and observer headers, `CopyHeaders` included, and the span
+//! an observer sets for a handler. Faults: a lost acknowledgement (also
 //! with a retention-hidden outcome), a rejection and the failure that replaces it for good, a refused retry of a
 //! failure, malformed results, hung completions, the fixed budget, and operator cancellation through renewal, also
 //! followed by a shutdown. No path runs a handler twice or releases a lease after its handler ended.

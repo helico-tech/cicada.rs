@@ -678,8 +678,9 @@ impl TurnExecutor {
         }
     }
 
-    /// Loads and runs the turn: the report of its handler, or of the failure around it. The handler runs in `span`, when
-    /// an observer set one, and the span is dropped when the handler returns or times out.
+    /// Loads and runs the turn: the report of its handler, or of the failure around it. The handler runs in `span`,
+    /// when an observer set one, and the span is dropped when the handler returns or times out; a failed load drops it
+    /// without entering it.
     async fn decide(
         &self,
         hosted: &HostedType,

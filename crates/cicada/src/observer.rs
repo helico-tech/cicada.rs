@@ -18,10 +18,10 @@
 //!
 //! An observer cannot refuse a turn and cannot change what it commits, except that it may add headers to the messages
 //! the turn sends ([`TurnStart::add_send_header`], or [`TurnStart::add_header_for`] to pick timers or the other
-//! sends), and set the `tracing` span the turn's handler runs in ([`TurnStart::set_span`]). Its methods are plain functions: they run on a thread of the
-//! runtime, in the turn, and must not block. A panic in an observer is caught and logged, and the turn goes on as if
-//! that observer were not there. The observers of a node are called in the order they were added, at the start and at
-//! the end.
+//! sends), and set the `tracing` span the turn's handler runs in ([`TurnStart::set_span`]). Its methods are plain
+//! functions: they run on a thread of the runtime, in the turn, and must not block. A panic in an observer is caught
+//! and logged, and the turn goes on as if that observer were not there. The observers of a node are called in the
+//! order they were added, at the start and at the end.
 //!
 //! [`CopyHeaders`] is a ready-made observer: it carries chosen headers of a turn's message, such as a business work id,
 //! on to every send of the turn.
@@ -218,8 +218,8 @@ impl<'a> TurnStart<'a> {
         }
     }
 
-    /// Sets the `tracing` span the handler of this turn runs in, on a node and on a worker over HTTP: every event of the
-    /// handler, and of the code it awaits, is inside it. Build it from the message, such as a business work id from
+    /// Sets the `tracing` span the handler of this turn runs in, on a node and on a worker over HTTP: every event of
+    /// the handler, and of the code it awaits, is inside it. Build it from the message, such as a business work id from
     /// its headers, so that every log line of the turn carries it.
     ///
     /// A turn has one span. A later call replaces an earlier one, also one set by another observer: the last observer
