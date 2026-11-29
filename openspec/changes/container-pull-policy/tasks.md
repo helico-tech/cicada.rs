@@ -22,6 +22,6 @@ Follow `design.md`; the specs are `specs/container-runtime/spec.md` and `specs/c
 - [x] 6. **Changelog and docs handoff.** Two Added lines under `## 0.28.0 — unreleased`; `docs-handoff.md` from the
   design's "Docs this breaks"; no edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p
   cicada-examples --test docs`.
-- [ ] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
+- [x] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
   -p cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features`;
   `openspec validate container-pull-policy --strict`; commit.

@@ -77,4 +77,8 @@ None. No guide doctest builds a `ContainerSpec` with a struct literal; the new f
 
 ## Status
 
-The three items are proposed text; no protected prose is written. Checks run are in the build report.
+The three items are proposed text; no protected prose is written. Checks run: `cargo fmt --all --check`; `cargo clippy
+-p cicada-containers -p cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers
+--all-features` (361 passed, 0 failed); `cargo check -p cicada-containers` with no feature, `docker` and `testing`;
+`CICADA_E2E=1 CICADA_E2E_ONLY=ContainerDockerTest cargo test -p cicada-e2e` on Docker 29.4 (41 passed, 0 failed);
+`cargo test -p cicada-examples --test docs` (11 passed); `openspec validate container-pull-policy --strict` (valid).
