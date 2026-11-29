@@ -7,45 +7,14 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.28.1 — unreleased
+## 0.28.1 — 2026-11-29
 
-A test of one actor can host a probe in place of a neighbour: a ready-made fake that records what it receives and
-answers with a reply chosen by a closure.
-
-### Added
-
-- `cicada-test`: `Probe<R>`, a fake actor for any `ActorRef`, hosted in `TestActors` in place of the real type with
-  `node.host(probe.clone())`. Its state is a `serde_json::Value` it never writes, so any initial state is accepted.
-  `probe.received()` returns one `Received { message, from, to, correlation_id }` per message, decoded as `R::Message`,
-  in order of first arrival; a message handled again keeps its one entry, and clones share the record.
-  `Probe::new()` only records; `Probe::replying(|r| ..)` answers with `Option<ProbeReply>`, built with
-  `ProbeReply::to_sender(&value)` or `ProbeReply::to(address, &value)` and carrying the request's correlation id
-  unless `.correlation_id(id)` sets one. A reply that cannot be sent (no sender, a value that does not encode, an
-  address the registry refuses) fails the turn with an error naming the cause. A message that cannot be decoded never
-  reaches the probe. Covered by `crates/cicada-test/tests/probe.rs`.
-- `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
-  fakes, and check what pricing received.
-
-### Changed
-
-- `cicada-actors`, docs only: the rustdoc of `ReplyRoute::send` says to send a reply to a caller that may be gone from
-  a self-message's turn, so a missing caller fails only that message (cause `commit`) and the turn that did the work
-  commits; a reply sent in the working turn makes the whole turn fail. Covered by
-  `crates/cicada-actors/tests/reply_route.rs`.
-
-### Fixed
-
-- `cicada-app`: a config file that does not parse gives `cannot read <path>: not a valid config at line <l>, column
-  <c>`, and no longer quotes the file's text, so a token in it cannot reach a log through the error.
-
-## 0.28.0 — 2026-11-29
-
-A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
-placement pool and the job graph store the headers and correlation id of the request and put them on their own step
-message, so with `CopyHeaders` a grant sent in another session's `Release` carries the requester's work id, not the
-releaser's. A topic subscriber can give a retry policy in its `Subscribe`, so a delivery whose turn fails is tried
-again before the message fails. A container spec can choose when its image is pulled, so a local image is never
-fetched from a public registry, and can set namespaced sysctls.
+A container can get small secret files on a tmpfs at its start, read a network without creating it, choose when
+its image is pulled and set namespaced sysctls. A turn observer can set the `tracing` span a handler runs in, so a work
+id reaches every log line. A ready-made actor that answers a request in a later turn (permit pool, placement pool, job
+graph) keeps the requester's headers and correlation id, and a topic subscriber can ask for retries. A test can host a
+probe in place of a neighbour, config file errors no longer quote the file, and the guides show how to reply to a
+caller that may be gone. This release also holds what was prepared as 0.27.1 and 0.28.0, which were not tagged.
 
 **BREAKING** for hosts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and `cicada.topic`: their contracts
 change. Their type names are fixed, so follow `docs/operations.md`, "Changing a contract", with one maintenance window
@@ -76,6 +45,41 @@ for all four.
   replaces its policy, `None` included; `Unsubscribe`, and the topic dropping a subscriber after a rejected delivery,
   remove it. A retried turn runs later, so later deliveries can overtake it at the subscriber. Covered by
   `crates/cicada-actors/tests/topic.rs` (section "A subscriber's deliveries can be retried") and `wire_formats.rs`.
+- `cicada-containers`: secret files on a tmpfs. `ContainerSpec::secret_files` makes a container wait for them, and
+  `ContainerRuntime::start_with_files(name, files)` starts it and writes each file onto a tmpfs of it, owned by the
+  container's user with its mode, before the command runs; `start` of such a container runs it with none. At most 16
+  files of at most 64 KiB, each in the folder of a tmpfs; a started container gets none. Docker wraps the entrypoint in
+  a fixed `/bin/sh` script that reads the files from the container's stdin, so the image needs `/bin/sh`, `dd` and
+  `chmod` (busybox or coreutils); a broken stream or an unwritable tmpfs exits 1 with a `cicada:` message before the
+  command runs. The contents never reach the container's config, command line, logs or a layer. The container actor
+  takes them from `Inputs::secret_files`, built at each start and never stored; its contract does not change.
+  `FakeRuntime` keeps them (`secret_files(name)`) and logs paths and lengths only. A host's own runtime gets a default
+  `start_with_files`, which calls `start` without files and fails with `Unsupported` with any; the actor then ends
+  the container `notStarted`.
+- `cicada-containers`: read a network without creating it. `ContainerRuntime::inspect_network(name)` returns the
+  network named exactly `name` as a `NetworkInfo` (`#[non_exhaustive]`: `name`, `internal`, `isolated`, `labels`;
+  `NetworkInfo::new(name)`), or `None` when there is none, so a host can check a network name from a caller before
+  trusting it and a stale name leaves no network behind. Docker treats a network whose name differs, such as one whose
+  id starts with `name`, as missing, and reports `isolated` as `false` below Docker 28 (API 1.48), so a check fails
+  closed. `FakeRuntime` answers from the networks it ensured, with `Call::InspectNetwork` and
+  `Method::InspectNetwork`. A host's own runtime gets a default that fails with `Unsupported`.
+- `cicada`: a turn observer can set the `tracing` span a turn's handler runs in, with `TurnStart::set_span(span)`.
+  Nodes and HTTP workers run the handler's future inside it, so a span built from the message's headers puts a
+  business work id on every log line of the handler and of the code it awaits (`work_id=jira:ABC-123`). One span per
+  turn: the last observer that sets one wins, and one whose `turn_started` panics sets none. The span ends when the
+  handler returns or times out; loading, the effect checks and the commit run outside it. A turn without one runs as
+  before. `tracing::Span` (tracing 0.1) is now part of the public API.
+- `cicada-test`: `Probe<R>`, a fake actor for any `ActorRef`, hosted in `TestActors` in place of the real type with
+  `node.host(probe.clone())`. Its state is a `serde_json::Value` it never writes, so any initial state is accepted.
+  `probe.received()` returns one `Received { message, from, to, correlation_id }` per message, decoded as `R::Message`,
+  in order of first arrival; a message handled again keeps its one entry, and clones share the record.
+  `Probe::new()` only records; `Probe::replying(|r| ..)` answers with `Option<ProbeReply>`, built with
+  `ProbeReply::to_sender(&value)` or `ProbeReply::to(address, &value)` and carrying the request's correlation id
+  unless `.correlation_id(id)` sets one. A reply that cannot be sent (no sender, a value that does not encode, an
+  address the registry refuses) fails the turn with an error naming the cause. A message that cannot be decoded never
+  reaches the probe. Covered by `crates/cicada-test/tests/probe.rs`.
+- `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
+  fakes, and check what pricing received.
 
 ### Changed
 
@@ -106,38 +110,15 @@ for all four.
   `TopicMsg::subscribe`), and a `TopicState` literal `retries`. Subscriber lists and pending `Publish` and `Deliver`
   messages are lost in the maintenance window: subscribe again after it.
 - `cicada-examples`: the node-down example subscribes its pager with `TopicMsg::subscribe`.
+- `cicada-actors`, docs only: the rustdoc of `ReplyRoute::send` says to send a reply to a caller that may be gone from
+  a self-message's turn, so a missing caller fails only that message (cause `commit`) and the turn that did the work
+  commits; a reply sent in the working turn makes the whole turn fail. Covered by
+  `crates/cicada-actors/tests/reply_route.rs`.
 
-## 0.27.1 — 2026-11-29
+### Fixed
 
-A container can get small secret files on a tmpfs at its start, so a hardened container with a read-only root gets
-its tokens without them ever landing on the Docker machine's disk.
-
-### Added
-
-- `cicada-containers`: secret files on a tmpfs. `ContainerSpec::secret_files` makes a container wait for them, and
-  `ContainerRuntime::start_with_files(name, files)` starts it and writes each file onto a tmpfs of it, owned by the
-  container's user with its mode, before the command runs; `start` of such a container runs it with none. At most 16
-  files of at most 64 KiB, each in the folder of a tmpfs; a started container gets none. Docker wraps the entrypoint in
-  a fixed `/bin/sh` script that reads the files from the container's stdin, so the image needs `/bin/sh`, `dd` and
-  `chmod` (busybox or coreutils); a broken stream or an unwritable tmpfs exits 1 with a `cicada:` message before the
-  command runs. The contents never reach the container's config, command line, logs or a layer. The container actor
-  takes them from `Inputs::secret_files`, built at each start and never stored; its contract does not change.
-  `FakeRuntime` keeps them (`secret_files(name)`) and logs paths and lengths only. A host's own runtime gets a default
-  `start_with_files`, which calls `start` without files and fails with `Unsupported` with any; the actor then ends
-  the container `notStarted`.
-- `cicada-containers`: read a network without creating it. `ContainerRuntime::inspect_network(name)` returns the
-  network named exactly `name` as a `NetworkInfo` (`#[non_exhaustive]`: `name`, `internal`, `isolated`, `labels`;
-  `NetworkInfo::new(name)`), or `None` when there is none, so a host can check a network name from a caller before
-  trusting it and a stale name leaves no network behind. Docker treats a network whose name differs, such as one whose
-  id starts with `name`, as missing, and reports `isolated` as `false` below Docker 28 (API 1.48), so a check fails
-  closed. `FakeRuntime` answers from the networks it ensured, with `Call::InspectNetwork` and
-  `Method::InspectNetwork`. A host's own runtime gets a default that fails with `Unsupported`.
-- `cicada`: a turn observer can set the `tracing` span a turn's handler runs in, with `TurnStart::set_span(span)`.
-  Nodes and HTTP workers run the handler's future inside it, so a span built from the message's headers puts a
-  business work id on every log line of the handler and of the code it awaits (`work_id=jira:ABC-123`). One span per
-  turn: the last observer that sets one wins, and one whose `turn_started` panics sets none. The span ends when the
-  handler returns or times out; loading, the effect checks and the commit run outside it. A turn without one runs as
-  before. `tracing::Span` (tracing 0.1) is now part of the public API.
+- `cicada-app`: a config file that does not parse gives `cannot read <path>: not a valid config at line <l>, column
+  <c>`, and no longer quotes the file's text, so a token in it cannot reach a log through the error.
 
 ## 0.27.0 — 2026-11-29
 
