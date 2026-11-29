@@ -14,7 +14,7 @@ spec is `specs/worker-view/spec.md`.
 - [x] 3. **Reading it.** `ActorSystem::workers()`, `GET /workers` on both routers and `ActorClient::workers()`, with the
   status rule (alive also while holding a lease) and its own rustdoc; `CICADA_UPDATE_OPENAPI=true` regenerates
   `docs/openapi.json`. Verify: `cargo test -p cicada-axum -p cicada-client`.
-- [ ] 4. **Changelog, handoff, ADR.** An Added line under the unreleased heading (the route, the client call, migration
+- [x] 4. **Changelog, handoff, ADR.** An Added line under the unreleased heading (the route, the client call, migration
   9); `docs-handoff.md` with the design's "Docs this breaks" list; ADR 0084 stays Proposed (the change loop sets it
   Accepted at landing). No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.

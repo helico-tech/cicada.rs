@@ -7,6 +7,25 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.28.2 — unreleased
+
+An operator can see workers over HTTP while they are idle: `GET /workers` lists every worker seen in lease requests
+with its status.
+
+### Added
+
+- `cicada`, `cicada-axum`, `cicada-client`: a worker list (ADR 0084). Each accepted lease request records its owner
+  and type names in a new `workers` table, at most once per 10 s per serving system, stamped with store time; a refused
+  request records nothing, and a failed write is logged without failing the lease. `ActorSystem::workers()`,
+  `GET /workers` (`listWorkers`, on `actor_api` and `actor_api_read`) and `ActorClient::workers()` list them by id
+  with `hosted`, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s or while the worker holds a
+  valid lease, `suspect` under 2 min, else `dead`. Rows last seen over a day ago go, unless the worker holds a lease.
+  Display only: leases, sweeps, node liveness and placement never read it, and workers stay out of `GET /nodes`.
+  Schema migration 9 adds the table on SQLite and PostgreSQL; it is additive, so running 0.28.1 nodes keep working,
+  but a 0.28.1 binary refuses the migrated database on restart. An older server answers `ActorClient::workers()` with
+  `404`. Covered by `crates/cicada/src/tests/runtime/workers.rs`, the conformance cases `workers_*` and the upgrade
+  tests from schema 8.
+
 ## 0.28.1 — 2026-11-29
 
 A container can get small secret files on a tmpfs at its start, read a network without creating it, choose when
