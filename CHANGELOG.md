@@ -7,38 +7,14 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.28.2 — unreleased
-
-An operator can see workers over HTTP while they are idle: `GET /workers` lists every worker seen in lease requests
-with its status.
-
-### Added
-
-- `cicada`, `cicada-axum`, `cicada-client`: a worker list (ADR 0084). Each accepted lease request records its owner
-  and type names in a new `workers` table, at most once per 10 s per serving system, stamped with store time; a refused
-  request records nothing, and a failed write is logged without failing the lease. `ActorSystem::workers()`,
-  `GET /workers` (`listWorkers`, on `actor_api` and `actor_api_read`) and `ActorClient::workers()` list them by id
-  with `hosted`, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s or while the worker holds a
-  valid lease, `suspect` under 2 min, else `dead`. Rows last seen over a day ago go, unless the worker holds a lease.
-  Display only: leases, sweeps, node liveness and placement never read it, and workers stay out of `GET /nodes`.
-  Schema migration 9 adds the table on SQLite and PostgreSQL; it is additive, so running 0.28.1 nodes keep working,
-  but a 0.28.1 binary refuses the migrated database on restart. An older server answers `ActorClient::workers()` with
-  `404`. Covered by `crates/cicada/src/tests/runtime/workers.rs`, the conformance cases `workers_*` and the upgrade
-  tests from schema 8.
-- `cicada`: `runtime::limits::storable_text` and `storable_value`, which make untrusted text and JSON fit a payload or
-  a state. `storable_text` replaces every NUL with U+FFFD. `storable_value(&value, max_depth)` returns a copy with NUL
-  replaced in every string and key, key order kept, or `NotStorable::TooDeep` when the value is deeper than
-  `max_depth` (never cut) and `NotStorable::KeyClash` when two keys become equal. Pass the room left at the value's
-  place, such as `MAX_DEPTH - 1` for a field of a struct state. The container actor's logs, reasons and progress and
-  the core's failure reasons use `storable_text`, with the same output as before.
-
 ## 0.28.1 — 2026-11-29
 
 A container can get small secret files on a tmpfs at its start, read a network without creating it, choose when
 its image is pulled and set namespaced sysctls. A turn observer can set the `tracing` span a handler runs in, so a work
 id reaches every log line. A ready-made actor that answers a request in a later turn (permit pool, placement pool, job
 graph) keeps the requester's headers and correlation id, and a topic subscriber can ask for retries. A test can host a
-probe in place of a neighbour, config file errors no longer quote the file, and the guides show how to reply to a
+probe in place of a neighbour, `GET /workers` lists the workers seen in lease requests, a helper makes untrusted
+text and JSON storable, config file errors no longer quote the file, and the guides show how to reply to a
 caller that may be gone. This release also holds what was prepared as 0.27.1 and 0.28.0, which were not tagged.
 
 **BREAKING** for hosts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and `cicada.topic`: their contracts
@@ -105,6 +81,23 @@ for all four.
   reaches the probe. Covered by `crates/cicada-test/tests/probe.rs`.
 - `cicada-examples`: the cart tests of the request and reply example use probes for pricing instead of hand-written
   fakes, and check what pricing received.
+- `cicada`, `cicada-axum`, `cicada-client`: a worker list (ADR 0084). Each accepted lease request records its owner
+  and type names in a new `workers` table, at most once per 10 s per serving system, stamped with store time; a refused
+  request records nothing, and a failed write is logged without failing the lease. `ActorSystem::workers()`,
+  `GET /workers` (`listWorkers`, on `actor_api` and `actor_api_read`) and `ActorClient::workers()` list them by id
+  with `hosted`, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s or while the worker holds a
+  valid lease, `suspect` under 2 min, else `dead`. Rows last seen over a day ago go, unless the worker holds a lease.
+  Display only: leases, sweeps, node liveness and placement never read it, and workers stay out of `GET /nodes`.
+  Schema migration 9 adds the table on SQLite and PostgreSQL; it is additive, so running 0.27.0 nodes keep working,
+  but a 0.27.0 binary refuses the migrated database on restart. An older server answers `ActorClient::workers()` with
+  `404`. Covered by `crates/cicada/src/tests/runtime/workers.rs`, the conformance cases `workers_*` and the upgrade
+  tests from schema 8.
+- `cicada`: `runtime::limits::storable_text` and `storable_value`, which make untrusted text and JSON fit a payload or
+  a state. `storable_text` replaces every NUL with U+FFFD. `storable_value(&value, max_depth)` returns a copy with NUL
+  replaced in every string and key, key order kept, or `NotStorable::TooDeep` when the value is deeper than
+  `max_depth` (never cut) and `NotStorable::KeyClash` when two keys become equal. Pass the room left at the value's
+  place, such as `MAX_DEPTH - 1` for a field of a struct state. The container actor's logs, reasons and progress and
+  the core's failure reasons use `storable_text`, with the same output as before.
 
 ### Changed
 
