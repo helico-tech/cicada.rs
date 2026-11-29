@@ -97,3 +97,10 @@ All text above is proposed; nothing is prepared by the owner yet. Checks run on 
 --check`; `cargo clippy -p cicada-test -p cicada-examples --all-targets --all-features -- -D warnings`; `cargo test -p
 cicada-test --all-features` (57 passed); `cargo test -p cicada-examples --all-features` (233 passed, `--test docs`
 and `--test skill` included); `openspec validate test-probe --strict`.
+
+## From code review 1
+
+- A reply is also refused when it breaks the message limits (payload too large, a bad correlation id); that error
+  says "refused", like a refused address.
+- A reply whose type the target takes but whose fields do not fit still commits; the target's turn then fails to
+  decode it. Any raw send behaves this way: worth one sentence in the "Probes" section.
