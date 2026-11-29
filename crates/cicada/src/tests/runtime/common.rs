@@ -443,6 +443,97 @@ impl Drop for RecordedTurn {
     }
 }
 
+// ---- tracing spans ----
+
+/// A `tracing` layer that writes into its events: `<spans> <message>` for each event of the target `handler`, where
+/// `<spans>` lists the spans the event is inside from the outermost, each as `name{field=value,…}`, joined by `/`, or
+/// is `-` when there is none; and `closed:<name>` when a span closes.
+#[derive(Clone)]
+pub struct SpanLog(pub Events);
+
+impl SpanLog {
+    /// Records into `events` on this thread while the guard lives. A `start_paused` test runs on one thread, so the
+    /// tasks its turns spawn are recorded too.
+    pub fn install(events: &Events) -> tracing::subscriber::DefaultGuard {
+        use tracing_subscriber::layer::SubscriberExt;
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(SpanLog(events.clone())))
+    }
+}
+
+/// The fields of a span or an event, as `name=value`.
+#[derive(Default)]
+struct FieldText(Vec<String>);
+
+impl tracing::field::Visit for FieldText {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push(format!("{}={value}", field.name()));
+    }
+}
+
+/// A span as [`SpanLog`] writes it, kept in the span's extensions.
+struct SpanText(String);
+
+impl<S> tracing_subscriber::Layer<S> for SpanLog
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = FieldText::default();
+        attrs.record(&mut fields);
+        let text = format!("{}{{{}}}", attrs.metadata().name(), fields.0.join(","));
+        ctx.span(id).expect("a new span").extensions_mut().insert(SpanText(text));
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() != "handler" {
+            return;
+        }
+        let spans = ctx
+            .event_scope(event)
+            .map(|scope| {
+                scope.from_root().map(|span| span.extensions().get::<SpanText>().unwrap().0.clone()).collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let spans = if spans.is_empty() { "-".to_owned() } else { spans.join("/") };
+        let mut fields = FieldText::default();
+        event.record(&mut fields);
+        let message = fields.0.iter().find_map(|f| f.strip_prefix("message=")).unwrap_or_default().to_owned();
+        self.0.push(format!("{spans} {message}"));
+    }
+
+    fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if let Some(span) = ctx.span(&id) {
+            self.0.push(format!("closed:{}", span.name()));
+        }
+    }
+}
+
+/// An observer that sets the span `name` with the field `work_id` from the message's `work-id` header, or `-`.
+pub struct WorkSpan(pub &'static str);
+
+impl TurnObserver for WorkSpan {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        let work = turn.message().headers.get("work-id").map(String::as_str).unwrap_or("-");
+        // A span's name is fixed at its call site.
+        let span = match self.0 {
+            "first" => tracing::info_span!("first", work_id = %work),
+            "second" => tracing::info_span!("second", work_id = %work),
+            _ => tracing::info_span!("turn", work_id = %work),
+        };
+        turn.set_span(span);
+        Box::new(())
+    }
+}
+
 /// What [`OnEnd`] calls at every end.
 type EndFn = Arc<dyn Fn(&Message, &TurnEnd<'_>) + Send + Sync>;
 

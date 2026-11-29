@@ -1,7 +1,8 @@
 //! The same actors run locally and through a worker over the reference source (spec `remote-workers`, ADR 0039), and
 //! the faults of a worker's completion, on virtual time. Parity: state, effects, outcomes and observer ends for typed
 //! and raw sends and creates, watches, controls, a stop, retry, handler errors and panics, undecodable messages,
-//! MAX_TURN, states that cannot be stored, envelope fields and observer headers, `CopyHeaders` included. Faults: a lost acknowledgement (also
+//! MAX_TURN, states that cannot be stored, envelope fields and observer headers, `CopyHeaders` included, and the span an
+//! observer sets for a handler. Faults: a lost acknowledgement (also
 //! with a retention-hidden outcome), a rejection and the failure that replaces it for good, a refused retry of a
 //! failure, malformed results, hung completions, the fixed budget, and operator cancellation through renewal, also
 //! followed by a shutdown. No path runs a handler twice or releases a lease after its handler ended.
@@ -57,6 +58,8 @@ enum ProbeMsg {
     },
     /// Sets a state nested too deep to be stored.
     Deepen,
+    /// Logs `before` with the target `handler`, sleeps a second, and logs `after`.
+    Trace,
     Failed(Failed),
     Stopped(Stopped),
 }
@@ -88,6 +91,11 @@ impl Actor for ProbeActor {
             }
             ProbeMsg::Deepen => {
                 turn.state_mut().deep = Some((0..70).fold(json!(1), |inner, _| json!([inner])));
+            }
+            ProbeMsg::Trace => {
+                tracing::info!(target: "handler", "before");
+                sleep(secs(1)).await;
+                tracing::info!(target: "handler", "after");
             }
             ProbeMsg::Failed(failed) => turn.state_mut().seen.push(format!("failed:{}", failed.actor)),
             ProbeMsg::Stopped(stopped) => turn.state_mut().seen.push(format!("stopped:{}", stopped.actor)),
@@ -559,4 +567,98 @@ async fn a_shutdown_after_the_handler_ended_completes_within_the_budget_and_neve
     assert_eq!(outcome(&f.server, &m.id).await.map(|o| o.0), Some(OutcomeStatus::Done));
     assert_eq!(Scripted::count(&f.source.releases), 0);
     assert_eq!(f.events.last(), "end:Done:sent=0");
+}
+
+// ---- the span of a turn's handler ----
+
+/// Sets the span `second`, then panics.
+struct SpanThenPanic;
+
+impl TurnObserver for SpanThenPanic {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        turn.set_span(tracing::info_span!("second"));
+        panic!("the observer broke after it set its span");
+    }
+}
+
+/// The observers of one span scenario, made afresh for each runner.
+type MakeObservers = fn() -> Vec<Arc<dyn TurnObserver>>;
+
+/// Runs one `Trace` turn with the header `work-id: w-1`, locally or through a worker with the observers `make` gives:
+/// the events of its spans.
+async fn traced(remote: bool, make: MakeObservers) -> Vec<String> {
+    let events = Events::default();
+    let _log = SpanLog::install(&events);
+    let store = virtual_store();
+    let system = server(&store, "server", TTL);
+    let runner = if remote {
+        let mut builder = Worker::builder(Scripted::new(&system))
+            .host(ProbeActor)
+            .config(WorkerConfig { worker_id: NodeId::new("worker").unwrap(), ..WorkerConfig::default() });
+        for observer in make() {
+            builder = builder.observe(observer);
+        }
+        let worker = builder.build();
+        worker.initialize().await.unwrap();
+        Runner::Worker(worker)
+    } else {
+        let mut builder = ActorSystem::builder(store.clone()).host(ProbeActor).config(NodeConfig {
+            node_id: NodeId::new("node").unwrap(),
+            lease_ttl: TTL,
+            ..NodeConfig::default()
+        });
+        for observer in make() {
+            builder = builder.observe(observer);
+        }
+        let node = builder.build();
+        node.initialize().await.unwrap();
+        Runner::Local(node)
+    };
+    let p = Probe { id: "p".into() };
+    system.create(&p, &ProbeState::default()).await.unwrap();
+    accepted(system.send_with(&p, ProbeMsg::Trace, SendOptions::new().header("work-id", "w-1")).await.unwrap());
+    assert_eq!(runner.run_one().await, 1);
+    events.all()
+}
+
+/// Both runners record `expected`.
+async fn both_trace(make: MakeObservers, expected: &[&str]) {
+    assert_eq!(traced(false, make).await, expected, "on a node");
+    assert_eq!(traced(true, make).await, expected, "on a worker");
+}
+
+/// Scenario: A work id on the handler's log lines (on a node and on an HTTP worker).
+#[tokio::test(start_paused = true)]
+async fn a_worker_runs_the_handler_in_the_span_an_observer_set() {
+    both_trace(
+        || vec![Arc::new(WorkSpan("turn"))],
+        &["turn{work_id=w-1} before", "turn{work_id=w-1} after", "closed:turn"],
+    )
+    .await;
+}
+
+/// Scenario: Two observers set a span.
+#[tokio::test(start_paused = true)]
+async fn on_a_worker_the_span_of_the_observer_added_last_wins() {
+    both_trace(
+        || vec![Arc::new(WorkSpan("first")), Arc::new(WorkSpan("second"))],
+        &["closed:first", "second{work_id=w-1} before", "second{work_id=w-1} after", "closed:second"],
+    )
+    .await;
+}
+
+/// Scenario: No span set.
+#[tokio::test(start_paused = true)]
+async fn on_a_worker_a_turn_without_a_span_logs_inside_no_span() {
+    both_trace(|| vec![Arc::new(Via)], &["- before", "- after"]).await;
+}
+
+/// Scenario: An observer panics after setting a span.
+#[tokio::test(start_paused = true)]
+async fn on_a_worker_an_observer_that_panics_after_setting_a_span_leaves_the_earlier_span() {
+    both_trace(
+        || vec![Arc::new(WorkSpan("first")), Arc::new(SpanThenPanic)],
+        &["closed:second", "first{work_id=w-1} before", "first{work_id=w-1} after", "closed:first"],
+    )
+    .await;
 }

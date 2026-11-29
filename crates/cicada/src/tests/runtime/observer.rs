@@ -1,6 +1,6 @@
 //! Turn observers (spec `turn-observer`): when a node tells them that a turn starts and ends, what a dropped value
-//! means, that they have no say in a turn, their order, and the headers they add to the sends of a turn. Also the
-//! failures of a handler as an observer sees them: timeouts and retries.
+//! means, that they have no say in a turn, their order, the headers they add to the sends of a turn, and the span they
+//! set for its handler. Also the failures of a handler as an observer sees them: timeouts and retries.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +82,8 @@ enum ProbeMsg {
     Watch {
         target: String,
     },
+    /// Logs `before` with the target `handler`, sleeps a second, and logs `after`.
+    Trace,
     Failed(Failed),
     Stopped(Stopped),
 }
@@ -165,6 +167,11 @@ where
             turn.send(&p("nobody"), ProbeMsg::Log { text: "lost".into() })?;
         }
         ProbeMsg::Watch { target } => turn.watch(&p(&target))?,
+        ProbeMsg::Trace => {
+            tracing::info!(target: "handler", "before");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            tracing::info!(target: "handler", "after");
+        }
         ProbeMsg::Failed(failed) => turn.state_mut().log.push(format!("failed:{}", failed.message_id)),
         ProbeMsg::Stopped(stopped) => turn.state_mut().log.push(format!("stopped:{}", stopped.actor)),
     }
@@ -910,4 +917,83 @@ async fn an_observer_that_panics_loses_its_headers_of_both_kinds() {
         let name = if text == "later-self" { "kept-timer" } else { "kept" };
         assert_eq!(value(headers, name), Some("k"), "{text}: the other observer still adds its headers");
     }
+}
+
+// ---- the span of a turn's handler ----
+
+/// Sets the span `second`, then panics.
+struct SpanThenPanic;
+
+impl TurnObserver for SpanThenPanic {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        turn.set_span(tracing::info_span!("second"));
+        panic!("the observer broke after it set its span");
+    }
+}
+
+/// Runs one `Trace` turn with the header `work-id: w-1` on a node with `observers` and a turn limit of `max_turn`,
+/// recording its spans into `events`.
+async fn traced(events: &Events, max_turn: Duration, observers: Vec<Arc<dyn TurnObserver>>) -> Vec<String> {
+    let _log = SpanLog::install(events);
+    let test = probe_test(max_turn, observers).await;
+    test.create(&p("p"), &ProbeState::default()).await;
+    let options = SendOptions::new().header("work-id", "w-1");
+    accepted(test.system().send_with(&p("p"), ProbeMsg::Trace, options).await.unwrap());
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    events.all()
+}
+
+/// Scenario: A work id on the handler's log lines.
+#[tokio::test(start_paused = true)]
+async fn the_handler_runs_in_the_span_an_observer_set_and_the_span_ends_before_the_commit() {
+    let events = Events::default();
+    let observers: Vec<Arc<dyn TurnObserver>> = vec![Arc::new(WorkSpan("turn")), Arc::new(Recorder::new(&events))];
+    assert_eq!(
+        traced(&events, MINUTE, observers).await,
+        vec!["start:Trace:1", "turn{work_id=w-1} before", "turn{work_id=w-1} after", "closed:turn", "end:Done:sent=0"],
+        "the line after an await is inside it too, and the span is closed before the observers are told the end"
+    );
+}
+
+/// Scenario: Two observers set a span.
+#[tokio::test(start_paused = true)]
+async fn of_two_observers_that_set_a_span_the_one_added_last_wins() {
+    let events = Events::default();
+    let observers: Vec<Arc<dyn TurnObserver>> = vec![Arc::new(WorkSpan("first")), Arc::new(WorkSpan("second"))];
+    assert_eq!(
+        traced(&events, MINUTE, observers).await,
+        vec!["closed:first", "second{work_id=w-1} before", "second{work_id=w-1} after", "closed:second"],
+        "the first span is replaced at the start and never entered"
+    );
+}
+
+/// Scenario: No span set.
+#[tokio::test(start_paused = true)]
+async fn a_turn_without_a_span_set_logs_inside_no_span() {
+    let events = Events::default();
+    assert_eq!(
+        traced(&events, MINUTE, vec![Arc::new(Recorder::new(&events))]).await,
+        vec!["start:Trace:1", "- before", "- after", "end:Done:sent=0"]
+    );
+}
+
+/// Scenario: An observer panics after setting a span.
+#[tokio::test(start_paused = true)]
+async fn an_observer_that_panics_after_setting_a_span_leaves_the_earlier_span() {
+    let events = Events::default();
+    let observers: Vec<Arc<dyn TurnObserver>> = vec![Arc::new(WorkSpan("first")), Arc::new(SpanThenPanic)];
+    assert_eq!(
+        traced(&events, MINUTE, observers).await,
+        vec!["closed:second", "first{work_id=w-1} before", "first{work_id=w-1} after", "closed:first"]
+    );
+}
+
+/// The span is dropped when the handler times out.
+#[tokio::test(start_paused = true)]
+async fn the_span_ends_when_the_handler_times_out() {
+    let events = Events::default();
+    let observers: Vec<Arc<dyn TurnObserver>> = vec![Arc::new(WorkSpan("turn")), Arc::new(Recorder::new(&events))];
+    let all = traced(&events, Duration::from_millis(500), observers).await;
+    assert_eq!(all[..3], ["start:Trace:1", "turn{work_id=w-1} before", "closed:turn"], "{all:?}");
+    assert!(all[3].starts_with("end:Failed(error=timeout"), "{all:?}");
 }

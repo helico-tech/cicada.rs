@@ -40,6 +40,8 @@ cicada = { path = ".", features = ["sqlite", "postgres", "testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The recorder of the spans around a handler's events (`tests/runtime/common.rs`).
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

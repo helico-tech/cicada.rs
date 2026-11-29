@@ -18,7 +18,7 @@
 //!
 //! An observer cannot refuse a turn and cannot change what it commits, except that it may add headers to the messages
 //! the turn sends ([`TurnStart::add_send_header`], or [`TurnStart::add_header_for`] to pick timers or the other
-//! sends). Its methods are plain functions: they run on a thread of the
+//! sends), and set the `tracing` span the turn's handler runs in ([`TurnStart::set_span`]). Its methods are plain functions: they run on a thread of the
 //! runtime, in the turn, and must not block. A panic in an observer is caught and logged, and the turn goes on as if
 //! that observer were not there. The observers of a node are called in the order they were added, at the start and at
 //! the end.
@@ -145,11 +145,12 @@ pub struct TurnStart<'a> {
     message: &'a Message,
     claimed_at: Timestamp,
     headers: SendHeaders,
+    span: Option<tracing::Span>,
 }
 
 impl<'a> TurnStart<'a> {
     pub(crate) fn new(actor: &'a ActorAddress, message: &'a Message, claimed_at: Timestamp) -> Self {
-        Self { actor, message, claimed_at, headers: SendHeaders::default() }
+        Self { actor, message, claimed_at, headers: SendHeaders::default(), span: None }
     }
 
     /// The actor whose turn this is.
@@ -215,6 +216,34 @@ impl<'a> TurnStart<'a> {
                 "A header of an observer is left out of the sends of the turn: {e}"
             ),
         }
+    }
+
+    /// Sets the `tracing` span the handler of this turn runs in, on a node and on a worker over HTTP: every event of the
+    /// handler, and of the code it awaits, is inside it. Build it from the message, such as a business work id from
+    /// its headers, so that every log line of the turn carries it.
+    ///
+    /// A turn has one span. A later call replaces an earlier one, also one set by another observer: the last observer
+    /// that sets a span wins, so build one span with all the fields you want. A `turn_started` that panics sets none:
+    /// its span is dropped, and an earlier observer's span stays. Only the handler runs in the span: loading the state,
+    /// the checks of its effects and the commit do not, and the span is dropped when the handler returns or times out.
+    /// A turn without a span runs in none.
+    ///
+    /// ```
+    /// use cicada::observer::{ObservedTurn, TurnObserver, TurnStart};
+    ///
+    /// /// Puts the `work-id` header of each turn's message on the handler's log lines: `work_id=jira:ABC-123`.
+    /// struct WorkSpan;
+    ///
+    /// impl TurnObserver for WorkSpan {
+    ///     fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+    ///         let work = turn.message().headers.get("work-id").map(String::as_str).unwrap_or("");
+    ///         turn.set_span(tracing::info_span!("turn", work_id = %work));
+    ///         Box::new(())
+    ///     }
+    /// }
+    /// ```
+    pub fn set_span(&mut self, span: tracing::Span) {
+        self.span = Some(span);
     }
 }
 
@@ -308,7 +337,7 @@ impl Observers {
     }
 
     /// Calls `turn_started` of every observer, in order. A call that panics is logged and counts as not made: its
-    /// headers are not used and it has no value.
+    /// headers and its span are not used and it has no value. Of the spans, the last one set is kept.
     pub(crate) fn start(&self, actor: &ActorAddress, message: &Message, claimed_at: Timestamp) -> Observed {
         let mut observed = Observed::default();
         for observer in &self.0 {
@@ -316,6 +345,9 @@ impl Observers {
             match catch_unwind(AssertUnwindSafe(|| observer.turn_started(&mut start))) {
                 Ok(turn) => {
                     observed.headers.extend(start.headers);
+                    if let Some(span) = start.span {
+                        observed.span = Some(span);
+                    }
                     observed.turns.push(turn);
                 }
                 Err(panic) => tracing::warn!(
@@ -330,15 +362,21 @@ impl Observers {
     }
 }
 
-/// What the observers of one turn returned: their values, in order, and the headers for the turn's sends. Dropped
-/// without [`Self::ended`], it drops each value, catching a panic of each.
+/// What the observers of one turn returned: their values, in order, the headers for the turn's sends and the span of
+/// its handler. Dropped without [`Self::ended`], it drops each value, catching a panic of each.
 #[derive(Default)]
 pub(crate) struct Observed {
     turns: Vec<Box<dyn ObservedTurn>>,
     headers: SendHeaders,
+    span: Option<tracing::Span>,
 }
 
 impl Observed {
+    /// Takes the span the handler runs in, when an observer set one: the last that did and did not panic.
+    pub(crate) fn take_span(&mut self) -> Option<tracing::Span> {
+        self.span.take()
+    }
+
     /// The headers the observers added for the sends of the turn, per kind; of two with one name, the later observer's.
     pub(crate) fn headers(&self) -> &SendHeaders {
         &self.headers
@@ -362,5 +400,116 @@ impl Drop for Observed {
                 tracing::warn!("An observer panicked when its turn was dropped: {}", panic_message(&*panic));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MessageId;
+
+    fn message() -> Message {
+        Message {
+            notification: false,
+            id: MessageId::new("m1").unwrap(),
+            to: ActorAddress::parse("a/b").unwrap(),
+            from: None,
+            message_type: "Run".into(),
+            payload: serde_json::json!({}),
+            deliver_at: crate::time::parse_instant("2026-01-01T00:00:00Z").unwrap(),
+            correlation_id: None,
+            headers: BTreeMap::new(),
+            seq: 1,
+            attempt: 1,
+            failures: 0,
+            lost_claims: 0,
+            last_error: None,
+            retry: None,
+            caused_by: None,
+            retention: None,
+        }
+    }
+
+    /// Sets the span `name`, or none when `None`, and then panics when `panics`.
+    struct Spans {
+        name: Option<&'static str>,
+        panics: bool,
+    }
+
+    impl TurnObserver for Spans {
+        fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+            match self.name {
+                Some("first") => turn.set_span(tracing::info_span!("first")),
+                Some("second") => turn.set_span(tracing::info_span!("second")),
+                Some("third") => turn.set_span(tracing::info_span!("third")),
+                _ => {}
+            }
+            assert!(!self.panics, "the observer broke after it set its span");
+            Box::new(())
+        }
+    }
+
+    /// The name of the span `observers` leave for the handler, when they set one.
+    fn span_of(observers: &[Spans]) -> Option<&'static str> {
+        let mut all = Observers::default();
+        for o in observers {
+            all.push(Arc::new(Spans { name: o.name, panics: o.panics }));
+        }
+        let message = message();
+        let mut observed = all.start(&message.to, &message, message.deliver_at);
+        observed.take_span().map(|span| span.metadata().expect("a span of a macro has its metadata").name())
+    }
+
+    fn sets(name: &'static str) -> Spans {
+        Spans { name: Some(name), panics: false }
+    }
+
+    #[test]
+    fn a_turn_without_a_span_set_has_none() {
+        assert_eq!(span_of(&[]), None);
+        assert_eq!(span_of(&[Spans { name: None, panics: false }]), None);
+    }
+
+    #[test]
+    fn the_last_observer_that_sets_a_span_wins() {
+        assert_eq!(span_of(&[sets("first"), sets("second")]), Some("second"));
+        assert_eq!(span_of(&[sets("first"), Spans { name: None, panics: false }]), Some("first"));
+    }
+
+    #[test]
+    fn a_later_call_of_one_observer_replaces_its_earlier_span() {
+        struct Twice;
+        impl TurnObserver for Twice {
+            fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+                turn.set_span(tracing::info_span!("early"));
+                turn.set_span(tracing::info_span!("late"));
+                Box::new(())
+            }
+        }
+        let mut all = Observers::default();
+        all.push(Arc::new(Twice));
+        let message = message();
+        let span = all.start(&message.to, &message, message.deliver_at).take_span().unwrap();
+        assert_eq!(span.metadata().unwrap().name(), "late");
+    }
+
+    #[test]
+    fn an_observer_that_panics_after_setting_a_span_leaves_the_earlier_span() {
+        assert_eq!(span_of(&[sets("first"), Spans { name: Some("second"), panics: true }]), Some("first"));
+        assert_eq!(span_of(&[Spans { name: Some("second"), panics: true }]), None);
+        assert_eq!(
+            span_of(&[sets("first"), Spans { name: Some("second"), panics: true }, sets("third")]),
+            Some("third")
+        );
+    }
+
+    #[test]
+    fn the_span_is_taken_once() {
+        let mut all = Observers::default();
+        all.push(Arc::new(sets("first")));
+        let message = message();
+        let mut observed = all.start(&message.to, &message, message.deliver_at);
+        assert!(observed.take_span().is_some());
+        assert!(observed.take_span().is_none(), "the executor takes it; the rest of the turn does not hold it");
     }
 }

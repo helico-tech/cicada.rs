@@ -20,7 +20,9 @@
 //!
 //! **Observers.** The node's observers are told that a turn starts once it is claimed, before anything is decoded, and
 //! the values they return are told the outcome once its commit succeeded (the `failed` that replaced a rejected or
-//! refused commit included); without such a commit they are dropped (see [`crate::observer`]).
+//! refused commit included); without such a commit they are dropped (see [`crate::observer`]). The span an observer
+//! set for the turn is taken out at the start and wraps only the handler's future: it ends when the handler returns or
+//! times out, before the checks and the commit.
 //!
 //! **Claim limit.** A claimed message with as many lost claims as the node's limit is not decoded or run (ADR 0025): the
 //! turn commits it `failed` with the error `claim limit: <n> lost claims`, fenced by its epoch, without asking its retry
@@ -64,6 +66,7 @@ use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use super::completion::{
     self, CompleteTurnResult, Decision, Refusal, StateReport, TurnFailure, TurnReport, fallback, prepare,
@@ -417,7 +420,8 @@ impl TurnExecutor {
         {
             return self.fail_at_claim_limit(store, &claim, deadline, timing.ttl).await;
         }
-        let observed = self.observers.start(&claim.actor, &claim.message, claim.claimed_at);
+        let mut observed = self.observers.start(&claim.actor, &claim.message, claim.claimed_at);
+        let span = observed.take_span();
         let info = Arc::new(TurnInfo {
             self_address: claim.actor.clone(),
             message: claim.message.clone(),
@@ -434,6 +438,7 @@ impl TurnExecutor {
             hosted.clone(),
             claim.clone(),
             info,
+            span,
             guard.clone(),
             phase.clone(),
         ));
@@ -658,10 +663,11 @@ impl TurnExecutor {
         hosted: HostedType,
         claim: Claim,
         info: Arc<TurnInfo>,
+        span: Option<tracing::Span>,
         guard: Arc<LeaseGuard>,
         phase: Arc<HandlerPhase>,
     ) -> TurnReport {
-        match AssertUnwindSafe(self.decide(&hosted, &claim, &info, &guard, &phase)).catch_unwind().await {
+        match AssertUnwindSafe(self.decide(&hosted, &claim, &info, span, &guard, &phase)).catch_unwind().await {
             Ok(report) => report,
             Err(panic) => {
                 let when = if phase.handler_ended() { "after its handler ended" } else { "before its handler ran" };
@@ -672,12 +678,14 @@ impl TurnExecutor {
         }
     }
 
-    /// Loads and runs the turn: the report of its handler, or of the failure around it.
+    /// Loads and runs the turn: the report of its handler, or of the failure around it. The handler runs in `span`, when
+    /// an observer set one, and the span is dropped when the handler returns or times out.
     async fn decide(
         &self,
         hosted: &HostedType,
         claim: &Claim,
         info: &Arc<TurnInfo>,
+        span: Option<tracing::Span>,
         guard: &LeaseGuard,
         phase: &HandlerPhase,
     ) -> TurnReport {
@@ -689,7 +697,11 @@ impl TurnExecutor {
 
         // Run.
         let started = Instant::now();
-        let ended = tokio::time::timeout(hosted.max_turn, (loaded.run)(info.clone(), self.resolver.clone())).await;
+        let run = (loaded.run)(info.clone(), self.resolver.clone());
+        let ended = match span {
+            Some(span) => tokio::time::timeout(hosted.max_turn, run.instrument(span)).await,
+            None => tokio::time::timeout(hosted.max_turn, run).await,
+        };
         // Also after the turn timeout: the outcome is failed(timeout), never a re-run. Only a cancel request that came
         // first outranks that.
         if !phase.end() {
