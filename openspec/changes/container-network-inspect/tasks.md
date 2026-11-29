@@ -19,7 +19,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   `None` and still missing afterwards; an internal, isolated network with a label reports both flags and the label; a
   plain network reports both flags false. Label everything for the suite's sweep. Verify:
   `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture`.
-- [ ] 4. **Changelog and docs handoff.** An Added line under the unreleased heading of `CHANGELOG.md`:
+- [x] 4. **Changelog and docs handoff.** An Added line under the unreleased heading of `CHANGELOG.md`:
   `inspect_network` and `NetworkInfo`, `isolated` false on Docker older than 28, and that a host's own runtime gets the
   default. `docs-handoff.md` carries the text from the design's "Docs this breaks"; nothing blocks. No edit to
   `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.

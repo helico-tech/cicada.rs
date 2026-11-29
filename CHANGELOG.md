@@ -25,6 +25,13 @@ its tokens without them ever landing on the Docker machine's disk.
   `FakeRuntime` keeps them (`secret_files(name)`) and logs paths and lengths only. A host's own runtime gets a default
   `start_with_files`, which calls `start` without files and fails with `Unsupported` with any; the actor then ends
   the container `notStarted`.
+- `cicada-containers`: read a network without creating it. `ContainerRuntime::inspect_network(name)` returns the
+  network named exactly `name` as a `NetworkInfo` (`#[non_exhaustive]`: `name`, `internal`, `isolated`, `labels`;
+  `NetworkInfo::new(name)`), or `None` when there is none, so a host can check a network name from a caller before
+  trusting it and a stale name leaves no network behind. Docker treats a network whose name differs, such as one whose
+  id starts with `name`, as missing, and reports `isolated` as `false` below Docker 28 (API 1.48), so a check fails
+  closed. `FakeRuntime` answers from the networks it ensured, with `Call::InspectNetwork` and
+  `Method::InspectNetwork`. A host's own runtime gets a default that fails with `Unsupported`.
 
 ## 0.27.0 — 2026-11-29
 
