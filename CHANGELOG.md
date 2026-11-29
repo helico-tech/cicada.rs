@@ -25,6 +25,12 @@ with its status.
   but a 0.28.1 binary refuses the migrated database on restart. An older server answers `ActorClient::workers()` with
   `404`. Covered by `crates/cicada/src/tests/runtime/workers.rs`, the conformance cases `workers_*` and the upgrade
   tests from schema 8.
+- `cicada`: `runtime::limits::storable_text` and `storable_value`, which make untrusted text and JSON fit a payload or
+  a state. `storable_text` replaces every NUL with U+FFFD. `storable_value(&value, max_depth)` returns a copy with NUL
+  replaced in every string and key, key order kept, or `NotStorable::TooDeep` when the value is deeper than
+  `max_depth` (never cut) and `NotStorable::KeyClash` when two keys become equal. Pass the room left at the value's
+  place, such as `MAX_DEPTH - 1` for a field of a struct state. The container actor's logs, reasons and progress and
+  the core's failure reasons use `storable_text`, with the same output as before.
 
 ## 0.28.1 — 2026-11-29
 

@@ -11,7 +11,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   -p cicada-containers --all-features`.
 - [x] 3. **A handler stores untrusted JSON.** The runtime test of the design on virtual time with `TestActors`.
   Verify: `cargo test -p cicada`.
-- [ ] 4. **Changelog and handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the design. No
+- [x] 4. **Changelog and handoff.** An Added line under the unreleased heading; `docs-handoff.md` from the design. No
   edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
 - [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada
   -p cicada-containers --all-targets --all-features -- -D warnings`; `cargo test -p cicada --all-features`;
