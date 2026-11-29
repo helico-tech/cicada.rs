@@ -10,13 +10,20 @@ priority).
 
 ## What Changes
 
-- A way to send a reply that never blocks the sender's commit when the recipient is gone: for example a send option
-  or `ReplyRoute::send_best_effort`, which drops a send to an absent recipient with a log line instead of rejecting
-  the commit. Or, if that does not fit the core's guarantees, a documented pattern (a self-message) in the guide's
-  reply section.
+- No core change: a send option that drops a send at commit would weaken G2 (a turn's effects commit together or not
+  at all) and need an ADR, the private backend trait, both backends and the remote turn routes. A `send_detached`
+  helper cannot name the target's self-message variant, which `cicada-actors` cannot know.
+- The documented pattern instead: the target sends the reply from a self-message's turn, so a gone caller fails only
+  that message (cause `commit`), visible in the outcomes and to watchers, and the target's own work commits. One
+  rustdoc sentence on `ReplyRoute::send` points to it.
+- Tests in `crates/cicada-actors/tests/reply_route.rs`, on virtual time with `TestActors`: the caller deleted before
+  `Done` (`Done` commits, the self-message `SendReply` fails with cause `commit`, a later message is handled); the
+  caller present (the reply arrives with the route's correlation id); and the contrast that a reply sent in `Done`'s
+  own turn to a gone caller fails `Done`.
 
-To decide in the design: whether the core can drop one send at commit without weakening its guarantees (an ADR if it
-does); how the drop is observable; whether the guide sentence alone is enough.
+## Lane
+
+Lane: fast
 
 ## Out of scope
 
@@ -28,7 +35,7 @@ After `config-error-redaction`. Before `storable-values`.
 
 ## Impact
 
-Crates: cicada, cicada-actors.
+Crates: cicada-actors.
 
-Possibly the core's commit of sends (`crates/cicada/src/store`, `turn.rs`) and `ReplyRoute`; otherwise docs only.
+`ReplyRoute::send` rustdoc and a test in `crates/cicada-actors/tests/reply_route.rs`; no core change (design decision 1).
 Docs handoff: the actors guide's reply section.
