@@ -15,5 +15,5 @@ Normal lane, in the version the change loop names (0.27.0, with `flow-ends` and 
 - [x] 3. **Changelog and docs handoff.** The unreleased section of `CHANGELOG.md`: Added `CopyHeaders`, Changed the
   scheduler's and container actor's correlation ids. `docs-handoff.md` carries the items of "Docs this breaks". No edit
   to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --doc` and `--test docs`.
-- [ ] 4. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 4. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate work-id-header --strict`, commit, then `python3 scripts/gate.py run`.
