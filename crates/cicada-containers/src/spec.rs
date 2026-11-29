@@ -64,7 +64,8 @@ pub struct ContainerSpec {
     pub pull: PullPolicy,
     /// Namespaced kernel parameters of the container, such as `net.ipv4.ip_forward` = `0`: `net.*`, `fs.mqueue.*`,
     /// the IPC sysctls `kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`,
-    /// `kernel.shmmax`, `kernel.shmmni` and `kernel.shm_rmid_forced`, and `kernel.hostname` and `kernel.domainname`.
+    /// `kernel.shmmax`, `kernel.shmmni` and `kernel.shm_rmid_forced`, and `kernel.domainname` (not `kernel.hostname`,
+    /// which Docker sets itself). A name in that set that the kernel lacks, such as `net.bogus`, still fails at start.
     /// [`create`](crate::ContainerRuntime::create) fails with `InvalidSpec`, before anything is made, for another
     /// name, an empty one, one with whitespace, `=` or a control character, or a value with a control character. A
     /// value may hold spaces. Values are not secret: `Debug` shows them.
@@ -127,11 +128,11 @@ impl ContainerSpec {
     }
 }
 
-/// Whether `name` is a sysctl that `runc` sets per container: `net.*`, `fs.mqueue.*`, the IPC `kernel.*` sysctls,
-/// `kernel.hostname` and `kernel.domainname`.
+/// Whether `name` is a sysctl that `runc` sets per container: `net.*`, `fs.mqueue.*`, the IPC `kernel.*` sysctls and
+/// `kernel.domainname`. Not `kernel.hostname`: Docker always sets the hostname, and that sysctl fails the start.
 #[cfg(any(feature = "docker", feature = "testing"))]
 fn namespaced(name: &str) -> bool {
-    const KERNEL: [&str; 10] = [
+    const KERNEL: [&str; 9] = [
         "kernel.msgmax",
         "kernel.msgmnb",
         "kernel.msgmni",
@@ -140,7 +141,6 @@ fn namespaced(name: &str) -> bool {
         "kernel.shmmax",
         "kernel.shmmni",
         "kernel.shm_rmid_forced",
-        "kernel.hostname",
         "kernel.domainname",
     ];
     let below = |prefix: &str| name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty());
@@ -467,7 +467,6 @@ mod tests {
             "kernel.shmmax",
             "kernel.shmmni",
             "kernel.shm_rmid_forced",
-            "kernel.hostname",
             "kernel.domainname",
         ] {
             assert!(sysctl(name, "1").is_ok(), "{name}");
@@ -480,6 +479,7 @@ mod tests {
     fn other_sysctls_and_bad_names_or_values_are_invalid() {
         for name in [
             "vm.swappiness",
+            "kernel.hostname",
             "kernel.pid_max",
             "kernel.shm",
             "net.",

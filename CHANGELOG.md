@@ -32,7 +32,7 @@ for all four.
 - `cicada-containers`: sysctls. `ContainerSpec::sysctls` is a map of namespaced kernel parameters, such as
   `net.ipv4.ip_forward` = `0`, passed to Docker's create; empty by default. Allowed: `net.*`, `fs.mqueue.*`, the IPC
   sysctls `kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`,
-  `kernel.shmmni`, `kernel.shm_rmid_forced`, and `kernel.hostname` and `kernel.domainname`. Both runtimes fail
+  `kernel.shmmni`, `kernel.shm_rmid_forced`, and `kernel.domainname` (not `kernel.hostname`). Both runtimes fail
   `create` with `InvalidSpec`, before anything is looked up or made, for another name (Docker would accept it at create
   and fail only at start), an empty one, one with whitespace, `=` or a control character, or a value with a control
   character; a value may hold spaces. Covered by the unit tests of `spec.rs`, `fake.rs` and `docker/map.rs` and the E2E

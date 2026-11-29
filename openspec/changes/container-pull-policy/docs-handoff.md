@@ -16,7 +16,9 @@ published.
 - `ContainerSpec::sysctls: BTreeMap<String, String>`, empty by default, passed as Docker's `HostConfig.Sysctls`.
   Allowed names, the namespaced set that `runc` sets per container: `net.*`, `fs.mqueue.*`, `kernel.msgmax`,
   `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni`,
-  `kernel.shm_rmid_forced`, `kernel.hostname`, `kernel.domainname`. Both runtimes fail `create` with `InvalidSpec`
+  `kernel.shm_rmid_forced`, `kernel.domainname` (not `kernel.hostname`: Docker sets the hostname itself, and that
+  sysctl fails the start). A name in the set that the kernel lacks (`net.bogus`) still fails only at start. Both
+  runtimes fail `create` with `InvalidSpec`
   first, before looking for an existing container or calling Docker, for another name, an empty one, one with
   whitespace, `=` or a control character, or a value with a control character. A value may hold spaces
   (`net.ipv4.ip_local_port_range` = `40000 50000`). Values are not secret: `Debug` shows them.
@@ -46,7 +48,7 @@ an existing container of that name without comparing it or pulling`. After the h
 > existing container pulls nothing. `sysctls` (from 0.28.0) sets namespaced kernel parameters, such as
 > `spec.sysctls.insert("net.ipv4.ip_forward".into(), "0".into())`: `net.*`, `fs.mqueue.*`, the IPC sysctls
 > (`kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni`,
-> `kernel.shm_rmid_forced`), `kernel.hostname` and `kernel.domainname`. Any other name, or a name or value Docker
+> `kernel.shm_rmid_forced`) and `kernel.domainname`; set the hostname with Docker, not `kernel.hostname`. Any other name, or a name or value Docker
 > cannot take, fails `create` with `InvalidSpec` before anything is made. A value may hold spaces; values are not
 > secret.
 

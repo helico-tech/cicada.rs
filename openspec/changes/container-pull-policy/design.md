@@ -20,8 +20,8 @@ it, so neither option touches a contract. The owner's standing autonomy for Fact
    by design review 1: `vm.swappiness`, `bogus.name` and an empty name all create). So both runtimes check each name
    first, before looking for an existing container or calling Docker, against the namespaced set that `runc` allows:
    `net.*`, `fs.mqueue.*`, the IPC sysctls `kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`,
-   `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni` and `kernel.shm_rmid_forced`, and `kernel.hostname` and
-   `kernel.domainname`. Another name, an empty one, or one with whitespace, `=` or a control character fails with
+   `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni` and `kernel.shm_rmid_forced`, and `kernel.domainname`; not
+   `kernel.hostname`, which clashes with the hostname Docker always sets and fails the start (code review 1). Another name, an empty one, or one with whitespace, `=` or a control character fails with
    `InvalidSpec`, so the actor ends the job as refused instead of counting a runtime error. A value may hold spaces
    (`net.ipv4.ip_local_port_range=40000 50000`); only a control character in it is refused. Values are not secret:
    `Debug` shows them. Not taken: reading Docker's start error text (fragile).

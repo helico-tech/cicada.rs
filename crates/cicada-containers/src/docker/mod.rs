@@ -215,8 +215,6 @@ impl DockerRuntime {
             .ok_or_else(|| ContainerError::new(ErrorKind::Other, format!("inspect {name}: Docker reports no state")))
     }
 
-    /// Pulls `image` unless Docker has it, with the credentials of [`auth::lookup`]: `ImageNotFound` when the
-    /// registry does not have it.
     /// Gets the image of `spec` onto the machine as its [`pull`](ContainerSpec::pull) policy says.
     async fn get_image(&self, docker: &Docker, spec: &ContainerSpec) -> Result<(), ContainerError> {
         let image = spec.image.as_str();
