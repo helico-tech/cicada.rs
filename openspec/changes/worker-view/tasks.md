@@ -18,7 +18,7 @@ spec is `specs/worker-view/spec.md`.
   9); `docs-handoff.md` with the design's "Docs this breaks" list; ADR 0084 stays Proposed (the change loop sets it
   Accepted at landing). No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-axum
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-axum
   -p cicada-client --all-targets --all-features -- -D warnings`; `cargo test -p cicada --all-features` with
   PostgreSQL; `cargo test -p cicada-axum -p cicada-client`; the E2E class for remote workers
   (`CICADA_E2E=1 CICADA_E2E_ONLY=<the workers class, see e2e/README.md>`); `openspec validate worker-view --strict`;
