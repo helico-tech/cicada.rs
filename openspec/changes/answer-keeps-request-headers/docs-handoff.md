@@ -101,4 +101,8 @@ None. No doctest, link, guarantee row or skill route breaks: no guide block writ
 
 ## Status
 
-The four items are proposed text; no protected prose is written. Checks: see the build report of this change.
+The four items are proposed text; no protected prose is written. Checks run: `cargo fmt --all --check`; `cargo clippy
+-p cicada -p cicada-actors --all-targets --all-features -- -D warnings`; `CICADA_UPDATE_CONTRACTS=true
+CICADA_UPDATE_OPENAPI=true cargo test --workspace` (3889 passed, 0 failed); `cargo test -p cicada --all-features` and
+`cargo test -p cicada-actors --all-features` with PostgreSQL (all passed); `cargo test -p cicada-examples --test docs`
+(11 passed); `openspec validate answer-keeps-request-headers --strict` (valid).
