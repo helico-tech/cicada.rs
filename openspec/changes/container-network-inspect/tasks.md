@@ -23,6 +23,6 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   `inspect_network` and `NetworkInfo`, `isolated` false on Docker older than 28, and that a host's own runtime gets the
   default. `docs-handoff.md` carries the text from the design's "Docs this breaks"; nothing blocks. No edit to
   `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 5. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate container-network-inspect --strict`, commit, then
   `python3 scripts/gate.py run --e2e` (the change touches `e2e/`).
