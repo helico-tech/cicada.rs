@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull from a private registry, the hardening and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull from a private registry, the hardening, the secret files and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -20,6 +20,8 @@ use crate::secs;
 
 /// An image the stack has pulled already, with GNU tools.
 const IMAGE: &str = "postgres:18";
+/// The image of the secret files tests, with busybox's `sh`, `dd`, `chmod` and `stat`.
+const SECRETS_IMAGE: &str = "alpine:3";
 /// The image of the pull, removed first when no container uses it, and of the stop test: it names no stop signal.
 const PULLED: &str = "busybox:1.37.0";
 
@@ -59,6 +61,11 @@ pub fn class() -> Class {
                 step!(a_public_image_is_pulled_past_a_helper_that_is_not_installed),
                 step!(a_private_image_is_pulled_with_the_login_of_config_json),
                 step!(a_hardened_container_gets_its_limits_and_secret),
+                step!(secret_files_reach_a_tmpfs_of_a_hardened_container),
+                step!(start_of_a_container_with_secret_files_runs_it_without_any),
+                step!(a_refused_secret_file_leaves_the_container_created),
+                step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
+                step!(a_broken_stream_exits_1_before_the_command),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
                 step!(an_isolated_network_keeps_containers_from_reaching_the_host),
                 step!(a_sweep_removes_in_order_and_skips_a_network_in_use),
@@ -922,6 +929,106 @@ async fn a_hardened_container_gets_its_limits_and_secret() {
     let limits = "{{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}";
     let expected = format!("64 500000000 {} {}", 64 << 20, 64 << 20);
     assert_eq!(docker_inspect(limits, &spec.name).await.unwrap(), expected);
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// A container `name(suffix)` of [`SECRETS_IMAGE`] with `secret_files`, a read-only root, user `1000:1000` and a tmpfs
+/// at `/run/secrets` owned by `owner` with mode 0700, that runs `script` in `sh -c`.
+fn secret_spec(suffix: &str, owner: u32, script: &str) -> ContainerSpec {
+    let mut spec = spec(suffix, script);
+    spec.image = SECRETS_IMAGE.into();
+    spec.secret_files = true;
+    spec.read_only_root = true;
+    spec.init = true;
+    spec.user = Some("1000:1000".into());
+    let mut tmpfs = Tmpfs::new("/run/secrets");
+    tmpfs.uid = Some(owner);
+    tmpfs.gid = Some(owner);
+    tmpfs.mode = Some(0o700);
+    spec.tmpfs.push(tmpfs);
+    spec
+}
+
+fn secret_file(path: &str, contents: &str, mode: u32) -> CopyFile {
+    let mut file = CopyFile::new(path, contents);
+    file.mode = mode;
+    file
+}
+
+/// Scenarios: Files on a tmpfs, and A hardened container gets its files on a tmpfs.
+async fn secret_files_reach_a_tmpfs_of_a_hardened_container() {
+    let script = "grep -q ' /run/secrets tmpfs ' /proc/mounts && echo on a tmpfs; \
+                  for f in /run/secrets/key /run/secrets/token; do stat -c '%n %u:%g %a' $f; cat $f; echo; done";
+    let spec = secret_spec("secret-files", 1000, script);
+    runtime().create(&spec).await.unwrap();
+    let files =
+        [secret_file("/run/secrets/key", "s3cret-key", 0o400), secret_file("/run/secrets/./token", "t0ken", 0o440)];
+    runtime().start_with_files(&spec.name, &files).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+    let logs = runtime().logs(&spec.name, 100).await.unwrap();
+    assert!(logs.contains("on a tmpfs\n"), "{logs}");
+    assert!(logs.contains("/run/secrets/key 1000:1000 400\ns3cret-key\n"), "{logs}");
+    assert!(logs.contains("/run/secrets/token 1000:1000 440\nt0ken\n"), "{logs}");
+    let diff = docker(&["diff", &spec.name], secs(60), true).await.unwrap().text;
+    assert!(!diff.contains("/run/secrets/"), "no file below the tmpfs in the container's layer: {diff}");
+    let config = docker(&["inspect", &spec.name], secs(60), true).await.unwrap().text;
+    assert!(!config.contains("s3cret-key") && !config.contains("t0ken"), "{config}");
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: Started without files.
+async fn start_of_a_container_with_secret_files_runs_it_without_any() {
+    let spec = secret_spec("secret-none", 1000, "echo files: $(ls -A /run/secrets | wc -l)");
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+    let logs = runtime().logs(&spec.name, 100).await.unwrap();
+    assert!(logs.contains("files: 0\n"), "{logs}");
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenarios: A file outside a tmpfs, and Files without the flag.
+async fn a_refused_secret_file_leaves_the_container_created() {
+    let spec = secret_spec("secret-outside", 1000, "echo never");
+    runtime().create(&spec).await.unwrap();
+    let outside = [secret_file("/etc/key", "s3cret", 0o400)];
+    let error = runtime().start_with_files(&spec.name, &outside).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidSpec, "{error}");
+    assert!(!error.message.contains("s3cret"), "{error}");
+    assert_eq!(status(&spec.name).await, ContainerStatus::Created);
+
+    let mut plain = spec.clone();
+    plain.name = name("secret-unflagged");
+    plain.secret_files = false;
+    runtime().create(&plain).await.unwrap();
+    let inside = [secret_file("/run/secrets/key", "s3cret", 0o400)];
+    assert_eq!(kind(runtime().start_with_files(&plain.name, &inside).await), ErrorKind::InvalidSpec);
+    assert_eq!(status(&plain.name).await, ContainerStatus::Created);
+    runtime().remove(&spec.name).await.unwrap();
+    runtime().remove(&plain.name).await.unwrap();
+}
+
+/// Scenario: A tmpfs the user cannot write.
+async fn a_tmpfs_the_user_cannot_write_exits_1_before_the_command() {
+    let spec = secret_spec("secret-unwritable", 0, "echo the command ran");
+    runtime().create(&spec).await.unwrap();
+    runtime().start_with_files(&spec.name, &[secret_file("/run/secrets/key", "s3cret", 0o400)]).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 1 });
+    let logs = runtime().logs(&spec.name, 100).await.unwrap();
+    assert!(logs.contains("cicada: cannot write the secret file /run/secrets/key\n"), "{logs}");
+    assert!(!logs.contains("the command ran"), "{logs}");
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: The stream breaks. The CLI attaches stdin from `/dev/null`, which ends before the end line.
+async fn a_broken_stream_exits_1_before_the_command() {
+    let spec = secret_spec("secret-broken", 1000, "echo the command ran");
+    runtime().create(&spec).await.unwrap();
+    docker(&["start", "-a", "-i", &spec.name], secs(60), false).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 1 });
+    let logs = runtime().logs(&spec.name, 100).await.unwrap();
+    assert!(logs.contains("cicada: the secret files did not arrive\n"), "{logs}");
+    assert!(!logs.contains("the command ran"), "{logs}");
     runtime().remove(&spec.name).await.unwrap();
 }
 
