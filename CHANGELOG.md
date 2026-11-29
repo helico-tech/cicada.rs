@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.28.0 — unreleased
+## 0.28.0 — 2026-11-29
 
 A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
 placement pool and the job graph store the headers and correlation id of the request and put them on their own step
