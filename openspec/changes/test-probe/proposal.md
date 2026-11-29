@@ -27,7 +27,7 @@ failure; and the API names.
 
 ## Order
 
-After `container-sysctls`. Before `worker-view`.
+After `container-pull-policy`. Before `worker-view`.
 
 ## Impact
 

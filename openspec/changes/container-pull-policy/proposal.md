@@ -10,6 +10,9 @@ would then be pulled from Docker Hub's `factory` namespace on a fresh machine: s
 
 - `ContainerSpec` gains a pull policy: never, if missing (today's behaviour, the default) or always. `never` with a
   missing image fails with the existing image-not-found error and pulls nothing.
+- `ContainerSpec` gains `sysctls`, a map passed to the Docker runtime's create; the fake records it. Factory wants
+  `net.ipv4.ip_forward=0` on its egress proxy container, so a container with `NET_ADMIN` cannot route through it
+  (2026-11-28). This was the change `container-sysctls`, grouped here as a sibling (ADR 0083).
 - Also, from the code review of `container-network-isolation` (note 1): the E2E check that an isolated network cannot
   reach the host dials the first address of its subnet, which Docker gives to the probe container itself, so the
   refusal does not come from the host. Start another container on the network first, or check that the probe's own
@@ -21,10 +24,11 @@ fake runtime models it; the container actor's contract if the policy is part of 
 ## Out of scope
 
 - Registry credentials (they stay as `docker/auth.rs` finds them) and image signing.
+- Host sysctls, and capabilities beyond the existing `drop_all_capabilities`.
 
 ## Order
 
-After `topic-delivery-retry`. Before `container-sysctls`.
+After `topic-delivery-retry`. Before `test-probe`.
 
 ## Impact
 
