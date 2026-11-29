@@ -68,4 +68,10 @@ the constructor.
 
 ## Status
 
-The three items are proposed text; no protected prose is written. Checks: see the build report of this change.
+The three items are proposed text; no protected prose is written. Checks run: `cargo fmt --all --check`; `cargo clippy
+-p cicada-actors -p cicada-examples -p cicada-sample-service --all-targets --all-features -- -D warnings`;
+`CICADA_UPDATE_CONTRACTS=true CICADA_UPDATE_OPENAPI=true cargo test --workspace` (3898 passed, 0 failed); then without
+the variable `cargo test -p cicada-actors --test wire_formats` (31 passed), `cargo test -p cicada-sample-service` (38
+passed), `cargo test -p cicada-examples --test docs` (11 passed) and `cargo test -p cicada-actors --all-features` with
+PostgreSQL (818 passed, 0 failed); `openspec validate topic-delivery-retry --strict` (valid). Not run: the E2E class
+`SampleExecutorTest`, as no E2E test uses the topic.

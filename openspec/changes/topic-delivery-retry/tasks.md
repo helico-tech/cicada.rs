@@ -18,7 +18,7 @@ Normal lane, **BREAKING** (the next minor). Follow `design.md`; the spec is `spe
   maintenance window, `Subscribe` literals); `docs-handoff.md` with the design's "Docs this breaks". No edit to
   `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-actors --test wire_formats`;
   `cargo test -p cicada-sample-service`; `cargo test -p cicada-examples --test docs`.
-- [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-actors
+- [x] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-actors
   -p cicada-examples -p cicada-sample-service --all-targets --all-features -- -D warnings`; `cargo test -p
   cicada-actors --all-features`; `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e` if the
   sample service's topic is used there, else say so; `openspec validate topic-delivery-retry --strict`; commit.
