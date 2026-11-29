@@ -264,8 +264,14 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
 
     let note = TopicMsg::publish(WorkerMsg::Note { text: "hi".into() }).unwrap();
     let message = json!({"type": "Note", "payload": {"text": "hi"}});
+    let retried = RetryPolicy::new(3, Backoff::fixed(std::time::Duration::from_secs(5)).unwrap()).unwrap();
+    let retry = json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S"}});
     let topic = [
         (TopicMsg::subscribe(a.clone()), json!({"type": "Subscribe", "subscriber": "worker/a"})),
+        (
+            TopicMsg::subscribe_with_retry(a.clone(), retried),
+            json!({"type": "Subscribe", "subscriber": "worker/a", "retry": retry}),
+        ),
         (TopicMsg::Unsubscribe { subscriber: a.clone() }, json!({"type": "Unsubscribe", "subscriber": "worker/a"})),
         (note.clone(), json!({"type": "Publish", "message": message})),
     ];
@@ -1697,6 +1703,16 @@ async fn the_states_the_actors_write_pass_their_samples() {
     test.run_until_idle().await;
     let written = test.state_json(&topic).await.unwrap();
     assert_eq!(written, json!({"subscribers": ["worker/a"]}));
+    assert_state_sample::<TopicState>(&written);
+    let retry = RetryPolicy::new(3, Backoff::fixed(std::time::Duration::from_secs(5)).unwrap()).unwrap();
+    test.send(&topic, TopicMsg::subscribe_with_retry(addr(&worker("b")), retry)).await;
+    test.run_until_idle().await;
+    let written = test.state_json(&topic).await.unwrap();
+    let policy = json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S"}});
+    assert_eq!(
+        written,
+        json!({"subscribers": ["worker/a", "worker/b"], "retries": [{"subscriber": "worker/b", "retry": policy}]})
+    );
     assert_state_sample::<TopicState>(&written);
 
     let nightly = Scheduler::named("nightly");

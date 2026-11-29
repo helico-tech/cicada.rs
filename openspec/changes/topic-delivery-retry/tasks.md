@@ -12,7 +12,7 @@ Normal lane, **BREAKING** (the next minor). Follow `design.md`; the spec is `spe
   the rustdoc says that a retried turn can be overtaken (decision 7). The examples and tests use the constructors
   (`examples/src/node_down.rs` included). Verify: the scenarios of `specs/topic/spec.md` with `TestActors` on virtual
   time; `cargo test -p cicada-actors --test topic`; `cargo test -p cicada-examples`.
-- [ ] 3. **Contracts, changelog, handoff.** Regenerate the contract references and the sample service's snapshots
+- [x] 3. **Contracts, changelog, handoff.** Regenerate the contract references and the sample service's snapshots
   (`CICADA_UPDATE_CONTRACTS=true cargo test --workspace`) and commit what changes; the wire format test of `Subscribe`
   with and without `retry`; a **BREAKING** CHANGELOG entry under the next minor (the contract of `cicada.topic`, the
   maintenance window, `Subscribe` literals); `docs-handoff.md` with the design's "Docs this breaks". No edit to

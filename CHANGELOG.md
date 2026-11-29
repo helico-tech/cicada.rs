@@ -12,10 +12,23 @@ moves: a correction is a new version.
 A ready-made actor that answers a request in a later turn now keeps the requester's headers: the permit pool, the
 placement pool and the job graph store the headers and correlation id of the request and put them on their own step
 message, so with `CopyHeaders` a grant sent in another session's `Release` carries the requester's work id, not the
-releaser's.
+releaser's. A topic subscriber can give a retry policy in its `Subscribe`, so a delivery whose turn fails is tried
+again before the message fails.
 
-**BREAKING** for hosts of `cicada.permits`, `cicada.placement` and `cicada.job-graph`: their state contracts change.
-Follow `docs/operations.md`, "Changing a contract": a maintenance window, or new type names.
+**BREAKING** for hosts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and `cicada.topic`: their contracts
+change. Their type names are fixed, so follow `docs/operations.md`, "Changing a contract", with one maintenance window
+for all four.
+
+### Added
+
+- `cicada-actors`: a topic subscriber's retry policy. `TopicMsg::Subscribe` has `retry: Option<RetryPolicy>`, built
+  with `TopicMsg::subscribe(subscriber)` or `TopicMsg::subscribe_with_retry(subscriber, policy)`; none by default, as
+  before. The topic stores it in `TopicState::retries`, a list of `SubscriberRetry { subscriber, retry }` read with
+  `TopicState::retry_of(subscriber)`, and sends each delivery to that subscriber with the policy it holds when the
+  delivery runs, so its failed turns are tried again before the message ends `failed` in dead letters. A repeated `Subscribe` keeps the subscriber's place and
+  replaces its policy, `None` included; `Unsubscribe`, and the topic dropping a subscriber after a rejected delivery,
+  remove it. A retried turn runs later, so later deliveries can overtake it at the subscriber. Covered by
+  `crates/cicada-actors/tests/topic.rs` (section "A subscriber's deliveries can be retried") and `wire_formats.rs`.
 
 ### Changed
 
@@ -40,6 +53,12 @@ Follow `docs/operations.md`, "Changing a contract": a maintenance window, or new
   1,024-byte bound, or out of the limits of a message's headers and correlation id.
 - `cicada`: the doc of `CopyHeaders` names which ready-made actors keep a request's headers and which cannot (the
   batcher, the dead letters, the supervisor's restarts and a debouncer's manual `Flush`).
+- **BREAKING** `cicada-actors`: the message and state schemas of `cicada.topic` gain the optional `retry` of
+  `Subscribe` and `retries`, so its contract hash changes. A `Subscribe` and a stored state without them still decode
+  and encode as before, but a struct literal of `TopicMsg::Subscribe` must add `retry` (or use
+  `TopicMsg::subscribe`), and a `TopicState` literal `retries`. Subscriber lists and pending `Publish` and `Deliver`
+  messages are lost in the maintenance window: subscribe again after it.
+- `cicada-examples`: the node-down example subscribes its pager with `TopicMsg::subscribe`.
 
 ## 0.27.1 — 2026-11-29
 

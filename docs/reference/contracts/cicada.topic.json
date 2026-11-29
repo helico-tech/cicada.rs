@@ -224,9 +224,105 @@
       "type": "object"
     },
     "Subscribe": {
+      "$defs": {
+        "Backoff": {
+          "oneOf": [
+            {
+              "properties": {
+                "factor": {
+                  "default": 2.0,
+                  "minimum": 1,
+                  "type": "number"
+                },
+                "initial": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
+                },
+                "kind": {
+                  "const": "exponential",
+                  "type": "string"
+                },
+                "max": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "initial",
+                "max"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "delay": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
+                },
+                "kind": {
+                  "const": "fixed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "delay"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "RetryPolicy": {
+          "properties": {
+            "backoff": {
+              "$ref": "#/$defs/Backoff"
+            },
+            "maxAttempts": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "maxAttempts",
+            "backoff"
+          ],
+          "type": "object"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Adds a subscriber, and watches the topic itself.",
+      "description": "Adds a subscriber, and watches the topic itself. A subscriber already there keeps its place, and its retry policy\nbecomes this one.",
       "properties": {
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The retry policy of each delivery to it; absent: none, so a failed turn of a delivery ends it `failed`."
+        },
         "subscriber": {
           "description": "The subscriber.",
           "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
@@ -241,7 +337,7 @@
     },
     "Unsubscribe": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Removes a subscriber.",
+      "description": "Removes a subscriber, with its retry policy.",
       "properties": {
         "subscriber": {
           "description": "The subscriber.",
@@ -257,9 +353,120 @@
     }
   },
   "state": {
+    "$defs": {
+      "Backoff": {
+        "oneOf": [
+          {
+            "properties": {
+              "factor": {
+                "default": 2.0,
+                "minimum": 1,
+                "type": "number"
+              },
+              "initial": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "kind": {
+                "const": "exponential",
+                "type": "string"
+              },
+              "max": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "initial",
+              "max"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delay": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "kind": {
+                "const": "fixed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "delay"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RetryPolicy": {
+        "properties": {
+          "backoff": {
+            "$ref": "#/$defs/Backoff"
+          },
+          "maxAttempts": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maxAttempts",
+          "backoff"
+        ],
+        "type": "object"
+      },
+      "SubscriberRetry": {
+        "description": "The retry policy of one subscriber's deliveries.",
+        "properties": {
+          "retry": {
+            "$ref": "#/$defs/RetryPolicy",
+            "description": "The retry policy of each delivery to it."
+          },
+          "subscriber": {
+            "description": "The subscriber.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscriber",
+          "retry"
+        ],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "The state of a [`Topic`]: its subscribers, in the order they subscribed, each once.",
+    "description": "The state of a [`Topic`]: its subscribers, in the order they subscribed, each once, and the retry policy of each\nthat has one.",
     "properties": {
+      "retries": {
+        "description": "The retry policy of each subscriber that has one, at most one entry per subscriber; absent: none.",
+        "items": {
+          "$ref": "#/$defs/SubscriberRetry"
+        },
+        "type": "array"
+      },
       "subscribers": {
         "default": [],
         "description": "The subscribers.",
