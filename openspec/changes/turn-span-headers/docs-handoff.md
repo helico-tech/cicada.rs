@@ -81,5 +81,6 @@ None. No doctest, link, guarantee row or skill route breaks: the items are new p
 
 ## Status
 
-Ran: `cargo test -p cicada-examples --test docs` (11 passed). Both items are proposed text; no protected
+Ran: `cargo test -p cicada-examples --test docs` (11 passed); `cargo test --workspace` with PostgreSQL (3864
+passed, 0 failed). Both items are proposed text; no protected
 prose is written.

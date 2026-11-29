@@ -18,5 +18,5 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   `TurnStart::set_span`, the handler runs in it on nodes and workers, `tracing::Span` in the public API.
   `docs-handoff.md` carries the text from the design's "Docs this breaks"; nothing blocks. No edit to `README.md`,
   `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 4. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+- [x] 4. **Finishing checks.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `openspec validate turn-span-headers --strict`, commit, then `python3 scripts/gate.py run`.
