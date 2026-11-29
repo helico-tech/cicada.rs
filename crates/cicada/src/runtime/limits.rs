@@ -3,10 +3,11 @@
 //! outside an actor as a bad request (`400`), inside a turn with a [`crate::turn::TurnError::Invalid`] at the call. No
 //! field, and no string or key of a payload or state, may contain a NUL character (PostgreSQL text and JSONB cannot
 //! hold one), and a payload or a state holds at most [`MAX_DEPTH`] arrays and objects inside each other (ADR 0029).
+//! [`storable_text`] and [`storable_value`] make untrusted text and JSON fit those two rules.
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::store::{MessageId, NodeId};
 
@@ -143,6 +144,96 @@ fn walk(value: &Value, depth: usize, max: usize, nul: bool) -> Result<(), Proble
     }
 }
 
+/// `text` with every NUL character replaced by U+FFFD and nothing else changed, so that it can go into a payload or a
+/// state. Other control characters stay.
+///
+/// ```
+/// use cicada::runtime::limits::storable_text;
+///
+/// assert_eq!(storable_text("bad\0name"), "bad\u{FFFD}name");
+/// ```
+pub fn storable_text(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
+}
+
+/// A copy of `value` that a payload or a state can hold: every NUL character in a string or an object key replaced by
+/// U+FFFD, key order kept. A value deeper than `max_depth`, counted as [`MAX_DEPTH`] counts (a scalar is 0 deep,
+/// `{"a": 1}` 1), is refused, never cut; so are two keys that become equal. The walk stops at the first level beyond
+/// `max_depth`, so a value of any depth is refused without overflowing a stack.
+///
+/// A value is mostly a field inside a state or a payload: pass the room left at its place, such as `MAX_DEPTH - 1` for
+/// a field of a struct state. When a value is refused for depth, `value.to_string()` keeps it as text, 0 levels deep.
+///
+/// ```
+/// use cicada::runtime::limits::{MAX_DEPTH, NotStorable, storable_value};
+/// use serde_json::json;
+///
+/// let untrusted = json!({"k\0": ["v\0"], "b": 1});
+/// let field = storable_value(&untrusted, MAX_DEPTH - 1).unwrap();
+/// assert_eq!(field, json!({"k\u{FFFD}": ["v\u{FFFD}"], "b": 1}));
+///
+/// let deep = json!([[[1]]]);
+/// assert_eq!(storable_value(&deep, 2), Err(NotStorable::TooDeep { max_depth: 2 }));
+/// let fallback = storable_value(&deep, 2).unwrap_or_else(|_| deep.to_string().into());
+/// assert_eq!(fallback, json!("[[[1]]]"));
+/// ```
+pub fn storable_value(value: &Value, max_depth: usize) -> Result<Value, NotStorable> {
+    storable(value, 0, max_depth)
+}
+
+/// Why [`storable_value`] refused a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotStorable {
+    /// The value is nested deeper than `max_depth` levels.
+    TooDeep {
+        /// The depth the value was given.
+        max_depth: usize,
+    },
+    /// Two keys of one object are the same once their NUL characters are replaced.
+    KeyClash {
+        /// The key, with U+FFFD in place of each NUL.
+        key: String,
+    },
+}
+
+impl std::fmt::Display for NotStorable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotStorable::TooDeep { max_depth } => write!(f, "The value is nested deeper than {max_depth} levels"),
+            NotStorable::KeyClash { key } => write!(f, "Two keys of an object become '{key}'"),
+        }
+    }
+}
+
+impl std::error::Error for NotStorable {}
+
+/// [`storable_value`] of `value`, which is inside `depth` arrays and objects. It calls itself at most `max` times, as
+/// [`walk`] does.
+fn storable(value: &Value, depth: usize, max: usize) -> Result<Value, NotStorable> {
+    let nested = |depth: usize| if depth < max { Ok(depth + 1) } else { Err(NotStorable::TooDeep { max_depth: max }) };
+    Ok(match value {
+        Value::Object(o) => {
+            let inner = nested(depth)?;
+            let mut out = Map::with_capacity(o.len());
+            for (k, v) in o {
+                let key = storable_text(k);
+                if out.contains_key(&key) {
+                    return Err(NotStorable::KeyClash { key });
+                }
+                out.insert(key, storable(v, inner, max)?);
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => {
+            let inner = nested(depth)?;
+            Value::Array(a.iter().map(|v| storable(v, inner, max)).collect::<Result<_, _>>()?)
+        }
+        Value::String(s) => Value::String(storable_text(s)),
+        other => other.clone(),
+    })
+}
+
 /// Checks the bounds of a pin ([`CreateOptions::pinned_to`](crate::CreateOptions::pinned_to)): at most
 /// [`MAX_ID_LENGTH`] characters and no NUL, as a claim owner. A [`NodeId`] is never blank.
 pub(crate) fn check_pin(pin: &NodeId) -> Result<(), String> {
@@ -249,5 +340,67 @@ mod tests {
         let refused = std::thread::Builder::new().stack_size(256 << 10).spawn(check).unwrap().join().unwrap();
         let expected = Err("The payload is nested deeper than 64 levels".to_owned());
         assert_eq!(refused, (expected.clone(), expected));
+    }
+
+    /// Scenario: Text with a NUL. The NUL becomes U+FFFD; other control characters stay.
+    #[test]
+    fn storable_text_replaces_only_nul() {
+        assert_eq!(storable_text("bad\0name\u{1b}[0m"), "bad\u{FFFD}name\u{1b}[0m");
+        assert_eq!(storable_text("tab\tline\n\u{7}"), "tab\tline\n\u{7}");
+        assert_eq!(field("text", &storable_text("a\0b"), 10), Ok(()));
+    }
+
+    /// Scenario: A NUL in a key and a string. Both become U+FFFD, in an array item too, the key order is kept, and the
+    /// result passes the store's check.
+    #[test]
+    fn storable_value_replaces_nul_in_strings_and_keys_and_keeps_key_order() {
+        let value = json!({"k\u{0}": ["v\u{0}"], "b": 1, "a": {"x\u{0}y": "z"}});
+        let stored = storable_value(&value, MAX_DEPTH).unwrap();
+        assert_eq!(stored, json!({"k\u{FFFD}": ["v\u{FFFD}"], "b": 1, "a": {"x\u{FFFD}y": "z"}}));
+        let keys: Vec<&str> = stored.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["k\u{FFFD}", "b", "a"]);
+        assert_eq!(check_json("payload", Some(&stored)), Ok(()));
+        for scalar in [json!(null), json!(true), json!(1.5), json!("x")] {
+            assert_eq!(storable_value(&scalar, 0), Ok(scalar));
+        }
+    }
+
+    /// Scenario: A value at its room and one level deeper, in arrays, in objects and in both.
+    #[test]
+    fn storable_value_returns_a_value_at_its_room_and_refuses_one_level_deeper() {
+        type Wrap = fn(usize, Value) -> Value;
+        let room = MAX_DEPTH - 1;
+        for (shape, wrap) in [("arrays", in_array as Wrap), ("objects", in_object), ("mixed", mixed)] {
+            let at_room = nested(room - 1, json!([]), wrap);
+            assert_eq!(storable_value(&at_room, room).as_ref(), Ok(&at_room), "{shape}");
+            let beyond = wrap(0, at_room);
+            assert_eq!(storable_value(&beyond, room), Err(NotStorable::TooDeep { max_depth: 63 }), "{shape}");
+        }
+        let full = nested(MAX_DEPTH - 1, json!(["a\u{0}"]), mixed);
+        assert_eq!(check_json("payload", Some(&storable_value(&full, MAX_DEPTH).unwrap())), Ok(()));
+        assert_eq!(NotStorable::TooDeep { max_depth: 63 }.to_string(), "The value is nested deeper than 63 levels");
+    }
+
+    /// Scenario: A key clash. `"a\0"` beside `"a\u{FFFD}"` is refused with the cleaned key, in either order.
+    #[test]
+    fn storable_value_refuses_a_key_clash() {
+        let clash = NotStorable::KeyClash { key: "a\u{FFFD}".to_owned() };
+        assert_eq!(storable_value(&json!({"a\u{0}": 1, "a\u{FFFD}": 2}), MAX_DEPTH), Err(clash.clone()));
+        assert_eq!(storable_value(&json!({"a\u{FFFD}": 1, "a\u{0}": 2}), MAX_DEPTH), Err(clash.clone()));
+        assert_eq!(storable_value(&json!([{"b": {"a\u{0}": 1, "a\u{FFFD}": 2}}]), MAX_DEPTH), Err(clash));
+    }
+
+    /// Scenario: A very deep value. 100,000 levels are refused on a thread with a stack of 256 KiB. The value is leaked,
+    /// as its drop would overflow.
+    #[test]
+    fn storable_value_refuses_a_value_100000_levels_deep_on_a_small_stack() {
+        let check = || {
+            let value = nested(100_000, json!("x\u{0}"), |_, inner| Value::Array(vec![inner]));
+            let refused = storable_value(&value, MAX_DEPTH);
+            std::mem::forget(value);
+            refused
+        };
+        let refused = std::thread::Builder::new().stack_size(256 << 10).spawn(check).unwrap().join().unwrap();
+        assert_eq!(refused, Err(NotStorable::TooDeep { max_depth: MAX_DEPTH }));
     }
 }
