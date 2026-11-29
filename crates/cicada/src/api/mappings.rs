@@ -3,8 +3,9 @@
 use super::{
     ActorView, BulkResponse, MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView,
     NodeView, OutcomeView, PageView, RequestError, RunningTurnView, SendRequest, StatsView, TypeView, WatchView,
+    WorkerView,
 };
-use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType};
+use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType, WorkerInfo};
 use crate::store::{Delivery, Message, MessageStatus, OutcomeRecord, OutcomeStatus, Page, RunningTurn, StoreStats};
 use crate::watch::Watch;
 
@@ -147,6 +148,19 @@ impl From<&NodeInfo> for NodeView {
             hostname: n.hostname.clone(),
             cicada_version: n.cicada_version.clone(),
             label: n.label.clone(),
+        }
+    }
+}
+
+impl From<&WorkerInfo> for WorkerView {
+    fn from(w: &WorkerInfo) -> Self {
+        Self {
+            id: w.id.clone(),
+            hosted: w.hosted.iter().map(|t| t.as_str().to_owned()).collect(),
+            first_seen: w.first_seen,
+            last_seen: w.last_seen,
+            status: w.status,
+            running_turns: w.running_turns,
         }
     }
 }

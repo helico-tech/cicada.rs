@@ -23,7 +23,7 @@ use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, PurgeResponse,
     RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView,
+    WatchView, WorkerListView,
 };
 use schemars::JsonSchema;
 
@@ -426,6 +426,17 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 described(op, "getNode", "One node with its status and its running turns.")
                     .input::<Path<NodePath>>()
                     .response::<200, Json<NodeDetailView>>()
+            }),
+        )
+        .api_route(
+            "/workers",
+            get_with(handlers::workers, |op| {
+                described(
+                    op,
+                    "listWorkers",
+                    "Every worker seen in lease requests, with its status and the number of its running turns.",
+                )
+                .response::<200, Json<WorkerListView>>()
             }),
         )
         .api_route(

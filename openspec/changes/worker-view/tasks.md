@@ -7,11 +7,11 @@ spec is `specs/worker-view/spec.md`.
   backend trait gets `record_worker` and `list_workers`, with the in-memory store too, and the pruning rule (a day,
   sparing owners with a valid lease). Verify: conformance tests in `crates/cicada/src/tests/conformance` on every
   backend (`CICADA_PG_URL=… cargo test -p cicada`).
-- [ ] 2. **Recording from the lease path.** In `lease_turns`, after the contract check and after the claim: reserve the
+- [x] 2. **Recording from the lease path.** In `lease_turns`, after the contract check and after the claim: reserve the
   slot, write, restore the slot on a failed write, log a failed write and never fail the lease (decisions on the
   throttle and its timing). Verify: runtime tests on virtual time for each scenario, the failing backend of
   `crates/cicada/src/tests/runtime/lease.rs` (`Faulty`) and two concurrent requests included; `cargo test -p cicada`.
-- [ ] 3. **Reading it.** `ActorSystem::workers()`, `GET /workers` on both routers and `ActorClient::workers()`, with the
+- [x] 3. **Reading it.** `ActorSystem::workers()`, `GET /workers` on both routers and `ActorClient::workers()`, with the
   status rule (alive also while holding a lease) and its own rustdoc; `CICADA_UPDATE_OPENAPI=true` regenerates
   `docs/openapi.json`. Verify: `cargo test -p cicada-axum -p cicada-client`.
 - [ ] 4. **Changelog, handoff, ADR.** An Added line under the unreleased heading (the route, the client call, migration

@@ -574,6 +574,36 @@ async fn the_read_router_runs_no_lease_operation() {
     assert!(document["paths"].as_object().unwrap().keys().all(|p| !p.starts_with("/leases")));
 }
 
+/// Scenarios: Workers and nodes stay apart; An idle worker (ADR 0084): a worker that leased through a started node is
+/// listed by `GET /workers` on both routers, `GET /nodes` lists only the node.
+#[tokio::test(start_paused = true)]
+async fn get_workers_lists_a_worker_that_leased_and_get_nodes_only_the_node() {
+    let store = memory_store();
+    let system = node(store).await;
+    let app = actor_api(system.clone());
+    let read = actor_api_read(system.clone());
+    assert_eq!(get_json(&app, "/workers").await, json!({"items": []}));
+    let leased = post(&app, "/leases", &lease_body(10)).await;
+    assert_eq!(leased.json(), json!({"result": "leased", "leases": []}));
+    for router in [&app, &read] {
+        let listed = get_json(router, "/workers").await;
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{listed}");
+        let fields: Vec<&str> = items[0].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(fields, ["id", "hosted", "firstSeen", "lastSeen", "status", "runningTurns"]);
+        assert_eq!(items[0]["id"], "worker-1");
+        assert_eq!(items[0]["hosted"], json!(["counter"]));
+        assert_eq!((items[0]["status"].clone(), items[0]["runningTurns"].clone()), (json!("alive"), json!(0)));
+    }
+    let nodes = get_json(&app, "/nodes").await;
+    let ids: Vec<&str> = nodes["items"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [system.node_id().as_str()], "only the node");
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    let listed = get_json(&read, "/workers").await;
+    assert_eq!(listed["items"][0]["status"], "suspect", "{listed}");
+    system.stop().await;
+}
+
 /// Scenario: Lease request and runnable batch (claim-limit observers); Completion adds no server observer.
 #[tokio::test(start_paused = true)]
 async fn claim_limit_failures_are_observed_and_completions_are_not() {

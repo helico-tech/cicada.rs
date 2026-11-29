@@ -16,7 +16,7 @@ use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, PurgeResponse,
     RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView, problem_types,
+    WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnReport, WatchResult};
@@ -565,6 +565,17 @@ pub(crate) async fn nodes(State(api): Shared, req: Request) -> Response {
     run(instance, async move {
         let items = api.system.nodes().await?.iter().map(NodeView::from).collect();
         Ok(json(StatusCode::OK, &NodeListView { items }))
+    })
+    .await
+}
+
+// ---- /workers ----
+
+pub(crate) async fn workers(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let items = api.system.workers().await?.iter().map(WorkerView::from).collect();
+        Ok(json(StatusCode::OK, &WorkerListView { items }))
     })
     .await
 }

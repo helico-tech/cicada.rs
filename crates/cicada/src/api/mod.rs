@@ -426,6 +426,37 @@ pub struct NodeListView {
     pub items: Vec<NodeView>,
 }
 
+/// A worker, as listed by `GET /workers` (ADR 0084): an owner of accepted lease requests. Display only; leases decide
+/// who runs what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerView {
+    /// The worker: the owner its lease requests name.
+    pub id: NodeId,
+    /// The names of the types of its latest recorded lease request.
+    pub hosted: Vec<String>,
+    /// Store time of its first recorded lease request.
+    #[schemars(with = "Timestamp")]
+    #[serde(with = "serde_instant")]
+    pub first_seen: Timestamp,
+    /// Store time of its latest recorded lease request; a serving system records one at most every 10 s.
+    #[schemars(with = "Timestamp")]
+    #[serde(with = "serde_instant")]
+    pub last_seen: Timestamp,
+    /// `alive` while it holds a valid lease or was seen under 30 s ago, `suspect` (under 2 min ago) or `dead`, in the
+    /// store's clock. A worker that is gone reads `alive` until its leases expire.
+    pub status: NodeHealth,
+    /// The number of valid leases it holds now.
+    pub running_turns: usize,
+}
+
+/// Response of `GET /workers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkerListView {
+    /// Every worker, by id.
+    pub items: Vec<WorkerView>,
+}
+
 /// Response of `GET /nodes/{node}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetailView {

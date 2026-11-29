@@ -760,6 +760,27 @@ async fn node_details_are_read_when_present_and_none_when_absent_or_null() {
     }
 }
 
+/// Scenario: The client lists workers (ADR 0084): after a worker leased through the server, `workers()` returns it with
+/// its hosted types.
+#[tokio::test]
+async fn workers_lists_a_worker_that_leased_through_the_server() {
+    let (actors, _, system) = client_test(|r| r).await;
+    assert!(actors.workers().await.unwrap().is_empty());
+    let hash = cicada::actor::contract_of::<AccountActor>().unwrap().hash().to_owned();
+    let types = [(cicada::TypeName::parse("account").unwrap(), hash)].into();
+    let owner = NodeId::new("worker-7").unwrap();
+    assert!(matches!(
+        cicada::runtime::TurnSource::lease_turns(&actors, &owner, &types, 1).await.unwrap(),
+        cicada::runtime::LeaseTurnsResult::Leased(leases) if leases.is_empty()
+    ));
+    let workers = actors.workers().await.unwrap();
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    assert_eq!((workers[0].id.clone(), workers[0].hosted.clone()), (owner, vec!["account".to_owned()]));
+    assert_eq!((workers[0].status, workers[0].running_turns), (cicada::runtime::NodeHealth::Alive, 0));
+    assert!(actors.nodes().await.unwrap().iter().all(|n| n.id.as_str() != "worker-7"), "no node row");
+    system.stop().await;
+}
+
 #[tokio::test]
 async fn nodes_turns_mailbox_actions_retry_and_bulk() {
     let (actors, _, system) = client_test(|r| r).await;

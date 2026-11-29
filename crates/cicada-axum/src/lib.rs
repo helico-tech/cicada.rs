@@ -26,6 +26,7 @@
 //! | `POST /messages/bulk-retry` body `{ids? or prefix?, messageType?}` | 200 `{affected, more}` | 400 |
 //! | `GET /nodes` | 200 | |
 //! | `GET /nodes/{node}` | 200 | 404 |
+//! | `GET /workers` (workers seen in lease requests, display only, ADR 0084) | 200 | |
 //! | `GET /turns?node=&prefix=&cursor=&limit=` | 200 | |
 //! | `GET /messages/{id}/caused?cursor=&limit=` | 200 | 404 |
 //! | `GET /outcomes?status=&prefix=&since=&cursor=&limit=` | 200 | 400 unknown status |

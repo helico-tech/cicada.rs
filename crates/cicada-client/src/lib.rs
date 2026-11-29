@@ -49,7 +49,7 @@ use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, Problem,
     PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView,
-    WatchRequest, WatchView, problem_types,
+    WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::store::{MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
@@ -619,6 +619,13 @@ impl ActorClient {
     /// Every node with its status and the number of its running turns (`GET /nodes`).
     pub async fn nodes(&self) -> ClientResult<Vec<NodeView>> {
         let list: NodeListView = self.call(Method::GET, self.url("/nodes", &[])?, None).await?.ok()?;
+        Ok(list.items)
+    }
+
+    /// Every worker seen in lease requests, with its status and the number of its running turns (`GET /workers`, ADR
+    /// 0084). Display only. A server older than 0.28.1 answers `404`, an error.
+    pub async fn workers(&self) -> ClientResult<Vec<WorkerView>> {
+        let list: WorkerListView = self.call(Method::GET, self.url("/workers", &[])?, None).await?.ok()?;
         Ok(list.items)
     }
 
