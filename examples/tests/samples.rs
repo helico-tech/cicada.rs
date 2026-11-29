@@ -191,7 +191,7 @@ fn batching() {
 #[test]
 fn flow_onboarding() {
     messages([FlowMsg::Continue]);
-    let initial = FlowState::new(OnboardingInput { email: "bob@example.test".into() });
+    let initial = FlowState::<_>::new(OnboardingInput { email: "bob@example.test".into() });
     let account = JournalEntry::Step { id: "create-account".into(), result: serde_json::json!("acc-1") };
     let welcome = JournalEntry::Step { id: "send-welcome".into(), result: serde_json::Value::Null };
     let workspace = JournalEntry::Step { id: "provision-workspace".into(), result: serde_json::json!("ws-1") };
@@ -208,9 +208,9 @@ fn flow_onboarding() {
 fn flow_events() {
     let placed = PlacedOrder { order: "o-1".into(), email: "ann@example.test".into(), cents: 1250 };
     let shipped = JournalEntry::Step { id: "ship".into(), result: serde_json::json!("t-1") };
-    let done = FlowState { journal: vec![shipped], status: FlowStatus::Done, ..FlowState::new(placed.clone()) };
-    states([FlowState::new(placed.clone()), done]);
-    states([FlowState::new(Digest { items: vec![] }), FlowState::new(Digest { items: vec![placed] })]);
+    let done = FlowState { journal: vec![shipped], status: FlowStatus::Done, ..FlowState::<_>::new(placed.clone()) };
+    states([FlowState::<_>::new(placed.clone()), done]);
+    states([FlowState::<_>::new(Digest { items: vec![] }), FlowState::<_>::new(Digest { items: vec![placed] })]);
 }
 
 #[test]

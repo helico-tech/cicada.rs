@@ -78,7 +78,7 @@ async fn harness(orders: &FakeOrders) -> TestActors {
 async fn waiting(test: &TestActors, key: &str) -> Run {
     let run: Run = purchase(key);
     let input = PurchaseInput { team: "design".into(), item: "monitor".into(), cents: 39_900 };
-    test.create(&run, &FlowState::new(input)).await;
+    test.create(&run, &FlowState::<_>::new(input)).await;
     test.send(&run, FlowMsg::Continue).await;
     let deadline = cicada::time::add(test.now(), DECISION_TIMEOUT).unwrap();
     test.run_until_idle().await;
@@ -211,7 +211,7 @@ type SignOffRun = FlowRun<SignOffFlow<FakeOrders>>;
 async fn signing_off(test: &TestActors, key: &str) -> SignOffRun {
     let run = sign_off::<FakeOrders>(key);
     let teams = vec!["design".into(), "finance".into(), "legal".into()];
-    test.create(&run, &FlowState::new(SignOffInput { teams, item: "monitor".into(), cents: 39_900 })).await;
+    test.create(&run, &FlowState::<_>::new(SignOffInput { teams, item: "monitor".into(), cents: 39_900 })).await;
     test.send(&run, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let state: FlowState<SignOffInput> = test.state(&run).await;
@@ -305,7 +305,7 @@ async fn the_first_offer_wins_the_quote_and_a_later_one_is_ignored() {
     let test = harness(&orders).await;
     let run = quote::<FakeOrders>("q-1");
     let input = QuoteInput { item: "monitor".into(), suppliers: vec!["acme".into(), "globex".into()] };
-    test.create(&run, &FlowState::new(input)).await;
+    test.create(&run, &FlowState::<_>::new(input)).await;
     test.send(&run, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let (acme, globex) = (open_quote(&test, "acme").await, open_quote(&test, "globex").await);

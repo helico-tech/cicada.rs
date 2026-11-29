@@ -9,9 +9,10 @@
 //! the input [`Digest`] `{"items": [...]}`, through the event [`orders_digest`].
 //!
 //! The host creates the events, subscribes the flows and sets the watches at its start ([`set_up`]); nothing subscribes
-//! itself. Dead letters keep a failed publication and a run that ran out of attempts; a run is recovered with a
-//! public `Continue`, a publication by a redrive, which starts its runs under the redrive's new id (see
-//! `tests/flow_events.rs`).
+//! itself. Dead letters keep a failed publication, and a redrive starts its runs under the redrive's new id; they keep
+//! a run's continuation that failed for good through a refusal or a panic too, recovered with a public `Continue`. A
+//! run whose flow code runs out of attempts ends failed with its reason instead (ADR 0080), and leaves no dead letter
+//! (see `tests/flow_events.rs`).
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
@@ -143,6 +144,7 @@ pub struct ReceiptFlow<S> {
 impl<S: ShopServices> Flow for ReceiptFlow<S> {
     const TYPE: &'static str = RECEIPT;
     type Input = PlacedOrder;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, order: PlacedOrder) -> HandlerResult {
         let (services, order) = (&self.services, &order);
@@ -159,6 +161,7 @@ pub struct FulfilFlow<S> {
 impl<S: ShopServices> Flow for FulfilFlow<S> {
     const TYPE: &'static str = FULFIL;
     type Input = PlacedOrder;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(5)).expect("a valid backoff")).expect("a valid policy")
@@ -180,6 +183,7 @@ pub struct DigestFlow<S> {
 impl<S: ShopServices> Flow for DigestFlow<S> {
     const TYPE: &'static str = DIGEST;
     type Input = Digest;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, digest: Digest) -> HandlerResult {
         let (services, items) = (&self.services, digest.items.as_slice());

@@ -7,6 +7,44 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.27.0 — unreleased
+
+A flow run now ends in one of three ways: done with the output its code returns, cancelled, or failed with a reason.
+An error of the flow code on the last attempt no longer leaves the run running with nothing armed.
+
+**BREAKING** for every flow: each `Flow` impl adds `type Output` (`()` for none), and the contract of every flow type
+changes. Follow `docs/operations.md`, "Changing a contract": a new type name, or a maintenance window.
+
+### Changed
+
+- **BREAKING** `cicada-actors`: `Flow` has `type Output`, and `Flow::run` returns `Result<Self::Output, HandlerError>`.
+  A flow without a result writes `type Output = ();` and keeps returning `Ok(())`. A done run keeps the output in its
+  state; an output that does not encode, holds a NUL or is more than 60 levels deep fails the turn for good and
+  leaves the run running (ADR 0080).
+- **BREAKING** `cicada-actors`: `FlowState<I>` is now `FlowState<I, O = ()>`, with `output: Option<O>` (only on a done
+  run, read as `null` when absent) and `failure: Option<String>`. `FlowState::new(input)` needs its output type pinned
+  when nothing else does: write `FlowState::<_>::new(input)` or annotate the binding.
+- **BREAKING** `cicada-actors`: `FlowStatus::Failed`, a final status like done and cancelled. An error of the flow code
+  (returned by `run`, or a step's error, even one the flow catches) that is permanent, or on the last attempt of the
+  `Continue`'s retry policy (`failures + 1`, as the core counts; at once without a policy), no longer fails the turn:
+  the turn keeps the error's text as `failure`, marks the run cancelling and arms the cleanup, as a `Cancel` does, and
+  a successful `on_cancel` then ends the run `failed`. Cleanup code that fails the same way ends the run `failed` at
+  once, with `cleanup: ` and the error in the reason. The reason has NUL replaced by U+FFFD and is cut at 1,000
+  characters. A failed run ignores `Continue`, `Reply` and `Cancel`; a new job needs a new run key. Covered by
+  `the_last_attempt_of_a_failing_step_starts_the_cleanup_and_the_run_ends_failed`,
+  `a_failed_main_code_runs_the_cleanup_that_frees_its_resources`, `cleanup_code_out_of_retries_ends_the_run_failed_at_once`
+  and the other tests under "How a run ends" in `crates/cicada-actors/tests/flow.rs`.
+- **BREAKING** `cicada-actors`: a flow-code failure no longer sends watchers a `Failed` notice, leaves no dead letter,
+  and is no longer recovered by a public `Continue`: it is the run's `failed` status. The runner's own refusals (replay
+  mismatches, invalid saved state, values that fail the save check), failures while applying an entry, killed turns
+  and panics fail the turn as before and leave the run in its phase, for a fix and a public `Continue`.
+- **BREAKING** `cicada-actors`: the state schema of every flow type gains `output` and `failure` and the status
+  `failed`, so its contract hash changes: a `ContractConflict` with nodes on older code. Decoding checks that only a
+  done run has an output, that only a failed run (which always has one) or a cancelling run has a reason, and that a
+  failed run has nothing armed. ADR 0080 partly supersedes ADR 0031 and ADR 0044.
+- `cicada-examples`: the onboarding flow returns the provisioned workspace id as its output, and a step that fails on
+  every attempt ends its run failed (`examples/tests/flow_onboarding.rs`, `examples/tests/flow_events.rs`).
+
 ## 0.26.0 — 2026-11-29
 
 `cicada_actors::ReplyRoute` gives a port one reply field for flow and actor callers, `ActorClient::changes` follows

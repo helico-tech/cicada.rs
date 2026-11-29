@@ -142,7 +142,9 @@ automatically; later flow failures SHALL NOT roll back a successful publication.
 
 #### Scenario: Failure after publication
 
-- **WHEN** publication commits but one run's continuation fails terminally
+- **WHEN** publication commits but one run's flow code fails on every attempt of its continuation
+- **THEN** the publication remains done and that run ends `failed` with the error as its reason (ADR 0080)
+- **WHEN** one run's continuation fails terminally through a refusal, a killed turn or a panic
 - **THEN** the publication remains done and the host recovers the run through Continue or its own watcher
 
 ### Requirement: Input checking retains raw-create boundaries

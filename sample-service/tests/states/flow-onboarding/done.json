@@ -1,0 +1,32 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc-1"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null
+    },
+    {
+      "kind": "sleep",
+      "id": "cool-off",
+      "until": "2026-11-14T00:01:00Z"
+    },
+    {
+      "kind": "step",
+      "id": "provision-workspace",
+      "result": "ws-1"
+    }
+  ],
+  "status": "done",
+  "armed": null,
+  "replies": [],
+  "cleanup": [],
+  "output": "ws-1"
+}

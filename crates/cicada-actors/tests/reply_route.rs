@@ -114,6 +114,7 @@ struct Build;
 impl Flow for Build {
     const TYPE: &'static str = "build";
     type Input = ();
+    type Output = ();
 
     async fn run(&self, step: &mut Step, (): ()) -> HandlerResult {
         let request = step.request("start", &Job, |r| JobMsg::Start { reply: r.into() }).await?;
@@ -169,7 +170,7 @@ async fn an_actor_gets_a_later_reply_in_its_own_family_with_its_correlation_id()
 async fn a_flow_wait_receives_the_ports_reply() {
     let test = node().await;
     let run = FlowRun::<Build>::named("b1");
-    test.create(&run, &FlowState::new(())).await;
+    test.create(&run, &FlowState::<_>::new(())).await;
     test.send(&run, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let waiting: FlowState<()> = test.state(&run).await;

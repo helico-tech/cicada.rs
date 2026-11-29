@@ -5,8 +5,11 @@
 //! `Continue` until a `Reply` turn closes it, or, with a deadline, arms a `Continue` due then that closes it as timed
 //! out. A wait names one request or joins up to 100, for all their replies or the first. A `Cancel` stops a running
 //! run's main code in one turn of its own: it cancels the armed `Continue`, marks the run cancelling and arms a cleanup
-//! `Continue`, keeping its progress; the cleanup, [`Flow::on_cancel`], then runs over a journal of its own with the same
-//! helpers, and only its success marks the run cancelled.
+//! `Continue`, keeping its progress; the cleanup, [`Flow::on_cancel`], then runs over a journal of its own with the
+//! same helpers, and only its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns,
+//! cancelled, or failed (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its
+//! `Continue`, stops the main code as a `Cancel` does, and the cleanup that follows ends the run failed with the
+//! reason.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +39,10 @@ const MAX_WAIT_REQUESTS: usize = 100;
 const MAX_ID_LENGTH: usize = 100;
 /// The deepest result: the state, the journal and the entry add three levels to the core's 64.
 const MAX_RESULT_DEPTH: usize = 61;
+/// The deepest output: one level less than a result, for the outcome that wraps it in a reply.
+const MAX_OUTPUT_DEPTH: usize = MAX_RESULT_DEPTH - 1;
+/// The longest failure reason, in characters.
+const MAX_REASON: usize = 1_000;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
@@ -57,11 +64,14 @@ const MAX_RESULT_DEPTH: usize = 61;
 /// impl Flow for Onboarding {
 ///     const TYPE: &'static str = "onboarding";
 ///     type Input = String;
+///     /// The account: saved with the run once it is done.
+///     type Output = String;
 ///
-///     async fn run(&self, step: &mut Step, user: String) -> HandlerResult {
+///     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
 ///         let account: String = step.run("account", |key| async move { Ok(create_account(&user, &key).await?) }).await?;
-///         step.run("welcome", |key| async move { Ok(send_welcome(&account, &key).await?) }).await?;
-///         Ok(())
+///         let welcome = account.clone();
+///         step.run("welcome", |key| async move { Ok(send_welcome(&welcome, &key).await?) }).await?;
+///         Ok(account)
 ///     }
 /// }
 ///
@@ -75,6 +85,9 @@ pub trait Flow: Send + Sync + 'static {
     const TYPE: &'static str;
     /// The input of a run, fixed at its create; its schema is part of the contract.
     type Input: Serialize + DeserializeOwned + JsonSchema + Clone + Send + Sync + 'static;
+    /// What a run returns, saved in its state once it is done (ADR 0080); its schema is part of the contract. `()` for
+    /// a flow without a result.
+    type Output: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static;
 
     /// The retry policy of every `Continue` the runner sends itself, and so of every step and of a send's check of the
     /// registry; by default the crate's shared policy (7 attempts, exponential from 1 s to 32 s). A message of
@@ -86,23 +99,39 @@ pub trait Flow: Send + Sync + 'static {
     /// The flow's code. It calls [`Step::run`] for each external step, [`Step::sleep`] for each durable sleep,
     /// [`Step::send`] for each message to an actor, [`Step::request`] for each message that a reply answers, and
     /// [`Step::wait`] or [`Step::wait_timeout`] for that reply, or a join such as [`Step::wait_all`] or
-    /// [`Step::wait_first`] for several, and passes their errors on with `?`; it returns `Ok(())` once every step is
-    /// done.
-    fn run(&self, step: &mut Step, input: Self::Input) -> impl Future<Output = HandlerResult> + Send;
+    /// [`Step::wait_first`] for several, and passes their errors on with `?`; it returns the output once every step is
+    /// done. The output is saved with the run, which is then done; one that does not encode, holds a NUL or is more
+    /// than 60 levels deep fails the turn for good and leaves the run running.
+    ///
+    /// An error of this code, returned or a step closure's (the first one decides, also when the flow catches it),
+    /// fails the turn while the `Continue`'s retry policy allows another attempt. When it is permanent, or on the last
+    /// attempt (`failures + 1` reaching the policy's attempts, or at once for a `Continue` without a policy), that turn
+    /// succeeds instead: it keeps the error's text as the run's `failure`, marks the run cancelling and arms the
+    /// cleanup, as a `Cancel` does, and the cleanup that follows ends the run failed. The runner's own refusals (a
+    /// replay that does not match, a value that cannot be saved, misuse), a failure to apply an entry, a killed turn
+    /// and a panic fail the turn as before and leave the run in its phase, for a public `Continue` after the fix.
+    fn run(
+        &self,
+        step: &mut Step,
+        input: Self::Input,
+    ) -> impl Future<Output = Result<Self::Output, HandlerError>> + Send;
 
-    /// The cleanup of a cancelled run: it runs only after a `Cancel` reached the run while it was running, never after
-    /// [`Flow::run`] returned `Ok`, and by default does nothing. The `Cancel` turn marks the run cancelling and arms a
-    /// cleanup `Continue` without calling this; that `Continue`, with [`Flow::retry`], calls it with a clone of the
-    /// saved input, and only a return of `Ok` after it replayed every saved cleanup entry, with no new entry, marks the
-    /// run cancelled. Main code never runs again.
+    /// The cleanup of a cancelled or failed run: it runs only after a `Cancel` reached the run while it was running, or
+    /// after the main code failed for good, never after [`Flow::run`] returned `Ok`, and by default does nothing. The
+    /// `Cancel` turn, or the turn of the main code's last failure, marks the run cancelling and arms a cleanup
+    /// `Continue` without calling this; that `Continue`, with [`Flow::retry`], calls it with a clone of the saved
+    /// input, and only a return of `Ok` after it replayed every saved cleanup entry, with no new entry, marks the run
+    /// cancelled, or failed when its main code failed. Main code never runs again.
     ///
     /// It is replayed like `run`, over a journal of its own: `cleanup` dereferences to a [`Step`] whose ids are a
     /// namespace of their own and whose step keys are `<run address>/cancel/<id>`, and the same rules hold (one new
     /// entry per turn, the first latch wins, 1000 entries at most). Its lookups ([`Cleanup::main_result`],
     /// [`Cleanup::main_request`], [`Cleanup::main_reply`], [`Cleanup::main_key`], [`Cleanup::main_journal`]) read the
-    /// main journal, which stays as it was; its waits may also name a main request that no closed main wait names. A
-    /// failure keeps the run cancelling with its cleanup progress: the `Continue`'s retry policy applies, and a public
-    /// `Continue` recovers it; a second `Cancel` does not.
+    /// main journal, which stays as it was; its waits may also name a main request that no closed main wait names. An
+    /// error of this code keeps the run cancelling with its cleanup progress while the `Continue`'s retry policy allows
+    /// another attempt; when it is permanent or on the last attempt, the run ends failed at once, with `cleanup: ` and
+    /// the error's text as its reason, after the main code's reason and `; ` when that failed first. A refusal of the
+    /// runner keeps the run cancelling: a public `Continue` recovers it; a second `Cancel` does not.
     ///
     /// A missing main result does not prove that its effect did not happen: a step can act and fail before its result
     /// is saved. Release what a step may have made by its stable key ([`Cleanup::main_key`]), with an owner that
@@ -121,6 +150,8 @@ pub trait Flow: Send + Sync + 'static {
     /// impl Flow for Job {
     ///     const TYPE: &'static str = "job";
     ///     type Input = String;
+    ///
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, _name: String) -> HandlerResult {
     ///         step.run("reserve", |key| async move { Ok(reserve(&key).await?) }).await?;
@@ -196,6 +227,7 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 /// impl Flow for Nightly {
 ///     const TYPE: &'static str = "nightly";
 ///     type Input = String;
+///     type Output = ();
 ///
 ///     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
 ///         step.sleep("wait", Duration::from_secs(3600)).await?;
@@ -207,7 +239,7 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 /// # async fn main() {
 /// let test = TestActors::builder().with(|node| node.host(FlowActor::new(Nightly))).build().await.unwrap();
 /// let run = FlowRun::<Nightly>::named("n1");
-/// test.create(&run, &FlowState::new("n1".to_owned())).await;
+/// test.create(&run, &FlowState::<_>::new("n1".to_owned())).await;
 /// test.send(&run, FlowMsg::Continue).await;
 /// test.run_until_idle().await; // the run sleeps, its `Continue` armed for the wake time
 ///
@@ -222,9 +254,9 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum FlowMsg {
-    /// Starts or recovers a running or cancelling run; a done or cancelled run ignores it. Sent by a host, it cancels
-    /// the armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the armed
-    /// one replays the flow, or its cleanup once the run is cancelling, and executes its next step.
+    /// Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it. Sent by a host, it
+    /// cancels the armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the
+    /// armed one replays the flow, or its cleanup once the run is cancelling, and executes its next step.
     Continue,
     /// The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the
     /// request's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait
@@ -237,10 +269,10 @@ pub enum FlowMsg {
     },
     /// Stops a running run's main code, without running flow code: in its turn's one commit it cancels the armed
     /// `Continue`, marks the run cancelling and arms a cleanup `Continue` with the flow's retry policy and its own
-    /// correlation id, keeping the input, the journal and the replies; a cancelling, done or cancelled run ignores it,
-    /// writing nothing. It waits for the turn before it in the mailbox and does not undo effects already made; the
-    /// cleanup, [`Flow::on_cancel`], runs in later turns and marks the run cancelled when it succeeds. Sending it only
-    /// queues it: read the run's status to learn that it was cancelled.
+    /// correlation id, keeping the input, the journal and the replies; a cancelling, done, cancelled or failed run
+    /// ignores it, writing nothing. It waits for the turn before it in the mailbox and does not undo effects already
+    /// made; the cleanup, [`Flow::on_cancel`], runs in later turns and marks the run cancelled when it succeeds.
+    /// Sending it only queues it: read the run's status to learn that it was cancelled.
     Cancel,
 }
 
@@ -251,13 +283,19 @@ pub enum FlowStatus {
     /// Steps remain, or the flow has not yet returned.
     #[default]
     Running,
-    /// A run that took `Cancel` while running and whose cleanup, [`Flow::on_cancel`], has not yet succeeded.
+    /// A run that took `Cancel` while running, or whose main code failed for good, and whose cleanup,
+    /// [`Flow::on_cancel`], has not yet succeeded.
     Cancelling,
-    /// The flow returned `Ok` after replaying every saved entry; the run keeps its state until it is deleted.
+    /// The flow returned its output after replaying every saved entry; the run keeps its state, the output included,
+    /// until it is deleted, and ignores `Continue`, `Reply` and `Cancel`.
     Done,
     /// A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted, and ignores
     /// `Continue`, `Reply` and `Cancel`.
     Cancelled,
+    /// A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good
+    /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted, and ignores `Continue`, `Reply` and
+    /// `Cancel`: a new job needs a new run key.
+    Failed,
 }
 
 /// How a send entry created its target before its message: as an independent actor or as a child of the run.
@@ -387,24 +425,28 @@ impl JournalEntry {
 }
 
 /// The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the
-/// replies it kept and the journal of its cleanup.
+/// replies it kept, the journal of its cleanup, and how it ended: the output `O` of a done run, or the reason of a
+/// failed one.
 ///
 /// On the wire: `{"input":{"user":"u1"},"journal":[{"kind":"step","id":"account","result":"a1"}],
 /// "status":"running","armed":"m1","replies":[],"cleanup":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`
-/// default to empty, running, null, empty and empty, so a state of an earlier release decodes. A decoded state is
+/// default to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`
+/// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
+/// one cancelling after its main code failed. A done run reads an absent `output` as `null`. A decoded state is
 /// checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end at most
 /// at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests
-/// consistently, at most 2000 replies, and the status agrees with `armed`, `cleanup` and any open wait. The schema
-/// describes field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of
-/// it. A journal given at the create is trusted as progress: replay checks its order and result types against the
-/// flow's code, not whether its effects happened.
+/// consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run
+/// has an output, and only a failed run, which always has one, or a cancelling run has a reason. The schema describes
+/// field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A
+/// journal given at the create is trusted as progress: replay checks its order and result types against the flow's
+/// code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
-    try_from = "RawState<I>",
-    bound(serialize = "I: Serialize", deserialize = "I: DeserializeOwned")
+    try_from = "RawState<I, O>",
+    bound(serialize = "I: Serialize, O: Serialize", deserialize = "I: DeserializeOwned, O: DeserializeOwned")
 )]
-pub struct FlowState<I> {
+pub struct FlowState<I, O = ()> {
     /// The input of the run.
     pub input: I,
     /// The saved entries, in the order the flow reached them.
@@ -415,24 +457,32 @@ pub struct FlowState<I> {
     pub armed: Option<MessageId>,
     /// The replies kept for requests of either journal.
     pub replies: Vec<FlowReply>,
-    /// The entries of the cleanup of a cancelled run; empty while running and once done.
+    /// The entries of the cleanup of a cancelled or failed run; empty while running and once done.
     pub cleanup: Vec<JournalEntry>,
+    /// The output of a done run; `None` on every other run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<O>,
+    /// Why the run failed: the main code's error, `cleanup: ` and the cleanup's, or both joined by `; `, without NUL
+    /// and cut at 1000 characters; also on a run cancelling after its main code failed, and `None` on every other run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", bound(deserialize = "I: DeserializeOwned"))]
-struct RawState<I> {
+struct RawState<I, O> {
     /// The input of the run.
     input: I,
     /// The saved entries, in the order the flow reached them; at most 1000, with unique ids; absent: none.
     #[serde(default)]
     #[schemars(length(max = 1000))]
     journal: Vec<JournalEntry>,
-    /// Running, cancelling, done or cancelled; absent: running.
+    /// Running, cancelling, done, cancelled or failed; absent: running.
     #[serde(default)]
     status: FlowStatus,
-    /// The id of the armed `Continue`; absent or null when none is armed, and always on a done or cancelled run.
+    /// The id of the armed `Continue`; absent or null when none is armed, and always on a done, cancelled or failed
+    /// run.
     #[serde(default)]
     armed: Option<MessageId>,
     /// The replies kept for requests, one per request; at most 2000; absent: none.
@@ -443,12 +493,30 @@ struct RawState<I> {
     #[serde(default)]
     #[schemars(length(max = 1000))]
     cleanup: Vec<JournalEntry>,
+    /// The output of a done run, `null` included; absent on every other run, and read as `null` on a done one.
+    #[serde(default)]
+    #[schemars(with = "O")]
+    output: Option<Value>,
+    /// Why a failed run failed, or a cancelling one's main code: at most 1000 characters; absent on every other run.
+    #[serde(default)]
+    #[schemars(length(max = 1000))]
+    failure: Option<String>,
+    #[serde(skip)]
+    output_type: PhantomData<fn() -> O>,
 }
 
-impl<I> TryFrom<RawState<I>> for FlowState<I> {
+impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
     type Error = String;
 
-    fn try_from(raw: RawState<I>) -> Result<Self, String> {
+    fn try_from(raw: RawState<I, O>) -> Result<Self, String> {
+        let output = match (raw.status, raw.output) {
+            (FlowStatus::Done, output) => Some(
+                O::deserialize(output.unwrap_or(Value::Null))
+                    .map_err(|e| format!("the output of the done run does not decode: {e}"))?,
+            ),
+            (_, None) => None,
+            (_, Some(_)) => return Err("only a done run has an output".to_owned()),
+        };
         let state = Self {
             input: raw.input,
             journal: raw.journal,
@@ -456,20 +524,22 @@ impl<I> TryFrom<RawState<I>> for FlowState<I> {
             armed: raw.armed,
             replies: raw.replies,
             cleanup: raw.cleanup,
+            output,
+            failure: raw.failure,
         };
         state.check()?;
         Ok(state)
     }
 }
 
-impl<I> FlowState<I> {
+impl<I, O> FlowState<I, O> {
     /// A run of `input` that has saved nothing, is running and has no armed continuation: create it, then send it a
-    /// `Continue`.
+    /// `Continue`. `O` is the flow's output type, `()` for a flow without a result: pin it when nothing else does.
     ///
     /// ```
     /// use cicada_actors::FlowState;
     ///
-    /// let state = FlowState::new(serde_json::json!({"user": "u1"}));
+    /// let state: FlowState<_> = FlowState::new(serde_json::json!({"user": "u1"}));
     /// assert_eq!(serde_json::to_value(&state)?, serde_json::json!({
     ///     "input": {"user": "u1"}, "journal": [], "status": "running", "armed": null, "replies": [], "cleanup": []}));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -482,6 +552,8 @@ impl<I> FlowState<I> {
             armed: None,
             replies: Vec::new(),
             cleanup: Vec::new(),
+            output: None,
+            failure: None,
         }
     }
 
@@ -528,6 +600,15 @@ impl<I> FlowState<I> {
         }
         let open = |waits: &Waits| waits.open.is_some();
         match self.status {
+            FlowStatus::Done if self.output.is_none() => Err("a done run has an output".to_owned()),
+            FlowStatus::Running | FlowStatus::Cancelling | FlowStatus::Cancelled if self.output.is_some() => {
+                Err("only a done run has an output".to_owned())
+            }
+            FlowStatus::Failed if self.failure.is_none() => Err("a failed run has a reason".to_owned()),
+            FlowStatus::Running | FlowStatus::Done | FlowStatus::Cancelled if self.failure.is_some() => {
+                Err("only a failed or cancelling run has a failure reason".to_owned())
+            }
+            FlowStatus::Failed if self.armed.is_some() => Err("a failed run has no armed continuation".to_owned()),
             FlowStatus::Running if !self.cleanup.is_empty() => Err("a running run has no cleanup entries".to_owned()),
             FlowStatus::Done if self.armed.is_some() => Err("a done run has no armed continuation".to_owned()),
             FlowStatus::Done if !self.cleanup.is_empty() => Err("a done run has no cleanup entries".to_owned()),
@@ -866,7 +947,7 @@ impl<T: Serialize> ReplyTo<T> {
         let request = &self.request;
         let value = serde_json::to_value(value)
             .map_err(|e| TurnError::Invalid(format!("the reply to request {request} does not encode: {e}")))?;
-        check_result(&value, 0).map_err(|problem| {
+        check_result(&value).map_err(|problem| {
             TurnError::Invalid(format!("the reply to request {request} cannot be sent: {problem}"))
         })?;
         let encoded = cicada::message::encode(&FlowMsg::Reply { request: request.clone(), value })
@@ -1026,12 +1107,13 @@ impl Step {
     /// the flow: pass it on with `?`.
     ///
     /// The first new step of an execution, or its first misuse, decides the turn: a later step invokes nothing, and
-    /// catching the error changes nothing. A closure's error fails the turn with its own retryability; a result that
-    /// does not encode, holds a NUL or is more than 61 levels deep, a step id that is invalid or repeated, a step that
-    /// does not match the saved entry at its place, a saved result that does not decode as a `T`, and a new step after
-    /// 1000 entries fail it for good. A future of this call dropped while its closure runs (a timeout around it, a
-    /// `select!`), or a panic caught around it, fails the turn for good: put a timeout inside the closure. A business
-    /// outcome to branch on is a successful `T`, such as a `Result<T, String>`.
+    /// catching the error changes nothing. A closure's error fails the turn with its own retryability, or ends the main
+    /// code when it is permanent or on the last attempt (see [`Flow::run`]); a result that does not encode, holds a NUL
+    /// or is more than 61 levels deep, a step id that is invalid or repeated, a step that does not match the saved
+    /// entry at its place, a saved result that does not decode as a `T`, and a new step after 1000 entries fail it for
+    /// good. A future of this call dropped while its closure runs (a timeout around it, a `select!`), or a panic caught
+    /// around it, fails the turn for good: put a timeout inside the closure. A business outcome to branch on is a
+    /// successful `T`, such as a `Result<T, String>`.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -1042,6 +1124,7 @@ impl Step {
     /// impl Flow for Pay {
     ///     const TYPE: &'static str = "pay";
     ///     type Input = u64;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, cents: u64) -> HandlerResult {
     ///         // A declined card is data to branch on; an outage is an error, retried by the flow's policy.
@@ -1117,6 +1200,7 @@ impl Step {
     /// impl Flow for Reminder {
     ///     const TYPE: &'static str = "reminder";
     ///     type Input = String;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, user: String) -> HandlerResult {
     ///         step.run("signed-up", |_key| async { Ok(()) }).await?;
@@ -1200,6 +1284,7 @@ impl Step {
     /// impl Flow for Build {
     ///     const TYPE: &'static str = "build";
     ///     type Input = String;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
     ///         let job = Job(name);
@@ -1283,6 +1368,7 @@ impl Step {
     /// impl Flow for Build {
     ///     const TYPE: &'static str = "build";
     ///     type Input = String;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
     ///         let job = Job(name);
@@ -1418,6 +1504,7 @@ impl Step {
     /// impl Flow for Build {
     ///     const TYPE: &'static str = "build";
     ///     type Input = String;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
     ///         let job = Job(name);
@@ -1489,6 +1576,7 @@ impl Step {
     /// impl Flow for Release {
     ///     const TYPE: &'static str = "release";
     ///     type Input = Vec<String>;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, targets: Vec<String>) -> HandlerResult {
     ///         let mut builds = Vec::new();
@@ -1558,6 +1646,7 @@ impl Step {
     /// impl Flow for Health {
     ///     const TYPE: &'static str = "health";
     ///     type Input = (String, String);
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, (east, west): (String, String)) -> HandlerResult {
     ///         let east = step.request("east", &Probe(east), |reply| ProbeMsg::Check { reply }).await?;
@@ -1622,6 +1711,7 @@ impl Step {
     /// impl Flow for Buy {
     ///     const TYPE: &'static str = "buy";
     ///     type Input = String;
+    ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, item: String) -> HandlerResult {
     ///         let suppliers = [Supplier("acme".into()), Supplier("globex".into())];
@@ -1977,6 +2067,7 @@ impl Step {
 /// impl Flow for Build {
 ///     const TYPE: &'static str = "build";
 ///     type Input = String;
+///     type Output = ();
 ///
 ///     async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
 ///         let start = step.request("start", &Job(name), |reply| JobMsg::Start { reply }).await?;
@@ -2175,35 +2266,59 @@ fn wake_time(kind: &str, id: &str, now: Timestamp, duration: Duration) -> Result
 /// Encodes a new result and checks it the way the core checks a state, with the three levels the state adds.
 fn encode<T: Serialize>(id: &str, value: &T) -> Result<Value, String> {
     let result = serde_json::to_value(value).map_err(|e| format!("the result of step `{id}` does not encode: {e}"))?;
-    check_result(&result, 0).map_err(|problem| format!("the result of step `{id}` cannot be saved: {problem}"))?;
+    check_result(&result).map_err(|problem| format!("the result of step `{id}` cannot be saved: {problem}"))?;
     Ok(result)
 }
 
-/// Checks that no string or key holds a NUL and that `value`, at `depth`, is at most [`MAX_RESULT_DEPTH`] containers
-/// deep; it stops at the first level beyond, so its recursion is bounded.
-fn check_result(value: &Value, depth: usize) -> Result<(), String> {
-    let deeper = || format!("it is more than {MAX_RESULT_DEPTH} arrays and objects deep");
+/// Checks an output before it is saved like a result, but at most [`MAX_OUTPUT_DEPTH`] levels deep (ADR 0080).
+fn check_output<O: Serialize>(output: &O) -> Result<(), String> {
+    let value = serde_json::to_value(output).map_err(|e| format!("the output of the run does not encode: {e}"))?;
+    check_depth(&value, 0, MAX_OUTPUT_DEPTH)
+        .map_err(|problem| format!("the output of the run cannot be saved: {problem}"))
+}
+
+/// Checks that no string or key holds a NUL and that `value` is at most [`MAX_RESULT_DEPTH`] containers deep.
+fn check_result(value: &Value) -> Result<(), String> {
+    check_depth(value, 0, MAX_RESULT_DEPTH)
+}
+
+/// Checks that no string or key holds a NUL and that `value`, at `depth`, is at most `most` containers deep; it stops
+/// at the first level beyond, so its recursion is bounded.
+fn check_depth(value: &Value, depth: usize, most: usize) -> Result<(), String> {
+    let deeper = || format!("it is more than {most} arrays and objects deep");
     match value {
         Value::String(s) if s.contains('\0') => Err("a string holds a NUL character".to_owned()),
         Value::Array(items) => {
-            if depth >= MAX_RESULT_DEPTH {
+            if depth >= most {
                 return Err(deeper());
             }
-            items.iter().try_for_each(|item| check_result(item, depth + 1))
+            items.iter().try_for_each(|item| check_depth(item, depth + 1, most))
         }
         Value::Object(map) => {
-            if depth >= MAX_RESULT_DEPTH {
+            if depth >= most {
                 return Err(deeper());
             }
             map.iter().try_for_each(|(key, item)| {
                 if key.contains('\0') {
                     return Err("a key holds a NUL character".to_owned());
                 }
-                check_result(item, depth + 1)
+                check_depth(item, depth + 1, most)
             })
         }
         _ => Ok(()),
     }
+}
+
+/// A failure reason that can always be stored: NUL replaced by U+FFFD, and cut at [`MAX_REASON`] characters on a
+/// character boundary, ending in `…` when cut.
+fn reason(text: &str) -> String {
+    let text = text.replace('\0', "\u{FFFD}");
+    if text.chars().count() <= MAX_REASON {
+        return text;
+    }
+    let mut cut: String = text.chars().take(MAX_REASON - 1).collect();
+    cut.push('…');
+    cut
 }
 
 /// The runner of the flow `F`: each run is one actor of type `F::TYPE`, hosted like any other.
@@ -2220,10 +2335,12 @@ fn check_result(value: &Value, depth: usize) -> Result<(), String> {
 /// deadline and too few replies commits open with an armed `Continue` due at its deadline; replayed before the
 /// deadline, it arms one due then and saves nothing; replayed at or after it with too few replies kept, it commits timed
 /// out, selecting the kept replies of an all wait, with the next armed `Continue`, due now; a replayed open wait for
-/// which the run keeps enough replies commits received the same way, deadline or not. A flow that returns `Ok` after
-/// replaying every entry marks the run done and clears `armed`; a done or cancelled run ignores `Continue` and keeps its
-/// state until it is deleted. An execution that fails commits nothing; its message follows its retry policy, and its watchers are told
-/// as for any actor. The runner installs no watch.
+/// which the run keeps enough replies commits received the same way, deadline or not. A flow that returns its output
+/// after replaying every entry saves it, marks the run done and clears `armed`; a done, cancelled or failed run ignores
+/// `Continue` and keeps its state until it is deleted. An execution that fails commits nothing; its message follows its
+/// retry policy, and its watchers are told as for any actor. The flow code's own error is the exception (ADR 0080):
+/// when it is permanent or on the last attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup
+/// as a `Cancel` does, so no watcher is told and the run ends failed after its cleanup. The runner installs no watch.
 ///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of the run, comes
 /// from the address the request went to, and its request has no kept reply and no closed wait; only then is its value
@@ -2232,20 +2349,22 @@ fn check_result(value: &Value, depth: usize) -> Result<(), String> {
 /// as received with its selection (every request in request order, or the listed request accepted earliest), deadline
 /// or not and without reading the clock, cancels the armed continuation, if any (a deadline's), and arms a fresh one
 /// due now with `F::retry()` and the reply's correlation id; otherwise `armed` stays, also for a partial reply of a
-/// join. A done or cancelled run ignores every `Reply`.
+/// join. A done, cancelled or failed run ignores every `Reply`.
 ///
 /// A `Cancel` runs no flow code either. To a running run it cancels the armed continuation, unless that is the `Cancel`
 /// itself, marks the run cancelling and arms a cleanup `Continue` due now with `F::retry()` and its own correlation id,
 /// in one commit; the input, both journals, the replies and an open wait stay as they were, and it sends nothing else.
-/// It does not preempt a turn already running, which may commit first. A cancelling, done or cancelled run ignores it,
-/// writing nothing.
+/// It does not preempt a turn already running, which may commit first. A cancelling, done, cancelled or failed run
+/// ignores it, writing nothing.
 ///
 /// A cancelling run executes its cleanup, [`Flow::on_cancel`], in place of the flow: the phase comes from the saved
 /// status, never from where a `Continue` came from, so no `Continue` runs main code once the `Cancel` committed. A
 /// public `Continue` normalizes as above, and the armed one replays the cleanup journal and saves its first new entry
-/// there, by the rules above; a cleanup that returns `Ok` after replaying every cleanup entry marks the run cancelled
-/// and clears `armed`, in a turn of its own. A `Reply` to a cancelling run passes the same checks, closed waits of both
-/// journals included, and closes only the open wait at the end of the cleanup journal; the main journal never changes.
+/// there, by the rules above; a cleanup that returns `Ok` after replaying every cleanup entry marks the run cancelled,
+/// or failed when its main code failed, and clears `armed`, in a turn of its own. A cleanup error that is permanent or
+/// on the last attempt marks the run failed at once. A `Reply` to a cancelling run passes the same checks, closed waits
+/// of both journals included, and closes only the open wait at the end of the cleanup journal; the main journal never
+/// changes.
 ///
 /// A host or a worker of 0.18.3 or earlier refuses `Cancel` for good, and one of 0.18.4 marks the run cancelled
 /// without its cleanup, or refuses the messages of a cancelling run for good: upgrade every host and worker of a flow
@@ -2265,13 +2384,13 @@ impl<F: Flow> FlowActor<F> {
 
 impl<F: Flow> Actor for FlowActor<F> {
     type Ref = FlowRun<F>;
-    type State = FlowState<F::Input>;
+    type State = FlowState<F::Input, F::Output>;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: FlowMsg) -> HandlerResult {
         let phase = match turn.state().status {
             FlowStatus::Running => Phase::Main,
             FlowStatus::Cancelling => Phase::Cleanup,
-            FlowStatus::Done | FlowStatus::Cancelled => return Ok(()),
+            FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => return Ok(()),
         };
         match message {
             FlowMsg::Continue => {}
@@ -2291,13 +2410,13 @@ impl<F: Flow> Actor for FlowActor<F> {
             Phase::Main => {
                 let mut step = Step::new(state.journal.clone(), turn.self_address(), turn.now());
                 step.replies = replies;
-                let returned = self.flow.run(&mut step, state.input.clone()).await;
+                let returned = self.flow.run(&mut step, state.input.clone()).await.map(Some);
                 (step, returned)
             }
             Phase::Cleanup => {
                 let step = Step::cleanup(state.cleanup.clone(), state.journal.clone(), turn.self_address(), turn.now());
                 let mut cleanup = Cleanup { step: Step { replies, ..step } };
-                let returned = self.flow.on_cancel(&mut cleanup, state.input.clone()).await;
+                let returned = self.flow.on_cancel(&mut cleanup, state.input.clone()).await.map(|()| None);
                 (cleanup.step, returned)
             }
         };
@@ -2306,7 +2425,7 @@ impl<F: Flow> Actor for FlowActor<F> {
 }
 
 /// The journal of `phase`.
-fn active<I>(state: &mut FlowState<I>, phase: Phase) -> &mut Vec<JournalEntry> {
+fn active<I, O>(state: &mut FlowState<I, O>, phase: Phase) -> &mut Vec<JournalEntry> {
     match phase {
         Phase::Main => &mut state.journal,
         Phase::Cleanup => &mut state.cleanup,
@@ -2314,12 +2433,13 @@ fn active<I>(state: &mut FlowState<I>, phase: Phase) -> &mut Vec<JournalEntry> {
 }
 
 /// Commits what one execution of `phase` decided: its latch, or, when it returned `Ok` with every saved entry replayed,
-/// done for the main code and cancelled for the cleanup.
+/// done with the main code's output, and cancelled, or failed after a failed main code, for the cleanup. The flow
+/// code's error goes to [`fail`].
 async fn settle<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
     phase: Phase,
     mut step: Step,
-    returned: HandlerResult,
+    returned: Result<Option<F::Output>, HandlerError>,
 ) -> HandlerResult {
     match step.latch.take() {
         Some(Latch::InProgress("step", id)) => Err(HandlerError::permanent(format!(
@@ -2338,7 +2458,7 @@ async fn settle<F: Flow>(
             "{kind} `{id}` panicked while its target, message or initial state was converted, built or encoded, \
              and the flow caught the panic"
         ))),
-        Some(Latch::Failed(e)) => Err(e),
+        Some(Latch::Failed(e)) => fail(turn, phase, e),
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
         Some(Latch::New(entry, outbox)) => {
             let (wake, park) = match &entry {
@@ -2366,7 +2486,10 @@ async fn settle<F: Flow>(
             Ok(())
         }
         None => {
-            returned?;
+            let output = match returned {
+                Ok(output) => output,
+                Err(e) => return fail(turn, phase, e),
+            };
             if step.cursor < step.journal.len() {
                 let next = &step.journal[step.cursor];
                 let code = match phase {
@@ -2380,11 +2503,45 @@ async fn settle<F: Flow>(
                     unreplayable(next)
                 )));
             }
+            if let Some(output) = &output {
+                check_output(output).map_err(HandlerError::permanent)?;
+            }
             let state = turn.state_mut();
             state.status = match phase {
                 Phase::Main => FlowStatus::Done,
+                Phase::Cleanup if state.failure.is_some() => FlowStatus::Failed,
                 Phase::Cleanup => FlowStatus::Cancelled,
             };
+            state.output = output;
+            state.armed = None;
+            Ok(())
+        }
+    }
+}
+
+/// Handles an error of the flow code in `phase` (ADR 0080): it fails the turn while the executing `Continue`'s retry
+/// policy allows another attempt, as the core counts (`failures + 1`). When the error is permanent, the `Continue` has
+/// no policy, or this is its last attempt, the turn succeeds instead: a main error is kept as the reason and starts the
+/// cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
+fn fail<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, error: HandlerError) -> HandlerResult {
+    let message = turn.message();
+    let retried = message.retry.as_ref().is_some_and(|policy| policy.retries_after(message.failures + 1));
+    if retried && !error.is_permanent() {
+        return Err(error);
+    }
+    let state = turn.state_mut();
+    match phase {
+        Phase::Main => {
+            state.failure = Some(reason(&error.reason()));
+            cancel::<F>(turn)
+        }
+        Phase::Cleanup => {
+            let text = match &state.failure {
+                Some(main) => format!("{main}; cleanup: {}", error.reason()),
+                None => format!("cleanup: {}", error.reason()),
+            };
+            state.failure = Some(reason(&text));
+            state.status = FlowStatus::Failed;
             state.armed = None;
             Ok(())
         }
@@ -2410,7 +2567,7 @@ fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: Message
     if state.journal.iter().chain(&state.cleanup).any(closed) {
         return Ok(());
     }
-    check_result(&value, 0).map_err(|problem| {
+    check_result(&value).map_err(|problem| {
         HandlerError::permanent(format!("the reply to request {request} cannot be kept: {problem}"))
     })?;
     let current = turn.message().id.clone();
@@ -2576,7 +2733,7 @@ mod tests {
     #[test]
     fn the_minimal_state_has_defaults_and_ignores_unknown_fields() {
         let state = decode(serde_json::json!({"input": {"user": "u1"}, "other": 1})).unwrap();
-        assert_eq!(state, FlowState::new(serde_json::json!({"user": "u1"})));
+        assert_eq!(state, FlowState::<_>::new(serde_json::json!({"user": "u1"})));
         assert!(decode(serde_json::json!({})).is_err(), "input is required");
         let done = decode(serde_json::json!({"input": 1, "status": "done", "armed": null})).unwrap();
         assert_eq!(done.status, FlowStatus::Done);
@@ -2657,6 +2814,7 @@ mod tests {
         impl Flow for NoTraits {
             const TYPE: &'static str = "test.flow";
             type Input = ();
+            type Output = ();
             async fn run(&self, _step: &mut Step, _input: ()) -> HandlerResult {
                 Ok(())
             }
@@ -2847,6 +3005,41 @@ mod state_tests {
         let cleanup = vec![request("c", "m2"), open("cw", &["m2"], "all")];
         accepted(with("cancelling", vec![], vec![], cleanup.clone()));
         refused(with("cancelled", vec![], vec![], cleanup), "a cancelled run has no open cleanup wait");
+    }
+
+    /// The ends of ADR 0080: only a done run has an output, read as `null` when absent; only a failed run, which always
+    /// has one, or a cancelling run has a reason; a failed run has nothing armed.
+    #[test]
+    fn outputs_and_reasons_belong_to_their_ends() {
+        let typed = |state: Value| serde_json::from_value::<FlowState<Value, u32>>(state).map_err(|e| e.to_string());
+        let done = typed(json!({"input": 1, "status": "done", "output": 42})).unwrap();
+        assert_eq!((done.output, done.failure), (Some(42), None));
+        assert_eq!(accepted(json!({"input": 1, "status": "done"})).output, Some(()), "absent reads as null");
+        assert_eq!(accepted(json!({"input": 1, "status": "done", "output": null})).output, Some(()));
+        assert!(typed(json!({"input": 1, "status": "done"})).is_err_and(|e| e.contains("output of the done run")));
+        assert!(
+            typed(json!({"input": 1, "status": "done", "output": "x"})).is_err_and(|e| e.contains("does not decode"))
+        );
+        for status in ["running", "cancelling", "cancelled", "failed"] {
+            let state = json!({"input": 1, "status": status, "output": 42, "failure": "why"});
+            assert!(typed(state).is_err_and(|e| e.contains("only a done run has an output")), "{status}");
+        }
+        for status in ["running", "cancelling", "cancelled"] {
+            let state = accepted(json!({"input": 1, "status": status, "output": null}));
+            assert_eq!(state.output, None, "{status}: a null output reads as none");
+        }
+        for status in ["running", "done", "cancelled"] {
+            refused(json!({"input": 1, "status": status, "failure": "why"}), "only a failed or cancelling run");
+        }
+        let cancelling = accepted(json!({"input": 1, "status": "cancelling", "armed": "m9", "failure": "why"}));
+        assert_eq!(cancelling.failure.as_deref(), Some("why"));
+        let failed = accepted(json!({"input": 1, "status": "failed", "journal": [step("a")], "cleanup": [step("c")],
+            "failure": "why"}));
+        assert_eq!(failed.status, FlowStatus::Failed);
+        refused(json!({"input": 1, "status": "failed"}), "a failed run has a reason");
+        refused(json!({"input": 1, "status": "failed", "failure": "why", "armed": "m9"}), "a failed run has no armed");
+        let written = serde_json::to_value(&failed).unwrap();
+        assert_eq!((written["status"].clone(), written.get("output")), (json!("failed"), None));
     }
 
     /// Scenario: Unknown or reused request.
@@ -3255,13 +3448,16 @@ mod send_tests {
         impl Flow for Myself {
             const TYPE: &'static str = "test.flow";
             type Input = ();
+            type Output = ();
             async fn run(&self, _step: &mut Step, _input: ()) -> HandlerResult {
                 Ok(())
             }
         }
         let mut step = execution(vec![]);
         let me = FlowRun::<Myself>::named("k");
-        assert!(block_on(step.send("loop", Target::create(&me, &FlowState::new(())), FlowMsg::Continue)).is_err());
+        assert!(
+            block_on(step.send("loop", Target::create(&me, &FlowState::<()>::new(())), FlowMsg::Continue)).is_err()
+        );
         assert!(latched(&step).contains("send `loop` names the run itself, test.flow/k"), "{}", latched(&step));
         let mut step = execution(vec![]);
         let other = FlowRun::<Myself>::named("other");
@@ -3431,6 +3627,7 @@ mod send_tests {
         impl Flow for Myself {
             const TYPE: &'static str = "test.flow";
             type Input = ();
+            type Output = ();
             async fn run(&self, _step: &mut Step, _input: ()) -> HandlerResult {
                 Ok(())
             }
@@ -4310,6 +4507,7 @@ mod wait_timeout_tests {
         impl Flow for Timed {
             const TYPE: &'static str = "timed";
             type Input = String;
+            type Output = ();
 
             async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
                 let request = step.request("ask", &Job(name), |_reply: ReplyTo<u32>| Never::Go).await?;
@@ -4888,6 +5086,7 @@ mod join_tests {
         impl Flow for Joins {
             const TYPE: &'static str = "joins";
             type Input = String;
+            type Output = ();
 
             async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
                 let a = step.request("a", &Job(name.clone()), |_reply: ReplyTo<Cell<u32>>| Never::Go).await?;
@@ -5253,6 +5452,7 @@ mod cleanup_tests {
     impl Flow for Plain {
         const TYPE: &'static str = "test.plain";
         type Input = ();
+        type Output = ();
 
         async fn run(&self, _step: &mut Step, _input: ()) -> HandlerResult {
             Ok(())
@@ -5266,6 +5466,7 @@ mod cleanup_tests {
     impl Flow for Custom {
         const TYPE: &'static str = "test.custom";
         type Input = String;
+        type Output = ();
 
         async fn run(&self, _step: &mut Step, _input: String) -> HandlerResult {
             Ok(())

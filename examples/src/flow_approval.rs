@@ -39,7 +39,7 @@
 //! system.start().await?;
 //! let run = purchase::<O>("p-17");
 //! let input = PurchaseInput { team: "design".into(), item: "monitor".into(), cents: 39_900 };
-//! system.create(&run, &FlowState::new(input)).await?;
+//! system.create(&run, &FlowState::<_>::new(input)).await?;
 //! system.send(&run, FlowMsg::Continue).await?;
 //! # Ok(()) }
 //! ```
@@ -222,6 +222,7 @@ pub fn sign_off<O: Orders>(key: &str) -> FlowRun<SignOffFlow<O>> {
 impl<O: Orders> Flow for SignOffFlow<O> {
     const TYPE: &'static str = "flows.sign-off";
     type Input = SignOffInput;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, input: SignOffInput) -> HandlerResult {
         let (orders, item) = (&self.orders, input.item.as_str());
@@ -350,6 +351,7 @@ pub fn quote<O: Orders>(key: &str) -> FlowRun<QuoteFlow<O>> {
 impl<O: Orders> Flow for QuoteFlow<O> {
     const TYPE: &'static str = "flows.quote";
     type Input = QuoteInput;
+    type Output = ();
 
     async fn run(&self, step: &mut Step, input: QuoteInput) -> HandlerResult {
         let (orders, item) = (&self.orders, input.item.as_str());
@@ -376,6 +378,7 @@ pub fn purchase<O: Orders>(key: &str) -> FlowRun<PurchaseFlow<O>> {
 impl<O: Orders> Flow for PurchaseFlow<O> {
     const TYPE: &'static str = "flows.purchase";
     type Input = PurchaseInput;
+    type Output = ();
 
     fn retry() -> RetryPolicy {
         RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(5)).expect("a valid backoff")).expect("a valid policy")
