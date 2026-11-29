@@ -27,6 +27,7 @@ pub fn class() -> Class {
             vec![
                 step!(the_executor_registers_the_selected_types_without_bootstrap),
                 step!(a_counter_runs_under_the_worker_id),
+                step!(get_workers_lists_the_executor_and_get_nodes_only_the_server),
                 step!(sigterm_stops_the_executor_with_exit_code_0),
             ],
         )
@@ -115,6 +116,20 @@ async fn a_counter_runs_under_the_worker_id() {
     let entries = node.state::<CounterState, _>(&counter).await.entries;
     assert_eq!(entries.iter().map(|e| e.node.as_str()).collect::<Vec<_>>(), [WORKER_ID]);
     assert_eq!(node.get("/").await.text("/node").as_deref(), Some("exec-server"), "the server keeps its id");
+}
+
+/// The worker list (ADR 0084): the executor's lease requests give it a row under its worker id, with its types; the
+/// node view keeps only the server.
+async fn get_workers_lists_the_executor_and_get_nodes_only_the_server() {
+    let node = node();
+    let workers = node.client.workers().await.unwrap();
+    assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [WORKER_ID], "{workers:?}");
+    let mut hosted = workers[0].hosted.clone();
+    hosted.sort();
+    assert_eq!(hosted, ["e2e.counter", "e2e.slow"]);
+    assert_eq!(workers[0].status, cicada::runtime::NodeHealth::Alive);
+    let nodes = node.client.nodes().await.unwrap();
+    assert_eq!(nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["exec-server"], "{nodes:?}");
 }
 
 async fn sigterm_stops_the_executor_with_exit_code_0() {
