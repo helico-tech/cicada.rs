@@ -14,7 +14,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   in the tests (or `tracing-subscriber` as a dev-dependency of `cicada`) for each scenario of the spec: on a node with
   `TestActors` on virtual time (`#[tokio::test(start_paused = true)]`), and on a worker in
   `crates/cicada/src/tests/runtime/worker_parity.rs`; `cargo test -p cicada`.
-- [ ] 3. **Changelog and docs handoff.** An Added line under the unreleased heading of `CHANGELOG.md`:
+- [x] 3. **Changelog and docs handoff.** An Added line under the unreleased heading of `CHANGELOG.md`:
   `TurnStart::set_span`, the handler runs in it on nodes and workers, `tracing::Span` in the public API.
   `docs-handoff.md` carries the text from the design's "Docs this breaks"; nothing blocks. No edit to `README.md`,
   `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.

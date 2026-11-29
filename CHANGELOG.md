@@ -32,6 +32,12 @@ its tokens without them ever landing on the Docker machine's disk.
   id starts with `name`, as missing, and reports `isolated` as `false` below Docker 28 (API 1.48), so a check fails
   closed. `FakeRuntime` answers from the networks it ensured, with `Call::InspectNetwork` and
   `Method::InspectNetwork`. A host's own runtime gets a default that fails with `Unsupported`.
+- `cicada`: a turn observer can set the `tracing` span a turn's handler runs in, with `TurnStart::set_span(span)`.
+  Nodes and HTTP workers run the handler's future inside it, so a span built from the message's headers puts a
+  business work id on every log line of the handler and of the code it awaits (`work_id=jira:ABC-123`). One span per
+  turn: the last observer that sets one wins, and one whose `turn_started` panics sets none. The span ends when the
+  handler returns or times out; loading, the effect checks and the commit run outside it. A turn without one runs as
+  before. `tracing::Span` (tracing 0.1) is now part of the public API.
 
 ## 0.27.0 — 2026-11-29
 
