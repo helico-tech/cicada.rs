@@ -33,7 +33,9 @@ const STOPPED_CODE: i64 = 143;
 /// [`secret_files`](Self::secret_files) reads back,
 /// [`set_info`](Self::set_info) sets what [`info`](ContainerRuntime::info) answers (`amd64` on `linux` until then),
 /// [`fail_next`](Self::fail_next) and [`fail_always`](Self::fail_always) make calls of a
-/// method fail without effect, and [`calls`](Self::calls) lists every call in order. A started
+/// method fail without effect, and [`calls`](Self::calls) lists every call in order. It models no images, so a
+/// [`pull`](ContainerSpec::pull) policy changes nothing; it checks [`sysctls`](ContainerSpec::sysctls) as Docker does
+/// and keeps them with the spec. A started
 /// container runs until a test ends it or [`stop`](ContainerRuntime::stop) does (exit code 143).
 #[derive(Clone, Debug, Default)]
 pub struct FakeRuntime {
@@ -379,7 +381,12 @@ fn has(labels: &BTreeMap<String, String>, label: &Label) -> bool {
 #[async_trait]
 impl ContainerRuntime for FakeRuntime {
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
-        let mut state = self.enter(Call::Create(Box::new(spec.clone())))?;
+        let call = Call::Create(Box::new(spec.clone()));
+        if let Err(error) = spec.check_sysctls() {
+            self.lock().calls.push(call);
+            return Err(error);
+        }
+        let mut state = self.enter(call)?;
         state.containers.entry(spec.name.clone()).or_insert_with(|| FakeContainer {
             spec: spec.clone(),
             status: ContainerStatus::Created,
@@ -645,7 +652,7 @@ impl ContainerRuntime for FakeRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Mount, NetworkAttachment, Tmpfs};
+    use crate::{Mount, NetworkAttachment, PullPolicy, Tmpfs};
 
     /// Runs a future of the fake, which never waits: it is ready at its first poll.
     fn now<T>(future: impl Future<Output = T>) -> T {
@@ -1335,6 +1342,33 @@ mod tests {
         assert_eq!(kind(now(fake.ensure_network(&network))), ErrorKind::InvalidSpec);
         assert!(fake.lock().networks.is_empty());
         assert_eq!(fake.calls(), [Call::EnsureNetwork(network)]);
+    }
+
+    #[test]
+    fn a_bad_sysctl_fails_the_create_before_anything_is_made_and_is_recorded() {
+        let fake = FakeRuntime::new();
+        for name in ["vm.swappiness", "net.ipv4 .ip_forward"] {
+            let mut spec = ContainerSpec::new("job-1", "alpine:3");
+            spec.sysctls.insert(name.into(), "10".into());
+            assert_eq!(kind(now(fake.create(&spec))), ErrorKind::InvalidSpec, "{name}");
+            assert_eq!(fake.calls().last(), Some(&Call::Create(Box::new(spec))));
+        }
+        assert!(fake.lock().containers.is_empty());
+    }
+
+    #[test]
+    fn the_fake_keeps_the_sysctls_and_pull_policy_and_models_no_images() {
+        let fake = FakeRuntime::new();
+        let mut spec = ContainerSpec::new("job-1", "factory/proxy:dev");
+        spec.pull = PullPolicy::Never;
+        spec.sysctls.insert("net.ipv4.ip_forward".into(), "0".into());
+        spec.sysctls.insert("net.ipv4.ip_local_port_range".into(), "40000 50000".into());
+        now(fake.create(&spec)).unwrap();
+        let mut always = spec.clone();
+        always.pull = PullPolicy::Always;
+        now(fake.create(&always)).unwrap();
+        assert_eq!(fake.lock().containers["job-1"].spec, spec, "a repeat keeps the first spec");
+        assert_eq!(fake.calls(), [Call::Create(Box::new(spec)), Call::Create(Box::new(always))]);
     }
 
     #[test]

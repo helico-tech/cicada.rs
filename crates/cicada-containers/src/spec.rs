@@ -58,6 +58,17 @@ pub struct ContainerSpec {
     /// be writable by the container's [`user`](Self::user), through its [`uid`](Tmpfs::uid), [`gid`](Tmpfs::gid) or
     /// [`mode`](Tmpfs::mode); the files are owned by that user. The command keeps the image's umask.
     pub secret_files: bool,
+    /// When the image is pulled: only when the machine lacks it (the default), never, or before every create that
+    /// makes a container. It acts only when [`create`](crate::ContainerRuntime::create) makes a container; a create
+    /// of an existing name pulls nothing. The fake runtime models no images, so there it changes nothing.
+    pub pull: PullPolicy,
+    /// Namespaced kernel parameters of the container, such as `net.ipv4.ip_forward` = `0`: `net.*`, `fs.mqueue.*`,
+    /// the IPC sysctls `kernel.msgmax`, `kernel.msgmnb`, `kernel.msgmni`, `kernel.sem`, `kernel.shmall`,
+    /// `kernel.shmmax`, `kernel.shmmni` and `kernel.shm_rmid_forced`, and `kernel.hostname` and `kernel.domainname`.
+    /// [`create`](crate::ContainerRuntime::create) fails with `InvalidSpec`, before anything is made, for another
+    /// name, an empty one, one with whitespace, `=` or a control character, or a value with a control character. A
+    /// value may hold spaces. Values are not secret: `Debug` shows them.
+    pub sysctls: BTreeMap<String, String>,
 }
 
 impl ContainerSpec {
@@ -84,8 +95,71 @@ impl ContainerSpec {
             init: false,
             pids_limit: None,
             secret_files: false,
+            pull: PullPolicy::IfMissing,
+            sysctls: BTreeMap::new(),
         }
     }
+
+    /// Fails with `InvalidSpec` for the first sysctl outside the namespaced set or with a bad name or value
+    /// ([`sysctls`](Self::sysctls)).
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    pub(crate) fn check_sysctls(&self) -> Result<(), crate::ContainerError> {
+        for (name, value) in &self.sysctls {
+            let problem = if name.is_empty() {
+                Some("is empty")
+            } else if name.chars().any(|c| c.is_whitespace() || c.is_control() || c == '=') {
+                Some("holds whitespace, `=` or a control character")
+            } else if !namespaced(name) {
+                Some("is not a namespaced sysctl")
+            } else if value.chars().any(char::is_control) {
+                Some("has a value with a control character")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(crate::ContainerError::new(
+                    crate::ErrorKind::InvalidSpec,
+                    format!("create {}: sysctl {name:?} {problem}", self.name),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` is a sysctl that `runc` sets per container: `net.*`, `fs.mqueue.*`, the IPC `kernel.*` sysctls,
+/// `kernel.hostname` and `kernel.domainname`.
+#[cfg(any(feature = "docker", feature = "testing"))]
+fn namespaced(name: &str) -> bool {
+    const KERNEL: [&str; 10] = [
+        "kernel.msgmax",
+        "kernel.msgmnb",
+        "kernel.msgmni",
+        "kernel.sem",
+        "kernel.shmall",
+        "kernel.shmmax",
+        "kernel.shmmni",
+        "kernel.shm_rmid_forced",
+        "kernel.hostname",
+        "kernel.domainname",
+    ];
+    let below = |prefix: &str| name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty());
+    below("net.") || below("fs.mqueue.") || KERNEL.contains(&name)
+}
+
+/// When [`create`](crate::ContainerRuntime::create) pulls the image of a container it makes.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PullPolicy {
+    /// Pulls the image only when the machine does not have it.
+    #[default]
+    IfMissing,
+    /// Never pulls: a missing image fails the create with `ImageNotFound`, and no registry is contacted. For images
+    /// built on the machine, whose names a public registry may hold for someone else's image.
+    Never,
+    /// Pulls before every create that makes a container, so it runs the registry's current image. A failed pull fails
+    /// the create with the pull's error; a local image is never used instead.
+    Always,
 }
 
 impl fmt::Debug for ContainerSpec {
@@ -111,6 +185,8 @@ impl fmt::Debug for ContainerSpec {
             .field("init", &self.init)
             .field("pids_limit", &self.pids_limit)
             .field("secret_files", &self.secret_files)
+            .field("pull", &self.pull)
+            .field("sysctls", &self.sysctls)
             .finish()
     }
 }
@@ -354,5 +430,73 @@ mod tests {
         assert_eq!((spec.cpu_millis, spec.memory_bytes, spec.pids_limit), (None, None, None));
         assert!(!spec.read_only_root && !spec.drop_all_capabilities && !spec.no_new_privileges && !spec.init);
         assert!(spec.tmpfs.is_empty() && !spec.secret_files);
+        assert_eq!(spec.pull, PullPolicy::IfMissing);
+        assert!(spec.sysctls.is_empty());
+    }
+
+    #[test]
+    fn debug_output_shows_the_pull_policy_and_the_sysctls() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.pull = PullPolicy::Never;
+        spec.sysctls.insert("net.ipv4.ip_forward".into(), "0".into());
+        let debug = format!("{spec:?}");
+        assert!(debug.contains("pull: Never"), "{debug}");
+        assert!(debug.contains(r#"sysctls: {"net.ipv4.ip_forward": "0"}"#), "{debug}");
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    fn sysctl(name: &str, value: &str) -> Result<(), crate::ContainerError> {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.sysctls.insert(name.into(), value.into());
+        spec.check_sysctls()
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    #[test]
+    fn namespaced_sysctls_are_accepted() {
+        assert!(ContainerSpec::new("job-1", "alpine:3").check_sysctls().is_ok(), "none");
+        for name in [
+            "net.ipv4.ip_forward",
+            "net.core.somaxconn",
+            "fs.mqueue.msg_max",
+            "kernel.msgmax",
+            "kernel.msgmnb",
+            "kernel.msgmni",
+            "kernel.sem",
+            "kernel.shmall",
+            "kernel.shmmax",
+            "kernel.shmmni",
+            "kernel.shm_rmid_forced",
+            "kernel.hostname",
+            "kernel.domainname",
+        ] {
+            assert!(sysctl(name, "1").is_ok(), "{name}");
+        }
+        assert!(sysctl("net.ipv4.ip_local_port_range", "40000 50000").is_ok(), "a value with a space");
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    #[test]
+    fn other_sysctls_and_bad_names_or_values_are_invalid() {
+        for name in [
+            "vm.swappiness",
+            "kernel.pid_max",
+            "kernel.shm",
+            "net.",
+            "net",
+            "fs.mqueue.",
+            "fs.file-max",
+            "",
+            "net.ipv4 .ip_forward",
+            "net.ipv4.ip_forward\t",
+            "net.ipv4.ip_forward=0",
+            "net.ipv4\u{7}",
+        ] {
+            let error = sysctl(name, "0").unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::InvalidSpec, "{name:?}");
+        }
+        let error = sysctl("net.ipv4.ip_forward", "0\n1").unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::InvalidSpec);
+        assert!(error.message.contains("value"), "{error}");
     }
 }

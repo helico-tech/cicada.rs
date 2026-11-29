@@ -83,6 +83,6 @@ pub use runtime::{
     Swept,
 };
 pub use spec::{
-    ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, Tmpfs,
-    VolumeSpec,
+    ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, PullPolicy,
+    Tmpfs, VolumeSpec,
 };

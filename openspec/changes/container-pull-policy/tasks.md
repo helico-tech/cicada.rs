@@ -3,7 +3,7 @@
 Normal lane, two siblings grouped (ADR 0083): the pull policy and sysctls. Version: 0.28.0 (the unreleased batch).
 Follow `design.md`; the specs are `specs/container-runtime/spec.md` and `specs/container-docker/spec.md`.
 
-- [ ] 1. **The spec fields and the fake.** `PullPolicy` (`IfMissing` default, `Never`, `Always`; `#[non_exhaustive]`)
+- [x] 1. **The spec fields and the fake.** `PullPolicy` (`IfMissing` default, `Never`, `Always`; `#[non_exhaustive]`)
   and `ContainerSpec::pull`; `ContainerSpec::sysctls`; both in `Debug` and `new`. A shared check of sysctl names and
   values (decision 3, the namespaced set) that both runtimes run first in `create`. The fake records both and runs the
   check. Verify: unit tests for the default, each allowed prefix and name, refused names (`vm.swappiness`, empty,
