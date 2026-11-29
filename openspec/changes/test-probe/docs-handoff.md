@@ -93,5 +93,7 @@ None. No doctest, link, guarantee row or skill route needs new prose; `docs/guid
 
 ## Status
 
-All proposed text. Checks run: see the change's report (`cargo test -p cicada-test`, `cargo test -p cicada-examples`,
-`--test docs`, clippy, fmt, `openspec validate test-probe --strict`).
+All text above is proposed; nothing is prepared by the owner yet. Checks run on the branch: `cargo fmt --all
+--check`; `cargo clippy -p cicada-test -p cicada-examples --all-targets --all-features -- -D warnings`; `cargo test -p
+cicada-test --all-features` (57 passed); `cargo test -p cicada-examples --all-features` (233 passed, `--test docs`
+and `--test skill` included); `openspec validate test-probe --strict`.
