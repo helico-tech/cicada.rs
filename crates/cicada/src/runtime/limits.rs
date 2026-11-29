@@ -390,8 +390,8 @@ mod tests {
         assert_eq!(storable_value(&json!([{"b": {"a\u{0}": 1, "a\u{FFFD}": 2}}]), MAX_DEPTH), Err(clash));
     }
 
-    /// Scenario: A very deep value. 100,000 levels are refused on a thread with a stack of 256 KiB. The value is leaked,
-    /// as its drop would overflow.
+    /// Scenario: A very deep value. 100,000 levels are refused on a thread with a stack of 256 KiB. The value is
+    /// leaked, as its drop would overflow.
     #[test]
     fn storable_value_refuses_a_value_100000_levels_deep_on_a_small_stack() {
         let check = || {

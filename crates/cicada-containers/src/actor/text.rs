@@ -14,8 +14,8 @@ pub(crate) fn logs(text: &str, lines: u32, bytes: usize) -> String {
     last_bytes(last_lines(&text, lines), bytes).to_owned()
 }
 
-/// A reason as stored: storable, and its first `MAX_REASON_BYTES` bytes, cut on a character boundary, as a reason's start
-/// says what happened.
+/// A reason as stored: storable, and its first `MAX_REASON_BYTES` bytes, cut on a character boundary, as a reason's
+/// start says what happened.
 pub(crate) fn reason(text: &str) -> String {
     let text = storable_text(text);
     first_bytes(&text, MAX_REASON_BYTES).to_owned()
