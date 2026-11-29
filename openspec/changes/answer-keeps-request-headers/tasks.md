@@ -13,7 +13,7 @@ builder (ADR 0083, siblings).
   when empty), filled from the `Acquire`, kept by a repeated `Acquire`, carried to the holder, and set on the `Notify`
   self-send of each notice; `check()` refuses bad stored headers. Verify: the scenarios of `specs/permit-pool/spec.md`
   with `TestActors` on virtual time and `CopyHeaders::new(["work-id"])`; `cargo test -p cicada-actors --test permits`.
-- [ ] 3. **Placement pool.** The same for `PlacementAsk` and `PlacementHolder`, on `Notify` and `TellGone` (whose holder
+- [x] 3. **Placement pool.** The same for `PlacementAsk` and `PlacementHolder`, on `Notify` and `TellGone` (whose holder
   is removed before it runs: the headers go on the self-send). Verify: the scenarios of `specs/placement-pool/spec.md`;
   `cargo test -p cicada-actors --test placement` (or the placement tests where they live).
 - [ ] 4. **Job graph.** `JobGraphState` gets the two fields, filled by a `Start` while both are empty, set on the

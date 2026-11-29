@@ -20,11 +20,13 @@
 //! And `Configure`: each setting alone or together, refusals that change nothing, lower limits that keep what the pool
 //! has and serve only under them, a higher holder limit that grants at once, a new silence that re-arms the check, and
 //! its `cicada send` recipe.
+//! And answers sent in later turns carry the headers and correlation id of the ask they answer, with `CopyHeaders`.
 
 mod common;
 
 use std::time::Duration;
 
+use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::runtime::RetryResult;
 use cicada::store::{Message, OutcomeStatus};
@@ -2027,4 +2029,123 @@ async fn the_documented_cicada_send_payload_configures_the_pool() {
     send_over_http(&test, &api, "Configure", json!({"maxWaitng": 0})).await;
     assert_eq!(failed(&test).await, [("Configure".to_owned(), FailureCause::Refused)]);
     assert_eq!(state_over_http(&api).await, state);
+}
+
+// A placement answer carries the headers of its ask.
+
+/// A node like [`node`] that copies `work-id`, with `mac-1` offering `places` places.
+async fn copying_node(places: u32) -> TestActors {
+    let test = TestActors::builder()
+        .start_at("2026-01-01T00:00:00Z".parse().unwrap())
+        .with(|node| {
+            node.host(PlacementActor)
+                .host(OpsActor)
+                .host(ForgerActor)
+                .host(WitnessActor)
+                .host(RunActor)
+                .observe(CopyHeaders::new(["work-id"]).unwrap())
+        })
+        .build()
+        .await
+        .unwrap();
+    test.create(&ops(), &Notices::default()).await;
+    test.create(&Forger, &NoState {}).await;
+    witness(&test, "cicada.placement").await;
+    test.create(&pool(), &PlacementState::new(secs(60), 10, 10, 10).unwrap()).await;
+    offer(&test, "mac-1", &["arm64"], places).await;
+    test
+}
+
+/// `holder` asks for `arm64` with the correlation id `{work}-ask` and `work-id={work}`.
+async fn ask_as(test: &TestActors, holder: &str, work: &str) {
+    test.create(&run(holder), &Answers::default()).await;
+    let ask = PlacementMsg::ask(holder, ["arm64"], &run(holder), "Placed").unwrap();
+    test.send_with(&pool(), ask, SendOptions::new().correlation_id(format!("{work}-ask")).header("work-id", work))
+        .await;
+    test.run_until_idle().await;
+}
+
+/// The message type, correlation id and `work-id` of each answer pending for `run/{holder}`.
+async fn pending_answers(test: &TestActors, holder: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    let pending = test.pending(&run(holder)).await;
+    pending.into_iter().map(|m| (m.message_type, m.correlation_id, m.headers.get("work-id").cloned())).collect()
+}
+
+fn tagged(work: &str) -> (String, Option<String>, Option<String>) {
+    ("Placed".to_owned(), Some(format!("{work}-ask")), Some(work.to_owned()))
+}
+
+/// Scenario: A grant sent after another holder's release.
+#[tokio::test(start_paused = true)]
+async fn a_grant_sent_after_another_holders_release_carries_the_headers_of_its_ask() {
+    let test = copying_node(1).await;
+    ask_as(&test, "r1", "a").await;
+    ask_as(&test, "r2", "b").await;
+    assert_eq!(line(&test).await, ["r2"]);
+    test.system().pause_mailbox(&addr(&run("r2"))).await.unwrap();
+    let release = PlacementMsg::release("r1", 1).unwrap();
+    test.send_with(&pool(), release, SendOptions::new().correlation_id("a-release").header("work-id", "a")).await;
+    test.run_until_idle().await;
+    assert_eq!(pending_answers(&test, "r2").await, [tagged("b")]);
+    let held = held(&test).await;
+    let r2 = &held.holders[0];
+    assert_eq!(
+        (r2.headers.get("work-id").map(String::as_str), r2.correlation_id.as_deref()),
+        (Some("b"), Some("b-ask"))
+    );
+}
+
+/// Scenario: Gone from an operator. The holders are removed in the `Gone` commit, before their `TellGone` runs, and
+/// each still hears with its own headers.
+#[tokio::test(start_paused = true)]
+async fn gone_from_an_operator_reaches_each_holder_with_its_own_headers() {
+    let test = copying_node(2).await;
+    ask_as(&test, "x", "x").await;
+    ask_as(&test, "y", "y").await;
+    test.advance_time_by(secs(60)).await;
+    assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Silent);
+    for holder in ["x", "y"] {
+        test.system().pause_mailbox(&addr(&run(holder))).await.unwrap();
+    }
+    let gone = PlacementMsg::gone("mac-1").unwrap();
+    test.send_with(&pool(), gone, SendOptions::new().correlation_id("op").header("work-id", "operator")).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    assert!(held(&test).await.holders.is_empty(), "removed before the TellGone runs");
+    let tell_gone = test.pending(&pool()).await;
+    let tell_gone: Vec<_> = tell_gone.iter().filter(|m| m.message_type == "TellGone").collect();
+    let work: Vec<_> = tell_gone.iter().map(|m| m.headers.get("work-id").cloned()).collect();
+    assert_eq!(work, [Some("x".to_owned()), Some("y".to_owned())], "on the pool's own step messages");
+    test.run_until_idle().await;
+    for holder in ["x", "y"] {
+        assert_eq!(pending_answers(&test, holder).await, [tagged(holder)], "{holder}");
+    }
+}
+
+/// An ask stored without headers, from before the change: its grant carries the headers of the turn that sends it.
+#[tokio::test(start_paused = true)]
+async fn an_ask_stored_without_headers_gets_the_headers_of_the_turn_that_grants_it() {
+    let test = copying_node(1).await;
+    ask_as(&test, "r1", "a").await;
+    test.create(&run("r2"), &Answers::default()).await;
+    let mut old = test.state_json(&pool()).await.unwrap();
+    old["waiting"] = json!([{"holder": "r2", "needs": ["arm64"], "to": "run/r2", "messageType": "Placed"}]);
+    test.system().delete_actor(&addr(&pool())).await.unwrap();
+    test.create(&pool(), &old).await;
+    assert!(held(&test).await.waiting[0].headers.is_empty());
+    test.system().pause_mailbox(&addr(&run("r2"))).await.unwrap();
+    let release = PlacementMsg::release("r1", 1).unwrap();
+    test.send_with(&pool(), release, SendOptions::new().correlation_id("a-release").header("work-id", "a")).await;
+    test.run_until_idle().await;
+    assert_eq!(pending_answers(&test, "r2").await, [("Placed".to_owned(), None, Some("a".to_owned()))]);
+}
+
+/// A state with a stored header out of bounds is refused.
+#[test]
+fn a_state_with_a_stored_header_past_the_bound_is_refused() {
+    let mut json = serde_json::to_value(PlacementState::new(secs(60), 10, 10, 10).unwrap()).unwrap();
+    let big = "v".repeat(1_024);
+    json["waiting"] =
+        json!([{"holder": "r2", "needs": [], "to": "run/r2", "messageType": "Placed", "headers": {"work-id": big}}]);
+    let decoded = serde_json::from_value::<PlacementState>(json);
+    assert!(decoded.is_err_and(|e| e.to_string().contains("1024 bytes")));
 }

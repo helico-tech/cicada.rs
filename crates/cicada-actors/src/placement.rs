@@ -17,6 +17,7 @@ use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
 use serde::{Deserialize, Serialize};
 
+use crate::headers;
 use crate::supervisor::retry_policy;
 
 mod member;
@@ -467,6 +468,13 @@ pub struct PlacementHolder {
     pub node: String,
     /// True once a `granted` answer to it committed; while false, a failed `Notify` frees the place.
     pub notified: bool,
+    /// The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them
+    /// on its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// An ask waiting in the line of a pool.
@@ -484,6 +492,13 @@ pub struct PlacementAsk {
     /// The message type of its answers; not empty, at most 200 characters, without NUL.
     #[schemars(length(min = 1, max = 200))]
     pub message_type: String,
+    /// The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them
+    /// on its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// What a notice of a pool says about a node. More kinds may come: a match on it needs a wildcard arm.
@@ -941,10 +956,12 @@ impl PlacementState {
             return Err(InvalidPlacement(format!("at most {MAX_BOOKS} asks wait, had {}", self.waiting.len())));
         }
         let mut seen = HashSet::new();
-        let held = self.holders.iter().map(|h| (&h.holder, &h.needs, &h.message_type));
-        let waiting = self.waiting.iter().map(|w| (&w.holder, &w.needs, &w.message_type));
-        for (holder, needs, message_type) in held.chain(waiting) {
+        let held = self.holders.iter().map(|h| (&h.holder, &h.needs, &h.message_type, &h.headers, &h.correlation_id));
+        let waiting =
+            self.waiting.iter().map(|w| (&w.holder, &w.needs, &w.message_type, &w.headers, &w.correlation_id));
+        for (holder, needs, message_type, kept, correlation_id) in held.chain(waiting) {
             check_ask_fields(holder, needs, message_type)?;
+            headers::check(kept, correlation_id.as_deref()).map_err(InvalidPlacement)?;
             if !sorted_once(needs) {
                 return Err(InvalidPlacement(format!("the needs of '{holder}' must be sorted, each once")));
             }
@@ -1174,6 +1191,11 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPlacement> {
 /// holder granted from the line can hear `gone` before its `granted` answer, whose `Notify` then finds no place and
 /// sends nothing.
 ///
+/// An ask keeps the headers of its first `Ask`, without trace context and within 1,024 bytes, and its correlation id.
+/// Each `Notify` and `TellGone` for it carries them, so with `CopyHeaders` on the node an answer sent in a later turn,
+/// such as a grant after another holder's `Release` or a `gone` in an operator's turn, carries the asker's work id. An
+/// ask without a header stores none, and its answers then take that header of the turn that sends them.
+///
 /// Silence is counted from the store time an offer was handled; due times are not run times, so a paused or slow pool
 /// marks a node late, never before its silence ended. A pool hosted only on its member nodes runs no check once they
 /// all go quiet. Bad input is refused for good with the state unchanged: a message out of bounds, a new contest past
@@ -1231,7 +1253,9 @@ impl Actor for PlacementActor {
                 if &to == turn.self_address() {
                     return Err(HandlerError::permanent("an ask's target cannot be the pool itself"));
                 }
-                ask(turn, PlacementAsk { holder, needs, to, message_type }).await?;
+                let kept = headers::kept(&turn.message().headers, turn.self_address());
+                let correlation_id = turn.message().correlation_id.clone();
+                ask(turn, PlacementAsk { holder, needs, to, message_type, headers: kept, correlation_id }).await?;
             }
             PlacementMsg::Release { holder, grant } => {
                 check_holder(&holder).map_err(HandlerError::permanent)?;
@@ -1336,8 +1360,8 @@ fn drain(turn: &mut Turn<PlacementActor>, node: &str, draining: bool) -> Handler
     Ok(())
 }
 
-/// Removes a silent `node` with its holders and sends the pool a `TellGone` for each, with the shared retry policy;
-/// refused for good for a live or unknown node.
+/// Removes a silent `node` with its holders and sends the pool a `TellGone` for each, with the shared retry policy and
+/// the headers and correlation id of the holder's ask; refused for good for a live or unknown node.
 fn declare_gone(turn: &mut Turn<PlacementActor>, node: &str) -> HandlerResult {
     match turn.state().nodes.get(node).map(|n| n.status) {
         None => return Err(HandlerError::permanent(format!("the pool does not know the node '{node}'"))),
@@ -1350,9 +1374,8 @@ fn declare_gone(turn: &mut Turn<PlacementActor>, node: &str) -> HandlerResult {
     state.nodes.remove(node);
     let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.holders).into_iter().partition(|h| h.node == node);
     state.holders = kept;
-    for PlacementHolder { holder, to, message_type, grant, node, .. } in gone {
-        let mut options = SendOptions::new().retry(retry_policy());
-        options.correlation_id = turn.message().correlation_id.clone();
+    for PlacementHolder { holder, to, message_type, grant, node, headers: kept, correlation_id, .. } in gone {
+        let options = headers::step_options(&kept, correlation_id.as_deref());
         turn.send_self_with(PlacementMsg::TellGone { holder, grant, node, to, message_type }, options)?;
     }
     Ok(())
@@ -1424,8 +1447,11 @@ async fn ask(turn: &mut Turn<PlacementActor>, ask: PlacementAsk) -> HandlerResul
             tell(turn, &ask.to, &ask.message_type, answer).await?;
             let state = turn.state_mut();
             state.next_grant = next_grant;
-            let PlacementAsk { holder, needs, to, message_type } = ask;
-            state.holders.push(PlacementHolder { holder, needs, to, message_type, grant, node, notified: true });
+            let PlacementAsk { holder, needs, to, message_type, headers, correlation_id } = ask;
+            let notified = true;
+            let record =
+                PlacementHolder { holder, needs, to, message_type, grant, node, notified, headers, correlation_id };
+            state.holders.push(record);
         }
         _ if state.waiting.len() < state.max_waiting as usize => {
             let answer = answer(turn, &ask.holder, PlacementAnswerKind::Queued);
@@ -1475,16 +1501,17 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
             turn.state_mut().waiting.push(waiting);
             continue;
         };
-        let PlacementAsk { holder, needs, to, message_type } = waiting;
+        let PlacementAsk { holder, needs, to, message_type, headers: kept, correlation_id } = waiting;
         let grant = turn.state().next_grant;
         let next_grant = next_grant(grant)?;
+        let options = headers::step_options(&kept, correlation_id.as_deref());
+        let (name, notified) = (holder.clone(), false);
+        let record =
+            PlacementHolder { holder, needs, to, message_type, grant, node, notified, headers: kept, correlation_id };
         let state = turn.state_mut();
         state.next_grant = next_grant;
-        let record = PlacementHolder { holder: holder.clone(), needs, to, message_type, grant, node, notified: false };
         state.holders.push(record);
-        let mut options = SendOptions::new().retry(retry_policy());
-        options.correlation_id = turn.message().correlation_id.clone();
-        turn.send_self_with(PlacementMsg::Notify { holder }, options)?;
+        turn.send_self_with(PlacementMsg::Notify { holder: name }, options)?;
     }
     let itself = turn.self_address().clone();
     turn.watch(&itself)?;
