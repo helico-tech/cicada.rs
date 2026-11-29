@@ -15,14 +15,21 @@ publication tools. Automatic push, PR and tag Actions are disabled (ADR 0046).
 
 ## Land a change
 
-Landing merges, archives and pushes a change to `main`; it does not release it
-([ADR 0055](../adr/0055-one-change-loop-a-fast-lane-and-batched-releases.md)). The change loop commits the archive
-at landing, runs `python3 scripts/gate.py run` on the new tip with the full checks, then pushes main normally.
-Up to two builders may run at once on changes that share no crate
-([ADR 0073](../adr/0073-two-builders-in-the-change-loop.md)). The change loop lands them one at a time, in the order
-they pass review: it rebases each on `main`, checks its ADR number, and runs the gate on the landed tip.
-Builders run E2E only when their tasks ask for it: changes to `sample-service/`, `e2e/`, the `serve` or `worker`
-commands of `cicada-app`, or the HTTP crates (`cicada-axum`, `cicada-client`). Every release requires E2E evidence.
+Landing merges and archives a change on `main`; it does not release it
+([ADR 0055](../adr/0055-one-change-loop-a-fast-lane-and-batched-releases.md)). Up to two builders may run at once on
+changes that share no crate ([ADR 0073](../adr/0073-two-builders-in-the-change-loop.md)). Sibling changes in the same
+crate and area may go to one builder, with one design and one review, past the five-task limit.
+
+Gates run once per batch ([ADR 0083](../adr/0083-one-gate-per-batch.md)):
+
+- **Builders run no gate.** A builder's last task runs `cargo fmt --all --check`, and `cargo clippy` and `cargo test`
+  for the crates it touches, plus the tests its tasks name, an E2E class among them when the tasks ask for one.
+- **The change loop lands the batch.** It lands each reviewed change one at a time, in the order they pass review:
+  it rebases the change on `main`, checks its ADR number, merges it and commits the archive.
+- **One gate, one push.** The landed tip also carries the docs session's ready prose; the docs session sends its tip
+  to the change loop instead of gating it. The change loop runs `python3 scripts/gate.py run --e2e` on that tip once,
+  then pushes main normally. When the batch is to be released, the release preparation is committed before this gate
+  (see [Release a batch](#release-a-batch)).
 
 Landed implementation changes collect under one `## X.Y.Z — unreleased` heading in `CHANGELOG.md`:
 
@@ -44,9 +51,12 @@ outside the fast lane and no change is ready or in build, or when a landed propo
 `## Lane` section. The owner can also request a release. A batch of fast-lane changes alone waits for a behaviour
 change or the owner's request.
 
-1. Fetch origin and confirm `main` equals `origin/main`. The batch's versions are already set. In `CHANGELOG.md`,
-   replace `unreleased` in that version's heading with today's date, as `YYYY-MM-DD`, and update the README's
-   `tag = "vX.Y.Z"` lines. Commit these two files on `main`; the changes were archived at landing.
+One release per batch: a few landed changes do not get a release of their own.
+
+1. Fetch origin and confirm the local `main` contains `origin/main`. The batch's versions are already set. Before the
+   batch gate, replace `unreleased` in that version's heading in `CHANGELOG.md` with today's date, as `YYYY-MM-DD`,
+   and update the README's `tag = "vX.Y.Z"` lines. Commit these two files on `main`; the changes were archived at
+   landing. The batch gate then runs on this tip, so the release reuses its evidence for the identical tree.
 2. On the owner's approval in the change loop, run:
 
    ```sh
@@ -183,9 +193,11 @@ ancestor toolchain files are refused. A check that changes its source checkout f
 ### Interrupted or busy runs
 
 All sessions share one lock and owned checkout. A busy gate refuses another run; wait for its owner to finish.
-Builders and the change loop retry `busy` in short tries for at most 50 minutes; each try runs as a background command
-with a 2-hour limit, since the try that gets the lock is the run. Never stop a run once it started.
-After interruption, inspect `status`, then run:
+Only the change loop runs the gate: builders and the docs session run none (ADR 0083). It retries `busy` in short
+tries for at most 50 minutes; each try runs as a background command with a 2-hour limit, since the try that gets the
+lock is the run. Never stop a run once it started.
+After interruption, inspect `status`, then run the following. The change loop runs it itself when no gate process
+runs:
 
 ```sh
 python3 scripts/gate.py recover

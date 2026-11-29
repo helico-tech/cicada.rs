@@ -13,7 +13,7 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 
 ```sh
 python3 scripts/gate.py run            # committed HEAD: record checks (PostgreSQL required)
-python3 scripts/gate.py run --e2e      # add Docker E2E when the tasks require it; also checked at release
+python3 scripts/gate.py run --e2e      # with Docker E2E: the change loop's one gate per batch (ADR 0083)
 python3 scripts/gate.py status         # evidence for HEAD and what a push needs
 python3 -m unittest discover -s scripts -p 'test_*.py'   # script tests, including the gate
 cargo build --workspace
@@ -42,7 +42,9 @@ PostgreSQL for tests: `docker compose up -d postgres` (port 55432). Tests that n
 
 Full gate checks require PostgreSQL: `CICADA_GATE_PG_URL` defaults to the compose URL above. The gate checks the exact committed
 tree in its owned worktree. Once installed, the pre-push hook requires evidence for every pushed main tip, including
-docs. See [local checks](docs/how-to/releasing.md#local-checks-and-the-pre-push-gate); automatic Actions are disabled.
+docs. Builders run no gate, only the checks of the crates they touch; the change loop gates each batch once, with the
+docs session's ready tip in it (ADR 0083). See
+[local checks](docs/how-to/releasing.md#local-checks-and-the-pre-push-gate); automatic Actions are disabled.
 Full checks also require Node 26 or later as `node` on PATH for `client-tests`; no npm packages are needed.
 The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the release guide for installation.
 
@@ -129,12 +131,13 @@ Work on them goes through one change loop (ADR 0055; two builders by ADR 0073).
 - `openspec/changes/archive/`: finished changes, and the old epics and issues (`2026-11-09-work-tracker-history/`).
 - Flow: one session, `/change-loop`, describes the next change with the owner, has up to two builders build changes
   that share no crate, each in its own worktree (a Claude subagent, and GPT through Codex), has a fresh reviewer of the
-  other model review each change, lands the changes on `main` one at a time and in any order, and releases the batch
-  when it is time. Reviews go through `scripts/review.py`, which keeps requests in `.reviews/`, records who built a
-  change and refuses a reviewer of the same model family; another harness can take one with `/review-loop`
-  (`.claude/skills/review-loop/SKILL.md`). Each built change hands user prose to the
-  docs session in `docs-handoff.md` (ADR 0045). A change is small (one behaviour, at most 5 tasks) and built through
-  the change loop unless the owner says otherwise. The rules for the artifacts are in `openspec/config.yaml`.
+  other model review each change, lands the changes on `main` one at a time and in any order, gates the batch once
+  with E2E and pushes it, and releases the batch when it is time (ADR 0083). Reviews go through `scripts/review.py`,
+  which keeps requests in `.reviews/`, records who built a change and refuses a reviewer of the same model family;
+  another harness can take one with `/review-loop` (`.claude/skills/review-loop/SKILL.md`). Each built change hands
+  user prose to the docs session in `docs-handoff.md` (ADR 0045). A change is small (one behaviour, at most 5 tasks)
+  and built through the change loop unless the owner says otherwise; sibling changes in the same crate and area may be
+  grouped for one builder past that limit (ADR 0083). The rules for the artifacts are in `openspec/config.yaml`.
 - The fast lane is for rustdoc and comments, tests only, and internal refactors. Its proposal has `Lane: fast` in a
   `## Lane` section, and `.openspec.yaml` has `skip_specs: true`. It has no design, spec deltas or design review;
   code review stays. Changes to the public API, wire formats, schema, guarantees, command line, actor contracts or
