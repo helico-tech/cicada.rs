@@ -3,7 +3,7 @@
 Normal lane. Version: the one the change loop gives you (builder.md, Version). Follow `design.md` and ADR 0084; the
 spec is `specs/worker-view/spec.md`.
 
-- [ ] 1. **The table.** Migration 9 adds `workers` on SQLite and PostgreSQL (appended, never edited); the private
+- [x] 1. **The table.** Migration 9 adds `workers` on SQLite and PostgreSQL (appended, never edited); the private
   backend trait gets `record_worker` and `list_workers`, with the in-memory store too, and the pruning rule (a day,
   sparing owners with a valid lease). Verify: conformance tests in `crates/cicada/src/tests/conformance` on every
   backend (`CICADA_PG_URL=… cargo test -p cicada`).

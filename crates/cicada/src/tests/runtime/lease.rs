@@ -153,3 +153,43 @@ async fn a_released_lease_leaves_the_message_pending_for_the_next_claim() {
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1); // claimable immediately, no TTL wait
     assert_eq!(outcome_of(&memory, &m.id).await.unwrap().envelope.attempt, 2);
 }
+
+/// The first write of a worker row fails; later ones pass.
+#[derive(Default)]
+struct FailFirstRecord(AtomicUsize);
+
+#[async_trait]
+impl Faults for FailFirstRecord {
+    async fn record_worker(
+        &self,
+        inner: &dyn Backend,
+        id: &crate::store::NodeId,
+        hosted: &std::collections::BTreeSet<crate::address::TypeName>,
+    ) -> StoreResult<()> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(StoreError::unavailable("store unreachable"));
+        }
+        inner.record_worker(id, hosted).await
+    }
+}
+
+/// Scenario: A record that fails to write (ADR 0084).
+#[tokio::test(start_paused = true)]
+async fn a_lease_whose_worker_record_fails_still_returns_its_turns_and_the_next_lease_writes_the_row() {
+    use super::remote_claim_limit::{JobActor, JobMsg, JobState, job, selection, worker};
+    use crate::runtime::LeaseTurnsResult;
+    let memory = virtual_store();
+    let store = Faulty::new(memory.clone(), FailFirstRecord::default());
+    let server = node(store.clone(), "server").build();
+    server.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    server.create(&job("a"), &JobState::default()).await.unwrap();
+    accepted(server.send(&job("a"), JobMsg::Run).await.unwrap());
+    let leased = server.lease_turns(&worker(), &selection(), 10).await.unwrap();
+    assert!(matches!(&leased, LeaseTurnsResult::Leased(leases) if leases.len() == 1), "{leased:?}");
+    assert!(memory.list_workers().await.unwrap().is_empty(), "the failed write left no row");
+    let again = server.lease_turns(&worker(), &selection(), 10).await.unwrap();
+    assert!(matches!(&again, LeaseTurnsResult::Leased(leases) if leases.is_empty()), "{again:?}");
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 2, "the next lease, at once, writes again");
+    let rows = memory.list_workers().await.unwrap();
+    assert_eq!(rows.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), [worker()]);
+}

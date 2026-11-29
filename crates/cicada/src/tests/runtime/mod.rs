@@ -29,3 +29,4 @@ mod typed_effects;
 mod unhandled;
 mod value_depth;
 mod worker_parity;
+mod workers;

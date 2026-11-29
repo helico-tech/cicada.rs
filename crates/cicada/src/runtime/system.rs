@@ -21,7 +21,7 @@ use super::limits;
 use super::resolver::{RegisteredType, Registry, TypeResolver};
 use super::results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
-    OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult,
+    OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
 };
 use crate::actor::{Actor, ActorType, HostedActor};
 use crate::address::{ActorAddress, ActorRef, TypeName};
@@ -47,6 +47,21 @@ const NODE_HEARTBEAT: Duration = Duration::from_secs(10);
 const NODE_ALIVE_FOR: Duration = Duration::from_secs(30);
 /// A node last seen less than this long ago (and not alive) is suspect; older ones are dead.
 const NODE_SUSPECT_FOR: Duration = Duration::from_secs(120);
+/// The status of a row last seen at `last_seen`, at store time `now`.
+fn health(last_seen: Timestamp, now: Timestamp) -> NodeHealth {
+    let age = time::between(last_seen, now);
+    if age < NODE_ALIVE_FOR {
+        NodeHealth::Alive
+    } else if age < NODE_SUSPECT_FOR {
+        NodeHealth::Suspect
+    } else {
+        NodeHealth::Dead
+    }
+}
+
+/// The shortest time between two writes of one worker's row by one serving system (ADR 0084): the node heartbeat, so
+/// the node thresholds mean the same for workers.
+const WORKER_RECORD_EVERY: Duration = NODE_HEARTBEAT;
 /// Most running turns read per page when the node view counts them.
 const PAGE_OF_TURNS: usize = 1000;
 
@@ -392,6 +407,7 @@ impl ActorSystemBuilder {
                 wake: Arc::new(Notify::new()),
                 running: Arc::new(AtomicUsize::new(0)),
                 stopping: Arc::new(AtomicBool::new(false)),
+                workers_recorded: std::sync::Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -427,6 +443,9 @@ struct Inner {
     wake: Arc<Notify>,
     running: Arc<AtomicUsize>,
     stopping: Arc<AtomicBool>,
+    /// When this system last reserved the write of each worker's row (ADR 0084); entries older than
+    /// [`WORKER_RECORD_EVERY`] are dropped at each reservation.
+    workers_recorded: std::sync::Mutex<HashMap<NodeId, Instant>>,
 }
 
 /// A node: hosts actor types (registers their contracts and runs their turns through a dispatch loop) and offers every
@@ -868,7 +887,9 @@ impl ActorSystem {
     ///
     /// The claim uses this system's `lease_ttl`, records `owner` as the lease owner (shown by
     /// [`Self::list_running_turns`], with no node row and no count in [`Self::running_turns`]), and shares the store's
-    /// lease exclusivity with every node. A message at this system's claim limit is not handed out: one fenced commit
+    /// lease exclusivity with every node. After the claim, also when it hands out nothing, `owner` and the names of
+    /// `types` are recorded for [`Self::workers`], at most once per 10 s per serving system; a failed record is logged
+    /// and changes nothing of the answer (ADR 0084). A message at this system's claim limit is not handed out: one fenced commit
     /// fails it as a local node would, without loading a handler or asking its retry policy. Its watchers' notifications
     /// are stored atomically with that commit, also when its acknowledgement is lost; only this system's observers wait
     /// until the commit is confirmed. Without a confirmed commit its lease is released.
@@ -903,15 +924,30 @@ impl ActorSystem {
                 });
             }
         }
+        let leases = self.lease_batch(owner, types, limit, ttl, deadline).await?;
+        let hosted: BTreeSet<TypeName> = types.keys().cloned().collect();
+        self.record_worker(owner, &hosted).await;
+        Ok(LeaseTurnsResult::Leased(leases))
+    }
+
+    /// The claim of [`Self::lease_turns`] after its checks: the turns it hands out, none when the deadline passed.
+    async fn lease_batch(
+        &self,
+        owner: &NodeId,
+        types: &BTreeMap<TypeName, String>,
+        limit: usize,
+        ttl: Duration,
+        deadline: Instant,
+    ) -> Result<Vec<TurnLease>, OpError> {
         let mut batch = self.claim_batch(types.keys().cloned().collect(), owner.clone(), limit).await?;
         if !self.admissible(&batch, deadline)? {
-            return Ok(LeaseTurnsResult::Leased(Vec::new()));
+            return Ok(Vec::new());
         }
         self.fail_at_claim_limit(&mut batch).await;
         if !self.admissible(&batch, deadline)? {
-            return Ok(LeaseTurnsResult::Leased(Vec::new()));
+            return Ok(Vec::new());
         }
-        let leases = batch
+        Ok(batch
             .take()
             .into_iter()
             .map(|c| TurnLease {
@@ -924,8 +960,30 @@ impl ActorSystem {
                 lease_until: c.lease_until,
                 ttl,
             })
-            .collect();
-        Ok(LeaseTurnsResult::Leased(leases))
+            .collect())
+    }
+
+    /// Writes the worker row of `owner` with `hosted` (ADR 0084), unless this system reserved that write less than
+    /// [`WORKER_RECORD_EVERY`] ago. The reservation is taken under the lock before the write, so concurrent requests of
+    /// one worker write once. A failed write is logged and gives the slot back, if it is still this call's, so the next
+    /// request writes; the slot it replaced was older than the interval, so dropping it is the same as restoring it.
+    async fn record_worker(&self, owner: &NodeId, hosted: &BTreeSet<TypeName>) {
+        let now = Instant::now();
+        {
+            let mut recorded = self.inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if recorded.get(owner).is_some_and(|at| now.duration_since(*at) < WORKER_RECORD_EVERY) {
+                return;
+            }
+            recorded.retain(|_, at| now.duration_since(*at) < WORKER_RECORD_EVERY);
+            recorded.insert(owner.clone(), now);
+        }
+        if let Err(e) = self.inner.store.record_worker(owner, hosted).await {
+            tracing::warn!("Recording worker {owner} failed; the next lease request tries again: {e}");
+            let mut recorded = self.inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if recorded.get(owner) == Some(&now) {
+                recorded.remove(owner);
+            }
+        }
     }
 
     /// Renews the lease of `actor` held under `epoch` with this system's `lease_ttl` (ADR 0037): any system on the same
@@ -1722,14 +1780,7 @@ impl ActorSystem {
         Ok(records
             .into_iter()
             .map(|r| {
-                let age = time::between(r.last_seen, now);
-                let status = if age < NODE_ALIVE_FOR {
-                    NodeHealth::Alive
-                } else if age < NODE_SUSPECT_FOR {
-                    NodeHealth::Suspect
-                } else {
-                    NodeHealth::Dead
-                };
+                let status = health(r.last_seen, now);
                 let running_turns = turns.remove(&r.id).unwrap_or_default();
                 NodeInfo {
                     id: r.id,
@@ -1739,6 +1790,35 @@ impl ActorSystem {
                     hostname: r.hostname,
                     cicada_version: r.cicada_version,
                     label: r.label,
+                    status,
+                    running_turns,
+                }
+            })
+            .collect())
+    }
+
+    /// Every worker in the worker table (`GET /workers`, ADR 0084), by id: each owner of an accepted lease request seen
+    /// in the last day or still holding a lease, with its types, its status from store time and its count of running
+    /// turns. For display only: nothing reads the worker table to decide who runs what; leases do. A serving system
+    /// records a worker at most once per 10 s, and a worker never says it stopped: its row turns suspect, then dead,
+    /// and goes a day after it was last seen.
+    pub async fn workers(&self) -> Result<Vec<WorkerInfo>, OpError> {
+        let records = self.inner.store.list_workers().await?;
+        let now = self.inner.store.now().await?;
+        let mut turns: HashMap<NodeId, usize> = HashMap::new();
+        for turn in self.all_running_turns().await? {
+            *turns.entry(turn.node).or_default() += 1;
+        }
+        Ok(records
+            .into_iter()
+            .map(|r| {
+                let running_turns = turns.get(&r.id).copied().unwrap_or(0);
+                let status = if running_turns > 0 { NodeHealth::Alive } else { health(r.last_seen, now) };
+                WorkerInfo {
+                    id: r.id,
+                    hosted: r.hosted,
+                    first_seen: r.first_seen,
+                    last_seen: r.last_seen,
                     status,
                     running_turns,
                 }

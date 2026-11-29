@@ -1,0 +1,171 @@
+//! The worker list (spec `worker-view`, ADR 0084), on virtual time: lease requests record their worker, throttled to
+//! one write per 10 s per serving system and once for concurrent requests; refused requests record nothing; the status
+//! follows `last_seen` unless the worker holds a lease; workers stay out of the node view.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::time::sleep;
+
+use super::common::*;
+use super::remote_claim_limit::{JobActor, JobMsg, JobState, job, selection, worker};
+use crate::ActorSystem;
+use crate::actor::contract_of;
+use crate::address::TypeName;
+use crate::runtime::{LeaseTurnsResult, NodeConfig, NodeHealth, OpError, Worker, WorkerConfig, WorkerInfo};
+use crate::store::{Backend, NodeId, StoreResult};
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// Counts the writes of worker rows, each taking `.1` of virtual time.
+#[derive(Default)]
+struct CountRecords(AtomicUsize, Duration);
+
+#[async_trait]
+impl Faults for CountRecords {
+    async fn record_worker(
+        &self,
+        inner: &dyn Backend,
+        id: &NodeId,
+        hosted: &std::collections::BTreeSet<TypeName>,
+    ) -> StoreResult<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        sleep(self.1).await;
+        inner.record_worker(id, hosted).await
+    }
+}
+
+/// A server that hosts nothing and knows the job contract, with the TTL `ttl`.
+async fn server(store: impl IntoStore, ttl: Duration) -> ActorSystem {
+    let config = NodeConfig { lease_ttl: ttl, ..node_config("server") };
+    let system = node(store, "server").config(config).build();
+    system.register_contract(&contract_of::<JobActor>().unwrap()).await.unwrap();
+    system
+}
+
+async fn lease(system: &ActorSystem) -> LeaseTurnsResult {
+    system.lease_turns(&worker(), &selection(), 10).await.unwrap()
+}
+
+async fn only(system: &ActorSystem) -> WorkerInfo {
+    let mut workers = system.workers().await.unwrap();
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    workers.remove(0)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_over_the_in_process_source_is_listed_alive_with_its_types_and_no_node_row() {
+    let store = virtual_store();
+    let server = server(store, secs(30)).await;
+    let config = WorkerConfig { worker_id: worker(), ..WorkerConfig::default() };
+    let w = Worker::builder(server.clone()).host(JobActor).config(config).build();
+    assert_eq!(w.run_due_turns(10).await.unwrap(), 0, "an idle worker finds no work");
+    let row = only(&server).await;
+    assert_eq!(row.id, worker());
+    assert_eq!(row.hosted, [type_name::<super::remote_claim_limit::Job>()]);
+    assert_eq!((row.status, row.running_turns), (NodeHealth::Alive, 0));
+    assert_eq!(row.first_seen, row.last_seen);
+    assert!(server.nodes().await.unwrap().is_empty(), "the worker has no node row");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_polling_worker_is_recorded_once_per_ten_seconds() {
+    let memory = virtual_store();
+    let store = Faulty::new(memory, CountRecords::default());
+    let server = server(store.clone(), secs(30)).await;
+    lease(&server).await;
+    let first = only(&server).await;
+    sleep(secs(5)).await;
+    lease(&server).await;
+    assert_eq!(only(&server).await.last_seen, first.last_seen, "5 s later nothing is written");
+    sleep(secs(5)).await;
+    lease(&server).await;
+    let third = only(&server).await;
+    assert_eq!(third.first_seen, first.first_seen);
+    assert_eq!(time_between(first.last_seen, third.last_seen), secs(10), "10 s after the first write it writes");
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 2);
+}
+
+fn time_between(from: crate::time::Timestamp, to: crate::time::Timestamp) -> Duration {
+    crate::time::between(from, to)
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_requests_of_one_worker_write_once() {
+    let memory = virtual_store();
+    // The first write is still in flight when the second request comes.
+    let store = Faulty::new(memory, CountRecords(AtomicUsize::new(0), secs(1)));
+    let server = server(store.clone(), secs(30)).await;
+    let (a, b) = tokio::join!(lease(&server), async {
+        sleep(Duration::from_millis(500)).await;
+        lease(&server).await
+    });
+    assert!(matches!((a, b), (LeaseTurnsResult::Leased(_), LeaseTurnsResult::Leased(_))));
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 1);
+    assert_eq!(only(&server).await.id, worker());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_request_records_nothing() {
+    let store = virtual_store();
+    let server = server(store, secs(30)).await;
+    let type_name = TypeName::parse("job").unwrap();
+    let wrong = [(type_name, "sha256:other".to_owned())].into();
+    let mismatch = server.lease_turns(&worker(), &wrong, 10).await.unwrap();
+    assert!(matches!(mismatch, LeaseTurnsResult::ContractMismatch { .. }), "{mismatch:?}");
+    let invalid = server.lease_turns(&worker(), &selection(), 0).await;
+    assert!(matches!(invalid, Err(OpError::Invalid(_))), "{invalid:?}");
+    assert!(server.workers().await.unwrap().is_empty());
+    server.start().await.unwrap();
+    server.stop().await;
+    let stopped = server.lease_turns(&worker(), &selection(), 10).await;
+    assert!(matches!(stopped, Err(OpError::Store(ref e)) if e.is_unavailable()), "{stopped:?}");
+    assert!(server.workers().await.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_worker_turns_suspect_at_30_seconds_and_dead_at_2_minutes() {
+    let store = virtual_store();
+    let server = server(store, secs(30)).await;
+    lease(&server).await;
+    sleep(secs(29)).await;
+    assert_eq!(only(&server).await.status, NodeHealth::Alive);
+    sleep(secs(1)).await;
+    assert_eq!(only(&server).await.status, NodeHealth::Suspect);
+    sleep(secs(89)).await;
+    assert_eq!(only(&server).await.status, NodeHealth::Suspect);
+    sleep(secs(1)).await;
+    assert_eq!(only(&server).await.status, NodeHealth::Dead);
+    assert!(server.nodes().await.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_holding_a_lease_stays_alive_with_its_running_turn() {
+    let store = virtual_store();
+    let server = server(store, secs(600)).await;
+    server.create(&job("busy"), &JobState::default()).await.unwrap();
+    accepted(server.send(&job("busy"), JobMsg::Run).await.unwrap());
+    let LeaseTurnsResult::Leased(leases) = lease(&server).await else { panic!("not leased") };
+    assert_eq!(leases.len(), 1);
+    sleep(secs(300)).await;
+    let row = only(&server).await;
+    assert_eq!((row.status, row.running_turns), (NodeHealth::Alive, 1), "{row:?}");
+    sleep(secs(301)).await; // the lease expired
+    let row = only(&server).await;
+    assert_eq!((row.status, row.running_turns), (NodeHealth::Dead, 0), "{row:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_serving_systems_each_write_once_per_interval() {
+    let memory = virtual_store();
+    let store = Faulty::new(memory, CountRecords::default());
+    let first = server(store.clone(), secs(30)).await;
+    let second = server(store.clone(), secs(30)).await;
+    lease(&first).await;
+    lease(&second).await;
+    lease(&first).await;
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 2, "the throttle is per serving system");
+}

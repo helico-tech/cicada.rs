@@ -236,7 +236,10 @@ pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_li
         let mut expected = vec![(*OTHER).clone(), (*TYPE).clone()];
         expected.sort();
         assert_eq!(names, expected);
-        assert_eq!(store.list_nodes().await.unwrap().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [n.clone()]);
+        assert_eq!(
+            store.list_nodes().await.unwrap().iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            std::slice::from_ref(&n)
+        );
         t.advance_ticks(1).await;
         store.record_worker(&a, &type_set(&[&OTHER])).await.unwrap();
         let second = store.list_workers().await.unwrap();

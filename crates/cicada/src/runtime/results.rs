@@ -114,7 +114,8 @@ pub struct ActorSnapshot {
     pub pinned_to: Option<NodeId>,
 }
 
-/// How long ago a node last reported itself, in the store's clock; display only.
+/// How long ago a node or a worker last reported itself, in the store's clock; display only. A worker's status has one
+/// more rule ([`WorkerInfo::status`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeHealth {
@@ -148,6 +149,29 @@ pub struct NodeInfo {
     pub status: NodeHealth,
     /// Its turns running now.
     pub running_turns: Vec<RunningTurn>,
+}
+
+/// One worker as `ActorSystem::workers` reports it (ADR 0084): its row, written from its accepted lease requests, its
+/// health from the store's clock, and its count of running turns. Display only: the worker list grants no authority to
+/// claim, move or fence actors; leases decide who runs what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerInfo {
+    /// The worker: the owner its lease requests name.
+    pub id: NodeId,
+    /// The names of the types of its latest recorded lease request.
+    pub hosted: Vec<TypeName>,
+    /// Store time of its first recorded lease request since it last had no row.
+    pub first_seen: Timestamp,
+    /// Store time of its latest recorded lease request. A serving system records one at most every 10 s, so this lags
+    /// a polling worker by up to that.
+    pub last_seen: Timestamp,
+    /// [`NodeHealth::Alive`] while it holds a lease valid at store now, whatever [`Self::last_seen`] says, as a worker
+    /// whose turns fill it sends no lease request and renewals name no owner; otherwise from the age of
+    /// [`Self::last_seen`] at store now, as for nodes: alive under 30 s, suspect under 2 min, else dead. A worker that
+    /// is gone reads alive until its leases expire.
+    pub status: NodeHealth,
+    /// How many leases valid at store now it holds; a lease owner equal to a node id counts for both.
+    pub running_turns: usize,
 }
 
 /// One message of a mailbox listing.
