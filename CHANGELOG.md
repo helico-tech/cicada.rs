@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.27.1 — unreleased
+## 0.27.1 — 2026-11-29
 
 A container can get small secret files on a tmpfs at its start, so a hardened container with a read-only root gets
 its tokens without them ever landing on the Docker machine's disk.
