@@ -15,7 +15,7 @@ Normal lane. Version: the one the change loop gives you (builder.md, Version). F
   `isolated` false below 1.48 (decision 4). `inspect_network` in `docker/mod.rs` maps a 404 to `None`.
   `ensure_network` keeps its behaviour, including on an old daemon. Verify: map unit tests for the id-prefix case,
   API 1.47 and 1.48, labels, and a network without options; `cargo test -p cicada-containers --all-features`.
-- [ ] 3. **E2E.** In `e2e/tests/suite/container_docker.rs`, the cases of the design's E2E section: a missing name is
+- [x] 3. **E2E.** In `e2e/tests/suite/container_docker.rs`, the cases of the design's E2E section: a missing name is
   `None` and still missing afterwards; an internal, isolated network with a label reports both flags and the label; a
   plain network reports both flags false. Label everything for the suite's sweep. Verify:
   `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture`.

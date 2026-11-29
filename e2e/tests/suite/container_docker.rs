@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull from a private registry, the hardening, the secret files and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull from a private registry, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
-    DockerRuntime, ErrorKind, Label, LogCursor, LogLine, LogStream, Mount, MountKind, NetworkAttachment, NetworkSpec,
-    Networking, Resource, RuntimeInfo, Tmpfs, VolumeSpec,
+    DockerRuntime, ErrorKind, Label, LogCursor, LogLine, LogStream, Mount, MountKind, NetworkAttachment, NetworkInfo,
+    NetworkSpec, Networking, Resource, RuntimeInfo, Tmpfs, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -67,6 +67,7 @@ pub fn class() -> Class {
                 step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
                 step!(a_broken_stream_exits_1_before_the_command),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
+                step!(inspect_network_reads_flags_and_labels_and_creates_nothing),
                 step!(an_isolated_network_keeps_containers_from_reaching_the_host),
                 step!(a_sweep_removes_in_order_and_skips_a_network_in_use),
             ],
@@ -1050,6 +1051,39 @@ async fn ensures_repeat_and_an_internal_flag_conflicts() {
     runtime().ensure_volume(&volume).await.unwrap();
     let listed = docker(&["volume", "ls", "-q", "--filter", &format!("name={}", volume.name)], secs(60), true).await;
     assert_eq!(listed.unwrap().text.trim(), volume.name);
+}
+
+/// `docker network inspect -f <format> <name>`, trimmed; `None` when there is no network of that name.
+async fn network_inspect(format: &str, name: &str) -> Option<String> {
+    let output = docker(&["network", "inspect", "-f", format, name], secs(60), false).await.unwrap();
+    output.ok().then(|| output.text.trim().to_owned())
+}
+
+/// Scenarios: A missing network, An isolated network with a label, and A name that is an id prefix.
+async fn inspect_network_reads_flags_and_labels_and_creates_nothing() {
+    let missing = name("inspect-missing");
+    assert_eq!(runtime().inspect_network(&missing).await.unwrap(), None);
+    assert_eq!(network_inspect("{{.Name}}", &missing).await, None, "inspect_network created nothing");
+
+    let mut isolated = NetworkSpec::new(name("inspect-isolated"));
+    isolated.labels.insert(CONTAINER_LABEL.0.into(), CONTAINER_LABEL.1.into());
+    isolated.labels.insert("work".into(), "w1".into());
+    isolated.internal = true;
+    isolated.isolated = true;
+    runtime().ensure_network(&isolated).await.unwrap();
+    let info = runtime().inspect_network(&isolated.name).await.unwrap().unwrap();
+    assert_eq!((info.name.as_str(), info.internal, info.isolated), (isolated.name.as_str(), true, true));
+    assert_eq!(info.labels, isolated.labels);
+
+    let mut plain = NetworkSpec::new(name("inspect-plain"));
+    plain.labels.insert(CONTAINER_LABEL.0.into(), CONTAINER_LABEL.1.into());
+    runtime().ensure_network(&plain).await.unwrap();
+    let mut expected = NetworkInfo::new(&plain.name);
+    expected.labels = plain.labels.clone();
+    assert_eq!(runtime().inspect_network(&plain.name).await.unwrap(), Some(expected));
+
+    let id = network_inspect("{{.Id}}", &isolated.name).await.unwrap();
+    assert_eq!(runtime().inspect_network(&id[..12]).await.unwrap(), None, "an id prefix is not a name");
 }
 
 async fn an_isolated_network_keeps_containers_from_reaching_the_host() {
