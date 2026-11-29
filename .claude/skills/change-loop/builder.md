@@ -46,20 +46,11 @@ what it says. You do not change the design. Work fast: the owner wants short ite
   say so in the report.
 - The last task runs the finishing checks. All of them pass before you report the build as done; a check that waits
   for protected prose is reported as blocked (Documentation).
-- **Gate evidence** (ADR 0046). Commit first, then run `python3 scripts/gate.py run` in your worktree (the full
-  policy, every former CI check with PostgreSQL, about 7 minutes, longer under load). Only when the tasks ask for E2E,
-  follow it with `python3 scripts/gate.py run --e2e` the same way (it reuses that evidence and adds the Docker E2E
-  suite, about 4 minutes); otherwise E2E runs at the release (ADR 0055). The gate checks your committed head in its own
-  worktree and records evidence that the change loop's push and release reuse. Uncommitted edits are not checked.
-  - **One run at a time** (ADR 0073). While another run holds the lock (the other builder's, or the session's),
-    `gate.py run` ends at once with `busy`. Retry in short tries, a minute or so apart, for at most 50 minutes; then
-    report that the gate stayed busy. The try that gets the lock is the run, so start every try as a background
-    command with a 2-hour limit (in Claude Code: Bash with `run_in_background: true` and `timeout: 7200000`).
-  - Keep your turn open until the run ends, waiting on that command: a run still going when your turn ends is killed
-    and leaves a lock only the owner may clear. Never stop a run once it started.
-  - Report its final status lines (`python3 scripts/gate.py status`). A failure is a failing check: fix the cause,
-    commit, run it again. An abandoned-run message is for the owner: report it, do not run `recover` yourself. Never
-    install the hook, push or publish.
+- **No gate** (ADR 0083). Never run `scripts/gate.py`: the change loop gates each batch once at landing. Your
+  finishing checks are those of the crates you touch: `cargo fmt --all --check`, `cargo clippy -p <crate> --all-targets
+  --all-features -- -D warnings` and `cargo test -p <crate> --all-features` for each, plus every test the tasks name
+  (an E2E class with `CICADA_E2E=1 CICADA_E2E_ONLY=<Class>` when they ask for one). Commit, and report each check's
+  result. Never install the hook, push or publish.
 
 ## Documentation
 

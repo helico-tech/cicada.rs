@@ -38,6 +38,11 @@ before anything else. A bigger proposal is split into a line of small changes: p
 piece with one line on what it does, and on a yes write their proposals, each with an `Order` section. Then describe
 the first piece.
 
+**Siblings are grouped** (ADR 0083). Neighbouring changes in the line that touch the same crate and area (for example
+two new `ContainerSpec` fields) may be described in one design, reviewed once and built by one builder, past the
+five-task limit. Write one `design.md` and `tasks.md` in the first change's folder and name the others there; archive
+them together. Unrelated work stays small.
+
 ## Describe
 
 First choose the lane. The **fast lane** is a closed list: rustdoc and comments, tests only, and internal refactors.
@@ -77,12 +82,12 @@ A landed change that must reach consumers at once (a security fix, a bug a consu
 
 ### Tasks
 
-Write `tasks.md` by the rules in `openspec/config.yaml`; the last task runs the finishing checks. Check that the
+Write `tasks.md` by the rules in `openspec/config.yaml`; the last task runs the finishing checks of the crates the
+change touches, never the gate (ADR 0083). Check that the
 proposal's `## Impact` has its `Crates:` line (the crates the tasks touch, or `Crates: none` for process and docs
 changes): `status.py` pairs builds by it, and builds a change without it only alone. A change that touches
 `sample-service/`, `e2e/`, the `serve` or `worker` commands of `cicada-app`, or the HTTP crates (`cicada-axum`,
-`cicada-client`) asks for `python3 scripts/gate.py run --e2e` in its last task; any other change runs the gate without
-E2E. A task never asks the builder to edit `README.md`, `AGENTS.md` or the handwritten docs: it asks for that content
+`cicada-client`) names the E2E class it affects in its last task; the batch gate runs the whole suite. A task never asks the builder to edit `README.md`, `AGENTS.md` or the handwritten docs: it asks for that content
 in `docs-handoff.md` and keeps the checks; a block the design names as broken gets a fix prepared by the docs session
 before landing. `openspec validate <change> --strict` passes. Commit on `main` as `Ready <change>: <what it does>`:
 only the change's folder, and its ADR with its row in `docs/adr/README.md` if it has one. Stage by path, never
@@ -124,8 +129,7 @@ owner says otherwise. Keep a note of who builds what: the review needs it.
    - **Codex unavailable:** when `delegate_task` to Codex fails, build the second change with a Claude subagent as
      above, and tell the owner in one line.
 
-   Keep its id, tell the owner in one line, and go on with Describe. The two builders share the gate's lock: each
-   retries while the other's run holds it (builder.md, Gate evidence).
+   Keep its id, tell the owner in one line, and go on with Describe. Builders run no gate (ADR 0083).
 4. **When the builder reports.** A question about the design goes to the owner; send the answer with SendMessage.
    `Docs: blocked` goes to Blocked on docs. Otherwise write `Version: X.Y.Z` and the builder's report to a file in your
    scratchpad, and ask for a review:
@@ -223,12 +227,13 @@ through that change's own `Order`, so the open changes stay one line.
 4. `openspec archive <change> -y`, with `--skip-specs` when its `.openspec.yaml` says `skip_specs: true`. A new spec in
    `openspec/specs/` gets one or two real sentences under `## Purpose`. Commit `Archive <change>`, staged by path:
    `git add -A -- openspec/changes/<change> openspec/changes/archive openspec/specs`.
-5. In the main checkout, `python3 scripts/gate.py run` (the full checks on the new tip, about 7 minutes), then
-   `git push origin main`. One gate run at a time: while a builder's run holds the lock, `gate.py run` ends at once
-   with `busy`. Retry in short tries for at most 50 minutes; each try is a background Bash command with
-   `timeout: 7200000`, as the try that gets the lock is the run. Never stop a run once it started. The pre-push hook
-   asks E2E only for a version tag. An abandoned gate run (`python3 scripts/gate.py status` says so) goes to the
-   owner before `recover`. The pre-push hook is installed once per repository, with the owner's yes:
+5. **One gate per batch** (ADR 0083). Land every change that passed review (steps 1–4) before gating. Ask the docs
+   session for its ready docs tip and fast-forward `main` to it when it sits on `main`, so one push carries both. When
+   the batch is to be released, commit the release preparation now (Release, step 2). Then, in the main checkout,
+   `python3 scripts/gate.py run --e2e` on the tip as one background Bash command with `timeout: 7200000`, and on a pass
+   `git push origin <tip>:main`. Never stop a run once it started. A failure: find the change that broke it (run the
+   failing check on the batch's commits), send it back to its builder or revert it, and gate again. An abandoned gate
+   run (`python3 scripts/gate.py status` says so) with no `scripts/gate.py` process alive: run `recover` yourself. The pre-push hook is installed once per repository, with the owner's yes:
    `python3 scripts/gate.py install-hook`.
 6. Clean up: `git worktree remove` the builder's worktree, `git branch -d feat/<change>`, delete the leftover
    `worktree-agent-…` branches, `git worktree prune`.
@@ -246,8 +251,9 @@ release unless they gave a standing yes.
 1. `git fetch origin`; `main` equals `origin/main`.
 2. As in `docs/how-to/releasing.md`: the README tag lines and the changelog date (the `unreleased` heading of the batch
    gets today's date) in one commit `Release X.Y.Z: …` on `main`, staged by path: `git add -- README.md CHANGELOG.md`.
+   Commit it before the batch gate (Land, step 5), so the release reuses that evidence (ADR 0083).
 3. `python3 scripts/gate.py release vX.Y.Z` in the main checkout (ADR 0046). It checks the version and dated notes,
-   reuses or runs the gate evidence and the E2E suite (retry its `busy` like Land, step 5), pushes `main` without force,
+   reuses the batch gate's evidence for the identical tree (or runs it), pushes `main` without force,
    tags, packages the skill, pushes the tag and publishes a verified draft Release. If it fails before the tag push, no
    tag exists: tell the owner. If it fails later, run it again: it resumes the same commit and tag object; never delete
    or move a pushed version tag.
