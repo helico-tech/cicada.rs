@@ -1,10 +1,12 @@
 //! The scheduler, on virtual time with `TestActors`: its state and messages, a delivery on each slot, the slot header,
-//! missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries and a chain that ends.
+//! missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries, a chain that ends, and
+//! the correlation id and copied headers that a chain keeps.
 
 mod common;
 
 use std::time::Duration;
 
+use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::runtime::{NodeConfig, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
@@ -439,6 +441,51 @@ async fn a_new_schedule_before_the_start_is_kept_and_delivers_nothing() {
     assert_eq!((state.schedule, state.armed_tick), (every(60), None));
     test.advance_time_by(3 * MINUTE).await;
     assert!(log(&test, "a").await.is_empty());
+}
+
+// A schedule keeps the correlation id that armed it.
+
+/// The correlation ids and `work-id` headers of the messages waiting for `worker/a`.
+async fn waiting(test: &TestActors) -> Vec<(Option<String>, Option<String>)> {
+    let pending = test.pending(&worker("a")).await;
+    pending.into_iter().map(|m| (m.correlation_id, m.headers.get("work-id").cloned())).collect()
+}
+
+fn with(correlation: &str) -> SendOptions {
+    SendOptions::new().correlation_id(correlation).header("work-id", format!("w-{correlation}"))
+}
+
+fn tagged(correlation: &str) -> (Option<String>, Option<String>) {
+    (Some(correlation.into()), Some(format!("w-{correlation}")))
+}
+
+/// Scenario: Runs with the setter's correlation id. Scenario: An update re-arms with its own correlation id. With
+/// `CopyHeaders` on the node, the `work-id` follows the same chain.
+#[tokio::test(start_paused = true)]
+async fn the_runs_of_a_schedule_carry_the_correlation_id_and_copied_headers_of_the_message_that_armed_it() {
+    let test = TestActors::builder()
+        .start_at(ts("2026-01-01T00:00:00Z"))
+        .with(|node| node.host(SchedulerActor).host(WorkerActor).observe(CopyHeaders::new(["work-id"]).unwrap()))
+        .build()
+        .await
+        .unwrap();
+    test.create(&worker("a"), &WorkerState::default()).await;
+    test.system().pause_mailbox(&addr(&worker("a"))).await.unwrap();
+    created(&test, note(every(60), "tick")).await;
+    test.send_with(&nightly(), SchedulerMsg::Start, with("c1")).await;
+    test.advance_time_by(2 * MINUTE).await;
+    assert_eq!(waiting(&test).await, [tagged("c1"), tagged("c1")]);
+    let schedule = SchedulerMsg::Update { schedule: Some(every(60)), target: None, message: None, retry: None };
+    test.send_with(&nightly(), schedule, with("c2")).await;
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(waiting(&test).await[2..], [tagged("c2")]);
+    // An update without a schedule does not re-arm, and a run now carries its own id.
+    let retry = SchedulerMsg::Update { schedule: None, target: None, message: None, retry: Some(two_attempts()) };
+    test.send_with(&nightly(), retry, with("c3")).await;
+    test.send_with(&nightly(), SchedulerMsg::Run { slot: None }, with("c4")).await;
+    test.run_until_idle().await;
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(waiting(&test).await[3..], [tagged("c4"), tagged("c2")]);
 }
 
 // The ticks of a scheduler are its own.

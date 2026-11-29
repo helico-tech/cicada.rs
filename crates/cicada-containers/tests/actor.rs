@@ -1293,6 +1293,49 @@ async fn the_ends_of_a_container_that_ran_read_the_file_once_more() {
     }
 }
 
+// A container job keeps its correlation id.
+
+/// The type and correlation id of each message waiting for the target, whose mailbox is paused.
+async fn waiting(test: &TestActors) -> Vec<(String, Option<String>)> {
+    test.pending(&Watcher).await.into_iter().map(|m| (m.message_type, m.correlation_id)).collect()
+}
+
+fn correlated(id: &str) -> SendOptions {
+    SendOptions::new().correlation_id(id)
+}
+
+/// Scenario: Outcome with the starter's correlation id. Its progress carries it too.
+#[tokio::test(start_paused = true)]
+async fn the_progress_and_the_end_carry_the_correlation_id_of_the_start() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    test.system().pause_mailbox(&Watcher.address().unwrap()).await.unwrap();
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send_with(&job, start_progress(), correlated("c1")).await;
+    test.run_until_idle().await;
+    write_progress(&fake, "1/2");
+    test.advance_time_by(2 * SECOND).await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    let c1 = Some("c1".to_owned());
+    assert_eq!(waiting(&test).await, [("Progress".into(), c1.clone()), ("Ended".into(), c1)]);
+}
+
+/// Scenario: A stop re-arms with its own correlation id.
+#[tokio::test(start_paused = true)]
+async fn after_a_stop_the_end_carries_the_correlation_id_of_the_stop() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    test.system().pause_mailbox(&Watcher.address().unwrap()).await.unwrap();
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send_with(&job, start(), correlated("c1")).await;
+    test.run_until_idle().await;
+    test.send_with(&job, ContainerMsg::Stop, correlated("c2")).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.end.unwrap().outcome, Outcome::Stopped);
+    assert_eq!(waiting(&test).await, [("Ended".into(), Some("c2".to_owned()))]);
+}
+
 /// Scenario: No progress asked for.
 #[tokio::test(start_paused = true)]
 async fn without_a_progress_type_no_file_is_read_and_no_env_is_set() {

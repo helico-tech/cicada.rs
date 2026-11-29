@@ -170,6 +170,10 @@ impl SchedulerState {
 ///
 /// A chain ends when its armed tick goes without running: a purge of the mailbox, a cancel of the tick, or a tick that
 /// fails for good. A `Start`, or an `Update` with a schedule, arms it again.
+///
+/// Each tick, run and delivery carries the correlation id of the turn that sends it, so the deliveries of a chain carry
+/// that of the message that last armed it: a `Start` or an `Update` with a schedule. A `Run` sent by a client carries
+/// its own. With [`CopyHeaders`](cicada::observer::CopyHeaders) on the node, the copied headers follow the same chain.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SchedulerActor;
 
@@ -193,10 +197,8 @@ impl Actor for SchedulerActor {
                     // From the slot when the tick runs early, so that it does not arm its own slot again.
                     let next = turn.state().schedule.next(turn.now().max(slot));
                     arm(turn, next)?;
-                    turn.send_self_with(
-                        SchedulerMsg::Run { slot: Some(slot) },
-                        SendOptions::new().retry(retry_policy()),
-                    )?;
+                    let options = correlated(turn).retry(retry_policy());
+                    turn.send_self_with(SchedulerMsg::Run { slot: Some(slot) }, options)?;
                 }
             }
         }
@@ -206,9 +208,9 @@ impl Actor for SchedulerActor {
 
 /// Sends the stored message to the target; when that commits, the run is counted.
 async fn run(turn: &mut Turn<SchedulerActor>, slot: Option<Timestamp>) -> HandlerResult {
+    let mut options = correlated(turn);
     let state = turn.state();
     let (target, message) = (state.target.clone(), state.message.clone());
-    let mut options = SendOptions::new();
     options.retry = state.retry.clone();
     if let Some(slot) = slot {
         options = options.header(SLOT_HEADER, slot.format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -270,9 +272,17 @@ fn rearm(turn: &mut Turn<SchedulerActor>, slot: Timestamp) -> Result<(), TurnErr
 
 /// Sends the scheduler a `Tick` at `slot`, with the shared retry policy, and keeps it as the armed tick.
 fn arm(turn: &mut Turn<SchedulerActor>, slot: Timestamp) -> Result<(), TurnError> {
-    let id = turn.send_self_with(SchedulerMsg::Tick { slot }, SendOptions::new().at(slot).retry(retry_policy()))?;
+    let options = correlated(turn).at(slot).retry(retry_policy());
+    let id = turn.send_self_with(SchedulerMsg::Tick { slot }, options)?;
     let state = turn.state_mut();
     state.next_run = Some(slot);
     state.armed_tick = Some(id);
     Ok(())
+}
+
+/// Send options with the correlation id of the turn's message, if it has one.
+fn correlated(turn: &Turn<SchedulerActor>) -> SendOptions {
+    let mut options = SendOptions::new();
+    options.correlation_id = turn.message().correlation_id.clone();
+    options
 }

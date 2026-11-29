@@ -7,7 +7,7 @@ Normal lane, in the version the change loop names (0.27.0, with `flow-ends` and 
   and returning an error for a bad one; a `TurnObserver` that adds each named header of the turn's message with
   `Sends::All` (decision 1). Verify: unit tests for a send, a timer, a send's own value, an absent name and a refused
   name; a worker parity test over HTTP; `cargo test -p cicada`.
-- [ ] 2. **The scheduler and the container actor.** The scheduler's `Tick`, `Run` and target send, and the container
+- [x] 2. **The scheduler and the container actor.** The scheduler's `Tick`, `Run` and target send, and the container
   actor's outcome and progress sends, carry the turn's correlation id (decisions 2 and 3). If a message type's doc
   comment changes, regenerate with `CICADA_UPDATE_CONTRACTS=true cargo test --workspace` and commit what it writes.
   Verify: the scenarios of `specs/scheduler` and `specs/container-actor` on virtual time, plus a schedule with
