@@ -498,6 +498,10 @@ async fn a_completion_cancelled_at(fault: fn(Arc<Notify>) -> CommitFault, lands:
     a.pause_mailbox(&addr(&job("b"))).await.unwrap();
     let held = leased(&a, "a").await;
     let report = sending("b");
+    // The lease writes its worker row in a task of its own; let it land, so the fault meets the completion's commit.
+    while a.workers().await.unwrap().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
 
     // The completion's commit is the next write transaction of the first handle: no status read, an unstarted server.
     let reached = Arc::new(Notify::new());

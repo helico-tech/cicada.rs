@@ -14,8 +14,8 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `cicada-rs-e2e-executor`. The executor has no HTTP health check or database mount; it gets an unreachable
   `CICADA_STORE`, its client token in `CICADA_TOKEN` and `--node-id exec-worker` overriding its environment id.
   The class checks selected-type registration, no sample singleton or watch, a counter recording `exec-worker`,
-  `exec-worker` alone in `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM. Teardown removes both containers, their anonymous volumes and the network, also
-  after a failure.
+  `exec-worker` alone in `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM.
+  Teardown removes both containers, their anonymous volumes and the network, also after a failure.
 - `ContainerDockerTest` runs tenth: `DockerRuntime` of `cicada-containers` against the daemon `connect()` finds, as
   the `docker` CLI does, so no `DOCKER_HOST` is needed. It uses `postgres:18`, pulls `busybox:1.37.0` (removed first when no container uses it) and runs a
   `registry:2` with basic auth for the private pull, so it needs registry access. Everything it makes is named

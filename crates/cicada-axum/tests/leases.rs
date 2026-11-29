@@ -585,6 +585,7 @@ async fn get_workers_lists_a_worker_that_leased_and_get_nodes_only_the_node() {
     assert_eq!(get_json(&app, "/workers").await, json!({"items": []}));
     let leased = post(&app, "/leases", &lease_body(10)).await;
     assert_eq!(leased.json(), json!({"result": "leased", "leases": []}));
+    tokio::time::sleep(Duration::from_millis(1)).await; // the row is written in a task of its own
     for router in [&app, &read] {
         let listed = get_json(router, "/workers").await;
         let items = listed["items"].as_array().unwrap();

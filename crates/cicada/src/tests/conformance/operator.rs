@@ -214,7 +214,8 @@ pub async fn nodes_a_heartbeat_replaces_the_details_unicode_included_and_absent_
     .await
 }
 
-/// workers - a record upserts the row with store time, keeps first_seen, replaces hosted and lists by id, apart from nodes
+/// workers - a record upserts the row with store time, keeps first_seen, replaces hosted and lists by id, apart from
+/// nodes
 pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_listed_by_id_apart_from_nodes<
     B: FixtureFactory,
 >(

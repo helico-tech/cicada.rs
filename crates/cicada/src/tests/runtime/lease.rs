@@ -186,9 +186,12 @@ async fn a_lease_whose_worker_record_fails_still_returns_its_turns_and_the_next_
     accepted(server.send(&job("a"), JobMsg::Run).await.unwrap());
     let leased = server.lease_turns(&worker(), &selection(), 10).await.unwrap();
     assert!(matches!(&leased, LeaseTurnsResult::Leased(leases) if leases.len() == 1), "{leased:?}");
+    // The write runs in a task of its own; a millisecond of the paused clock lets it run.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert!(memory.list_workers().await.unwrap().is_empty(), "the failed write left no row");
     let again = server.lease_turns(&worker(), &selection(), 10).await.unwrap();
     assert!(matches!(&again, LeaseTurnsResult::Leased(leases) if leases.is_empty()), "{again:?}");
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(store.faults.0.load(Ordering::SeqCst), 2, "the next lease, at once, writes again");
     let rows = memory.list_workers().await.unwrap();
     assert_eq!(rows.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), [worker()]);

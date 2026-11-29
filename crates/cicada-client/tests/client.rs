@@ -773,6 +773,8 @@ async fn workers_lists_a_worker_that_leased_through_the_server() {
         cicada::runtime::TurnSource::lease_turns(&actors, &owner, &types, 1).await.unwrap(),
         cicada::runtime::LeaseTurnsResult::Leased(leases) if leases.is_empty()
     ));
+    // The row is written in a task of its own, after the lease answered.
+    eventually(async || !actors.workers().await.unwrap().is_empty()).await;
     let workers = actors.workers().await.unwrap();
     assert_eq!(workers.len(), 1, "{workers:?}");
     assert_eq!((workers[0].id.clone(), workers[0].hosted.clone()), (owner, vec!["account".to_owned()]));

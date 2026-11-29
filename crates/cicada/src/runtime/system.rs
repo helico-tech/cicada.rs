@@ -887,12 +887,13 @@ impl ActorSystem {
     ///
     /// The claim uses this system's `lease_ttl`, records `owner` as the lease owner (shown by
     /// [`Self::list_running_turns`], with no node row and no count in [`Self::running_turns`]), and shares the store's
-    /// lease exclusivity with every node. After the claim, also when it hands out nothing, `owner` and the names of
-    /// `types` are recorded for [`Self::workers`], at most once per 10 s per serving system; a failed record is logged
-    /// and changes nothing of the answer (ADR 0084). A message at this system's claim limit is not handed out: one fenced commit
-    /// fails it as a local node would, without loading a handler or asking its retry policy. Its watchers' notifications
-    /// are stored atomically with that commit, also when its acknowledgement is lost; only this system's observers wait
-    /// until the commit is confirmed. Without a confirmed commit its lease is released.
+    /// lease exclusivity with every node. After the claim, also when it hands out nothing, a task of its own records
+    /// `owner` and the names of `types` for [`Self::workers`], at most once per 10 s per serving system; the answer
+    /// does not wait for it, and a failed record is logged (ADR 0084). A message at this system's claim limit is not
+    /// handed out: one fenced commit fails it as a local node would, without loading a handler or asking its retry
+    /// policy. Its watchers' notifications are stored atomically with that commit, also when its acknowledgement is
+    /// lost; only this system's observers wait until the commit is confirmed. Without a confirmed commit its lease is
+    /// released.
     ///
     /// Claims are guarded until they are returned: when the future is dropped, when the system is seen stopping after
     /// the claim, or when the conservative deadline (the time this call sent the claim plus the TTL less
@@ -926,7 +927,7 @@ impl ActorSystem {
         }
         let leases = self.lease_batch(owner, types, limit, ttl, deadline).await?;
         let hosted: BTreeSet<TypeName> = types.keys().cloned().collect();
-        self.record_worker(owner, &hosted).await;
+        self.record_worker(owner, hosted);
         Ok(LeaseTurnsResult::Leased(leases))
     }
 
@@ -963,11 +964,13 @@ impl ActorSystem {
             .collect())
     }
 
-    /// Writes the worker row of `owner` with `hosted` (ADR 0084), unless this system reserved that write less than
-    /// [`WORKER_RECORD_EVERY`] ago. The reservation is taken under the lock before the write, so concurrent requests of
-    /// one worker write once. A failed write is logged and gives the slot back, if it is still this call's, so the next
-    /// request writes; the slot it replaced was older than the interval, so dropping it is the same as restoring it.
-    async fn record_worker(&self, owner: &NodeId, hosted: &BTreeSet<TypeName>) {
+    /// Starts the write of the worker row of `owner` with `hosted` in a task of its own (ADR 0084), unless this system
+    /// reserved that write less than [`WORKER_RECORD_EVERY`] ago. Nothing is awaited, so a lease request dropped after
+    /// its claims were handed out cannot strand them. The reservation is taken under the lock before the write starts,
+    /// so concurrent requests of one worker write once. A failed write is logged and gives the slot back, if it is
+    /// still this write's, so the next request writes; the slot it replaced was older than the interval, so dropping
+    /// it is the same as restoring it.
+    fn record_worker(&self, owner: &NodeId, hosted: BTreeSet<TypeName>) {
         let now = Instant::now();
         {
             let mut recorded = self.inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -977,13 +980,17 @@ impl ActorSystem {
             recorded.retain(|_, at| now.duration_since(*at) < WORKER_RECORD_EVERY);
             recorded.insert(owner.clone(), now);
         }
-        if let Err(e) = self.inner.store.record_worker(owner, hosted).await {
-            tracing::warn!("Recording worker {owner} failed; the next lease request tries again: {e}");
-            let mut recorded = self.inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if recorded.get(owner) == Some(&now) {
-                recorded.remove(owner);
+        let inner = self.inner.clone();
+        let owner = owner.clone();
+        tokio::spawn(async move {
+            if let Err(e) = inner.store.record_worker(&owner, &hosted).await {
+                tracing::warn!("Recording worker {owner} failed; the next lease request tries again: {e}");
+                let mut recorded = inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if recorded.get(&owner) == Some(&now) {
+                    recorded.remove(&owner);
+                }
             }
-        }
+        });
     }
 
     /// Renews the lease of `actor` held under `epoch` with this system's `lease_ttl` (ADR 0037): any system on the same

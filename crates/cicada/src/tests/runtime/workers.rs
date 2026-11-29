@@ -50,6 +50,11 @@ async fn lease(system: &ActorSystem) -> LeaseTurnsResult {
     system.lease_turns(&worker(), &selection(), 10).await.unwrap()
 }
 
+/// Lets the spawned record writes run: the paused clock moves on only once no task is ready.
+async fn settle() {
+    sleep(Duration::from_millis(1)).await;
+}
+
 async fn only(system: &ActorSystem) -> WorkerInfo {
     let mut workers = system.workers().await.unwrap();
     assert_eq!(workers.len(), 1, "{workers:?}");
@@ -63,6 +68,7 @@ async fn a_worker_over_the_in_process_source_is_listed_alive_with_its_types_and_
     let config = WorkerConfig { worker_id: worker(), ..WorkerConfig::default() };
     let w = Worker::builder(server.clone()).host(JobActor).config(config).build();
     assert_eq!(w.run_due_turns(10).await.unwrap(), 0, "an idle worker finds no work");
+    settle().await;
     let row = only(&server).await;
     assert_eq!(row.id, worker());
     assert_eq!(row.hosted, [type_name::<super::remote_claim_limit::Job>()]);
@@ -77,12 +83,13 @@ async fn a_polling_worker_is_recorded_once_per_ten_seconds() {
     let store = Faulty::new(memory, CountRecords::default());
     let server = server(store.clone(), secs(30)).await;
     lease(&server).await;
+    sleep(secs(5)).await;
     let first = only(&server).await;
-    sleep(secs(5)).await;
     lease(&server).await;
+    sleep(secs(5)).await;
     assert_eq!(only(&server).await.last_seen, first.last_seen, "5 s later nothing is written");
-    sleep(secs(5)).await;
     lease(&server).await;
+    settle().await;
     let third = only(&server).await;
     assert_eq!(third.first_seen, first.first_seen);
     assert_eq!(time_between(first.last_seen, third.last_seen), secs(10), "10 s after the first write it writes");
@@ -104,6 +111,7 @@ async fn concurrent_requests_of_one_worker_write_once() {
         lease(&server).await
     });
     assert!(matches!((a, b), (LeaseTurnsResult::Leased(_), LeaseTurnsResult::Leased(_))));
+    sleep(secs(1)).await;
     assert_eq!(store.faults.0.load(Ordering::SeqCst), 1);
     assert_eq!(only(&server).await.id, worker());
 }
@@ -118,11 +126,13 @@ async fn a_refused_request_records_nothing() {
     assert!(matches!(mismatch, LeaseTurnsResult::ContractMismatch { .. }), "{mismatch:?}");
     let invalid = server.lease_turns(&worker(), &selection(), 0).await;
     assert!(matches!(invalid, Err(OpError::Invalid(_))), "{invalid:?}");
+    settle().await;
     assert!(server.workers().await.unwrap().is_empty());
     server.start().await.unwrap();
     server.stop().await;
     let stopped = server.lease_turns(&worker(), &selection(), 10).await;
     assert!(matches!(stopped, Err(OpError::Store(ref e)) if e.is_unavailable()), "{stopped:?}");
+    settle().await;
     assert!(server.workers().await.unwrap().is_empty());
 }
 
@@ -167,5 +177,25 @@ async fn two_serving_systems_each_write_once_per_interval() {
     lease(&first).await;
     lease(&second).await;
     lease(&first).await;
+    settle().await;
     assert_eq!(store.faults.0.load(Ordering::SeqCst), 2, "the throttle is per serving system");
+}
+
+/// The lease does not wait for the worker row: a request dropped after its claims were handed out strands none, and a
+/// slow write delays nothing (code review 1).
+#[tokio::test(start_paused = true)]
+async fn a_lease_returns_its_turns_without_waiting_for_a_slow_worker_record() {
+    let memory = virtual_store();
+    let store = Faulty::new(memory, CountRecords(AtomicUsize::new(0), secs(60)));
+    let server = server(store.clone(), secs(600)).await;
+    server.create(&job("a"), &JobState::default()).await.unwrap();
+    accepted(server.send(&job("a"), JobMsg::Run).await.unwrap());
+    let started = tokio::time::Instant::now();
+    let LeaseTurnsResult::Leased(leases) = lease(&server).await else { panic!("not leased") };
+    assert_eq!((leases.len(), started.elapsed()), (1, Duration::ZERO), "handed out at once");
+    settle().await;
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 1, "the write is in flight");
+    assert!(server.workers().await.unwrap().is_empty(), "not written yet");
+    sleep(secs(60)).await;
+    assert_eq!(only(&server).await.running_turns, 1, "written once the slow write ends");
 }

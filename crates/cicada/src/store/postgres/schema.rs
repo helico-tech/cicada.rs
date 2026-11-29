@@ -1,9 +1,9 @@
 //! The PostgreSQL schema and its versioned migrations; the schema is at version 9.
 //!
-//! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two sequences for the
-//! store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond precision, the
-//! store's precision). Keys and addresses use the `"C"` collation, so ordering and keyset paging are by code point, as in
-//! every other backend, and prefix ranges can use the B-tree indexes.
+//! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
+//! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
+//! precision, the store's precision). Keys and addresses use the `"C"` collation, so ordering and keyset paging are by
+//! code point, as in every other backend, and prefix ranges can use the B-tree indexes.
 //!
 //! Migrations are applied by [`migrate`] on store start: idempotent, serialised between concurrently starting nodes
 //! by a transaction-scoped advisory lock, and recorded in `cicada_schema_version`. A database written by a newer version
