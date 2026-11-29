@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Proposed for `worker-view`. Amends [ADR 0048](0048-node-details.md) ("no remote-worker row is added") and the
+Accepted for `worker-view`. Amends [ADR 0048](0048-node-details.md) ("no remote-worker row is added") and the
 consequence of [ADR 0040](0040-remote-turns-over-http.md) "no node presence, database migration"; no guarantee changes.
 
 ## Context
