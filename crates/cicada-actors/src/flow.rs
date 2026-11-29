@@ -9,7 +9,8 @@
 //! same helpers, and only its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns,
 //! cancelled, or failed (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its
 //! `Continue`, stops the main code as a `Cancel` does, and the cleanup that follows ends the run failed with the
-//! reason.
+//! reason. A run started with `Start` and a reply route sends its caller one [`FlowOutcome`] after it ends, in a turn
+//! of its own (ADR 0081).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ReplyRoute;
 use crate::reply::send_encoded_reply;
 use crate::supervisor::retry_policy;
 
@@ -254,7 +256,8 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum FlowMsg {
-    /// Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it. Sent by a host, it
+    /// Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it, unless it has a saved
+    /// route whose outcome is not sent yet: then it sends the outcome (ADR 0081). Sent by a host, it
     /// cancels the armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the
     /// armed one replays the flow, or its cleanup once the run is cancelling, and executes its next step.
     Continue,
@@ -274,6 +277,65 @@ pub enum FlowMsg {
     /// made; the cleanup, [`Flow::on_cancel`], runs in later turns and marks the run cancelled when it succeeds.
     /// Sending it only queues it: read the run's status to learn that it was cancelled.
     Cancel,
+    /// Starts the run as a host `Continue` does, and asks for its [`FlowOutcome`] through `reply` once it ends (ADR
+    /// 0081); build it with [`FlowMsg::start`], or from a flow with [`Step::request_flow`]. A run has one caller: it
+    /// saves the first route, an actor route without a correlation id with this message's, and a later `Start` with
+    /// the same route changes nothing but the restart, while one with another route fails for good. On a running or
+    /// cancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run
+    /// without a saved route it saves the route and sends the outcome in its own turn. A host or a worker of 0.26 or
+    /// earlier refuses it: upgrade them all before sending it.
+    Start {
+        /// Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type.
+        reply: ReplyRoute<FlowOutcome<Value>>,
+    },
+}
+
+impl FlowMsg {
+    /// A `Start` with `route`, typed by the flow's output `O`: a [`ReplyTo`] of a flow's request, or an actor route.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{FlowMsg, FlowOutcome, ReplyRoute};
+    ///
+    /// // In an actor's turn: create the run, then start it with the caller's address and its own correlation id.
+    /// let me = ActorAddress::parse("tickets/t1")?;
+    /// let start = FlowMsg::start(ReplyRoute::<FlowOutcome<u32>>::actor(me).correlation("review-1"));
+    /// assert_eq!(serde_json::to_value(&start)?, serde_json::json!({
+    ///     "type": "Start", "reply": {"actor": "tickets/t1", "correlation": "review-1"}}));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn start<O>(route: impl Into<ReplyRoute<FlowOutcome<O>>>) -> Self {
+        Self::Start { reply: route.into().retype() }
+    }
+}
+
+/// How a run started with [`FlowMsg::Start`] ended, sent to its caller once (ADR 0081): `{"type": "FlowDone", "run":
+/// "verify/v1", "output": 7}`, `{"type": "FlowCancelled", "run": ...}` or `{"type": "FlowFailed", "run": ...,
+/// "reason": "..."}`. `run` is the run's address. A flow caller waits for it as the reply of [`Step::request_flow`]; an
+/// actor caller gets it as a message, so its family holds variants of these names and fields, which is checked when
+/// the outcome is sent and decoded on delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", bound(serialize = "O: Serialize", deserialize = "O: DeserializeOwned"))]
+pub enum FlowOutcome<O> {
+    /// The run is done with the output its code returned.
+    FlowDone {
+        /// The run's address.
+        run: ActorAddress,
+        /// The saved output.
+        output: O,
+    },
+    /// The run was cancelled and its cleanup succeeded.
+    FlowCancelled {
+        /// The run's address.
+        run: ActorAddress,
+    },
+    /// The run failed: its main code or its cleanup failed for good.
+    FlowFailed {
+        /// The run's address.
+        run: ActorAddress,
+        /// The run's saved `failure`.
+        reason: String,
+    },
 }
 
 /// The phase of a run (ADR 0044): its main code runs while it is running, its cleanup while it is cancelling.
@@ -287,15 +349,28 @@ pub enum FlowStatus {
     /// [`Flow::on_cancel`], has not yet succeeded.
     Cancelling,
     /// The flow returned its output after replaying every saved entry; the run keeps its state, the output included,
-    /// until it is deleted, and ignores `Continue`, `Reply` and `Cancel`.
+    /// until it is deleted, and ignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.
     Done,
     /// A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted, and ignores
-    /// `Continue`, `Reply` and `Cancel`.
+    /// `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.
     Cancelled,
     /// A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good
     /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted, and ignores `Continue`, `Reply` and
-    /// `Cancel`: a new job needs a new run key.
+    /// `Cancel`, except to send its outcome to a caller: a new job needs a new run key.
     Failed,
+}
+
+impl FlowStatus {
+    /// The status as the wire names it.
+    fn name(self) -> &'static str {
+        match self {
+            FlowStatus::Running => "running",
+            FlowStatus::Cancelling => "cancelling",
+            FlowStatus::Done => "done",
+            FlowStatus::Cancelled => "cancelled",
+            FlowStatus::Failed => "failed",
+        }
+    }
 }
 
 /// How a send entry created its target before its message: as an independent actor or as a child of the run.
@@ -425,18 +500,21 @@ impl JournalEntry {
 }
 
 /// The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the
-/// replies it kept, the journal of its cleanup, and how it ended: the output `O` of a done run, or the reason of a
-/// failed one.
+/// replies it kept, the journal of its cleanup, how it ended: the output `O` of a done run, or the reason of a failed
+/// one, and the caller's reply route with whether the outcome was sent.
 ///
 /// On the wire: `{"input":{"user":"u1"},"journal":[{"kind":"step","id":"account","result":"a1"}],
 /// "status":"running","armed":"m1","replies":[],"cleanup":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`
 /// default to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`
 /// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
-/// one cancelling after its main code failed. A done run reads an absent `output` as `null`. A decoded state is
-/// checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end at most
-/// at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests
-/// consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run
-/// has an output, and only a failed run, which always has one, or a cancelling run has a reason. The schema describes
+/// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
+/// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
+/// was sent through it. A decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique
+/// valid ids, sleeps and deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals,
+/// waits and replies name earlier requests consistently, at most 2000 replies, the status agrees with `armed`,
+/// `cleanup` and any open wait, only a done run has an output, only a failed run, which always has one, or a
+/// cancelling run has a reason, only a run with a route has replied, and an ended run has an armed `Continue` only
+/// while its route waits for the outcome. The schema describes
 /// field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A
 /// journal given at the create is trusted as progress: replay checks its order and result types against the flow's
 /// code, not whether its effects happened.
@@ -453,7 +531,8 @@ pub struct FlowState<I, O = ()> {
     pub journal: Vec<JournalEntry>,
     /// The phase of the run.
     pub status: FlowStatus,
-    /// The `Continue` that executes the next step; none before the start, after recovery is needed, and once done.
+    /// The `Continue` that executes the next step, or that sends an ended run's outcome; none before the start, after
+    /// recovery is needed, and once ended without an outcome to send.
     pub armed: Option<MessageId>,
     /// The replies kept for requests of either journal.
     pub replies: Vec<FlowReply>,
@@ -466,6 +545,13 @@ pub struct FlowState<I, O = ()> {
     /// and cut at 1000 characters; also on a run cancelling after its main code failed, and `None` on every other run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Where the outcome goes: the route of the first [`FlowMsg::Start`], with its correlation id when an actor route
+    /// had none; `None` for a run started without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<ReplyRoute<FlowOutcome<Value>>>,
+    /// Whether the outcome was sent through `reply`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub replied: bool,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
@@ -481,8 +567,8 @@ struct RawState<I, O> {
     /// Running, cancelling, done, cancelled or failed; absent: running.
     #[serde(default)]
     status: FlowStatus,
-    /// The id of the armed `Continue`; absent or null when none is armed, and always on a done, cancelled or failed
-    /// run.
+    /// The id of the armed `Continue`; absent or null when none is armed, and on a done, cancelled or failed run
+    /// unless its outcome is still to be sent.
     #[serde(default)]
     armed: Option<MessageId>,
     /// The replies kept for requests, one per request; at most 2000; absent: none.
@@ -501,6 +587,12 @@ struct RawState<I, O> {
     #[serde(default)]
     #[schemars(length(max = 1000))]
     failure: Option<String>,
+    /// Where the outcome goes once the run ends: the route of the first `Start`; absent or null: none.
+    #[serde(default)]
+    reply: Option<ReplyRoute<FlowOutcome<Value>>>,
+    /// Whether the outcome was sent, only with a `reply`; absent: false.
+    #[serde(default)]
+    replied: bool,
     #[serde(skip)]
     output_type: PhantomData<fn() -> O>,
 }
@@ -526,6 +618,8 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             cleanup: raw.cleanup,
             output,
             failure: raw.failure,
+            reply: raw.reply,
+            replied: raw.replied,
         };
         state.check()?;
         Ok(state)
@@ -554,6 +648,8 @@ impl<I, O> FlowState<I, O> {
             cleanup: Vec::new(),
             output: None,
             failure: None,
+            reply: None,
+            replied: false,
         }
     }
 
@@ -599,6 +695,16 @@ impl<I, O> FlowState<I, O> {
             return Err(format!("the reply to {} names no request of the run", reply.request));
         }
         let open = |waits: &Waits| waits.open.is_some();
+        let ended = matches!(self.status, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed);
+        if self.replied && self.reply.is_none() {
+            return Err("only a run with a reply route has replied".to_owned());
+        }
+        if ended && self.armed.is_some() && (self.reply.is_none() || self.replied) {
+            return Err(format!(
+                "a {} run has an armed continuation only while its outcome is to be sent",
+                self.status.name()
+            ));
+        }
         match self.status {
             FlowStatus::Done if self.output.is_none() => Err("a done run has an output".to_owned()),
             FlowStatus::Running | FlowStatus::Cancelling | FlowStatus::Cancelled if self.output.is_some() => {
@@ -608,14 +714,9 @@ impl<I, O> FlowState<I, O> {
             FlowStatus::Running | FlowStatus::Done | FlowStatus::Cancelled if self.failure.is_some() => {
                 Err("only a failed or cancelling run has a failure reason".to_owned())
             }
-            FlowStatus::Failed if self.armed.is_some() => Err("a failed run has no armed continuation".to_owned()),
             FlowStatus::Running if !self.cleanup.is_empty() => Err("a running run has no cleanup entries".to_owned()),
-            FlowStatus::Done if self.armed.is_some() => Err("a done run has no armed continuation".to_owned()),
             FlowStatus::Done if !self.cleanup.is_empty() => Err("a done run has no cleanup entries".to_owned()),
             FlowStatus::Done if open(&main) => Err("a done run has no open wait".to_owned()),
-            FlowStatus::Cancelled if self.armed.is_some() => {
-                Err("a cancelled run has no armed continuation".to_owned())
-            }
             FlowStatus::Cancelled if open(&cleanup) => Err("a cancelled run has no open cleanup wait".to_owned()),
             _ => Ok(()),
         }
@@ -1411,6 +1512,57 @@ impl Step {
         };
         self.latch = Some(latch);
         Err(HandlerError::new(Suspend))
+    }
+
+    /// The request `id` that starts the run of the flow `F` at `to` with [`FlowMsg::Start`] and this request as its
+    /// reply route (ADR 0081): [`Step::wait`] or a join then returns the run's [`FlowOutcome`], typed by `F::Output`.
+    /// It is [`Step::request`] in every other way. The target is usually [`Target::child`] with the run's initial state,
+    /// so the run and its `Start` commit with the request entry and deleting the caller removes the run; with
+    /// [`Target::create`], a run that exists already keeps its state. A run has one caller: a run that saved another
+    /// route refuses this `Start` for good, and the wait stays open.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, FlowOutcome, FlowRun, FlowState, Step, Target};
+    ///
+    /// struct Verify;
+    ///
+    /// impl Flow for Verify {
+    ///     const TYPE: &'static str = "delivery.verify";
+    ///     type Input = String;
+    ///     type Output = u32;
+    ///
+    ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
+    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///     }
+    /// }
+    ///
+    /// struct Delivery;
+    ///
+    /// impl Flow for Delivery {
+    ///     const TYPE: &'static str = "delivery";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, build: String) -> HandlerResult {
+    ///         let run = FlowRun::<Verify>::named(format!("{build}-verify"));
+    ///         let initial = FlowState::new(build);
+    ///         let verify = step.request_flow::<Verify>("verify", Target::child(&run, &initial)).await?;
+    ///         match step.wait("verified", &verify).await? {
+    ///             FlowOutcome::FlowDone { output, .. } => step.run("publish", |_key| async move { Ok(output) }).await?,
+    ///             FlowOutcome::FlowCancelled { .. } => return Err(HandlerError::permanent("verify was cancelled")),
+    ///             FlowOutcome::FlowFailed { reason, .. } => return Err(HandlerError::permanent(reason)),
+    ///         };
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub async fn request_flow<'a, F: Flow>(
+        &mut self,
+        id: &str,
+        to: Target<'a, FlowRun<F>, FlowState<F::Input, F::Output>>,
+    ) -> Result<Request<FlowOutcome<F::Output>>, HandlerError> {
+        self.request(id, to, |reply: ReplyTo<FlowOutcome<F::Output>>| FlowMsg::start(reply)).await
     }
 
     /// The wait `id` for the reply to `request`: returns the reply decoded as a `T` once the journal holds this wait
@@ -2321,6 +2473,20 @@ fn reason(text: &str) -> String {
     cut
 }
 
+/// The reason of a run whose cleanup failed after its main code: `<main>; cleanup: <error>`, cut like [`reason`], but
+/// the main reason first, so that the cleanup's part stays visible: the main reason shrinks to the room the cleanup's
+/// part leaves, down to `…`, and only then is the cleanup's part cut.
+fn joined_reason(main: &str, cleanup: &str) -> String {
+    let tail = format!("; cleanup: {cleanup}").replace('\0', "\u{FFFD}");
+    let room = MAX_REASON.saturating_sub(tail.chars().count());
+    if main.chars().count() <= room {
+        return reason(&format!("{main}{tail}"));
+    }
+    let mut head: String = main.chars().take(room.saturating_sub(1)).collect();
+    head.push('…');
+    reason(&format!("{head}{tail}"))
+}
+
 /// The runner of the flow `F`: each run is one actor of type `F::TYPE`, hosted like any other.
 ///
 /// A public `Continue` to a running or cancelling run cancels its armed continuation, if any, and arms a fresh one due now with
@@ -2337,7 +2503,7 @@ fn reason(text: &str) -> String {
 /// out, selecting the kept replies of an all wait, with the next armed `Continue`, due now; a replayed open wait for
 /// which the run keeps enough replies commits received the same way, deadline or not. A flow that returns its output
 /// after replaying every entry saves it, marks the run done and clears `armed`; a done, cancelled or failed run ignores
-/// `Continue` and keeps its state until it is deleted. An execution that fails commits nothing; its message follows its
+/// `Continue`, except to send its outcome, and keeps its state until it is deleted. An execution that fails commits nothing; its message follows its
 /// retry policy, and its watchers are told as for any actor. The flow code's own error is the exception (ADR 0080):
 /// when it is permanent or on the last attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup
 /// as a `Cancel` does, so no watcher is told and the run ends failed after its cleanup. The runner installs no watch.
@@ -2366,6 +2532,14 @@ fn reason(text: &str) -> String {
 /// of both journals included, and closes only the open wait at the end of the cleanup journal; the main journal never
 /// changes.
 ///
+/// A `Start` saves its route as [`FlowMsg::Start`] says and then acts as a public `Continue`. The turn that ends a run
+/// with a saved route (done, cancelled or failed) arms a `Continue` in place of clearing `armed`; that `Continue`, or any
+/// other that reaches the ended run while its outcome is not sent, sends the [`FlowOutcome`] through the route in a
+/// turn of its own, with the route's correlation id or else its own, marks it sent, clears `armed` and cancels an armed
+/// `Continue` other than itself. A send that fails, such as one to a caller that was deleted, fails that turn only: the
+/// run stays ended, its watchers are told as for any message, and a later public `Continue` sends it again. A run
+/// without a route sends nothing.
+///
 /// A host or a worker of 0.18.3 or earlier refuses `Cancel` for good, and one of 0.18.4 marks the run cancelled
 /// without its cleanup, or refuses the messages of a cancelling run for good: upgrade every host and worker of a flow
 /// type before sending it. A host or a worker of 0.18.1 refuses the reply to a wait with a deadline, and one of 0.18.2
@@ -2387,13 +2561,23 @@ impl<F: Flow> Actor for FlowActor<F> {
     type State = FlowState<F::Input, F::Output>;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: FlowMsg) -> HandlerResult {
+        let saved = match &message {
+            FlowMsg::Start { reply } => save_route(turn, reply.clone())?,
+            _ => false,
+        };
         let phase = match turn.state().status {
             FlowStatus::Running => Phase::Main,
             FlowStatus::Cancelling => Phase::Cleanup,
-            FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => return Ok(()),
+            FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => {
+                return match message {
+                    FlowMsg::Continue => send_outcome(turn).await,
+                    FlowMsg::Start { .. } if saved => send_outcome(turn).await,
+                    _ => Ok(()),
+                };
+            }
         };
         match message {
-            FlowMsg::Continue => {}
+            FlowMsg::Continue | FlowMsg::Start { .. } => {}
             FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value),
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
             FlowMsg::Cancel => return Ok(()),
@@ -2513,10 +2697,86 @@ async fn settle<F: Flow>(
                 Phase::Cleanup => FlowStatus::Cancelled,
             };
             state.output = output;
-            state.armed = None;
-            Ok(())
+            ended(turn)
         }
     }
+}
+
+/// Finishes the turn that ended the run: it arms the `Continue` that sends the outcome when a route is saved (ADR
+/// 0081), and clears `armed` otherwise. The outcome is never sent in this commit: a send to a missing actor would
+/// reject it, and the run would never end.
+fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+    if turn.state().reply.is_some() {
+        return arm(turn, None);
+    }
+    turn.state_mut().armed = None;
+    Ok(())
+}
+
+/// Saves the route of a `Start` when the run has none, an actor route without a correlation id with the `Start`'s:
+/// true when it saved it now. The same route again is no change; another one fails the turn for good, as a run has one
+/// caller.
+fn save_route<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    route: ReplyRoute<FlowOutcome<Value>>,
+) -> Result<bool, HandlerError> {
+    let route = match route {
+        ReplyRoute::Actor { to, correlation: None } => {
+            ReplyRoute::Actor { to, correlation: turn.message().correlation_id.clone() }
+        }
+        route => route,
+    };
+    match &turn.state().reply {
+        None => {
+            turn.state_mut().reply = Some(route);
+            Ok(true)
+        }
+        Some(saved) if *saved == route => Ok(false),
+        Some(saved) => Err(HandlerError::permanent(format!(
+            "the run {} has a caller already, {}; a run has one caller, so this start to {} is refused",
+            turn.self_address(),
+            route_text(saved),
+            route_text(&route)
+        ))),
+    }
+}
+
+/// A route as its wire shows it, for diagnostics.
+fn route_text(route: &ReplyRoute<FlowOutcome<Value>>) -> String {
+    serde_json::to_string(route).unwrap_or_else(|_| format!("{route:?}"))
+}
+
+/// Sends an ended run's outcome through its saved route, when it has not been sent, marks it sent and clears `armed`,
+/// cancelling an armed `Continue` other than this message (ADR 0081). A send that fails leaves the run as it was, for a
+/// later `Continue`.
+async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+    let state = turn.state();
+    let Some(route) = state.reply.clone().filter(|_| !state.replied) else {
+        return Ok(());
+    };
+    let run = turn.self_address().clone();
+    let outcome = match state.status {
+        FlowStatus::Done => {
+            let output = state.output.as_ref().map(serde_json::to_value).transpose().map_err(|e| {
+                HandlerError::permanent(format!("the output of the run does not encode for its outcome: {e}"))
+            })?;
+            FlowOutcome::FlowDone { run, output: output.unwrap_or(Value::Null) }
+        }
+        FlowStatus::Cancelled => FlowOutcome::FlowCancelled { run },
+        FlowStatus::Failed => FlowOutcome::FlowFailed { run, reason: state.failure.clone().unwrap_or_default() },
+        FlowStatus::Running | FlowStatus::Cancelling => unreachable!("only an ended run has an outcome"),
+    };
+    route.send(turn, &outcome).await.map_err(|e| match e {
+        TurnError::Store(_) => HandlerError::new(e),
+        e => HandlerError::permanent(format!("the outcome of the run cannot be sent to {}: {e}", route_text(&route))),
+    })?;
+    if let Some(old) = turn.state().armed.clone().filter(|old| *old != turn.message().id) {
+        turn.cancel(&old)?;
+    }
+    let state = turn.state_mut();
+    state.replied = true;
+    state.armed = None;
+    Ok(())
 }
 
 /// Handles an error of the flow code in `phase` (ADR 0080): it fails the turn while the executing `Continue`'s retry
@@ -2536,14 +2796,12 @@ fn fail<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, error: HandlerErro
             cancel::<F>(turn)
         }
         Phase::Cleanup => {
-            let text = match &state.failure {
-                Some(main) => format!("{main}; cleanup: {}", error.reason()),
-                None => format!("cleanup: {}", error.reason()),
-            };
-            state.failure = Some(reason(&text));
+            state.failure = Some(match &state.failure {
+                Some(main) => joined_reason(main, &error.reason()),
+                None => reason(&format!("cleanup: {}", error.reason())),
+            });
             state.status = FlowStatus::Failed;
-            state.armed = None;
-            Ok(())
+            ended(turn)
         }
     }
 }
@@ -2754,6 +3012,22 @@ mod tests {
         }
     }
 
+    /// The cleanup's part of a joined reason stays visible: the main reason is cut first (ADR 0080, flow-request-target).
+    #[test]
+    fn a_joined_reason_cuts_the_main_reason_first() {
+        assert_eq!(joined_reason("main", "boom"), "main; cleanup: boom");
+        let main = "m".repeat(MAX_REASON);
+        let joined = joined_reason(&main, "boom\0");
+        assert_eq!(joined.chars().count(), MAX_REASON);
+        assert!(joined.ends_with("…; cleanup: boom\u{FFFD}"), "{joined}");
+        assert!(joined.starts_with("mmm"));
+        let fits = "m".repeat(MAX_REASON - "; cleanup: boom".len());
+        assert_eq!(joined_reason(&fits, "boom"), format!("{fits}; cleanup: boom"));
+        let long = joined_reason(&main, &"c".repeat(2 * MAX_REASON));
+        assert_eq!(long.chars().count(), MAX_REASON);
+        assert!(long.starts_with("…; cleanup: ccc") && long.ends_with("c…"), "{long}");
+    }
+
     #[test]
     fn an_inconsistent_state_is_refused() {
         let late = time::format_instant(time::add(MAX_INSTANT, std::time::Duration::from_micros(1)).unwrap());
@@ -2764,7 +3038,7 @@ mod tests {
             (serde_json::json!({"input": 1, "journal": [step("a"), sleep("2026-01-01T00:00:00Z")]}), "twice"),
             (serde_json::json!({"input": 1, "journal": [sleep(&late)]}), "must not end after"),
             (serde_json::json!({"input": 1, "journal": many}), "at most 1000"),
-            (serde_json::json!({"input": 1, "status": "done", "armed": "m1"}), "no armed"),
+            (serde_json::json!({"input": 1, "status": "done", "armed": "m1"}), "only while its outcome"),
         ] {
             let decoded = decode(state.clone());
             assert!(decoded.as_ref().is_err_and(|e| e.to_string().contains(why)), "{decoded:?} for {why}");
@@ -2995,8 +3269,8 @@ mod state_tests {
         accepted(with("cancelled", vec![step("a")], vec![], vec![step("a")]));
         refused(with("running", vec![], vec![], vec![step("a")]), "a running run has no cleanup");
         refused(with("done", vec![], vec![], vec![step("a")]), "a done run has no cleanup");
-        refused(json!({"input": 1, "status": "done", "armed": "m9"}), "a done run has no armed");
-        refused(json!({"input": 1, "status": "cancelled", "armed": "m9"}), "a cancelled run has no armed");
+        refused(json!({"input": 1, "status": "done", "armed": "m9"}), "a done run has an armed continuation only");
+        refused(json!({"input": 1, "status": "cancelled", "armed": "m9"}), "a cancelled run has an armed continuation");
         accepted(json!({"input": 1, "status": "cancelling", "armed": "m9"}));
         let asked = vec![request("r", "m1"), open("w", &["m1"], "all")];
         accepted(running(asked.clone(), vec![]));
@@ -3037,9 +3311,42 @@ mod state_tests {
             "failure": "why"}));
         assert_eq!(failed.status, FlowStatus::Failed);
         refused(json!({"input": 1, "status": "failed"}), "a failed run has a reason");
-        refused(json!({"input": 1, "status": "failed", "failure": "why", "armed": "m9"}), "a failed run has no armed");
+        refused(json!({"input": 1, "status": "failed", "failure": "why", "armed": "m9"}), "a failed run has an armed");
         let written = serde_json::to_value(&failed).unwrap();
         assert_eq!((written["status"].clone(), written.get("output")), (json!("failed"), None));
+    }
+
+    /// ADR 0081: `replied` needs a route, and an ended run is armed only while its outcome is to be sent.
+    #[test]
+    fn a_route_is_replied_once_and_an_ended_run_is_armed_only_for_its_outcome() {
+        let route = json!({"actor": "callers/a", "correlation": "c1"});
+        refused(json!({"input": 1, "replied": true}), "only a run with a reply route has replied");
+        refused(json!({"input": 1, "status": "done", "replied": true}), "only a run with a reply route");
+        for (status, extra) in [("done", json!({})), ("cancelled", json!({})), ("failed", json!({"failure": "why"}))] {
+            let with = |fields: Value| {
+                let mut state = json!({"input": 1, "status": status});
+                for (key, value) in extra.as_object().unwrap().iter().chain(fields.as_object().unwrap()) {
+                    state[key] = value.clone();
+                }
+                state
+            };
+            let waiting = accepted(with(json!({"reply": route, "armed": "m9"})));
+            assert_eq!((waiting.armed.is_some(), waiting.replied), (true, false), "{status}");
+            accepted(with(json!({"reply": route, "replied": true})));
+            accepted(with(json!({"reply": route})));
+            refused(
+                with(json!({"reply": route, "replied": true, "armed": "m9"})),
+                "only while its outcome is to be sent",
+            );
+            refused(with(json!({"armed": "m9"})), "only while its outcome is to be sent");
+        }
+        let running = accepted(json!({"input": 1, "armed": "m9", "reply": {"run": "callers/f", "request": "m1"}}));
+        let written = serde_json::to_value(&running).unwrap();
+        assert_eq!(written["reply"], json!({"run": "callers/f", "request": "m1"}));
+        assert_eq!(written.get("replied"), None, "false is not written");
+        let fresh = serde_json::to_value(FlowState::<Value>::new(json!(1))).unwrap();
+        assert_eq!((fresh.get("reply"), fresh.get("replied")), (None, None), "a state without a route is unchanged");
+        refused(json!({"input": 1, "reply": {"actor": "callers/a", "run": "callers/f", "request": "m1"}}), "actor");
     }
 
     /// Scenario: Unknown or reused request.

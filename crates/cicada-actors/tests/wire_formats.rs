@@ -1853,13 +1853,14 @@ impl Flow for SignUpFlow {
     }
 }
 
-/// The hash of the test flow's contract since 0.27.0 (ADR 0080): the status `failed` and the fields `output` and
-/// `failure` changed it from the hash of 0.18.0, `sha256:6ab4427f…`.
-const FLOW_HASH_OF_0_27_0: &str = "sha256:1b97d2b00f5ffbf9bcc29da1f89f47fda9760cc4a01e3f441e18a28ba1ae13a1";
+/// The hash of the test flow's contract since 0.27.0: the status `failed` and the fields `output` and `failure` (ADR
+/// 0080), and the message `Start` and the fields `reply` and `replied` (ADR 0081), changed it from the hash of 0.18.0,
+/// `sha256:6ab4427f…`.
+const FLOW_HASH_OF_0_27_0: &str = "sha256:20fc99d25cb83b9ca1d9b0d829f98b21037e64515ed0cbe85f2c26d14bf3f3c9";
 
 /// A flow's contract is the host's: pinned with the actor tests, not in `docs/reference/contracts`. It holds the sleep
 /// entry of the journal, so a flow that sleeps, as this one does since sleeps were added, has the fixture of before.
-/// Its hash changed in 0.27.0, with the ends of a run (ADR 0080).
+/// Its hash changed in 0.27.0, with the ends of a run (ADR 0080) and the start with a reply route (ADR 0081).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();
@@ -1887,6 +1888,8 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
         "failed",
         "output",
         "failure",
+        "reply",
+        "replied",
     ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
@@ -1894,6 +1897,7 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
     let required = |schema: &Value| schema["required"].as_array().unwrap().clone();
     assert_eq!(required(&json["messages"]["Reply"]), [json!("request"), json!("value")]);
     assert!(json["messages"]["Cancel"]["properties"].as_object().unwrap().is_empty());
+    assert_eq!(required(&json["messages"]["Start"]), [json!("reply")]);
     let defs = &json["state"]["$defs"];
     assert_eq!(required(&defs["FlowReply"]), [json!("request"), json!("value")]);
     let fields = &json["state"]["properties"];

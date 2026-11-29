@@ -51,8 +51,8 @@ pub use debouncer::{DebouncedMessage, Debouncer, DebouncerActor, DebouncerMsg, D
 pub use error::EncodeError;
 pub use event::{Event, EventActor, EventMsg, EventState};
 pub use flow::{
-    Cleanup, CreateKind, Flow, FlowActor, FlowMsg, FlowReply, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply,
-    ReplyTo, Request, Step, Target, WaitMode, WaitOutcome, Waited,
+    Cleanup, CreateKind, Flow, FlowActor, FlowMsg, FlowOutcome, FlowReply, FlowRun, FlowState, FlowStatus,
+    JournalEntry, MainReply, ReplyTo, Request, Step, Target, WaitMode, WaitOutcome, Waited,
 };
 pub use heartbeat_watch::{
     HeartbeatStatus, HeartbeatWatch, HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, InvalidHeartbeat,
