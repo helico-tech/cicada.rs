@@ -1059,7 +1059,7 @@ external effects remain at least once. Never reuse a run key for a different job
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion |
+| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
 | Available in 0.18.5 | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
@@ -1290,6 +1290,27 @@ a write. Cleanup needs new requests, since no later wait can reuse any of the cl
 A one-request all join replays the matching single wait; a first join stays distinct even with one request.
 See [0.18.3 rollout](../how-to/upgrading.md#enable-flow-joins-in-0183) before enabling joins.
 
+### Waiting for another run
+
+From 0.27.0 a reusable flow can be started and awaited by flows and by actors
+([ADR 0081](../adr/0081-a-flow-run-as-the-target-of-a-request.md)). From a flow, call
+`step.request_flow::<F>(id, Target::child(&run, &FlowState::new(input)))` and wait for the returned request like any
+other: the wait returns a `FlowOutcome<F::Output>`, matched as `FlowDone { output, .. }`, `FlowCancelled { .. }` or
+`FlowFailed { reason, .. }`. The child run and its `Start` commit with the request entry, and deleting the caller deletes
+the child; the target's type pins the output, so `FlowState::new` needs no `<_>` here. From an actor, create the run
+and send `FlowMsg::start(ReplyRoute::actor(turn.self_address().clone()).correlation(id))` in the same turn; the actor's
+message family holds the three outcome variants with the same names and fields, and the outcome carries the route's
+correlation id. The rustdoc of `Step::request_flow` shows a flow caller, and `CallerActor` in
+[flow_request.rs](../../crates/cicada-actors/tests/flow_request.rs) an actor caller.
+
+- A run has one caller: a second `Start` with another route fails for good. Start one run per caller.
+- The outcome is sent after the end, in a turn of its own. If the caller is gone, only that outcome message fails;
+  a public `Continue` to the run sends it again.
+- A run started by a plain `Continue` sends no outcome; a late `Start` to an ended run without a route gets the
+  outcome at once.
+- The outcome wraps the output, which must stay at most 60 levels deep.
+- Hosts and workers of 0.26 or earlier refuse `Start`: upgrade every node of the flow type first.
+
 ### How a run ends
 
 A run's `status` is `running`, `cancelling`, `done`, `cancelled` or, from 0.27.0, `failed`:
@@ -1365,7 +1386,8 @@ the cancelled Continue has no turn. Change hints are best effort: reread status,
 | Pause | Holds pending messages, including Cancel, until resume |
 | Purge | Discards pending messages, including a queued Cancel; does not end the run |
 | Delete | Removes the run, descendants and mailbox; a queued Cancel never runs |
-| `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs |
+| `FlowMsg::Start { reply }` | Starts like Continue and saves the caller's route; the outcome goes there when the run ends |
+| `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs, except sending an outcome not sent yet |
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.
 [Upgrade all hosts and workers](../how-to/upgrading.md#enable-flow-cleanup-in-0185) before relying on cleanup.

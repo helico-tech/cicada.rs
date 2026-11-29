@@ -143,7 +143,11 @@ actor, pass a trait implementation into the actor instead, as `ContainerRuntime`
 A port used by both flows and actors can own one request message with a
 [`ReplyRoute<PortReply>`](actors.md#requests-and-reply-waits) field. Its reply family uses `#[serde(tag = "type")]`,
 and each actor caller's own family accepts the reply variants by name and fields: encode each port reply with
-`message::encode` and decode it as the caller's family to test that match.
+`message::encode` and decode it as the caller's family to test that match. A reusable flow is a request target too: its
+port is `FlowMsg::Start { reply }`, which a flow caller sends with `step.request_flow` and an actor caller with
+`FlowMsg::start` and an actor route, and both get one `FlowOutcome` per run. Use it when several callers start a job
+with fixed steps and each waits for its result; one run serves one caller ([waiting for another
+run](actors.md#waiting-for-another-run)).
 
 Host one implementation per type name on a node. The contract hash comes from the type name, the message family and
 the state schema: a fake with another state type gets another hash, and one with the same state type gets the same hash

@@ -283,7 +283,8 @@ clients require, as 0.6.0 does, needs its clients upgraded together with the nod
 
 ## Upgrade to 0.27.0
 
-**Version 0.27.0 changes every flow contract** ([ADR 0080](../adr/0080-flow-runs-end-with-an-output-or-a-failure.md)).
+**Version 0.27.0 changes every flow contract** ([ADR 0080](../adr/0080-flow-runs-end-with-an-output-or-a-failure.md),
+[ADR 0081](../adr/0081-a-flow-run-as-the-target-of-a-request.md)).
 
 - Every `Flow` impl adds `type Output`: write `type Output = ();` and keep `Ok(())`, or return a real result.
 - `FlowState::new(input)` needs its output type pinned: `FlowState::<_>::new(input)`, or a typed binding. Code that
@@ -291,8 +292,9 @@ clients require, as 0.6.0 does, needs its clients upgraded together with the nod
 - A done run saved before 0.27.0 has no `output`, and decodes only when `null` fits the flow's new output type. A flow
   that now returns a real result, such as a `String`, cannot read its old done runs: delete them in the maintenance
   window, or use `Option<T>` as the output type.
-- An exhaustive `match` on `FlowStatus` needs a `Failed` arm, and `FlowState` literals need `output` and `failure`, or
-  `..FlowState::<_>::new(input)`.
+- An exhaustive `match` on `FlowStatus` needs a `Failed` arm, and one on `FlowMsg` a `Start` arm. `FlowState` literals
+  need `output`, `failure`, `reply` and `replied`, or `..FlowState::<_>::new(input)`.
+- Upgrade every host and worker of a flow type before any caller sends `FlowMsg::Start`: an older node refuses it.
 - Every flow type's contract hash changes, and nodes on the old code reject the new registration with a
   `ContractConflict`: follow [Changing a contract](../operations.md#changing-a-contract), with a new type name or a
   maintenance window.
