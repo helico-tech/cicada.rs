@@ -71,6 +71,7 @@ None.
 
 ## Status
 
-`cargo test -p cicada-actors --test reply_route` (7 passed), `cargo test -p cicada-actors --doc`,
-`cargo test -p cicada-examples --test docs` and the finishing checks of `cicada-actors` pass (see the builder's
-report). All prose above is proposed; none is written yet.
+`cargo test -p cicada-actors --test reply_route` (7 passed), `cargo test -p cicada-actors --doc` (48 and 7 passed),
+`cargo test -p cicada-examples --test docs` (11 passed), `cargo fmt --all --check`, `cargo clippy -p cicada-actors
+--all-targets --all-features -- -D warnings`, `cargo test -p cicada-actors --all-features` (821 passed, 0 failed) and
+`openspec validate reply-best-effort --strict` pass. All prose above is proposed; none is written yet.
