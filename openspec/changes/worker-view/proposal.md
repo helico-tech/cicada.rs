@@ -38,7 +38,8 @@ After `test-probe`. No following change.
 
 Crates: cicada, cicada-axum, cicada-client.
 
-`crates/cicada/src/schema.rs` (an appended migration), the store backends and the conformance suite
+`crates/cicada/src/store/sqlite/schema.rs` and `crates/cicada/src/store/postgres/schema.rs` (an appended
+migration), the store backends and the conformance suite
 (`crates/cicada/src/tests/conformance`), the core lease path, `crates/cicada/src/api` (the view),
 `crates/cicada-axum` (the route), `crates/cicada-client` (`workers()`). Regenerated `docs/openapi.json`. A new ADR and
 a `node-view` (or new `worker-view`) spec delta. Docs handoff: the HTTP guide and operations text about seeing

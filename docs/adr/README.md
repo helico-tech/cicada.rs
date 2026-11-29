@@ -88,6 +88,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0081](0081-a-flow-run-as-the-target-of-a-request.md) | `FlowMsg::Start { reply }` starts a run with a reply route; its end is replied as `FlowDone`, `FlowCancelled` or `FlowFailed` in a turn of its own. |
 | [0082](0082-remove-the-tray.md) | The tray is removed before 0.26.0 with what existed only for it; no GUI and no GUI rules remain. Supersedes 0074. |
 | [0083](0083-one-gate-per-batch.md) | Builders run no gate; the change loop gates each batch once (release prepared before it), groups sibling changes and releases per batch. |
+| [0084](0084-a-worker-list-from-lease-requests.md) | Lease requests record their worker, throttled to one write per 10 s per server, in a display-only `workers` table (migration 9); `GET /workers` lists them with the node status rule. Amends 0048 and 0040. |
 
 ## Design questions
 
