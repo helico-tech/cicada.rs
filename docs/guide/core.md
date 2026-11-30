@@ -235,6 +235,63 @@ async fn main() -> anyhow::Result<()> {
 `Store` clones share one backend; `ActorSystem` clones share one node. The caller owns the store.
 For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../operations.md#shutdown-and-probes).
 
+### The actor API of start-up code
+
+`cicada::ActorApi` (from 0.29.0, [ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)) is the small set of calls
+that start-up code needs, such as [App](app.md#run-it-as-a-binary)'s `on_start` hooks and background tasks, which get
+the node as an `Arc<dyn ActorApi>`. `ActorSystem` implements it. Its six calls:
+
+| Call | Result |
+| --- | --- |
+| `node_id()`, `hosted_types()` | As on `ActorSystem` |
+| `create_actor_with(address, state, options)` | `true` when created, `false` when the actor existed and was left untouched |
+| `send_message(to, message_type, payload, options)` | A `SendReceipt { id, deliver_at, duplicate }`; a repeated id is `Ok` with `duplicate: true` |
+| `watch(target, watcher)` | `true` when the watch is new |
+| `store_node()` | `Some(ActorSystem)` on a node on the store, otherwise `None` |
+
+The typed `create`, `create_with`, `send` and `send_with` are methods of `dyn ActorApi` itself, so an
+`Arc<dyn ActorApi>` needs no import. On the struct, `ActorSystem`'s own methods win and still return
+`CreateActorResult` and `SendResult`; through the trait they return `bool` and `SendReceipt`:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@15
+# Ok(())
+# }
+-->
+```rust
+use cicada::store::MessageId;
+use cicada::{ActorApi, SendOptions};
+use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
+use cicada_test::TestActors;
+
+let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
+let api: &dyn ActorApi = test.system();
+let reports = Reports { tenant: "acme".into() };
+assert!(api.create(&reports, &ReportsState::default()).await?); // created
+assert!(!api.create(&reports, &ReportsState::default()).await?); // existed, left untouched
+let once = SendOptions::new().id(MessageId::new("sync-1")?);
+let first = api.send_with(&reports, ReportsMsg::SyncFinished { imported: 5 }, once.clone()).await?;
+let again = api.send_with(&reports, ReportsMsg::SyncFinished { imported: 5 }, once).await?;
+assert!(!first.duplicate && again.duplicate);
+assert!(api.store_node().is_some()); // a node on the store
+```
+
+A refusal is an error, `cicada::ActorApiError`, named by what failed:
+
+| Kind | Meaning |
+| --- | --- |
+| `NoSuchType` | The type is not registered |
+| `NoSuchInstance` | The target instance does not exist |
+| `Invalid` | The call was malformed or refused by a check (payload, schema, limits, an id used for another target or message type, a watcher type without `Failed` and `Stopped`): change it |
+| `Unavailable` | Temporary: a retry can fix it, and a mutation may have applied |
+| `Fatal` | A retry cannot fix it and it is not the caller's input, such as corrupt stored data or a node that cannot start |
+
+On the store, `StoreError::Unavailable` is `Unavailable`, and `StoreError::Corrupt` and `OpError::Start` are `Fatal`;
+`impl From<OpError> for ActorApiError` gives that mapping to a host's own `ActorApi`. The store side does not check
+the schema of a type the node does not host. Work beyond these calls takes the node with `store_node()`.
+
 ### Pin an actor to an executor
 
 Use a pin when a turn must act on a resource only one machine can reach. Give that executor a stable, unique

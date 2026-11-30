@@ -948,9 +948,10 @@ assert_eq!(*orphans.lock().unwrap(), ["ci-left"]); // at the second round, 5 min
 assert!(runtime.inspect("ci-left").await.is_ok()); // and not removed
 ```
 
-In a host, run it as an [app task](app.md#run-it-as-a-binary) like the [log archiver](#archive-the-logs), with the node's
-`ActorSystem` and `stopping.wait()` as the stop, once per Docker daemon. `on_orphan` is a plain function: to send a
-message, spawn a task or push into a channel from it. `OrphanWatch::new` refuses a zero `interval`. Mind these limits:
+In a host, run it as an [app task](app.md#run-it-as-a-binary) like the [log archiver](#archive-the-logs), with the node
+from `system.store_node()` and `stopping.wait()` as the stop, once per Docker daemon. `on_orphan` is a plain function:
+to send a message, spawn a task or push into a channel from it. `OrphanWatch::new` refuses a zero `interval`. Mind these
+limits:
 
 - What it reported is kept in memory: after a restart each orphan is reported once more. An orphan whose actor
   appears is dropped, and reported again only after its actor is gone for two rounds again; a removed one is forgotten.

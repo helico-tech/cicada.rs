@@ -296,6 +296,19 @@ Do not roll back to 0.28 while a container actor has a route: a 0.28 node refuse
 hash differs, and even with a matching contract its decoder would ignore the `reply` field, so the end would go
 nowhere.
 
+**`App::on_start` and `App::task` take the node as an `Arc<dyn ActorApi>`** ([ADR
+0086](../adr/0086-one-actor-api-for-start-up-code.md), [the actor
+API](../guide/core.md#the-actor-api-of-start-up-code)), no longer as `&ActorSystem`; `App::http` keeps `&ActorSystem`.
+
+- A hook that matched `CreateActorResult`, `SendResult` or `WatchResult` matches `bool`, `SendReceipt` and `bool`.
+- A refusal, such as `NoSuchType`, is now an error: a hook that let it pass through `?` now stops the start.
+- A call that is not on the trait, such as `system.now()`, goes through `system.store_node()`, which is `Some` on a
+  node on the store: handle `None` or turn it into an error.
+- A placement member's `member.run(system, ..)` becomes `member.run(node, ..)` with the node from
+  `system.store_node()`.
+
+The store schema and the wire formats do not change with this.
+
 ## Upgrade to 0.28.1
 
 **Version 0.28.1 changes the contracts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and

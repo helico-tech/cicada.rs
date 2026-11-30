@@ -41,7 +41,11 @@ aborted with a warning. Serve keeps answering HTTP until the node and the tasks 
 after both. A task's error after the stop is a warning, not a failure.
 
 **Host hooks.** `on_start` runs after the local node starts and before serve listens; use it to create required actors.
-Errors stop the node. `observe`, `node_config` and `version` configure the host. Use `run_async` from an async main;
+Errors stop the node. From 0.29.0 it gets the node as an `Arc<dyn ActorApi>` ([ADR
+0086](../adr/0086-one-actor-api-for-start-up-code.md), see [the actor API](core.md#the-actor-api-of-start-up-code)):
+`system.create(&r, &state).await?` is `true` when it created the actor and `false` when the actor existed, and a refusal
+such as `NoSuchType` is an error, so `?` stops the start on it. Work beyond the trait's calls takes the node from
+`system.store_node()`. `observe`, `node_config` and `version` configure the host. Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
 commands by checking `cicada_app::node_command` before building dependencies.
 
@@ -49,8 +53,9 @@ commands by checking `cicada_app::node_command` before building dependencies.
 `App::task` (from 0.22.0, [ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
 `on_start`: nothing watches that one, so a crash leaves the node running with `/ready` at 200. A task starts in `serve`
 and in a worker on the store, after every `on_start`, in the order of the calls, and before serve listens. It gets
-the node's `ActorSystem` and a `Stopping`, and must run until the stop: watch `stopping.wait()` and return when it
-completes.
+the node as an `Arc<dyn ActorApi>` and a `Stopping`, and must run until the stop: watch `stopping.wait()` and return
+when it completes. Work beyond the trait's calls takes the node from `system.store_node()`, which is `None` where
+there is no store.
 
 ```rust,no_run
 use std::time::Duration;
