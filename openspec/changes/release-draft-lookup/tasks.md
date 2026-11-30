@@ -14,5 +14,5 @@ Fast lane (the release script and its tests only). Version: none (no crate chang
   only on the second lookup is published in one run; a draft that never shows up after a successful create fails
   with the empty-lookup message; a failed create with no draft fails with the exit code and stderr. Verify:
   `python3 -m unittest discover -s scripts -p 'test_*.py'`.
-- [ ] 4. **Handoff and finishing checks** (ADR 0083: no gate). `docs-handoff.md` says `None` (no user-visible
+- [x] 4. **Handoff and finishing checks** (ADR 0083: no gate). `docs-handoff.md` says `None` (no user-visible
   change; maintainers only) and `Version: none`. Run the script tests once more; commit.
