@@ -144,9 +144,12 @@ two blocks (54 passed, 2 failed).
 
 ## Status
 
-- Ran: `cargo test -p cicada --all-features` (lib and `tests/actor_api.rs` included), `cargo test -p cicada-app
-  --all-features`, `cargo test -p cicada-sample-service`, `cargo doc -p cicada --no-deps` (no warnings),
-  `cargo test -p cicada-examples --doc` (the two blocks above fail, as expected). Results of the finishing checks are in
-  the builder's report.
+- Finishing checks: `cargo fmt --all --check` clean; `cargo clippy -p cicada -p cicada-app -p cicada-sample-service
+  --all-targets --all-features -- -D warnings` clean; `cargo test -p cicada --all-features` with PostgreSQL 1933
+  passed, 0 failed; `cargo test -p cicada-app --all-features` 209 passed, 0 failed; `cargo test -p
+  cicada-sample-service` 38 passed, 0 failed; E2E `ClusterExamplesTest` (the sample's start hook makes the pricing
+  and payments singletons the carts and sagas use) 5 passed; `openspec validate actor-system-trait --strict` valid;
+  `cargo doc -p cicada --no-deps` without warnings.
+- `cargo test -p cicada-examples --doc`: 54 passed, 2 failed, exactly the two Blocking blocks (task 4 stays unticked).
 - Everything above is proposed text; no protected file was edited. The two Blocking blocks wait for the docs
   session's fixes.

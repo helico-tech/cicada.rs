@@ -94,10 +94,13 @@ pub(crate) type HttpFn = Box<dyn FnOnce(Router, &ActorSystem) -> Router + Send>;
 /// A function of `App::on_start`.
 pub(crate) type OnStartFn = Box<dyn FnOnce(Arc<dyn ActorApi>) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
+/// A function of `App::task`.
+pub(crate) type TaskFn = Box<dyn FnOnce(Arc<dyn ActorApi>, Stopping) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
+
 /// A task of `App::task`: its name and its function.
 pub(crate) struct HostTask {
     pub name: String,
-    pub run: Box<dyn FnOnce(Arc<dyn ActorApi>, Stopping) -> BoxFuture<'static, anyhow::Result<()>> + Send>,
+    pub run: TaskFn,
 }
 
 /// What the host gave `App` for a node.

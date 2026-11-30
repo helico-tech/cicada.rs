@@ -25,7 +25,7 @@ spec is `specs/app/spec.md`. Built first of three grouped siblings (ADR 0083), t
   doc blocks break: the docs session fixes them before landing); ADR 0086 stays Proposed. No edit to `README.md`,
   `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --doc` names exactly the two blocks the
   design lists, nothing else.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-app
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-app
   -p cicada-sample-service --all-targets --all-features -- -D warnings`; `cargo test -p cicada --all-features` with
   PostgreSQL; `cargo test -p cicada-app --all-features`; the sample-service E2E class
   (`CICADA_E2E=1 CICADA_E2E_ONLY=<its class, see e2e/README.md>`); `openspec validate actor-system-trait --strict`;
