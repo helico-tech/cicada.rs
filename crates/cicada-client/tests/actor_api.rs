@@ -201,7 +201,10 @@ fn the_success_statuses_of_the_actor_api_fixture_are_the_documented_ones() {
         let (method, route) = (row["method"].as_str().unwrap().to_lowercase(), row["path"].as_str().unwrap());
         let operation = &document["paths"][route][&method];
         assert_eq!(operation["operationId"], row["operationId"], "{method} {route}");
-        let mut documented: Vec<String> = operation["responses"].as_object().unwrap().keys().cloned().collect();
+        let responses = operation["responses"].as_object().unwrap().keys();
+        // The token check's refusals are documented too; this compares the success statuses.
+        let mut documented: Vec<String> =
+            responses.filter(|k| !["401", "403"].contains(&k.as_str())).cloned().collect();
         documented.sort();
         let mut wanted: Vec<String> = statuses.iter().map(u16::to_string).chain(["default".to_owned()]).collect();
         wanted.sort();

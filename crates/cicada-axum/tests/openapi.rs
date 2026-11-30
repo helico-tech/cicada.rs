@@ -5,9 +5,9 @@ mod common;
 use std::path::PathBuf;
 
 use axum::http::{Method, StatusCode};
-use cicada_axum::{actor_api, actor_api_read, openapi_document};
+use cicada_axum::{OPEN_ROUTES, WORKER_ROUTES, actor_api, actor_api_read, openapi_document};
 use common::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const WRITES: [&str; 4] = ["put", "post", "delete", "patch"];
 
@@ -76,7 +76,9 @@ fn the_success_statuses_of_the_fixtures_are_the_documented_ones() {
         let (method, route) = (row["method"].as_str().unwrap().to_lowercase(), row["path"].as_str().unwrap());
         let operation = &document["paths"][route][&method];
         assert_eq!(operation["operationId"], row["operationId"], "{method} {route}");
-        let documented: Vec<&String> = operation["responses"].as_object().unwrap().keys().collect();
+        let responses = operation["responses"].as_object().unwrap().keys();
+        // The token check's refusals are documented too; this compares the success statuses.
+        let documented: Vec<&String> = responses.filter(|k| !["401", "403"].contains(&k.as_str())).collect();
         let code = row["status"].to_string();
         assert_eq!(documented, ["default", code.as_str()], "{method} {route} succeeds with {code} only");
         checked += 1;
@@ -304,4 +306,80 @@ async fn one_type_is_served_by_name() {
     let keys: Vec<&str> = found.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["name", "hash", "state", "messages"]);
     assert_problem(&get(&app, "/types/nope").await, 404, cicada::api::problem_types::NO_SUCH_TYPE);
+}
+
+/// The scope an operation's security names: `None` for `security: []`.
+fn scope_of(operation: &Value) -> Option<String> {
+    let security = operation["security"].as_array().expect("every operation has security");
+    match &security[..] {
+        [] => None,
+        [one] => {
+            assert_eq!(one.as_object().unwrap().keys().collect::<Vec<_>>(), ["bearer"]);
+            let scopes = one["bearer"].as_array().unwrap();
+            assert_eq!(scopes.len(), 1, "{operation}");
+            Some(scopes[0].as_str().unwrap().to_owned())
+        }
+        _ => panic!("more than one security requirement: {operation}"),
+    }
+}
+
+/// management-api, Scenarios: A client generated from the document knows the token; An operator route describes both
+/// refusals; The document and the check use one table; The health check is open.
+#[tokio::test(start_paused = true)]
+async fn the_documents_name_each_route_s_scope_and_refusals_from_the_route_table() {
+    let system = node_with(memory_store(), |b| b).await;
+    let full = get_json(&actor_api(system.clone()), "/openapi.json").await;
+    assert_eq!(full, openapi_document());
+    let read = get_json(&actor_api_read(system), "/openapi.json").await;
+    for document in [&full, &read] {
+        let bearer = &document["components"]["securitySchemes"]["bearer"];
+        assert_eq!((&bearer["type"], &bearer["scheme"]), (&json!("http"), &json!("bearer")));
+        assert!(bearer["description"].as_str().unwrap().contains("serve --tokens-file"), "{bearer}");
+        for (method, path) in operations(document) {
+            let operation = &document["paths"][&path][&method];
+            let scope = scope_of(operation);
+            let responses = &operation["responses"];
+            let refuses =
+                |code: &str| responses[code]["content"][cicada_axum::PROBLEM_JSON]["schema"]["$ref"].is_string();
+            assert_eq!(refuses("401"), scope.is_some(), "{method} {path}: 401 exactly when it needs a token");
+            assert_eq!(refuses("403"), scope.as_deref() == Some("operator"), "{method} {path}: 403 for operator");
+            assert_eq!(scope, scope_of(&full["paths"][&path][&method]), "{method} {path}: the same in both");
+        }
+    }
+    let with = |wanted: Option<&str>| {
+        let mut found: Vec<(String, String)> = operations(&full)
+            .into_iter()
+            .filter(|(m, p)| scope_of(&full["paths"][p][m]).as_deref() == wanted)
+            .map(|(m, p)| (m.to_uppercase(), p))
+            .collect();
+        found.sort();
+        found
+    };
+    let table = |routes: &[(Method, &str)]| {
+        let mut routes: Vec<(String, String)> = routes
+            .iter()
+            .filter(|(m, _)| *m != Method::HEAD)
+            .map(|(m, t)| (m.as_str().to_owned(), (*t).to_owned()))
+            .collect();
+        routes.sort();
+        routes
+    };
+    assert_eq!(with(Some("worker")), table(&WORKER_ROUTES));
+    assert_eq!(with(None), table(&OPEN_ROUTES), "HEAD is not a documented operation");
+    assert_eq!(scope_of(&full["paths"]["/leases"]["post"]).as_deref(), Some("worker"));
+    assert!(full["paths"]["/leases"]["post"]["responses"].get("403").is_none());
+    assert_eq!(scope_of(&full["paths"]["/actors/{type}/{key}"]["delete"]).as_deref(), Some("operator"));
+    let health = &full["paths"]["/health"]["get"];
+    assert_eq!(health["security"], json!([]));
+    assert!(health["responses"].get("401").is_none() && health["responses"].get("403").is_none());
+}
+
+/// management-api, Scenario: A new problem type does not break an older client.
+#[test]
+fn the_problem_type_lists_every_problem_type_as_examples_without_an_enum() {
+    let document = openapi_document();
+    let problem_type = &document["components"]["schemas"]["Problem"]["properties"]["type"];
+    assert_eq!(problem_type["examples"], json!(cicada::api::problem_types::ALL));
+    assert_eq!(problem_type["type"], "string");
+    assert!(problem_type.get("enum").is_none(), "an enum would break an older client on a new type");
 }

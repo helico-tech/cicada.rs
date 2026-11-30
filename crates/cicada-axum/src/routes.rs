@@ -14,6 +14,7 @@ use aide::transform::TransformOperation;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query};
+use axum::http::Method;
 use axum::routing::{get, post};
 use cicada::api::leases::{
     CompleteTurnRequest, CompleteTurnResponse, LeaseTurnsRequest, LeaseTurnsResponse, ReleaseTurnRequest,
@@ -23,11 +24,12 @@ use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, PurgeResponse,
     RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView, WorkerListView,
+    WatchView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
+use serde_json::json;
 
-use crate::{Api, PROBLEM_JSON, handlers};
+use crate::{Api, PROBLEM_JSON, Scope, handlers};
 
 /// What a router allows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -643,7 +645,7 @@ fn empty_document() -> OpenApi {
 pub(crate) fn router(access: Access, api: Arc<Api>) -> Router {
     let mut document = empty_document();
     let router = routes(access).finish_api(&mut document);
-    let document = Arc::new(document);
+    let document = Arc::new(secure(document));
     router.route("/openapi.json", get(move || async move { Json(document.as_ref().clone()) })).with_state(api)
 }
 
@@ -651,5 +653,55 @@ pub(crate) fn router(access: Access, api: Arc<Api>) -> Router {
 pub fn openapi_document() -> serde_json::Value {
     let mut document = empty_document();
     let _: Router<Arc<Api>> = routes(Access::Full).finish_api(&mut document);
-    serde_json::to_value(&document).expect("an OpenAPI document serializes")
+    secure(document)
+}
+
+/// The description of the security scheme `bearer`.
+const BEARER: &str = "A bearer token, needed when the server checks tokens (`serve --tokens-file`, ADR 0087). An \
+                      `operator` token reaches every route, a `worker` token the routes whose security names `worker`. \
+                      A host that mounts the routers itself applies its own check.";
+
+/// The methods of an OpenAPI path item; its other keys are not operations.
+const METHODS: [&str; 8] = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+
+/// `document` with the token check described: the security scheme `bearer`, each operation's scope by
+/// [`route_scope`](crate::route_scope) (`security: []` for an open one), a `401` problem answer on every operation that
+/// needs a token and a `403` on those that need `operator`, and the problem types as the examples of `Problem.type`.
+fn secure(document: OpenApi) -> serde_json::Value {
+    let mut document = serde_json::to_value(&document).expect("an OpenAPI document serializes");
+    let problem = |description: &str| {
+        json!({
+            "description": description,
+            "content": {PROBLEM_JSON: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        })
+    };
+    let paths = document["paths"].as_object_mut().expect("the document has paths");
+    for (template, item) in paths {
+        let operations = item.as_object_mut().expect("a path item is an object");
+        for (method, operation) in operations.iter_mut().filter(|(m, _)| METHODS.contains(&m.as_str())) {
+            let method = Method::from_bytes(method.to_uppercase().as_bytes()).expect("an HTTP method");
+            let scope = crate::route_scope(&method, template);
+            operation["security"] = match scope {
+                None => json!([]),
+                Some(Scope::Worker) => json!([{"bearer": ["worker"]}]),
+                Some(Scope::Operator) => json!([{"bearer": ["operator"]}]),
+            };
+            let responses = operation["responses"].as_object_mut().expect("an operation has responses");
+            if scope.is_some() {
+                responses.insert("401".to_owned(), problem("No known bearer token."));
+            }
+            if scope == Some(Scope::Operator) {
+                responses.insert("403".to_owned(), problem("The token's scope does not reach this route."));
+            }
+        }
+    }
+    let components = &mut document["components"];
+    components["securitySchemes"] = json!({"bearer": {"type": "http", "scheme": "bearer", "description": BEARER}});
+    let problem_type = &mut components["schemas"]["Problem"]["properties"]["type"];
+    problem_type["description"] = json!(
+        "A URI identifying the kind of problem; the examples are every type this version returns. A client classifies \
+         an error by `type`, and treats an unknown one, which a later version may add, by its HTTP status."
+    );
+    problem_type["examples"] = json!(problem_types::ALL);
+    document
 }
