@@ -1,0 +1,251 @@
+//! [`HttpActorApi`]: the actor API of start-up code (ADR 0086) over HTTP, for a worker over HTTP (ADR 0088).
+
+use std::collections::BTreeSet;
+
+use async_trait::async_trait;
+use cicada::address::TypeName;
+use cicada::api::{CreateActorRequest, CreateActorResponse, WatchRequest, WatchView, problem_types};
+use cicada::runtime::{ActorApi, ActorApiError, SendReceipt, Worker};
+use cicada::store::NodeId;
+use cicada::{ActorAddress, CreateOptions, SendOptions, WatchTarget};
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::{ActorClient, Answer, ClientError, encode, http_path, receipt};
+
+/// The actor API over HTTP: an [`ActorClient`] with the id and the hosted types of the [`Worker`] it serves, so that
+/// `App::on_start` and `App::task` of `cicada-app` run in a worker over HTTP as on a node on the store.
+///
+/// Each call is one request on a route of today's API, which the `worker` scope of `serve --tokens-file` covers:
+/// [`create_actor_with`](ActorApi::create_actor_with) is `PUT /actors/{address}` (`201` created, `200` existed),
+/// [`send_message`](ActorApi::send_message) is `POST /actors/{address}/messages` (`202`, or `200` for a repeated id)
+/// and [`watch`](ActorApi::watch) is `PUT /watches` (`201` new, `200` stored already). [`node_id`](ActorApi::node_id)
+/// and [`hosted_types`](ActorApi::hosted_types) are the worker's and make no request;
+/// [`store_node`](ActorApi::store_node) is `None`. The server checks state and payload against the registered schema
+/// (ADR 0026), also for types the worker does not host.
+///
+/// **Retries.** None of its own: a send keeps the client's retry with the same id on transport errors and `503`
+/// ([`ActorClient::send_attempts`]), which can only make it arrive once; the other calls are one request. A caller that
+/// retries an [`Unavailable`](ActorApiError::Unavailable) send itself gives it an id in [`SendOptions`].
+///
+/// **Errors**, by the HTTP status of the response, never by the status a problem body claims: `400`, `409`, `413` and
+/// `422` are [`Invalid`](ActorApiError::Invalid), as is a request this client cannot build; a `404` of
+/// `no-such-type` is [`NoSuchType`](ActorApiError::NoSuchType), of `no-such-instance`
+/// [`NoSuchInstance`](ActorApiError::NoSuchInstance), any other `404` (a wrong base URL) `Fatal`; `408`, `429`, `502`,
+/// `503`, `504`, a transport failure and a timeout of the [`reqwest::Client`] are
+/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, a redirect, any other status and a success whose
+/// body cannot be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has this as `actorApi`. Each detail
+/// names the call and keeps the problem's detail.
+///
+/// ```no_run
+/// # async fn example(worker: cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {
+/// use std::sync::Arc;
+/// use cicada::ActorApi;
+/// use cicada_client::{ActorClient, HttpActorApi};
+///
+/// let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(ActorClient::new("https://actors.internal"), &worker));
+/// assert!(api.store_node().is_none());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct HttpActorApi {
+    client: ActorClient,
+    node_id: NodeId,
+    hosted: BTreeSet<TypeName>,
+}
+
+impl HttpActorApi {
+    /// The actor API of `worker` through `client`: the worker's [`worker_id`](cicada::runtime::WorkerConfig::worker_id)
+    /// and hosted types, so that they cannot disagree with the worker.
+    pub fn new(client: ActorClient, worker: &Worker) -> Self {
+        Self { client, node_id: worker.config().worker_id.clone(), hosted: worker.hosted_types() }
+    }
+}
+
+/// What a failed answer means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    NoSuchType,
+    NoSuchInstance,
+    Invalid,
+    Unavailable,
+    Fatal,
+}
+
+/// The kind of an answer with `status` that is not a success of its call: by the status alone, except that a `404`
+/// goes by its `problem_type`.
+pub(crate) fn kind(status: u16, problem_type: &str) -> Kind {
+    match status {
+        400 | 409 | 413 | 422 => Kind::Invalid,
+        408 | 429 | 502 | 503 | 504 => Kind::Unavailable,
+        404 if problem_type == problem_types::NO_SUCH_TYPE => Kind::NoSuchType,
+        404 if problem_type == problem_types::NO_SUCH_INSTANCE => Kind::NoSuchInstance,
+        _ => Kind::Fatal,
+    }
+}
+
+fn error_of(kind: Kind, why: String) -> ActorApiError {
+    match kind {
+        Kind::NoSuchType => ActorApiError::NoSuchType(why),
+        Kind::NoSuchInstance => ActorApiError::NoSuchInstance(why),
+        Kind::Invalid => ActorApiError::Invalid(why),
+        Kind::Unavailable => ActorApiError::Unavailable(why),
+        Kind::Fatal => ActorApiError::Fatal(why),
+    }
+}
+
+/// The error of an answer its call does not expect.
+fn unexpected(what: &str, answer: &Answer) -> ActorApiError {
+    let problem = answer.problem();
+    let detail = problem.detail.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
+    let why = format!("{what}: HTTP {} {}{detail}", answer.status.as_u16(), problem.title);
+    error_of(kind(answer.status.as_u16(), &problem.problem_type), why)
+}
+
+/// The error of a call that got no answer it can use.
+fn client_error(what: &str, e: ClientError) -> ActorApiError {
+    match e {
+        ClientError::Invalid(why) => ActorApiError::Invalid(format!("{what}: {why}")),
+        ClientError::Http(e) if e.is_builder() => ActorApiError::Invalid(format!("{what}: {e}")),
+        ClientError::Http(e) => ActorApiError::Unavailable(format!("{what}: {e}")),
+        e @ (ClientError::Api(_) | ClientError::Body(_)) => ActorApiError::Fatal(format!("{what}: {e}")),
+    }
+}
+
+/// The body of a success, which must decode.
+fn decoded<T: DeserializeOwned>(what: &str, answer: &Answer) -> Result<T, ActorApiError> {
+    answer.decode().map_err(|e| ActorApiError::Fatal(format!("{what}: {e}")))
+}
+
+#[async_trait]
+impl ActorApi for HttpActorApi {
+    fn node_id(&self) -> &NodeId {
+        &self.node_id
+    }
+
+    fn hosted_types(&self) -> BTreeSet<TypeName> {
+        self.hosted.clone()
+    }
+
+    async fn create_actor_with(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        options: CreateOptions,
+    ) -> Result<bool, ActorApiError> {
+        let what = format!("Creating {address}");
+        let body =
+            encode(&CreateActorRequest { state, pinned_to: options.pinned_to }).map_err(|e| client_error(&what, e))?;
+        let url = http_path(address).and_then(|p| self.client.url(&p, &[])).map_err(|e| client_error(&what, e))?;
+        let answer = self.client.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            StatusCode::CREATED | StatusCode::OK => {
+                decoded::<CreateActorResponse>(&what, &answer)?;
+                Ok(answer.status == StatusCode::CREATED)
+            }
+            _ => Err(unexpected(&what, &answer)),
+        }
+    }
+
+    async fn send_message(
+        &self,
+        to: &ActorAddress,
+        message_type: &str,
+        payload: Value,
+        options: SendOptions,
+    ) -> Result<SendReceipt, ActorApiError> {
+        let what = format!("Sending '{message_type}' to {to}");
+        let answer = self.client.send_answer(to, message_type, payload, options).await;
+        let answer = answer.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            StatusCode::ACCEPTED | StatusCode::OK => receipt(&answer, answer.status == StatusCode::OK)
+                .map_err(|e| ActorApiError::Fatal(format!("{what}: {e}"))),
+            _ => Err(unexpected(&what, &answer)),
+        }
+    }
+
+    async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError> {
+        let what = format!("Watching {target} by {watcher}");
+        let request = WatchRequest { target: target.clone(), watcher: watcher.clone() };
+        let body = encode(&request).map_err(|e| client_error(&what, e))?;
+        let url = self.client.url("/watches", &[]).map_err(|e| client_error(&what, e))?;
+        let answer = self.client.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            StatusCode::CREATED | StatusCode::OK => {
+                decoded::<WatchView>(&what, &answer)?;
+                Ok(answer.status == StatusCode::CREATED)
+            }
+            _ => Err(unexpected(&what, &answer)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn name(kind: Kind) -> &'static str {
+        match kind {
+            Kind::NoSuchType => "noSuchType",
+            Kind::NoSuchInstance => "noSuchInstance",
+            Kind::Invalid => "invalid",
+            Kind::Unavailable => "unavailable",
+            Kind::Fatal => "fatal",
+        }
+    }
+
+    /// conformance-fixtures, Scenario: Status classification (`HttpActorApi`'s classifier against the `actorApi`
+    /// member of `fixtures/status.json`, statuses 100 to 599, whatever the body claims).
+    #[test]
+    fn every_status_is_classified_as_the_actor_api_fixture_says() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/status.json");
+        let data: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(data["format"], 1);
+        let api = &data["actorApi"];
+        let statuses = |class: &str| -> Vec<u16> {
+            api["unexpected"][class].as_array().unwrap().iter().map(|s| s.as_u64().unwrap() as u16).collect()
+        };
+        let (invalid, unavailable) = (statuses("invalid"), statuses("unavailable"));
+        assert_eq!(invalid, [400, 409, 413, 422]);
+        assert_eq!(unavailable, [408, 429, 502, 503, 504]);
+        let default = api["unexpected"]["default"].as_str().unwrap();
+        assert_eq!(default, "fatal");
+        let not_found = api["notFound"].as_object().unwrap();
+        assert_eq!(not_found["default"], "fatal");
+        let problem_types =
+            [problem_types::NO_SUCH_TYPE, problem_types::NO_SUCH_INSTANCE, problem_types::NOT_FOUND, "about:blank"];
+        for status in 100..=599u16 {
+            for problem_type in problem_types {
+                let expected = if status == 404 {
+                    not_found.get(problem_type).unwrap_or(&not_found["default"]).as_str().unwrap()
+                } else if invalid.contains(&status) {
+                    "invalid"
+                } else if unavailable.contains(&status) {
+                    "unavailable"
+                } else {
+                    default
+                };
+                // A problem that claims a status of another class does not change the class.
+                let claimed = if unavailable.contains(&status) { 400 } else { 503 };
+                let text = json!({"type": problem_type, "title": "T", "status": claimed, "detail": "d"}).to_string();
+                let answer = Answer { status: StatusCode::from_u16(status).unwrap(), text };
+                let error = unexpected("Calling", &answer);
+                assert_eq!(name(kind(status, problem_type)), expected, "HTTP {status} {problem_type}");
+                let got = match error {
+                    ActorApiError::NoSuchType(_) => "noSuchType",
+                    ActorApiError::NoSuchInstance(_) => "noSuchInstance",
+                    ActorApiError::Invalid(_) => "invalid",
+                    ActorApiError::Unavailable(_) => "unavailable",
+                    ActorApiError::Fatal(_) => "fatal",
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(got, expected, "HTTP {status} {problem_type}");
+            }
+        }
+        assert_eq!(api["malformedSuccess"], "fatal");
+    }
+}

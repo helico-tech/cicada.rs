@@ -12,6 +12,7 @@ use cicada::api::leases::{
     ReleaseTurnRequest, RenewTurnRequest, RenewTurnResponse, StateReportView, TurnMessageView, TurnOutcomeView,
     TurnReportView,
 };
+use cicada::api::problem_types;
 use cicada::contract::{Contract, canonical_json, canonical_sha256};
 use cicada::retention::{Keep, Retention};
 use cicada::retry::{Backoff, RetryPolicy};
@@ -554,4 +555,31 @@ fn the_fixtures_are_four_format_1_files_with_unique_names_and_resolving_referenc
     for row in cases(&status, "registration") {
         assert!(["invalidContract", "conflict", "invalid", "unavailable", "fatal"].contains(&text(row, "result")));
     }
+    check_actor_api(&status["actorApi"]);
+}
+
+/// conformance-fixtures, Scenario: Status classification (the shape of the `actorApi` member of `status.json`: its three
+/// calls, its classes, and its `404` rows by problem type; `cicada-client` checks its classifier against it).
+fn check_actor_api(api: &Value) {
+    let success = api["success"].as_object().expect("actorApi.success");
+    let calls: Vec<&str> = success.keys().map(String::as_str).collect();
+    assert_eq!(calls, ["createActor", "sendMessage", "setWatch"]);
+    for (call, row) in success {
+        let statuses = row["statuses"].as_array().unwrap_or_else(|| panic!("{call}: statuses"));
+        assert_eq!(statuses.len(), 2, "{call}: created or new first, then existing");
+        assert!(row["method"].is_string() && row["path"].is_string() && row["operationId"].is_string(), "{call}");
+    }
+    assert_eq!(api["malformedSuccess"], "fatal");
+    let class = |name: &str| -> BTreeSet<u64> {
+        api["unexpected"][name].as_array().unwrap().iter().map(|s| s.as_u64().unwrap()).collect()
+    };
+    let (invalid, unavailable) = (class("invalid"), class("unavailable"));
+    assert!(invalid.contains(&409) && invalid.is_disjoint(&unavailable), "{invalid:?} {unavailable:?}");
+    assert!(!invalid.contains(&404) && !unavailable.contains(&404), "a 404 goes by its problem type");
+    assert_eq!(api["unexpected"]["default"], "fatal");
+    let not_found = api["notFound"].as_object().unwrap();
+    assert_eq!(not_found["default"], "fatal");
+    assert_eq!(not_found[problem_types::NO_SUCH_TYPE], "noSuchType");
+    assert_eq!(not_found[problem_types::NO_SUCH_INSTANCE], "noSuchInstance");
+    assert_eq!(not_found.len(), 3);
 }

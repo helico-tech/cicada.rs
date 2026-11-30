@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "about": "How a worker over HTTP classifies the answers of the operations it calls (ADR 0040). success: the one HTTP status at which each operation succeeds; its body must then decode as that operation's response (none for release), and a body that does not is fatal (malformedSuccess). Any other answer is classified by its HTTP status alone, never by the status a problem body claims: unexpected.invalid, unexpected.unavailable, and unexpected.default for every other status, 1xx to 5xx alike. registration lists the only exceptions, for register: the HTTP status and problem type of the answer, the one follow-up request it makes (null for none) and what the call then returns; a follow-up answer that matches no row is classified like any unexpected answer. Transport failures, unreadable bodies and the turn timeout are unavailable; they have no HTTP status and are not listed here. Requests are never retried by the worker.",
+  "about": "How a worker over HTTP classifies the answers of the operations it calls (ADR 0040). success: the one HTTP status at which each operation succeeds; its body must then decode as that operation's response (none for release), and a body that does not is fatal (malformedSuccess). Any other answer is classified by its HTTP status alone, never by the status a problem body claims: unexpected.invalid, unexpected.unavailable, and unexpected.default for every other status, 1xx to 5xx alike. registration lists the only exceptions, for register: the HTTP status and problem type of the answer, the one follow-up request it makes (null for none) and what the call then returns; a follow-up answer that matches no row is classified like any unexpected answer. Transport failures, unreadable bodies and the turn timeout are unavailable; they have no HTTP status and are not listed here. Requests are never retried by the worker. actorApi is a separate classification, of the actor API that start-up code uses over HTTP (HttpActorApi, ADR 0088): success lists the statuses at which each of its calls succeeds, in the order created or new first; a body that does not decode as the route's response is fatal (malformedSuccess); any other answer goes by its HTTP status alone, with 409 also invalid (an id conflict is the caller's), except that a 404 goes by its problem type (notFound: noSuchType, noSuchInstance, else default). Its transport failures and timeouts are unavailable; a send keeps the client's retry of the same id, and no other call is retried. This member was added without a new format: it changes no field above.",
   "success": {
     "register": {"method": "PUT", "path": "/types/{name}", "operationId": "registerType", "status": 200},
     "list-types": {"method": "GET", "path": "/types", "operationId": "listTypes", "status": 200},
@@ -37,5 +37,23 @@
       "followUp": {"method": "GET", "path": "/types/{name}", "operationId": "getType", "status": 404, "problemType": "urn:cicada:problem:no-such-type"},
       "result": "unavailable"
     }
-  ]
+  ],
+  "actorApi": {
+    "success": {
+      "createActor": {"method": "PUT", "path": "/actors/{type}/{key}", "operationId": "createActor", "statuses": [201, 200]},
+      "sendMessage": {"method": "POST", "path": "/actors/{type}/{key}/messages", "operationId": "sendMessage", "statuses": [202, 200]},
+      "setWatch": {"method": "PUT", "path": "/watches", "operationId": "setWatch", "statuses": [201, 200]}
+    },
+    "malformedSuccess": "fatal",
+    "unexpected": {
+      "invalid": [400, 409, 413, 422],
+      "unavailable": [408, 429, 502, 503, 504],
+      "default": "fatal"
+    },
+    "notFound": {
+      "urn:cicada:problem:no-such-type": "noSuchType",
+      "urn:cicada:problem:no-such-instance": "noSuchInstance",
+      "default": "fatal"
+    }
+  }
 }

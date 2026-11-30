@@ -38,6 +38,7 @@
 //! [`Worker`](cicada::runtime::Worker) can run ordinary Rust actors outside the database network with only the URL of
 //! a server's full API: see [`turns`] for its requests, timeouts and error mapping.
 
+mod actor_api;
 mod changes;
 pub mod turns;
 
@@ -60,6 +61,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use actor_api::HttpActorApi;
 pub use changes::{Change, ChangeStream, ChangeStreamError};
 
 /// A failed call.
@@ -101,16 +103,9 @@ impl ClientError {
 /// Result of a client call.
 pub type ClientResult<T> = Result<T, ClientError>;
 
-/// Acknowledgement of a send.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SendReceipt {
-    /// The message id; query it with [`ActorClient::status`].
-    pub id: MessageId,
-    /// Effective delivery time (store time); `None` for a duplicate whose original is no longer known.
-    pub deliver_at: Option<Timestamp>,
-    /// True when the server had already accepted this id (`200`), e.g. on a retried send.
-    pub duplicate: bool,
-}
+/// Acknowledgement of a send: the core's [`cicada::runtime::SendReceipt`]; `duplicate` is true when the server had
+/// already accepted the id (`200`), e.g. on a retried send. Query the id with [`ActorClient::status`].
+pub use cicada::runtime::SendReceipt;
 
 /// Result of [`ActorClient::cancel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,6 +393,23 @@ impl ActorClient {
         payload: Value,
         options: SendOptions,
     ) -> ClientResult<SendReceipt> {
+        let answer = self.send_answer(to, message_type, payload, options).await?;
+        match answer.status {
+            StatusCode::ACCEPTED => receipt(&answer, false),
+            StatusCode::OK => receipt(&answer, true),
+            _ => Err(answer.failure()),
+        }
+    }
+
+    /// The answer of a send, retried with the same id on transport errors and `503` up to [`Self::send_attempts`]: the
+    /// last answer, whatever its status, or the last transport error.
+    async fn send_answer(
+        &self,
+        to: &ActorAddress,
+        message_type: &str,
+        payload: Value,
+        options: SendOptions,
+    ) -> ClientResult<Answer> {
         let request = SendRequest {
             id: Some(options.id.unwrap_or_else(MessageId::random)),
             correlation_id: options.correlation_id,
@@ -415,12 +427,8 @@ impl ActorClient {
             match self.call(Method::POST, url.clone(), Some(body.clone())).await {
                 Err(ClientError::Http(e)) if !last && !e.is_builder() => {}
                 Err(e) => return Err(e),
-                Ok(answer) => match answer.status {
-                    StatusCode::ACCEPTED => return receipt(&answer, false),
-                    StatusCode::OK => return receipt(&answer, true),
-                    StatusCode::SERVICE_UNAVAILABLE if !last => {}
-                    _ => return Err(answer.failure()),
-                },
+                Ok(answer) if answer.status == StatusCode::SERVICE_UNAVAILABLE && !last => {}
+                Ok(answer) => return Ok(answer),
             }
             tokio::time::sleep(wait).await;
             wait = wait.saturating_mul(2);

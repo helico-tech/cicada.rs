@@ -3,12 +3,12 @@
 Normal lane. Version: 0.29.0, set as builder.md (Version) says. Follow `design.md` and ADR 0088; the specs are
 in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-trait` and `server-token-scopes`.
 
-- [ ] 1. **`HttpActorApi`.** The public struct of decision 1, the three routes of decision 2, `SendReceipt` as a
+- [x] 1. **`HttpActorApi`.** The public struct of decision 1, the three routes of decision 2, `SendReceipt` as a
   re-export of the core's, the classifier of decision 3 by the response's status, no retry beyond the send's own
   (decision 5). Verify: `crates/cicada-client/tests/actor_api.rs` (on a socket over a `TestActors` node through
   `&dyn ActorApi`, and a fake router for `401`, `403`, `500`, `307`, a foreign `404`, `429`, `503`, a `400` claiming
   `503`, a closed port), every case of the design's Tests.
-- [ ] 2. **Portable classification.** `fixtures/status.json` gains `actorApi` (decision 4, format stays `1`, `about`
+- [x] 2. **Portable classification.** `fixtures/status.json` gains `actorApi` (decision 4, format stays `1`, `about`
   says so) and `crates/cicada/tests/fixtures.rs` (or the client's fixture test) checks the classifier for statuses
   100–599 and the success statuses against the client and OpenAPI. Verify: `cargo test -p cicada --test fixtures` and
   the client's fixture test.
