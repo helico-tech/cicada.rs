@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Proposed for `http-actor-system`. Supersedes in part [ADR 0042](0042-app-workers-over-http.md) (its refusal of
+Accepted for `http-actor-system`. Supersedes in part [ADR 0042](0042-app-workers-over-http.md) (its refusal of
 `on_start` hooks in HTTP mode) and [ADR 0064](0064-background-tasks-of-an-app.md) (its refusal of tasks in a worker
 over HTTP). Builds on [ADR 0086](0086-one-actor-api-for-start-up-code.md) and
 [ADR 0087](0087-scoped-bearer-tokens-for-serve.md). No guarantee or wire format changes.

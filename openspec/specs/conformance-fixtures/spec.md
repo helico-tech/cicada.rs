@@ -64,6 +64,10 @@ SHALL NOT provide an update mode that silently replaces expected output after an
 - **AND** operation success codes are separately checked against the client and OpenAPI, with malformed success
   bodies failing fatally
 - **AND** scripted client tests check the data's registration exceptions and vanished-registration follow-up
+- **AND** `HttpActorApi`'s classifier is checked against the data's `actorApi` member for statuses 100 through 599:
+  `409` is also invalid, and a `404` is no-such-type, no-such-instance or, for any other problem type, fatal
+- **AND** the success statuses of create (`201`/`200`), send (`202`/`200`) and watch (`201`/`200`) match the client
+  and OpenAPI
 
 #### Scenario: Proof of drift detection
 
