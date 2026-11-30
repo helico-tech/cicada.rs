@@ -16,8 +16,8 @@ fn hash(token: &str) -> String {
     sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Scenario: A good file (its start log). Scenario: An unknown token (the log holds no token). Scenario: Beyond
-/// loopback without a file.
+/// Scenario: A good file (its start log). Scenario: An unknown token (the log holds no token). Scenario: No file (the
+/// `info` line on loopback). Scenario: Beyond loopback without a file.
 #[tokio::test]
 async fn the_start_log_counts_the_tokens_and_no_log_line_holds_a_token() {
     let log = Out::default();
@@ -59,6 +59,16 @@ async fn the_start_log_counts_the_tokens_and_no_log_line_holds_a_token() {
     for secret in [WORKER_TOKEN, UNKNOWN_TOKEN, operator, "Bearer"] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+
+    let loopback = TempDb::new();
+    let (node, _) =
+        Running::serve(App::new().host(CounterActor), &loopback.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"])
+            .await;
+    node.stop().await.unwrap();
+    let text = log.text();
+    let off: Vec<&str> = text.lines().filter(|l| l.contains("API token check off")).collect();
+    assert_eq!(off.len(), 1, "{text}");
+    assert!(off[0].contains("INFO") && off[0].trim_end().ends_with("API token check off"), "on loopback: {}", off[0]);
 
     let open = TempDb::new();
     let (node, _) =

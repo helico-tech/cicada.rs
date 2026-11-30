@@ -18,7 +18,7 @@ Version: 0.29.0. Refresh the dependency pins of `docs/how-to/install.md` once it
 
   | Scope | Routes |
   | --- | --- |
-  | none | `GET /health`, `App`'s `GET /ready` |
+  | none | `GET` and `HEAD /health`, `App`'s `GET` and `HEAD /ready` |
   | `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches` |
   | `operator` | every route, `GET /openapi.json` and any route added later included; also a request that matches no route |
 
@@ -39,15 +39,18 @@ Version: 0.29.0. Refresh the dependency pins of `docs/how-to/install.md` once it
   wrap outside and run first; routes the host merges are not checked; `/ready` stays outside both.
 - Without a file nothing changes.
 - The command line: `serve --help` has `--tokens-file`; the `--listen` help says "so set --tokens-file or add a layer
-  of your own first". `docs/reference/cli.md` is regenerated in this change. The `serve` summary and the error for
-  `serve --token` still say "no authentication of its own", as the app spec's scenario "An operator flag on `serve`"
-  requires; the builder reports it as a follow-up.
+  of your own first"; the `serve` summary says "with --tokens-file it checks tokens"; `serve --token` is still
+  refused, and its error now names both ways to protect `serve`, "serve checks the tokens of --tokens-file, or a host
+  protects the API with a layer in App::http" (a MODIFIED delta of the app spec's scenario "An operator flag on
+  `serve`"). `docs/reference/cli.md` is regenerated in this change.
 
 Proof: unit tests in `crates/cicada-app/src/tokens.rs` (good file, each refusal by line number, a plain hex token,
-the worker routes exist in `cicada_axum::openapi_document()` and no other template ends with one) and
+the worker routes exist in `cicada_axum::openapi_document()` and no other template ends with one, a host prefix
+joined with a shorter template never has a worker route's method, `HEAD /health` is open) and
 `crates/cicada-app/src/settings.rs` (flag over variable, source names, `worker --tokens-file` refused); socket tests
 in `crates/cicada-app/tests/app.rs` (`a_worker_token_reaches_the_worker_routes_and_an_operator_token_every_route`,
 `a_request_without_a_known_token_is_unauthorized_and_the_answer_holds_no_token`,
+`a_short_token_whose_hash_is_listed_is_unauthorized`,
 `a_host_layer_runs_before_the_check_and_a_host_route_needs_no_token`,
 `under_a_prefix_the_scopes_hold_by_method_and_template`, `without_a_tokens_file_every_route_answers_as_before`,
 `a_missing_or_bad_tokens_file_is_a_usage_error_before_the_store_opens`) and

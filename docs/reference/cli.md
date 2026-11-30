@@ -2016,7 +2016,7 @@ Global options:
 ## `myapp serve`
 
 ```text
-Host the types and serve the HTTP API, until SIGTERM or SIGINT; it has no authentication of its own
+Host the types and serve the HTTP API, until SIGTERM or SIGINT; with --tokens-file it checks tokens
 
 Usage: myapp serve [OPTIONS]
 

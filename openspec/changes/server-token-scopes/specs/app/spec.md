@@ -121,3 +121,39 @@ routes a host merges are not checked.
 
 - **WHEN** the host nests the API under `/api` and a worker token calls `POST /api/leases`
 - **THEN** the token check lets it through, and `DELETE /api/actors/{type}/{key}` is `403`
+
+## MODIFIED Requirements
+
+### Requirement: The operator commands of the binary go over HTTP
+
+A binary built from `App` SHALL have the operator commands of `cicada`, with the same rules for the server and the
+token. They SHALL talk to a server over HTTP, also in a binary that can serve. The help and the hints SHALL name
+the binary as it was called. `serve` SHALL refuse `--context`, `--server`, `--token` and `-o`. Worker SHALL accept
+HTTP target/auth flags before or after the subcommand and SHALL refuse `-o`/`--output`; its store mode SHALL also
+refuse an explicit `--token`. Existing operator behavior SHALL remain unchanged.
+
+#### Scenario: A command of the host's binary
+
+- **WHEN** a host's binary runs `get actors --server` with the address of a serving node
+- **THEN** it lists the actors of that node
+
+#### Scenario: No server
+
+- **WHEN** it runs `get actors` with no server from a flag, a variable or a context
+- **THEN** the command fails with exit code 1 and the hint of the spec `cli` on how to name a server
+
+#### Scenario: The name in a hint
+
+- **WHEN** a binary called `myapp` runs `get actors` with no server configured
+- **THEN** the hint names `myapp config set-context`, not `cicada`
+
+#### Scenario: The version
+
+- **WHEN** the host gave `App::version("myapp 1.2.3")` and the binary runs `--version`
+- **THEN** it prints `myapp 1.2.3`; without that call it prints `cicada-app` and the version of the crate
+
+#### Scenario: An operator flag on `serve`
+
+- **WHEN** the binary runs `serve --token secret`
+- **THEN** the command fails before anything starts, and the error names the two ways to protect `serve`: the token
+  check of `--tokens-file` and a layer of the host in `App::http`

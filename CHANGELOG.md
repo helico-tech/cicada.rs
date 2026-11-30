@@ -37,24 +37,23 @@ contract", for each. Owner types whose messages take a `ContainerEnded` do not c
   `Remove` from the flow. `cicada-containers` now depends on `cicada-actors`. Covered by
   `crates/cicada-containers/tests/actor.rs` (the `test.caller` flow and its scenarios) and the unit tests of
   `actor/wire.rs`.
-- `cicada-app`: scoped bearer tokens for `serve` (ADR 0087). `serve --tokens-file PATH` (or `CICADA_TOKENS_FILE`)
-  turns the check on; without it `serve` stays open as before and logs "API token check off", as a warning when it
-  listens beyond loopback. Each line of the file is `<scope> sha256:<64 hex>` (either case), with `#` comments and
-  blank lines; a missing or malformed file, an unknown scope, a repeated hash or no tokens is a usage error (exit code
-  2) before the store opens, naming the flag or variable and the line number, never the line's text. The server hashes
-  the presented token with SHA-256 and compares it with every stored hash in constant time; a token under 32
-  characters is refused unhashed. A `worker` token reaches `GET /types`, `GET`/`PUT /types/{name}`, the four
-  `POST /leases…` routes, create (`PUT /actors/{type}/{key}`), send (`POST /actors/{type}/{key}/messages`) and
-  `PUT /watches`; an `operator` token every route; `GET /health` and `/ready` none. Routes match by method and route
-  template, also under a prefix a host nests the API under, and a request that matches no route needs `operator`. No
-  known token is `401 urn:cicada:problem:unauthorized` with `WWW-Authenticate: Bearer realm="cicada"`; a worker token
-  on another route is `403 urn:cicada:problem:forbidden` ("needs the operator scope"); both constants are in
-  `cicada::api::problem_types`. Neither answers nor logs hold the token. The check wraps the API before the functions
-  of `App::http`, so a host's layers run first and routes it merges are not checked. A worker token keeps workers off
-  the admin and read routes, not off the data: it leases any registered type, registers contracts, and creates and
-  sends to any type. Covered by the unit tests of `tokens.rs` and `settings.rs`, the token tests of
-  `crates/cicada-app/tests/app.rs` and `token_logs.rs`, and the E2E class `SampleExecutorTest`, whose server now uses
-  a tokens file.
+- `cicada-app`: scoped bearer tokens for `serve` (ADR 0087). `serve --tokens-file PATH` (or `CICADA_TOKENS_FILE`) turns
+  the check on; without it `serve` stays open as before and logs "API token check off", as a warning when it listens
+  beyond loopback. Each line of the file is `<scope> sha256:<64 hex>` (either case), with `#` comments and blank lines;
+  a missing or malformed file, an unknown scope, a repeated hash or no tokens is a usage error (exit code 2) before the
+  store opens, naming the flag or variable and the line number, never the line's text. The server hashes the presented
+  token with SHA-256 and compares it with every stored hash in constant time; a token under 32 characters is refused
+  unhashed. A `worker` token reaches `GET /types`, `GET`/`PUT /types/{name}`, the four `POST /leases…` routes, create
+  (`PUT /actors/{type}/{key}`), send (`POST /actors/{type}/{key}/messages`) and `PUT /watches`; an `operator` token
+  every route; `GET` and `HEAD` of `/health` and `/ready` none. Routes match by method and route template, also under a
+  prefix a host nests the API under, and a request that matches no route needs `operator`. No known token is `401
+  urn:cicada:problem:unauthorized` with `WWW-Authenticate: Bearer realm="cicada"`; a worker token on another route is
+  `403 urn:cicada:problem:forbidden` ("needs the operator scope"); both constants are in `cicada::api::problem_types`.
+  Neither answers nor logs hold the token. The check wraps the API before the functions of `App::http`, so a host's
+  layers run first and routes it merges are not checked. A worker token keeps workers off the admin and read routes, not
+  off the data: it leases any registered type, registers contracts, and creates and sends to any type. Covered by the
+  unit tests of `tokens.rs` and `settings.rs`, the token tests of `crates/cicada-app/tests/app.rs` and `token_logs.rs`,
+  and the E2E class `SampleExecutorTest`, whose server now uses a tokens file.
 
 ### Changed
 

@@ -192,11 +192,12 @@ impl App {
     /// router to serve. A layer put on the router covers the API and what was merged before it; routes merged after it
     /// are not covered, as in axum. Without a layer of the host or a tokens file the API has no authentication: it can
     /// change and delete everything. With `serve --tokens-file`, the token check wraps the API before `f` runs, so a
-    /// layer of the host runs first, and a route `f` merges is not checked (ADR 0087). `/ready` is answered by `App` outside this router and before it: no layer of the host covers it, and
-    /// a route `/ready` of the host is never reached. A route that the API has already makes axum panic while the
-    /// router is built: the panic hook of the process prints axum's message to standard error, and then the command
-    /// fails with that message as its error (exit code 1), before the node starts. `App` leaves the hook alone, as it
-    /// is shared by every thread of the process. Functions of several calls apply in the order of the calls.
+    /// layer of the host runs first, and a route `f` merges is not checked (ADR 0087). `/ready` is answered by `App`
+    /// outside this router and before it: no layer of the host covers it, and a route `/ready` of the host is never
+    /// reached. A route that the API has already makes axum panic while the router is built: the panic hook of the
+    /// process prints axum's message to standard error, and then the command fails with that message as its error (exit
+    /// code 1), before the node starts. `App` leaves the hook alone, as it is shared by every thread of the process.
+    /// Functions of several calls apply in the order of the calls.
     pub fn http(mut self, f: impl FnOnce(Router, &ActorSystem) -> Router + Send + 'static) -> Self {
         self.http.push(Box::new(f));
         self

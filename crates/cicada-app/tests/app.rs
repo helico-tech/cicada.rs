@@ -491,7 +491,7 @@ async fn serve_refuses_an_operator_flag_before_anything_starts() {
     else {
         panic!("a usage error")
     };
-    assert!(error.contains("no authentication of its own") && error.contains("App::http"), "{error}");
+    assert!(error.contains("--tokens-file") && error.contains("App::http"), "{error}");
     assert!(!db.path.exists(), "no store was opened");
 }
 
@@ -699,10 +699,18 @@ struct Guarded {
 
 impl Guarded {
     async fn start(app: App) -> Self {
+        Self::start_with(app, "").await
+    }
+
+    /// [`Self::start`] with `more` lines in the tokens file.
+    async fn start_with(app: App, more: &str) -> Self {
         let db = TempDb::new();
         let tokens = tempfile::NamedTempFile::new().unwrap();
-        let text =
-            format!("# workers\n{}\n{}", sha256_line("worker", WORKER_TOKEN), sha256_line("operator", OPERATOR_TOKEN));
+        let text = format!(
+            "# workers\n{}\n{}{more}",
+            sha256_line("worker", WORKER_TOKEN),
+            sha256_line("operator", OPERATOR_TOKEN)
+        );
         std::fs::write(tokens.path(), text).unwrap();
         let mut env = db.env();
         env.insert("CICADA_TOKENS_FILE".into(), tokens.path().display().to_string());
@@ -781,6 +789,9 @@ async fn a_worker_token_reaches_the_worker_routes_and_an_operator_token_every_ro
     }
     assert_eq!(g.call("GET", "/health", &[]).await.status(), StatusCode::OK);
     assert_eq!(g.call("GET", "/ready", &[]).await.status(), StatusCode::OK);
+    assert_eq!(g.call("HEAD", "/health", &[]).await.status(), StatusCode::OK, "a HEAD probe");
+    assert_eq!(g.call("HEAD", "/ready", &[]).await.status(), StatusCode::OK, "a HEAD probe");
+    assert_eq!(g.call("HEAD", "/actors", &[]).await.status(), StatusCode::UNAUTHORIZED);
     assert!(
         ActorClient::new(&g.base).get(&Counter { name: "c1".into() }).await.is_err(),
         "a client without a token is refused"
@@ -822,6 +833,24 @@ async fn a_request_without_a_known_token_is_unauthorized_and_the_answer_holds_no
     }
     let operator = bearer(OPERATOR_TOKEN);
     assert_eq!(g.call("GET", "/actors/counter/c1", &[&operator]).await.status(), StatusCode::NOT_FOUND, "not created");
+    g.node.stop().await.unwrap();
+}
+
+/// Scenario: A short token: a 31-character token is refused although its hash is in the file, and one character more
+/// gets through.
+#[tokio::test]
+async fn a_short_token_whose_hash_is_listed_is_unauthorized() {
+    let short = "short-token-0123456789abcdef0123";
+    assert_eq!(short.chars().count(), 32);
+    let short = &short[..31];
+    let long = format!("{short}4");
+    let more = format!("{}{}", sha256_line("operator", short), sha256_line("operator", &long));
+    let g = Guarded::start_with(counter_app(), &more).await;
+    let response = g.call("GET", "/actors", &[&bearer(short)]).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "a listed hash does not make a short token good");
+    let problem: cicada::api::Problem = response.json().await.unwrap();
+    assert_eq!(problem.problem_type, cicada::api::problem_types::UNAUTHORIZED);
+    assert_eq!(g.call("GET", "/actors", &[&bearer(&long)]).await.status(), StatusCode::OK, "32 characters pass");
     g.node.stop().await.unwrap();
 }
 

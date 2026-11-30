@@ -35,8 +35,8 @@ pub(crate) const WORKER_ROUTES: [(Method, &str); 10] = [
     (Method::PUT, "/watches"),
 ];
 
-/// The routes that need no token.
-const OPEN_ROUTES: [(Method, &str); 1] = [(Method::GET, "/health")];
+/// The routes that need no token: the health check, also as `HEAD`, which axum answers on a `GET` route.
+const OPEN_ROUTES: [(Method, &str); 2] = [(Method::GET, "/health"), (Method::HEAD, "/health")];
 
 /// What a token may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +160,12 @@ pub(crate) fn guard(api: Router, tokens: Tokens) -> Router {
 
 /// The scope a request needs: none for an open route, `worker` for a worker route, else `operator`. `matched` is the
 /// route template axum matched, with any prefix a host nests the API under; `None` (no route) needs `operator`.
+///
+/// The suffix match cannot take another route of the API for a worker or open one: no other template of the API ends
+/// with one of theirs. A host's prefix can join with a shorter template to look like one, such as the prefix
+/// `/actors/{type}/{key}` with `GET /messages`, which reads as the worker's `POST /actors/{type}/{key}/messages`; that
+/// is harmless because the method must match too, and no route of the API that ends a worker or open template has that
+/// template's method. Tests check both.
 fn needs(method: &Method, matched: Option<&str>) -> Option<Scope> {
     let Some(matched) = matched else { return Some(Scope::Operator) };
     let is = |routes: &[(Method, &str)]| routes.iter().any(|(m, t)| m == method && matched.ends_with(t));
@@ -299,11 +305,28 @@ mod tests {
     fn needs_matches_method_and_template_also_under_a_prefix() {
         assert_eq!(needs(&Method::GET, Some("/health")), None);
         assert_eq!(needs(&Method::GET, Some("/api/health")), None);
+        assert_eq!(needs(&Method::HEAD, Some("/health")), None, "a HEAD probe");
+        assert_eq!(needs(&Method::HEAD, Some("/actors")), Some(Scope::Operator));
         assert_eq!(needs(&Method::POST, Some("/leases")), Some(Scope::Worker));
         assert_eq!(needs(&Method::POST, Some("/api/leases")), Some(Scope::Worker));
         assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/messages")), Some(Scope::Operator));
         assert_eq!(needs(&Method::DELETE, Some("/actors/{type}/{key}")), Some(Scope::Operator));
         assert_eq!(needs(&Method::GET, None), Some(Scope::Operator));
+    }
+
+    /// A host prefix joined with a shorter template of the API can read as a worker or open template, but never with
+    /// its method: no route of the API whose template is a proper suffix of one of theirs has that method.
+    #[test]
+    fn a_prefix_joined_with_a_shorter_template_never_has_a_worker_route_s_method() {
+        let document = cicada_axum::openapi_document();
+        let paths = document["paths"].as_object().unwrap();
+        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
+            for (other, item) in paths.iter().filter(|(p, _)| p.as_str() != *template && template.ends_with(p.as_str()))
+            {
+                let key = method.as_str().to_lowercase();
+                assert!(item.get(&key).is_none(), "a prefix + {method} {other} reads as {method} {template}");
+            }
+        }
     }
 
     /// Every worker route exists with its method in the OpenAPI document, and no other template of the API ends with a
