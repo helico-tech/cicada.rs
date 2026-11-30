@@ -8,11 +8,12 @@ Rust worker through it on every gate also tests the worker's behaviour from outs
 
 ## What Changes
 
-- The conformance app written in Rust as an `App` worker (`cicada worker --server`).
-- A gate check that runs it against the referee and fails on any rule that does not pass.
+- The conformance app written in Rust as an `App` worker (`cicada worker --server`), as a binary.
+- A test that runs it against the referee by its command and fails on any rule that does not pass; the full gate runs
+  it with `cargo test` (the design explains why no separate gate check).
 
 To decide in the design: where the Rust conformance app lives (the referee's crate, `examples/` or
-`sample-service/`); the gate check's name and class in `scripts/gate-policy.json`; its run time.
+`sample-service/`); how the test runs it; its run time.
 
 ## Out of scope
 
@@ -27,4 +28,4 @@ After `referee-fault-scenarios`. Last in the line.
 
 Crates: cicada-conformance.
 
-`scripts/gate-policy.json` and a check in `scripts/ci/`; the gate's script tests if the policy's shape changes.
+A second binary and a test in `cicada-conformance`; no change to the gate's scripts.

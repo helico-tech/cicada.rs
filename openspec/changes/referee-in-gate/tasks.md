@@ -1,0 +1,18 @@
+# Tasks
+
+Normal lane. Version: 0.29.1, set as builder.md (Version) says. Follow `design.md`; the spec is
+`specs/worker-conformance/spec.md`. Built on `conformance-referee` (with `referee-fault-scenarios`), landed before.
+
+- [ ] 1. **The app in the library.** Move the Rust conformance actor of `tests/self_test.rs` into the `pub`
+  `#[doc(hidden)]` module `app` of `cicada-conformance` (decision 3). Verify: `cargo test -p cicada-conformance --lib`.
+- [ ] 2. **The reference binary.** `cicada-conformance-app`, a second `[[bin]]`: an `App` hosting the actor, with
+  `app.start` in `App::on_start` (decision 1); `cicada-app` as a dependency without store features. Verify:
+  `cargo run -p cicada-conformance --bin cicada-conformance-app -- --help`.
+- [ ] 3. **The test.** `tests/app_worker.rs` runs every scenario at once through the binary in a clean environment
+  (decision 2); every rule passes, W12 included. Remove `tests/self_test.rs`. Verify:
+  `cargo test -p cicada-conformance --test app_worker`. A scenario the App worker fails is reported, not loosened.
+- [ ] 4. **Changelog and handoff.** An Added line under `## 0.29.1 — unreleased`; `docs-handoff.md` from the design's
+  Docs section. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
+  `cargo test -p cicada-examples --test docs`.
+- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+  -- -D warnings`; `cargo test --workspace`; `openspec validate referee-in-gate --strict`; commit.
