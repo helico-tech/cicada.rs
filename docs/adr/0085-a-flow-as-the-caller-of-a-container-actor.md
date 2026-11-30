@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Proposed for `container-start-reply-route`. Adds to [ADR 0057](0057-a-reconciled-container-actor.md) and
+Accepted for `container-start-reply-route`. Adds to [ADR 0057](0057-a-reconciled-container-actor.md) and
 [ADR 0081](0081-a-flow-run-as-the-target-of-a-request.md); no guarantee changes.
 
 ## Context
