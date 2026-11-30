@@ -160,7 +160,8 @@ impl Report {
         for rule in &self.rules {
             let partly = if rule.partly { " (partly judged)" } else { "" };
             let names = rule.scenarios.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
-            out.push_str(&format!("{} {}{partly}: {}\n", rule.id, rule.verdict.as_str(), names));
+            let names = if names.is_empty() { String::new() } else { format!(": {names}") };
+            out.push_str(&format!("{} {}{partly}{names}\n", rule.id, rule.verdict.as_str()));
             for failed in rule.scenarios.iter().filter(|s| s.verdict == Verdict::Fail) {
                 out.push_str(&format!("    {}: {}\n", failed.name, failed.detail));
             }

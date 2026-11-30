@@ -28,6 +28,17 @@ them with a conformance app for workers in other languages.
   source ADRs, and the conformance app, one actor type `conformance.probe` with its contract text, its hash, what each
   message (`Ping`, `Sleep`, `Fail`, `Send`) does and optional start-up steps. A worker author implements it to run the
   referee against their worker. The release's `cicada-fixtures-vX.Y.Z.tar.gz` holds it; no behaviour changes.
+- `cicada-conformance`, the referee of a worker over HTTP (a new workspace crate, not published; install it with
+  `cargo install --git https://github.com/helico-tech/cicada.rs --tag vX.Y.Z cicada-conformance`).
+  `cicada-conformance --command '<shell command>'` starts the worker once per scenario with `CICADA_SERVER`,
+  `CICADA_TOKEN` and `CICADA_NODE_ID` set, serves the lease routes, type registration and the actor API on the real
+  wire format, records every call with its time and judges the rules W1–W12 of ADR 0089 in 25 scenarios, normal ones
+  and faults (lost and failed answers, a lost lease, rejections, a cancel request, malformed answers, a redirect, a
+  `401`, a contract mismatch, a stop during a turn), run at once in real time. It writes a JSON report (format 1: per
+  rule pass, fail or not applicable, W8 and W12 marked as partly judged) to stdout or `--report <file>`, one line per
+  rule to stderr, and exits 0, 1 when a rule fails, or 2 for a usage error or a worker that never called; `--only
+  <scenario>` runs one. The library takes a `Launcher` for other ways to start a worker. The workspace tests run the
+  Rust worker over HTTP through every scenario.
 
 ## 0.29.0 — 2026-11-30
 
