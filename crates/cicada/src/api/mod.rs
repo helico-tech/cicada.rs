@@ -600,70 +600,82 @@ pub struct Problem {
 
 /// The problem `type` URIs the HTTP API uses.
 pub mod problem_types {
-    /// 400: malformed JSON body (also unknown keys in a request envelope, and in a `/leases` body a key repeated at any
-    /// depth), query parameter or path; a delivery time out of range; an envelope field that is too long or contains a
-    /// NUL character; an invalid retry policy.
-    pub const BAD_REQUEST: &str = "urn:cicada:problem:bad-request";
-    /// 401: `serve` checks tokens and the request has no known bearer token: no `Authorization` header, two of them,
-    /// another scheme than `Bearer`, a token under 32 characters or an unknown one (ADR 0087).
-    pub const UNAUTHORIZED: &str = "urn:cicada:problem:unauthorized";
-    /// 403: `serve` checks tokens and the request's token lacks the scope of the route; the detail names the scope it
-    /// needs (ADR 0087).
-    pub const FORBIDDEN: &str = "urn:cicada:problem:forbidden";
-    /// 404: no registered type matches the address (create), or no type has this name (remove).
-    pub const NO_SUCH_TYPE: &str = "urn:cicada:problem:no-such-type";
-    /// 404: the instance does not exist.
-    pub const NO_SUCH_INSTANCE: &str = "urn:cicada:problem:no-such-instance";
-    /// 404: unknown message id, or its outcome is past retention.
-    pub const NO_SUCH_MESSAGE: &str = "urn:cicada:problem:no-such-message";
-    /// 404: no node with this id is in the node table.
-    pub const NO_SUCH_NODE: &str = "urn:cicada:problem:no-such-node";
-    /// 404: no turn is running on the instance (there is no valid lease).
-    pub const NO_RUNNING_TURN: &str = "urn:cicada:problem:no-running-turn";
-    /// 404: the watch is not stored.
-    pub const NO_SUCH_WATCH: &str = "urn:cicada:problem:no-such-watch";
-    /// 404: route or resource not found.
-    pub const NOT_FOUND: &str = "urn:cicada:problem:not-found";
-    /// 405: the method is not defined on this path.
-    pub const METHOD_NOT_ALLOWED: &str = "urn:cicada:problem:method-not-allowed";
-    /// 409: the message is being handled and cannot be cancelled.
-    pub const MESSAGE_RUNNING: &str = "urn:cicada:problem:message-running";
-    /// 409: the message already has an outcome.
-    pub const MESSAGE_FINISHED: &str = "urn:cicada:problem:message-finished";
-    /// 409: the message id was already accepted for a different message (another target or type).
-    pub const MESSAGE_ID_CONFLICT: &str = "urn:cicada:problem:message-id-conflict";
-    /// 409: the message cannot be retried: it is pending, running, done or purged.
-    pub const MESSAGE_NOT_RETRYABLE: &str = "urn:cicada:problem:message-not-retryable";
-    /// 409: actors of the type exist, so its registration cannot be removed.
-    pub const TYPE_IN_USE: &str = "urn:cicada:problem:type-in-use";
-    /// 409: the type is registered with a different contract hash; the detail names the type and both hashes.
-    pub const CONTRACT_CONFLICT: &str = "urn:cicada:problem:contract-conflict";
-    /// 422: the address cannot be an instance of its type: its ref does not accept the name (hosting node).
-    pub const INVALID_ADDRESS: &str = "urn:cicada:problem:invalid-address";
-    /// 413: the request body is larger than the node accepts.
-    pub const REQUEST_TOO_LARGE: &str = "urn:cicada:problem:request-too-large";
-    /// 500: an unexpected error in the node; not retryable as such.
-    pub const INTERNAL_ERROR: &str = "urn:cicada:problem:internal-error";
-    /// 422: the state of a create is `null`, does not match the registered state schema (every node; the detail names
-    /// no place, the same on every node), or matches and cannot be decoded (hosting node); the detail says which check
-    /// refused it.
-    pub const INVALID_STATE: &str = "urn:cicada:problem:invalid-state";
-    /// 422: the target type does not accept this message type name.
-    pub const UNKNOWN_MESSAGE_TYPE: &str = "urn:cicada:problem:unknown-message-type";
-    /// 422: the payload does not match the registered schema of its message type (every node; the detail names no
-    /// place, the same on every node), or matches and cannot be decoded (hosting node); the detail says which check
-    /// refused it.
-    pub const INVALID_PAYLOAD: &str = "urn:cicada:problem:invalid-payload";
-    /// 422: the watcher's type may not watch: its message family does not declare `Failed` and `Stopped` with the
-    /// core's types.
-    pub const NOT_A_WATCHER: &str = "urn:cicada:problem:not-a-watcher";
-    /// 422: a contract to register has a schema that is not an object or a boolean, nested deeper than 120 levels or
-    /// with a NUL character, or a message name beyond the send limits.
-    pub const INVALID_CONTRACT: &str = "urn:cicada:problem:invalid-contract";
-    /// 503: the store is unreachable or failed.
-    pub const STORE_UNAVAILABLE: &str = "urn:cicada:problem:store-unavailable";
-    /// 503: the node is stopping or stopped, or its store is unreachable (`/health`).
-    pub const UNHEALTHY: &str = "urn:cicada:problem:unhealthy";
+    /// Defines each constant with its doc comment, and [`ALL`] from the same list, so no constant is missing from it.
+    macro_rules! problem_types {
+        ($($(#[$doc:meta])+ $name:ident = $uri:literal;)+) => {
+            $($(#[$doc])+ pub const $name: &str = $uri;)+
+            /// Every problem type of this module, in its order; the OpenAPI document lists them as the examples of
+            /// `Problem.type`. A later version may add types: a client treats an unknown one by its HTTP status.
+            pub const ALL: &[&str] = &[$($name),+];
+        };
+    }
+
+    problem_types! {
+        /// 400: malformed JSON body (also unknown keys in a request envelope, and in a `/leases` body a key repeated at
+        /// any depth), query parameter or path; a delivery time out of range; an envelope field that is too long or
+        /// contains a NUL character; an invalid retry policy.
+        BAD_REQUEST = "urn:cicada:problem:bad-request";
+        /// 401: `serve` checks tokens and the request has no known bearer token: no `Authorization` header, two of
+        /// them, another scheme than `Bearer`, a token under 32 characters or an unknown one (ADR 0087).
+        UNAUTHORIZED = "urn:cicada:problem:unauthorized";
+        /// 403: `serve` checks tokens and the request's token lacks the scope of the route; the detail names the scope
+        /// it needs (ADR 0087).
+        FORBIDDEN = "urn:cicada:problem:forbidden";
+        /// 404: no registered type matches the address (create), or no type has this name (remove).
+        NO_SUCH_TYPE = "urn:cicada:problem:no-such-type";
+        /// 404: the instance does not exist.
+        NO_SUCH_INSTANCE = "urn:cicada:problem:no-such-instance";
+        /// 404: unknown message id, or its outcome is past retention.
+        NO_SUCH_MESSAGE = "urn:cicada:problem:no-such-message";
+        /// 404: no node with this id is in the node table.
+        NO_SUCH_NODE = "urn:cicada:problem:no-such-node";
+        /// 404: no turn is running on the instance (there is no valid lease).
+        NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
+        /// 404: the watch is not stored.
+        NO_SUCH_WATCH = "urn:cicada:problem:no-such-watch";
+        /// 404: route or resource not found.
+        NOT_FOUND = "urn:cicada:problem:not-found";
+        /// 405: the method is not defined on this path.
+        METHOD_NOT_ALLOWED = "urn:cicada:problem:method-not-allowed";
+        /// 409: the message is being handled and cannot be cancelled.
+        MESSAGE_RUNNING = "urn:cicada:problem:message-running";
+        /// 409: the message already has an outcome.
+        MESSAGE_FINISHED = "urn:cicada:problem:message-finished";
+        /// 409: the message id was already accepted for a different message (another target or type).
+        MESSAGE_ID_CONFLICT = "urn:cicada:problem:message-id-conflict";
+        /// 409: the message cannot be retried: it is pending, running, done or purged.
+        MESSAGE_NOT_RETRYABLE = "urn:cicada:problem:message-not-retryable";
+        /// 409: actors of the type exist, so its registration cannot be removed.
+        TYPE_IN_USE = "urn:cicada:problem:type-in-use";
+        /// 409: the type is registered with a different contract hash; the detail names the type and both hashes.
+        CONTRACT_CONFLICT = "urn:cicada:problem:contract-conflict";
+        /// 422: the address cannot be an instance of its type: its ref does not accept the name (hosting node).
+        INVALID_ADDRESS = "urn:cicada:problem:invalid-address";
+        /// 413: the request body is larger than the node accepts.
+        REQUEST_TOO_LARGE = "urn:cicada:problem:request-too-large";
+        /// 500: an unexpected error in the node; not retryable as such.
+        INTERNAL_ERROR = "urn:cicada:problem:internal-error";
+        /// 422: the state of a create is `null`, does not match the registered state schema (every node; the detail
+        /// names no place, the same on every node), or matches and cannot be decoded (hosting node); the detail says
+        /// which check refused it.
+        INVALID_STATE = "urn:cicada:problem:invalid-state";
+        /// 422: the target type does not accept this message type name.
+        UNKNOWN_MESSAGE_TYPE = "urn:cicada:problem:unknown-message-type";
+        /// 422: the payload does not match the registered schema of its message type (every node; the detail names no
+        /// place, the same on every node), or matches and cannot be decoded (hosting node); the detail says which check
+        /// refused it.
+        INVALID_PAYLOAD = "urn:cicada:problem:invalid-payload";
+        /// 422: the watcher's type may not watch: its message family does not declare `Failed` and `Stopped` with the
+        /// core's types.
+        NOT_A_WATCHER = "urn:cicada:problem:not-a-watcher";
+        /// 422: a contract to register has a schema that is not an object or a boolean, nested deeper than 120 levels
+        /// or with a NUL character, or a message name beyond the send limits.
+        INVALID_CONTRACT = "urn:cicada:problem:invalid-contract";
+        /// 503: the store is unreachable or failed.
+        STORE_UNAVAILABLE = "urn:cicada:problem:store-unavailable";
+        /// 503: the node is stopping or stopped, or its store is unreachable (`/health`).
+        UNHEALTHY = "urn:cicada:problem:unhealthy";
+    }
 }
 
 #[cfg(test)]

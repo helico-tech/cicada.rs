@@ -249,3 +249,13 @@ fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() 
     let null = serde_json::from_str::<RegisterTypeRequest>(r#"{"state": null, "messages": {}}"#).unwrap();
     assert_eq!(null.state, Value::Null);
 }
+
+#[test]
+fn every_problem_type_is_listed_once() {
+    let distinct: std::collections::BTreeSet<_> = problem_types::ALL.iter().collect();
+    assert_eq!(distinct.len(), problem_types::ALL.len(), "a problem type is listed twice");
+    assert!(problem_types::ALL.iter().all(|t| t.starts_with("urn:cicada:problem:")), "{:?}", problem_types::ALL);
+    assert_eq!(problem_types::ALL.first(), Some(&problem_types::BAD_REQUEST));
+    assert_eq!(problem_types::ALL.last(), Some(&problem_types::UNHEALTHY));
+    assert!(problem_types::ALL.contains(&problem_types::FORBIDDEN));
+}
