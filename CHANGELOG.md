@@ -7,11 +7,12 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.29.1 — unreleased
+## 0.29.1 — 2026-11-30
 
 The OpenAPI document describes the token check of `serve`: which token each route needs, the refusals, and the problem
 types a client classifies on. The rules a worker over HTTP keeps are numbered W1–W12 in ADR 0089, and the fixtures hold
-them with a conformance app for workers in other languages.
+them with a conformance app for workers in other languages. The referee `cicada-conformance` judges a worker in any
+language against those rules, and `cicada-conformance-app` is the reference worker that passes them.
 
 ### Added
 
