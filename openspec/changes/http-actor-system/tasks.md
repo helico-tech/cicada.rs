@@ -22,7 +22,7 @@ in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-t
   Tests, placed after the step that expects two types and no watch. Verify:
   `cargo test -p cicada-sample-service` and
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`.
-- [ ] 5. **Changelog, handoff, ADRs.** An Added line under `## 0.29.0 — unreleased`; ADR 0042's and 0064's status lines say
+- [x] 5. **Changelog, handoff, ADRs.** An Added line under `## 0.29.0 — unreleased`; ADR 0042's and 0064's status lines say
   "partly superseded by 0088"; ADR 0088 stays Proposed; `docs-handoff.md` from the design's "Docs this breaks". No
   edit to `README.md`, `AGENTS.md`, `e2e/README.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.

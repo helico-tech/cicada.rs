@@ -6,6 +6,7 @@ Date: 2026-11-13
 
 Accepted for `app-worker-over-http`. Amends ADR 0027's refusal of operator flags for worker only. The owner requested
 unchanged Rust actors leasing through any HTTP server sharing the database and delegated technical design choices.
+Partly superseded by [ADR 0088](0088-start-hooks-in-workers-over-http.md): its refusal of `on_start` hooks in HTTP mode.
 
 ## Context
 

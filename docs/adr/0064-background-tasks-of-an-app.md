@@ -4,7 +4,8 @@ Date: 2026-11-25
 
 ## Status
 
-Accepted for app-tasks. Builds on ADR 0027 (the app layer) and ADR 0042 (app workers over HTTP).
+Accepted for app-tasks. Builds on ADR 0027 (the app layer) and ADR 0042 (app workers over HTTP). Partly superseded by
+[ADR 0088](0088-start-hooks-in-workers-over-http.md): its refusal of tasks in a worker over HTTP.
 
 ## Context
 
