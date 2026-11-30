@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Proposed for `server-token-scopes`. Adds to [ADR 0042](0042-app-workers-over-http.md) (a client token still never
+Accepted for `server-token-scopes`. Adds to [ADR 0042](0042-app-workers-over-http.md) (a client token still never
 protects a server: `serve --token` stays refused) and [ADR 0040](0040-remote-turns-over-http.md) (the host's
 authentication must cover `/leases`; `serve` can now give it). No guarantee changes; two problem types are added to
 `cicada::api::problem_types`.
