@@ -5,13 +5,13 @@ Normal lane. Version: 0.29.1, set as builder.md (Version) says. Grouped siblings
 `fixtures/worker.json` (from `worker-protocol-rules`, landed before this build); the spec is
 `specs/worker-conformance/spec.md`.
 
-- [ ] 1. **The crate and the server.** `crates/cicada-conformance` in the workspace (decision 1), the per-scenario
+- [x] 1. **The crate and the server.** `crates/cicada-conformance` in the workspace (decision 1), the per-scenario
   server of decision 4 with its record, and the `Launcher` trait with the command launcher (decision 2: process group,
   the three variables, `SIGTERM` then `SIGKILL`). Verify: `cargo test -p cicada-conformance` (server answers and
   record, a launcher test with a small shell command).
-- [ ] 2. **Normal scenarios and their judges** (the design's normal list; decisions 3, 5 and 6). Verify: judge unit
+- [x] 2. **Normal scenarios and their judges** (the design's normal list; decisions 3, 5 and 6). Verify: judge unit
   tests, a passing and a failing record per rule they cover.
-- [ ] 3. **Report and command line** (decision 7): the format-1 JSON, the stderr summary, the exit statuses, `--report`
+- [x] 3. **Report and command line** (decision 7): the format-1 JSON, the stderr summary, the exit statuses, `--report`
   and `--only`. Verify: unit tests of the report and the exit status; `cargo run -p cicada-conformance -- --help`.
 - [ ] 4. **Fault scenarios and their judges** (`referee-fault-scenarios`, the design's fault list). Verify: judge unit
   tests, a passing and a failing record per rule they cover.
