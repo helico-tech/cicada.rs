@@ -375,7 +375,7 @@ fn stop_during_sleep(view: &View) -> Finding {
             }
             (Some(r), None) => Ok(format!("the handler was stopped before it returned and released at {}", secs(r.at))),
             (None, Some(at)) if !completions.is_empty() => {
-                Ok(format!("the turn completed returned at {at:?}, no release", at = secs(at)))
+                Ok(format!("the turn completed returned at {}, no release", secs(at)))
             }
             (None, _) => Ok("the turn was neither completed nor released".to_owned()),
         }
@@ -481,10 +481,10 @@ mod tests {
     #[test]
     fn an_abandoning_answer_passes_when_the_turn_is_left_and_fails_a_release() {
         let answer = Some((200, json!({ "result": "leaseLost" })));
-        let ok = Builder::default().grant(0, 2000).complete(10, returned(1), answer.clone()).lease_request(500);
+        let ok = Builder::default().grant(0, 2000).complete(10, returned(1), answer.clone()).lease_request(700);
         assert!(abandoned_turn(&ok.view(4000, None)).is_ok());
         let released =
-            Builder::default().grant(0, 2000).complete(10, returned(1), answer).release(20).lease_request(500);
+            Builder::default().grant(0, 2000).complete(10, returned(1), answer).release(20).lease_request(700);
         assert!(abandoned_turn(&released.view(4000, None)).is_err());
     }
 

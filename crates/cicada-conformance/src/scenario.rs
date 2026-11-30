@@ -20,6 +20,8 @@ pub(crate) const STOP_WAIT: Duration = Duration::from_secs(3);
 pub(crate) const TTL: Duration = Duration::from_secs(2);
 /// Added to a time bound of the rules for slow machines.
 pub(crate) const SLACK: Duration = Duration::from_millis(500);
+/// A lease request this long after an answer was sent after the worker read it: leasing goes on.
+pub(crate) const LEASING: Duration = Duration::from_millis(500);
 /// How often the referee looks at the record.
 const TICK: Duration = Duration::from_millis(20);
 
@@ -200,7 +202,7 @@ pub(crate) fn stops(view: &View, t: Duration) -> Result<String, String> {
 
 /// The scenario has seen whether the turn of the answer at `t` was abandoned.
 pub(crate) fn abandon_decided(view: &View, t: Duration) -> bool {
-    let leasing = view.record.lease_requests().any(|c| c.at > t);
+    let leasing = view.record.lease_requests().any(|c| c.at > t + LEASING);
     (leasing && view.now >= t + STOP_WAIT) || view.now >= t + 2 * STOP_WAIT || view.ended.is_some()
 }
 
@@ -213,14 +215,15 @@ pub(crate) fn abandoned(view: &View, lease: &Grant, t: Duration) -> Result<Strin
     if let Some(c) = view.record.completions(lease).find(|c| c.at > t) {
         return Err(format!("the turn was completed again at {}, after the answer at {}", secs(c.at), secs(t)));
     }
-    match view.record.lease_requests().find(|c| c.at > t) {
+    match view.record.lease_requests().find(|c| c.at > t + LEASING) {
         Some(c) => Ok(format!(
             "no release and no completion after the answer at {}; leasing went on at {}",
             secs(t),
             secs(c.at)
         )),
         None => Err(format!(
-            "no lease request after the answer at {}: the worker stopped instead of abandoning the turn",
+            "no lease request more than {} after the answer at {}: the worker stopped instead of abandoning the turn",
+            secs(LEASING),
             secs(t)
         )),
     }
@@ -401,15 +404,18 @@ mod tests {
             Builder::default().grant(0, 2000).complete(100, returned(1), Some((200, json!({"result": "leaseLost"}))))
         };
         let t = ms(101);
-        let b = base().lease_request(600);
+        let b = base().lease_request(700);
         let lease = b.record.grant().unwrap();
         assert!(abandoned(&b.view(4000, None), &lease, t).is_ok());
-        let b = base().release(150).lease_request(600);
+        let b = base().release(150).lease_request(700);
         assert!(abandoned(&b.view(4000, None), &lease, t).unwrap_err().contains("released"));
-        let b = base().completed(300, returned(1)).lease_request(600);
+        let b = base().completed(300, returned(1)).lease_request(700);
         assert!(abandoned(&b.view(4000, None), &lease, t).unwrap_err().contains("completed again"));
-        let b = base();
-        assert!(abandoned(&b.view(4000, None), &lease, t).unwrap_err().contains("stopped instead"));
+        let b = base().lease_request(200);
+        assert!(
+            abandoned(&b.view(4000, None), &lease, t).unwrap_err().contains("stopped instead"),
+            "too soon to count"
+        );
     }
 
     #[test]

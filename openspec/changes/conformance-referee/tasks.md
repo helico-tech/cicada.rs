@@ -15,7 +15,7 @@ Normal lane. Version: 0.29.1, set as builder.md (Version) says. Grouped siblings
   and `--only`. Verify: unit tests of the report and the exit status; `cargo run -p cicada-conformance -- --help`.
 - [x] 4. **Fault scenarios and their judges** (`referee-fault-scenarios`, the design's fault list). Verify: judge unit
   tests, a passing and a failing record per rule they cover.
-- [ ] 5. **Self-test.** The conformance app in Rust in `crates/cicada-conformance/tests/`, the Rust `Worker` over
+- [x] 5. **Self-test.** The conformance app in Rust in `crates/cicada-conformance/tests/`, the Rust `Worker` over
   `ActorClient` with a client like `cicada worker`'s, through every scenario at once; every rule passes or is not
   applicable. Verify: `cargo test -p cicada-conformance --test self_test`. A scenario the Rust worker fails is
   reported, not loosened.
