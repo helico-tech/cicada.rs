@@ -10,8 +10,9 @@ a rejected report, a redirect. The referee of `conformance-referee` judges only 
 
 - Fault scenarios in the referee: a renewal answered with 503 or not at all; a completion answered with 503 and then
   accepted (the retried body must be the same); a completion that times out and then gets `LeaseLost`; `Rejected`; a
-  cancel request in a renewal's answer; a malformed 200; a 307 redirect; a 401; a contract mismatch; an actor API call
-  answered with each class of `fixtures/status.json`.
+  cancel request in a renewal's answer; a malformed 200; a 307 redirect; a 401; a contract mismatch. The design lists
+  them; the classification of actor API answers (W12) stays with `fixtures/status.json`, as the referee cannot see
+  what start-up code does with an error.
 - Rules judged here: W3, W4, W5, W6, W7, W8 and W12.
 
 To decide in the design: how a scenario injects each fault; how the referee tells a lost answer from a slow one in
