@@ -34,9 +34,14 @@ use super::{ActorClient, Answer, ClientError, encode, http_path, receipt};
 /// `no-such-type` is [`NoSuchType`](ActorApiError::NoSuchType), of `no-such-instance`
 /// [`NoSuchInstance`](ActorApiError::NoSuchInstance), any other `404` (a wrong base URL) `Fatal`; `408`, `429`, `502`,
 /// `503`, `504`, a transport failure and a timeout of the [`reqwest::Client`] are
-/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, a redirect, any other status and a success whose
-/// body cannot be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has this as `actorApi`. Each detail
-/// names the call and keeps the problem's detail.
+/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, any other status and a success whose body cannot
+/// be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has this as `actorApi`. Each detail names the
+/// call and keeps the problem's detail.
+///
+/// **The HTTP client.** The [`reqwest::Client`] keeps its authentication, TLS, timeouts, redirects and retries, as for
+/// the [turn source](crate::turns). A redirect is `Fatal` only with a client that does not follow redirects, as
+/// `cicada-app` builds a worker's. A default client follows them, sends a POST again on a `307` or `308`, and gives up
+/// after too many with a transport error, which is `Unavailable`; so use a client without redirects.
 ///
 /// ```no_run
 /// # async fn example(worker: cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {
@@ -44,7 +49,10 @@ use super::{ActorClient, Answer, ClientError, encode, http_path, receipt};
 /// use cicada::ActorApi;
 /// use cicada_client::{ActorClient, HttpActorApi};
 ///
-/// let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(ActorClient::new("https://actors.internal"), &worker));
+/// // No redirects: a redirect can send a POST again.
+/// let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+/// let client = ActorClient::with_client("https://actors.internal", http);
+/// let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(client, &worker));
 /// assert!(api.store_node().is_none());
 /// # Ok(())
 /// # }

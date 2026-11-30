@@ -16,8 +16,10 @@ Version: 0.29.0. Refresh the dependency pins of `docs/how-to/install.md` once it
 - Errors, by the response's HTTP status, never by a problem body's: `400`, `409`, `413`, `422` and a request the client
   cannot build → `Invalid`; `404` with `urn:cicada:problem:no-such-type` → `NoSuchType`, with `no-such-instance` →
   `NoSuchInstance`, any other `404` (e.g. a wrong base URL) → `Fatal`; `408`, `429`, `502`, `503`, `504`, a transport
-  failure, the `reqwest::Client`'s timeout → `Unavailable`; `401`, `403`, `500`, a redirect, any other status and a
-  success whose body does not decode → `Fatal`. Each detail names the call (e.g. "Creating account/acme:7: HTTP 422
+  failure, the `reqwest::Client`'s timeout → `Unavailable`; `401`, `403`, `500`, any other status and a success whose
+  body does not decode → `Fatal`. A redirect is `Fatal` only with a client that does not follow redirects (as
+  `cicada-app` builds a worker's); a following client resends a POST on `307`/`308`, and too many redirects come out
+  as a transport error, `Unavailable`. Each detail names the call (e.g. "Creating account/acme:7: HTTP 422
   …") and keeps the problem's detail. Differs from the turn source (`turns.rs`) in `409` (`Invalid` here, `Fatal`
   there) and `404` (by problem type here).
 - `fixtures/status.json` gains an `actorApi` member: `success` (the two statuses of `createActor`, `sendMessage`,
@@ -59,8 +61,11 @@ in `crates/cicada-client/src/actor_api.rs` (statuses 100–599 against `actorApi
 `a_hook_error_stops_the_worker_and_exits_1`, `a_stop_during_a_hook_exits_0`, `a_task_that_ends_early_exits_1`,
 `a_worker_that_stops_by_itself_during_a_hook_exits_1`, `a_worker_that_stops_by_itself_during_tasks_exits_1`); the
 `command.rs` help test; `sample-service/tests/sample_service.rs`
-(`the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_sends_a_duplicate`,
-`on_the_store_the_start_hook_creates_no_start_counter`).
+(`the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_sends_a_duplicate`, where each run waits for
+its own hook's log line "Sample node boot-worker: hosting …" and the end finds one step and an empty mailbox;
+`on_the_store_the_start_hook_creates_no_start_counter`, which waits for the store worker's log line). The main hook test
+of `worker_http.rs` runs against a server that requires the context's token and header, so the hook's create, send and
+watch are proven to carry both.
 
 ## 1. A worker over HTTP in the app guide
 
@@ -89,11 +94,15 @@ same-id retry, the error table above, and that `fixtures/status.json` has it as 
 of `HttpActorApi` in `crates/cicada-client/src/actor_api.rs`:
 
 ```rust,ignore
-let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(ActorClient::new("https://actors.internal"), &worker));
+// No redirects: a redirect can send a POST again.
+let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+let client = ActorClient::with_client("https://actors.internal", http);
+let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(client, &worker));
 assert!(api.store_node().is_none());
 ```
 
-**Caveats.** A `409` is `Invalid` here and `Fatal` in the turn source.
+**Caveats.** A `409` is `Invalid` here and `Fatal` in the turn source. Use a client without redirects: with a
+following client a redirect is not `Fatal`, and too many redirects are `Unavailable`.
 
 ## 4. Architecture and E2E README
 

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cicada::ActorRef;
@@ -633,6 +633,25 @@ async fn started_counters(node: &Node) -> Vec<String> {
     page.items.iter().map(ToString::to_string).collect()
 }
 
+/// The log of this test binary, captured once for every test: the start hook ends with "Sample node <id>: hosting …",
+/// the sign that a worker's hook finished. A test waits for lines with an id of its own.
+fn captured_log() -> &'static Out {
+    static LOG: OnceLock<Out> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let out = Out::default();
+        let writer = out.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other subscriber in this test binary");
+        out
+    })
+}
+
+/// How many times the start hook of the node or worker `id` has finished, by its log line.
+fn hooks_finished(id: &str) -> usize {
+    let line = format!("Sample node {id}: hosting");
+    captured_log().text().lines().filter(|l| l.contains(&line)).count()
+}
+
 /// sample-execution, Scenario: The original sample as a worker over HTTP (its start hook creates the counter of its
 /// worker id and sends it one step; a restart with the same id sends a duplicate).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -643,10 +662,13 @@ async fn the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_send
     let ambient = dir.path().join("never.db");
     let flags = ["--server", &server.base, "--types", "e2e.counter,cicada.dead-letters", "--node-id", "boot-worker"];
     let counter = Counter { id: "started-boot-worker".into() };
+    captured_log();
     for run in 1..=2 {
         let worker = Worker::spawn(Sample::new, &executor_env(&ambient), &flags);
+        // The sign that this run's own hook finished: its log line, after the create, the send and the watch.
+        eventually("this run's start hook finished", || async { hooks_finished("boot-worker") == run }).await;
         eventually("the step of the start hook ran", || async {
-            server.api.state::<_, CounterState>(&counter).await.unwrap().is_some_and(|s| s.count == 1)
+            server.api.state::<_, CounterState>(&counter).await.unwrap().is_some_and(|s| s.count >= 1)
         })
         .await;
         let id = MessageId::new("started-boot-worker").unwrap();
@@ -657,6 +679,9 @@ async fn the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_send
     }
     let state = server.api.state::<_, CounterState>(&counter).await.unwrap().unwrap();
     assert_eq!((state.count, state.entries.len()), (1, 1), "the restart's send was a duplicate: {state:?}");
+    let address = counter.address().unwrap();
+    let mailbox = server.api.mailbox(&address, None, None).await.unwrap().unwrap();
+    assert!(mailbox.items.is_empty(), "no second step waits either: {:?}", mailbox.items);
     assert_eq!(state.entries[0].node, "boot-worker");
     assert!(!ambient.exists(), "the ambient store was not opened");
     server.stop().await;
@@ -665,15 +690,12 @@ async fn the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_send
 /// sample-execution, Scenario: No start counter on the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn on_the_store_the_start_hook_creates_no_start_counter() {
+    captured_log();
     let db = temp_db();
     let server = Node::start(&env(&db.path), &[]).await;
     let worker = Worker::spawn(Sample::new, &env(&db.path), &["--node-id", "store-worker"]);
-    eventually("the worker started", || async {
-        server.api.nodes().await.unwrap().iter().any(|n| n.id.as_str() == "store-worker")
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(300)).await; // its start hook runs right after the start
-    assert!(server.api.get(&DeadLetters::default()).await.unwrap().is_some(), "the hook ran");
+    eventually("the store worker's start hook finished", || async { hooks_finished("store-worker") == 1 }).await;
+    assert!(server.api.get(&DeadLetters::default()).await.unwrap().is_some(), "the hooks ran");
     assert_eq!(started_counters(&server).await, Vec::<String>::new());
     worker.stop().await.expect("exit code 0");
     server.stop().await;

@@ -522,6 +522,23 @@ fn spawn_http(app: App, server: &Server) -> Running {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_on_start_that_creates_sends_and_watches_runs_after_registration_and_before_the_first_task() {
     let server = Server::start().await;
+    // The server requires the token and the header of the context, so the hook's requests are proven to carry both.
+    *server.behaviour.require.lock().unwrap() = Some("s3cret".into());
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let file = format!(
+        "[contexts.prod]\nserver = \"{}\"\ntoken = \"s3cret\"\nheaders = {{ \"X-Tenant\" = \"ops\" }}\n",
+        server.base
+    );
+    std::fs::write(&config, file).unwrap();
+    let mut env = http_env();
+    env.insert("CICADA_CONFIG".into(), config.display().to_string());
+    let headers = [("authorization", "Bearer s3cret"), ("x-tenant", "ops")]
+        .into_iter()
+        .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+        .collect();
+    let operator =
+        ActorClient::with_client(&server.base, reqwest::Client::builder().default_headers(headers).build().unwrap());
     let notes = Notes::default();
     let (hook, task) = (notes.clone(), notes.clone());
     let app = App::new()
@@ -544,7 +561,7 @@ async fn an_on_start_that_creates_sends_and_watches_runs_after_registration_and_
             task.note("stopping");
             Ok(())
         });
-    let worker = spawn_http(app, &server);
+    let worker = Running::spawn(app, &env, &["myapp", "worker", "--context", "prod"]);
     eventually("the task began", || async { notes.all().iter().any(|n| n.starts_with("task on")) }).await;
     let order = notes.all();
     assert_eq!(&order[..4], ["store node: false", "created: true", "watch: true", "hook"], "{order:?}");
@@ -554,13 +571,23 @@ async fn an_on_start_that_creates_sends_and_watches_runs_after_registration_and_
     assert!(at("PUT", "/types/counter") < at("PUT", "/actors/counter/boot"), "the hook runs after registration");
     let boot = Counter { name: "boot".into() };
     eventually("the message was handled", || async {
-        server.client().state::<_, CounterState>(&boot).await.unwrap().is_some_and(|s| s.count == 1)
+        operator.state::<_, CounterState>(&boot).await.unwrap().is_some_and(|s| s.count == 1)
     })
     .await;
-    let watches = server.client().watches(None, None, None, None).await.unwrap();
+    let watches = operator.watches(None, None, None, None).await.unwrap();
     assert_eq!(watches.items.len(), 1, "the watch is stored: {watches:?}");
     worker.stop().await.expect("exit code 0");
     assert!(notes.has("stopping"), "the task got its Stopping");
+    let seen = server.behaviour.seen();
+    for (method, path) in
+        [("PUT", "/actors/counter/boot"), ("POST", "/actors/counter/boot/messages"), ("PUT", "/watches")]
+    {
+        assert_eq!(server.behaviour.count(method, path), 1, "the hook's {method} {path}: {seen:?}");
+    }
+    assert!(
+        seen.iter().all(|s| s.authorization.as_deref() == Some("Bearer s3cret") && s.tenant.as_deref() == Some("ops")),
+        "every request, the hook's included, carried the token and the header: {seen:?}"
+    );
 }
 
 /// Scenario: A hook that fails.

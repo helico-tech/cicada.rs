@@ -40,6 +40,8 @@ reqwest.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The start hook's log line, which the tests of a worker wait for.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

@@ -77,7 +77,7 @@ calling `store_node()` gets `None`; `a_worker_that_stops_by_itself_during_a_hook
 `command.rs` help test and `cli.md` regenerated (`CICADA_UPDATE_CLI=true`). `sample-service/tests`: a store node
 creates no `started-` actor; over HTTP the hook creates the counter and a restart's send is a duplicate.
 
-E2E, `SampleExecutorTest` (after `server-token-scopes`), a step after the check that expects exactly two types and no
+E2E, `SampleExecutorTest` (after `server-token-scopes`), a step after the check that expects exactly three types and no
 watch: it starts `cicada-sample-service worker --server` from the image with the worker token,
 `--types e2e.counter,cicada.dead-letters`, `--node-id boot-worker` and an unreachable `CICADA_STORE`. With the
 operator token the harness finds `e2e.counter/started-boot-worker` with exactly one `seq` 1 entry, from any worker

@@ -19,7 +19,7 @@ in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-t
   included; the `command.rs` help test.
 - [x] 4. **Sample and E2E.** The sample's start hook of decision 9 (over HTTP only); `sample-service/tests` (no
   `started-` actor on a store node, a restart's send is a duplicate); the new `SampleExecutorTest` step of the design's
-  Tests, placed after the step that expects two types and no watch. Verify:
+  Tests, placed after the step that expects three types and no watch. Verify:
   `cargo test -p cicada-sample-service` and
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`.
 - [x] 5. **Changelog, handoff, ADRs.** An Added line under `## 0.29.0 — unreleased`; ADR 0042's and 0064's status lines say

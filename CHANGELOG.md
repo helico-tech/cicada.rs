@@ -54,19 +54,20 @@ contract", for each. Owner types whose messages take a `ContainerEnded` do not c
   off the data: it leases any registered type, registers contracts, and creates and sends to any type. Covered by the
   unit tests of `tokens.rs` and `settings.rs`, the token tests of `crates/cicada-app/tests/app.rs` and `token_logs.rs`,
   and the E2E class `SampleExecutorTest`, whose server now uses a tokens file.
-- `cicada-client` and `cicada-app`: start hooks and tasks in a worker over HTTP (ADR 0088). `worker --server` runs
-  each `App::on_start` function, in order, after the worker registered its contracts and started leasing, then the
-  `App::task` tasks, all with a `cicada_client::HttpActorApi`; the usage error that refused them, and its help
-  sentence, are gone. `HttpActorApi::new(client, &worker)` is public: the client with the worker's id and hosted types.
-  Create is `PUT /actors/{address}` (`201`/`200`), send `POST /actors/{address}/messages` (`202`/`200`, keeping the
-  client's same-id retry of three attempts on transport errors and `503`), watch `PUT /watches` (`201`/`200`), all
-  covered by the `worker` scope of `serve --tokens-file`; `store_node()` is `None`. Errors go by the response's HTTP
-  status: `400`, `409`, `413`, `422` are `Invalid`; a `404` of `no-such-type` or `no-such-instance` is that kind, any
-  other `404` `Fatal`; `408`, `429`, `502`, `503`, `504`, transport failures and timeouts `Unavailable`; `401`,
-  `403`, `500`, a redirect, any other status and an unreadable success body `Fatal`. `fixtures/status.json` gains
-  this as its `actorApi` member (format still 1). A hook error stops the worker and exits 1; a stop during a hook
-  exits 0; a worker that stops by itself during a hook or the tasks exits 1 with its error, the tasks getting their
-  `Stopping` and grace period; a task that ends early exits 1. `cicada_client::SendReceipt` is now a re-export of
+- `cicada-client` and `cicada-app`: start hooks and tasks in a worker over HTTP (ADR 0088). `worker --server` runs each
+  `App::on_start` function, in order, after the worker registered its contracts and started leasing, then the
+  `App::task` tasks, all with a `cicada_client::HttpActorApi`; the usage error that refused them, and its help sentence,
+  are gone. `HttpActorApi::new(client, &worker)` is public: the client with the worker's id and hosted types. Create is
+  `PUT /actors/{address}` (`201`/`200`), send `POST /actors/{address}/messages` (`202`/`200`, keeping the client's
+  same-id retry of three attempts on transport errors and `503`), watch `PUT /watches` (`201`/`200`), all covered by the
+  `worker` scope of `serve --tokens-file`; `store_node()` is `None`. Errors go by the response's HTTP status: `400`,
+  `409`, `413`, `422` are `Invalid`; a `404` of `no-such-type` or `no-such-instance` is that kind, any other `404`
+  `Fatal`; `408`, `429`, `502`, `503`, `504`, transport failures and timeouts `Unavailable`; `401`, `403`, `500`, any
+  other status, an unreadable success body and, with a client that follows no redirect (as the worker's), a redirect
+  `Fatal`; a client that follows redirects gives up after too many with `Unavailable`. `fixtures/status.json` gains this
+  as its `actorApi` member (format still 1). A hook error stops the worker and exits 1; a stop during a hook exits 0; a
+  worker that stops by itself during a hook or the tasks exits 1 with its error, the tasks getting their `Stopping` and
+  grace period; a task that ends early exits 1. `cicada_client::SendReceipt` is now a re-export of
   `cicada::runtime::SendReceipt`, with the same fields and derives. The sample service's start hook, over HTTP only,
   creates `e2e.counter/started-<worker id>` and sends it one step with that id. Covered by
   `crates/cicada-client/tests/actor_api.rs`, the classifier test in `crates/cicada-client/src/actor_api.rs`,
