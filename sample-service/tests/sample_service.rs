@@ -627,6 +627,58 @@ async fn the_executor_runs_the_sample_over_http_without_a_database_or_bootstrap(
     server.stop().await;
 }
 
+/// The counters whose key starts with `started-`, on `node`.
+async fn started_counters(node: &Node) -> Vec<String> {
+    let page = node.api.list_actors("e2e.counter/started-", None, None).await.unwrap();
+    page.items.iter().map(ToString::to_string).collect()
+}
+
+/// sample-execution, Scenario: The original sample as a worker over HTTP (its start hook creates the counter of its
+/// worker id and sends it one step; a restart with the same id sends a duplicate).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sample_as_a_worker_over_http_runs_its_start_hook_and_a_restart_sends_a_duplicate() {
+    let db = temp_db();
+    let server = Node::start(&env(&db.path), &["--types", "none"]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ambient = dir.path().join("never.db");
+    let flags = ["--server", &server.base, "--types", "e2e.counter,cicada.dead-letters", "--node-id", "boot-worker"];
+    let counter = Counter { id: "started-boot-worker".into() };
+    for run in 1..=2 {
+        let worker = Worker::spawn(Sample::new, &executor_env(&ambient), &flags);
+        eventually("the step of the start hook ran", || async {
+            server.api.state::<_, CounterState>(&counter).await.unwrap().is_some_and(|s| s.count == 1)
+        })
+        .await;
+        let id = MessageId::new("started-boot-worker").unwrap();
+        assert_eq!(server.api.status(&id).await.unwrap().unwrap().status, MessageState::Done, "run {run}");
+        assert!(server.api.get(&DeadLetters::default()).await.unwrap().is_some(), "run {run}: the dead letters");
+        assert_eq!(server.watches().await, [("*".to_owned(), "cicada.dead-letters/_".to_owned())], "run {run}");
+        worker.stop().await.expect("exit code 0");
+    }
+    let state = server.api.state::<_, CounterState>(&counter).await.unwrap().unwrap();
+    assert_eq!((state.count, state.entries.len()), (1, 1), "the restart's send was a duplicate: {state:?}");
+    assert_eq!(state.entries[0].node, "boot-worker");
+    assert!(!ambient.exists(), "the ambient store was not opened");
+    server.stop().await;
+}
+
+/// sample-execution, Scenario: No start counter on the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_store_the_start_hook_creates_no_start_counter() {
+    let db = temp_db();
+    let server = Node::start(&env(&db.path), &[]).await;
+    let worker = Worker::spawn(Sample::new, &env(&db.path), &["--node-id", "store-worker"]);
+    eventually("the worker started", || async {
+        server.api.nodes().await.unwrap().iter().any(|n| n.id.as_str() == "store-worker")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await; // its start hook runs right after the start
+    assert!(server.api.get(&DeadLetters::default()).await.unwrap().is_some(), "the hook ran");
+    assert_eq!(started_counters(&server).await, Vec::<String>::new());
+    worker.stop().await.expect("exit code 0");
+    server.stop().await;
+}
+
 // ---- the heartbeat watch: hosted, but started only by a caller ----
 
 impl Node {
@@ -717,7 +769,7 @@ async fn a_caller_starts_a_heartbeat_round_through_the_executor_over_http() {
 
 /// sample-execution, Scenario: Existing command and error policy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_executor_keeps_the_token_target_and_type_rules_and_the_sample_refuses_http() {
+async fn the_executor_keeps_the_token_target_and_type_rules() {
     let db = temp_db();
     let mut server_env = env(&db.path);
     server_env.insert("API_TOKEN".into(), "s3cret".into());
@@ -742,9 +794,6 @@ async fn the_executor_keeps_the_token_target_and_type_rules_and_the_sample_refus
         assert!(error.to_string().contains(says), "{flags:?}: {error}");
         assert!(!error.to_string().contains("wrong"), "the token is not printed: {error}");
     }
-    let error = worker_fails(Sample::new, &with_token("s3cret"), &["--server", base]).await;
-    assert_eq!(error.exit_code(), 2, "{error}");
-    assert!(error.to_string().contains("App::on_start"), "the original sample has hooks: {error}");
     assert!(server.type_names().await.is_empty(), "nothing registered");
     assert!(!ambient.exists(), "the ambient store was not opened");
     server.stop().await;

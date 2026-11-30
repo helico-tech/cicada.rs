@@ -1,7 +1,7 @@
 //! The sample node on `cicada-app`: every type of the [`Catalog`], picked with `--types`, its routes and its bearer
-//! token through `App::http`, and its singletons and the watch of its dead letters through `App::on_start`.
-//! [`Sample::executor`] is the same `App` without that `on_start` work, so that `worker --server` can run it; both
-//! binaries start through [`run_process`].
+//! token through `App::http`, and its singletons and the watch of its dead letters through `App::on_start`, also as a
+//! worker over HTTP. [`Sample::executor`] is the same `App` without that `on_start` work; both binaries start through
+//! [`run_process`].
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -14,14 +14,15 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
-use cicada::{ActorApi, ActorRef, ActorSystem, CreateOptions, WatchTarget};
+use cicada::store::MessageId;
+use cicada::{ActorApi, ActorRef, ActorSystem, CreateOptions, SendOptions, WatchTarget};
 use cicada_actors::DeadLetters;
 use cicada_app::{App, Env, node_command};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Catalog, Singleton};
 use crate::config::{ConfigError, SampleConfig, refuse_old_variables};
-use crate::e2e::EffectLog;
+use crate::e2e::{Counter, CounterMsg, CounterState, EffectLog};
 use crate::fakes::Fakes;
 use crate::telemetry::Telemetry;
 
@@ -57,9 +58,8 @@ impl Sample {
     }
 
     /// The sample without bootstrap, the binary `cicada-sample-executor`: the types, routes, token and variables of
-    /// [`Sample::new`], but no `on_start` work, so that `worker --server` can run it (`App` refuses `on_start` over
-    /// HTTP). It creates no singletons and installs no watch in any mode: a node of [`Sample::new`] or an API caller
-    /// supplies those a workload needs.
+    /// [`Sample::new`], but no `on_start` work. It creates no singletons and installs no watch in any mode: a node of
+    /// [`Sample::new`] or an API caller supplies those a workload needs.
     pub fn executor(args: &[OsString], env: &Env) -> Result<Self, ConfigError> {
         let (app, _) = define(args, env, concat!("cicada-sample-executor ", env!("CARGO_PKG_VERSION")))?;
         Ok(Self { app })
@@ -122,7 +122,8 @@ pub async fn run_process(definition: Definition) -> ExitCode {
 }
 
 /// The work after the start: the singletons of the hosted types, and the watch on every type of
-/// `cicada.dead-letters/_` when the node hosts the dead letters.
+/// `cicada.dead-letters/_` when the node hosts the dead letters. In a worker over HTTP that hosts `e2e.counter`, also
+/// the counter `e2e.counter/started-<worker id>` and one step to it with the id `started-<worker id>`.
 async fn start(system: Arc<dyn ActorApi>, singletons: Vec<Singleton>) -> anyhow::Result<()> {
     let hosted = system.hosted_types();
     for singleton in singletons.iter().filter(|s| hosted.contains(s.address.type_name())) {
@@ -133,6 +134,15 @@ async fn start(system: Arc<dyn ActorApi>, singletons: Vec<Singleton>) -> anyhow:
     }
     if hosted.iter().any(|t| t.as_str() == DeadLetters::TYPE) {
         system.watch(&WatchTarget::Every, &DeadLetters::default().address()?).await?;
+    }
+    if system.store_node().is_none() && hosted.iter().any(|t| t.as_str() == Counter::TYPE) {
+        // Over HTTP only: a key and an id per worker, so that E2E can tell that this worker's hook ran, and a restart
+        // with the same worker id sends the step as a duplicate.
+        let started = format!("started-{}", system.node_id());
+        let counter = Counter { id: started.clone() };
+        system.create(&counter, &CounterState::default()).await?;
+        let options = SendOptions { id: Some(MessageId::new(started)?), ..SendOptions::default() };
+        system.send_with(&counter, CounterMsg::Step { seq: 1, hold_millis: 0 }, options).await?;
     }
     let types: Vec<&str> = hosted.iter().map(|t| t.as_str()).collect();
     let hosting = if types.is_empty() { "nothing (send-only)".to_owned() } else { types.join(", ") };

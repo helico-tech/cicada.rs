@@ -28,9 +28,10 @@ use crate::docker::{compose, docker_blocking};
 pub const SINGLE_CONTAINERS: [&str; 2] = ["cicada-rs-e2e-sqlite", "cicada-rs-e2e-auth"];
 /// The named volume of the SQLite node.
 pub const SQLITE_VOLUME: &str = "cicada-rs-e2e-sqlite-data";
-/// The containers of the executor class, a send-only server and `cicada-sample-executor`; the teardown removes them
-/// with their anonymous volumes.
-pub const EXECUTOR_CONTAINERS: [&str; 2] = ["cicada-rs-e2e-exec-server", "cicada-rs-e2e-executor"];
+/// The containers of the executor class, a send-only server, `cicada-sample-executor` and the original sample as a
+/// worker over HTTP; the teardown removes them with their anonymous volumes.
+pub const EXECUTOR_CONTAINERS: [&str; 3] =
+    ["cicada-rs-e2e-exec-server", "cicada-rs-e2e-executor", "cicada-rs-e2e-boot-worker"];
 /// The docker network of the executor class; the teardown removes it.
 pub const EXECUTOR_NETWORK: &str = "cicada-rs-e2e-executor";
 

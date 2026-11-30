@@ -17,7 +17,7 @@ in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-t
   (`CICADA_UPDATE_CLI=true`); the `cicada-app` crate doc and the rustdoc of `App::on_start`/`App::task`. Verify:
   `crates/cicada-app/tests/worker_http.rs`, every case of the design's Tests, the two "stops by itself" tests
   included; the `command.rs` help test.
-- [ ] 4. **Sample and E2E.** The sample's start hook of decision 9 (over HTTP only); `sample-service/tests` (no
+- [x] 4. **Sample and E2E.** The sample's start hook of decision 9 (over HTTP only); `sample-service/tests` (no
   `started-` actor on a store node, a restart's send is a duplicate); the new `SampleExecutorTest` step of the design's
   Tests, placed after the step that expects two types and no watch. Verify:
   `cargo test -p cicada-sample-service` and

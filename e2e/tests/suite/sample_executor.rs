@@ -34,6 +34,7 @@ pub fn class() -> Class {
             "SampleExecutorTest",
             vec![
                 step!(the_executor_registers_the_selected_types_without_bootstrap),
+                step!(the_original_sample_runs_its_start_hook_as_a_worker_over_http),
                 step!(a_counter_runs_under_the_worker_id),
                 step!(get_workers_lists_the_executor_and_get_nodes_only_the_server),
                 step!(a_worker_token_creates_sends_and_watches_and_no_more),
@@ -120,7 +121,17 @@ async fn stop() {
         .await
         .map(|o| o.text)
         .unwrap_or_else(|e| e.to_string());
-    save_logs("executor", &format!("{}\n----- executor -----\n{executor_logs}", server().logs().await));
+    let boot_logs = docker(&["logs", "--timestamps", EXECUTOR_CONTAINERS[2]], secs(60), false)
+        .await
+        .map(|o| o.text)
+        .unwrap_or_else(|e| e.to_string());
+    save_logs(
+        "executor",
+        &format!(
+            "{}\n----- executor -----\n{executor_logs}\n----- boot worker -----\n{boot_logs}",
+            server().logs().await
+        ),
+    );
     remove_all().await;
 }
 
@@ -141,6 +152,38 @@ async fn the_executor_registers_the_selected_types_without_bootstrap() {
     assert_eq!(watches.json()["items"], serde_json::json!([]), "no watch: {watches}");
 }
 
+/// The original sample as `worker --server` with the worker token (ADR 0088): its start hook creates
+/// `e2e.counter/started-boot-worker` and sends it one step, which any worker that hosts `e2e.counter` may run;
+/// `cicada.dead-letters/_` and the `*` watch may exist already, so only the counter proves the hook ran.
+async fn the_original_sample_runs_its_start_hook_as_a_worker_over_http() {
+    let boot = EXECUTOR_CONTAINERS[2];
+    let target = format!("http://{}:8080", server().name);
+    let token = format!("CICADA_TOKEN={WORKER_TOKEN}");
+    #[rustfmt::skip]
+    let args = [
+        "run", "-d", "--name", boot, "--network", EXECUTOR_NETWORK, "--no-healthcheck",
+        "--entrypoint", "/usr/local/bin/cicada-sample-service",
+        "-e", &token,
+        "-e", "CICADA_STORE=postgres://cicada:cicada@127.0.0.1:1/unreachable",
+        "-e", "CICADA_POLL_INTERVAL=200ms",
+        IMAGE,
+        "worker", "--server", &target, "--types", "e2e.counter,cicada.dead-letters", "--node-id", "boot-worker",
+    ];
+    docker(&args, secs(120), true).await.unwrap();
+    let node = node();
+    let counter = Counter { id: "started-boot-worker".into() };
+    let state = eventually("the start hook's step ran", secs(90), async || {
+        let state: Option<CounterState> = node.client.state(&counter).await?;
+        Ok(state.filter(|s| s.count >= 1))
+    })
+    .await;
+    let seqs: Vec<i64> = state.entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1], "exactly one step with seq 1: {state:?}");
+    docker(&["stop", "-t", "15", boot], secs(60), true).await.unwrap();
+    let exit = docker(&["inspect", "-f", "{{.State.ExitCode}}", boot], secs(60), true).await.unwrap();
+    assert_eq!(exit.text.trim(), "0", "the exit code after SIGTERM");
+}
+
 async fn a_counter_runs_under_the_worker_id() {
     let node = node();
     let counter = Counter { id: format!("executor-{}", run_id()) };
@@ -152,16 +195,18 @@ async fn a_counter_runs_under_the_worker_id() {
     assert_eq!(node.get("/").await.text("/node").as_deref(), Some("exec-server"), "the server keeps its id");
 }
 
-/// The worker list (ADR 0084): the executor's lease requests give it a row under its worker id, with its types; the
-/// node view keeps only the server.
+/// The worker list (ADR 0084): the executor's lease requests give it a row under its worker id, with its types, next
+/// to the row of the original sample's worker of the step before; the node view keeps only the server.
 async fn get_workers_lists_the_executor_and_get_nodes_only_the_server() {
     let node = node();
     let workers = node.client.workers().await.unwrap();
-    assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [WORKER_ID], "{workers:?}");
-    let mut hosted = workers[0].hosted.clone();
+    let ids: Vec<&str> = workers.iter().map(|w| w.id.as_str()).collect();
+    assert!(ids.contains(&WORKER_ID) && ids.iter().all(|id| [WORKER_ID, "boot-worker"].contains(id)), "{workers:?}");
+    let executor = workers.iter().find(|w| w.id.as_str() == WORKER_ID).unwrap();
+    let mut hosted = executor.hosted.clone();
     hosted.sort();
     assert_eq!(hosted, ["cicada.dead-letters", "e2e.counter", "e2e.slow"]);
-    assert_eq!(workers[0].status, cicada::runtime::NodeHealth::Alive);
+    assert_eq!(executor.status, cicada::runtime::NodeHealth::Alive);
     let nodes = node.client.nodes().await.unwrap();
     assert_eq!(nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["exec-server"], "{nodes:?}");
 }
