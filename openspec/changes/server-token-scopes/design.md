@@ -24,11 +24,11 @@ The picks are mine, under the owner's standing autonomy; what a worker token can
    token can be cracked offline. Not taken: argon2, bcrypt or a salt (for low-entropy passwords; CPU per request).
 4. **Two scopes.** `worker`: `GET /types`, `GET`/`PUT /types/{name}`, the four `POST /leases…`, `PUT
    /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`. `operator`: every route. Open:
-   `GET /health` and `App`'s `/ready`. Anything else, `GET /openapi.json` and future routes included, needs
-   `operator`. **What a worker token can do** (ADR 0040: workers have trusted write authority): lease turns of any
-   registered type, which reads their state and messages and commits new state and sends; register a contract; create
-   and send to any type, ready-made actors included, and start containers if the server hosts the container actor.
-   The scope keeps workers off the admin and read routes (delete, cancel, purge, listings, `/changes`), not off the
+   `GET` and `HEAD` on `/health` and `App`'s `/ready`. Anything else, `GET /openapi.json` and future routes
+   included, needs `operator`. **What a worker token can do** (ADR 0040: workers have trusted write authority):
+   lease turns of any registered type, which reads their state and messages and commits new state and sends;
+   register a contract; create and send to any type, ready-made actors included, and start containers if the server
+   hosts the container actor. The scope keeps workers off the admin and read routes (delete, cancel, purge, listings, `/changes`), not off the
    data. Not taken: a `read` scope (no user yet; `actor_api_read` exists for hosts); per-type scopes (a later change);
    an open `openapi.json` (workers do not read it).
 5. **Matching, fail closed:** a private middleware in `cicada-app` (`tokens.rs`), keyed by the method together with

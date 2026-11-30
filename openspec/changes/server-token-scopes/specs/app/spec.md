@@ -30,9 +30,9 @@ its text.
 ### Requirement: A worker token reaches only what a worker needs
 
 A `worker` token SHALL reach `GET /types`, `GET` and `PUT /types/{name}`, the four `/leases` routes, create, send and
-`PUT /watches`, matched by method and matched route template. An `operator` token SHALL reach every route. `GET
-/health` and `/ready` SHALL need no token. Every other route, and a request that matches no route, SHALL need
-`operator`.
+`PUT /watches`, matched by method and matched route template. An `operator` token SHALL reach every route. `GET`
+and `HEAD` on `/health` and `/ready` SHALL need no token. Every other route, and a request that matches no route,
+SHALL need `operator`.
 
 #### Scenario: A worker leases, creates, sends and watches
 

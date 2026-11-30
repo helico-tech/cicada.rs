@@ -31,9 +31,9 @@ worker and the operator commands already send `Authorization: Bearer` from `--to
   unsalted SHA-256 of a weak token can be cracked offline.
 - Two scopes. `worker` reaches exactly: `GET /types`, `GET` and `PUT /types/{name}`, `POST /leases`,
   `/leases/renew`, `/leases/release` and `/leases/complete`, `PUT /actors/{type}/{key}` (create),
-  `POST /actors/{type}/{key}/messages` (send) and `PUT /watches` (watch). `operator` reaches every route. `GET
-  /health` of the API and `App`'s `/ready` stay open. A route not in the worker list needs `operator`, so a new
-  route is closed to workers until a change adds it.
+  `POST /actors/{type}/{key}/messages` (send) and `PUT /watches` (watch). `operator` reaches every route. `GET` and
+  `HEAD` on `/health` of the API and on `App`'s `/ready` stay open. A route not in the worker list needs
+  `operator`, so a new route is closed to workers until a change adds it.
 - A worker token has the trusted write authority ADR 0040 gives workers. It can lease turns of any registered type,
   which reads their state and messages and commits new state and sends; register a contract; and create and send to
   any type, the ready-made actors included, so it starts containers if the server hosts the container actor. The
