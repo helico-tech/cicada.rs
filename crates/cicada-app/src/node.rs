@@ -29,6 +29,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::AppError;
 use crate::settings::{HttpSettings, Settings, StoreSpec};
+use crate::tokens::{self, Tokens};
 
 /// How long `serve` and `worker` wait for a PostgreSQL store that answers "unavailable", and how often they try.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -300,9 +301,11 @@ async fn stop_all(system: &ActorSystem, store: &Store, tasks: Tasks, grace: Dura
 pub(crate) async fn serve(
     parts: Parts,
     settings: Settings,
+    tokens: Option<Tokens>,
     out: &mut (dyn Write + Send),
     stop: Stop,
 ) -> Result<(), AppError> {
+    tokens::log_start(tokens.as_ref(), settings.listen);
     let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
     let listener = match TcpListener::bind(settings.listen).await {
         Ok(listener) => listener,
@@ -313,7 +316,7 @@ pub(crate) async fn serve(
     };
     let system = build(parts.types, parts.observers, &settings, &store);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
-    let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system))) {
+    let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system, tokens))) {
         Ok(routes) => routes,
         Err(panic) => {
             store.close().await;
@@ -580,10 +583,15 @@ fn build(
     }
 }
 
-/// The API with the host's functions applied in order, behind `/ready`, which `App` answers outside the host's router:
-/// no layer of the host covers it, and a route `/ready` of the host is never reached.
-fn routes(http: Vec<HttpFn>, system: &ActorSystem) -> Router {
-    let api = http.into_iter().fold(actor_api(system.clone()), |router, f| f(router, system));
+/// The API, behind the token check when there are `tokens`, with the host's functions applied in order over it, behind
+/// `/ready`, which `App` answers outside the host's router: no layer of the host covers it, and a route `/ready` of the
+/// host is never reached.
+fn routes(http: Vec<HttpFn>, system: &ActorSystem, tokens: Option<Tokens>) -> Router {
+    let api = match tokens {
+        Some(tokens) => tokens::guard(actor_api(system.clone()), tokens),
+        None => actor_api(system.clone()),
+    };
+    let api = http.into_iter().fold(api, |router, f| f(router, system));
     actor_health(system.clone(), "/ready").fallback_service(api)
 }
 

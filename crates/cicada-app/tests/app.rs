@@ -676,3 +676,219 @@ async fn a_worker_handles_a_message_on_postgres() {
     store.close().await;
     worker.stop().await.unwrap();
 }
+
+// ---- the token check of `serve` (ADR 0087) ----
+
+const WORKER_TOKEN: &str = "worker-0123456789abcdef0123456789abcdef";
+const OPERATOR_TOKEN: &str = "operator-0123456789abcdef0123456789abcdef";
+
+fn sha256_line(scope: &str, token: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(token.as_bytes());
+    format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// A node with a tokens file of one worker and one operator token, and a comment.
+struct Guarded {
+    _db: TempDb,
+    _tokens: tempfile::NamedTempFile,
+    node: Running,
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Guarded {
+    async fn start(app: App) -> Self {
+        let db = TempDb::new();
+        let tokens = tempfile::NamedTempFile::new().unwrap();
+        let text =
+            format!("# workers\n{}\n{}", sha256_line("worker", WORKER_TOKEN), sha256_line("operator", OPERATOR_TOKEN));
+        std::fs::write(tokens.path(), text).unwrap();
+        let mut env = db.env();
+        env.insert("CICADA_TOKENS_FILE".into(), tokens.path().display().to_string());
+        let (node, base) = Running::serve(app, &env, &LOOPBACK_ANY).await;
+        Self { _db: db, _tokens: tokens, node, base, http: reqwest::Client::new() }
+    }
+
+    /// `method path` with `authorization` headers and a JSON body for PUT and POST.
+    async fn call(&self, method: &str, path: &str, authorization: &[&str]) -> reqwest::Response {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut request = self.http.request(method.clone(), format!("{}{path}", self.base));
+        for value in authorization {
+            request = request.header(header::AUTHORIZATION, *value);
+        }
+        if method == reqwest::Method::PUT || method == reqwest::Method::POST {
+            request = request.header(header::CONTENT_TYPE, "application/json").body("{}");
+        }
+        request.send().await.unwrap()
+    }
+}
+
+fn bearer(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+/// The routes a worker token reaches, with paths of this node.
+const WORKER_CALLS: [(&str, &str); 10] = [
+    ("GET", "/types"),
+    ("GET", "/types/counter"),
+    ("PUT", "/types/counter"),
+    ("POST", "/leases"),
+    ("POST", "/leases/renew"),
+    ("POST", "/leases/release"),
+    ("POST", "/leases/complete"),
+    ("PUT", "/actors/counter/c1"),
+    ("POST", "/actors/counter/c1/messages"),
+    ("PUT", "/watches"),
+];
+
+/// Routes of the operator alone, and an unknown path.
+const OPERATOR_CALLS: [(&str, &str); 6] = [
+    ("GET", "/actors"),
+    ("DELETE", "/actors/counter/c1"),
+    ("DELETE", "/types/counter"),
+    ("POST", "/messages/m-1/cancel"),
+    ("GET", "/openapi.json"),
+    ("GET", "/no/such/route"),
+];
+
+fn past_the_check(status: StatusCode) -> bool {
+    status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN
+}
+
+/// Scenario: A worker leases, creates, sends and watches. Scenario: A worker token on an operator route. Scenario: A
+/// worker token on an unknown path. Scenario: An operator token. Scenario: Health without a token.
+#[tokio::test]
+async fn a_worker_token_reaches_the_worker_routes_and_an_operator_token_every_route() {
+    let g = Guarded::start(counter_app()).await;
+    let worker = bearer(WORKER_TOKEN);
+    let operator = bearer(OPERATOR_TOKEN);
+    for (method, path) in WORKER_CALLS {
+        let status = g.call(method, path, &[&worker]).await.status();
+        assert!(past_the_check(status), "worker {method} {path}: {status}");
+    }
+    for (method, path) in OPERATOR_CALLS {
+        let response = g.call(method, path, &[&worker]).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "worker {method} {path}");
+        let problem: cicada::api::Problem = response.json().await.unwrap();
+        assert_eq!(problem.problem_type, cicada::api::problem_types::FORBIDDEN);
+        assert_eq!(problem.detail.as_deref(), Some("needs the operator scope"));
+        assert_eq!(problem.instance.as_deref(), Some(path));
+    }
+    for (method, path) in WORKER_CALLS.into_iter().chain(OPERATOR_CALLS) {
+        let status = g.call(method, path, &[&operator]).await.status();
+        assert!(past_the_check(status), "operator {method} {path}: {status}");
+    }
+    assert_eq!(g.call("GET", "/health", &[]).await.status(), StatusCode::OK);
+    assert_eq!(g.call("GET", "/ready", &[]).await.status(), StatusCode::OK);
+    assert!(
+        ActorClient::new(&g.base).get(&Counter { name: "c1".into() }).await.is_err(),
+        "a client without a token is refused"
+    );
+    let lower = g.call("POST", "/leases", &[&format!("bearer {WORKER_TOKEN}")]).await.status();
+    assert!(past_the_check(lower), "Scenario: The scheme in lower case: {lower}");
+    g.node.stop().await.unwrap();
+}
+
+/// Scenario: No token. Scenario: An unknown token. Scenario: Two Authorization headers. Scenario: A short token.
+#[tokio::test]
+async fn a_request_without_a_known_token_is_unauthorized_and_the_answer_holds_no_token() {
+    let g = Guarded::start(counter_app()).await;
+    let short = &WORKER_TOKEN[..31];
+    let unknown = "unknown-0123456789abcdef0123456789abcdef";
+    let cases: [Vec<String>; 6] = [
+        vec![],
+        vec![format!("Basic {WORKER_TOKEN}")],
+        vec![bearer(WORKER_TOKEN), bearer(OPERATOR_TOKEN)],
+        vec![bearer(short)],
+        vec![bearer(unknown)],
+        vec!["Bearer".to_owned()],
+    ];
+    for headers in cases {
+        let values: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let response = g.call("PUT", "/actors/counter/c1", &values).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{headers:?}");
+        let challenge = response.headers().get(header::WWW_AUTHENTICATE).map(|v| v.to_str().unwrap().to_owned());
+        assert_eq!(challenge.as_deref(), Some("Bearer realm=\"cicada\""), "{headers:?}");
+        let content_type = response.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().to_owned();
+        assert_eq!(content_type, "application/problem+json");
+        let body = response.text().await.unwrap();
+        for secret in [WORKER_TOKEN, OPERATOR_TOKEN, short, unknown] {
+            assert!(!body.contains(secret), "{body}");
+        }
+        let problem: cicada::api::Problem = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem.problem_type, cicada::api::problem_types::UNAUTHORIZED);
+        assert_eq!(problem.status, 401);
+    }
+    let operator = bearer(OPERATOR_TOKEN);
+    assert_eq!(g.call("GET", "/actors/counter/c1", &[&operator]).await.status(), StatusCode::NOT_FOUND, "not created");
+    g.node.stop().await.unwrap();
+}
+
+/// Scenario: A host layer and a host route.
+#[tokio::test]
+async fn a_host_layer_runs_before_the_check_and_a_host_route_needs_no_token() {
+    let refuse = |request: Request, next: Next| async move {
+        if request.headers().contains_key("x-host-pass") {
+            next.run(request).await
+        } else {
+            StatusCode::IM_A_TEAPOT.into_response()
+        }
+    };
+    let app = counter_app()
+        .http(move |api, _| api.layer(middleware::from_fn(refuse)).route("/info", get(|| async { "info" })));
+    let g = Guarded::start(app).await;
+    assert_eq!(g.call("GET", "/actors", &[]).await.status(), StatusCode::IM_A_TEAPOT, "the host's layer first");
+    let passed = g.http.get(format!("{}/actors", g.base)).header("x-host-pass", "1").send().await.unwrap();
+    assert_eq!(passed.status(), StatusCode::UNAUTHORIZED, "then the token check");
+    let info = g.call("GET", "/info", &[]).await;
+    assert_eq!(info.status(), StatusCode::OK);
+    assert_eq!(info.text().await.unwrap(), "info");
+    g.node.stop().await.unwrap();
+}
+
+/// Scenario: A nested API. Scenario: The method keeps a worker out under a prefix.
+#[tokio::test]
+async fn under_a_prefix_the_scopes_hold_by_method_and_template() {
+    let app = counter_app().http(|api, _| Router::new().nest("/api", api));
+    let g = Guarded::start(app).await;
+    let worker = bearer(WORKER_TOKEN);
+    for (method, path) in WORKER_CALLS {
+        let status = g.call(method, &format!("/api{path}"), &[&worker]).await.status();
+        assert!(past_the_check(status), "worker {method} /api{path}: {status}");
+    }
+    for (method, path) in [("DELETE", "/api/actors/counter/c1"), ("GET", "/api/actors/counter/c1/messages")] {
+        assert_eq!(g.call(method, path, &[&worker]).await.status(), StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    assert_eq!(g.call("GET", "/api/health", &[]).await.status(), StatusCode::OK);
+    g.node.stop().await.unwrap();
+}
+
+/// Scenario: No file.
+#[tokio::test]
+async fn without_a_tokens_file_every_route_answers_as_before() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(counter_app(), &db.env(), &LOOPBACK_ANY).await;
+    let http = reqwest::Client::new();
+    for path in ["/actors", "/types", "/openapi.json"] {
+        assert_eq!(http.get(format!("{base}{path}")).send().await.unwrap().status(), StatusCode::OK, "{path}");
+    }
+    node.stop().await.unwrap();
+}
+
+/// Scenario: A missing file. Scenario: A plain token pasted into the file.
+#[tokio::test]
+async fn a_missing_or_bad_tokens_file_is_a_usage_error_before_the_store_opens() {
+    let db = TempDb::new();
+    let plain = "0123456789abcdef".repeat(4);
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad.path(), format!("# a pasted token\nworker {plain}\n")).unwrap();
+    for (value, needle) in [("/nonexistent/tokens", "CICADA_TOKENS_FILE"), (bad.path().to_str().unwrap(), "line 2")] {
+        let mut env = db.env();
+        env.insert("CICADA_TOKENS_FILE".into(), value.to_owned());
+        let error = run(counter_app(), &env, &LOOPBACK_ANY).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{error}");
+        assert!(error.to_string().contains(needle) && !error.to_string().contains(&plain), "{error}");
+    }
+    assert!(!db.path.exists(), "the store was not opened");
+}

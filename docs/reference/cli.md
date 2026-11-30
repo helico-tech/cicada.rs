@@ -2021,9 +2021,10 @@ Host the types and serve the HTTP API, until SIGTERM or SIGINT; it has no authen
 Usage: myapp serve [OPTIONS]
 
 Options:
-      --listen <ADDRESS>  The address to listen on; 0.0.0.0:8080 opens it to every network, so add a layer of your own first [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
-  -h, --help              Print help
-  -V, --version           Print version
+      --listen <ADDRESS>    The address to listen on; 0.0.0.0:8080 opens it to every network, so set --tokens-file or add a layer of your own first [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+      --tokens-file <PATH>  A file of token hashes that the API then requires: one `<scope> sha256:<hex>` per line, scope worker or operator; GET /health and /ready stay open [env: CICADA_TOKENS_FILE]
+  -h, --help                Print help
+  -V, --version             Print version
 
 Store:
       --store <STORE>          Which store: a postgres:// or postgresql:// address, sqlite:FILE, or the path of a SQLite file. PostgreSQL that does not answer is tried again for about a minute; one try can take seconds, and a wrong password is tried again like an unreachable database [env: CICADA_STORE]

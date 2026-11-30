@@ -4,12 +4,12 @@ Normal lane. Version: 0.29.0, set as builder.md (Version) says. Follow `design.m
 `specs/app/spec.md`. Second of three grouped siblings (ADR 0083): built on `actor-system-trait`, before
 `http-actor-system`.
 
-- [ ] 1. **The tokens file.** `serve --tokens-file` / `CICADA_TOKENS_FILE` on `ServeArgs` only; the parser of decision
+- [x] 1. **The tokens file.** `serve --tokens-file` / `CICADA_TOKENS_FILE` on `ServeArgs` only; the parser of decision
   2 (line numbers, never the text); a usage error with exit code 2 before the store opens; the `--listen` help names
   the file; regenerate `docs/reference/cli.md` (`CICADA_UPDATE_CLI=true`). Verify: unit tests in `tokens.rs` (good file
   with comments and upper-case hex, each refusal, a plain 64-hex token without `sha256:`); `settings.rs` tests (flag
   over variable, missing or bad file names its source, `worker --tokens-file` refused).
-- [ ] 2. **The check.** The private middleware of decisions 3, 5 and 6 (`sha2`, `subtle`, method + `MatchedPath`,
+- [x] 2. **The check.** The private middleware of decisions 3, 5 and 6 (`sha2`, `subtle`, method + `MatchedPath`,
   suffix match for a nested API, fail closed on no match), the `unauthorized` and `forbidden` constants in
   `cicada::api::problem_types`, the start log of decision 7, and its place before `App::http`'s functions (decision 8).
   Add `sha2` and `subtle` with `cargo deny check advisories` clean. Verify: the table test against

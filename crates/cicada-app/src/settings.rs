@@ -16,18 +16,23 @@ use clap::{Args, Parser};
 
 use crate::Env;
 use crate::config::{self, Config, Overrides, Target};
+use crate::tokens::Tokens;
 
-/// Where `serve` listens unless told otherwise: the loopback address, as `App` has no authentication of its own.
+/// Where `serve` listens unless told otherwise: the loopback address, as `App` checks no token without a tokens file.
 pub(crate) const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
 /// The flags of `serve`.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "serve")]
 pub(crate) struct ServeArgs {
-    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so add a layer of your own first
-    /// [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so set --tokens-file or add a layer of your
+    /// own first [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
     #[arg(long, value_name = "ADDRESS", value_parser = socket_address)]
     pub listen: Option<SocketAddr>,
+    /// A file of token hashes that the API then requires: one `<scope> sha256:<hex>` per line, scope worker or
+    /// operator; GET /health and /ready stay open [env: CICADA_TOKENS_FILE]
+    #[arg(long, value_name = "PATH")]
+    pub tokens_file: Option<PathBuf>,
     /// The settings of the node.
     #[command(flatten)]
     pub node: NodeArgs,
@@ -286,6 +291,17 @@ pub(crate) fn parse(
         node,
         listen: setting(listen, env, "CICADA_LISTEN", socket_address)?.unwrap_or(default_listen),
     })
+}
+
+/// The tokens file of `serve` (ADR 0087): `--tokens-file`, else a non-blank `CICADA_TOKENS_FILE`, read at once; `None`
+/// without either. An error names the flag or the variable, and a line of the file only by its number.
+pub(crate) fn tokens(flag: Option<PathBuf>, env: &Env) -> Result<Option<Tokens>, String> {
+    let (path, source) = match (flag, variable(env, "CICADA_TOKENS_FILE")) {
+        (Some(path), _) => (path, "--tokens-file"),
+        (None, Some(value)) => (PathBuf::from(value), "CICADA_TOKENS_FILE"),
+        (None, None) => return Ok(None),
+    };
+    Tokens::load(&path, source).map(Some)
 }
 
 /// Where a worker runs its turns.
@@ -642,6 +658,45 @@ mod tests {
         use clap::CommandFactory;
         ServeArgs::command().debug_assert();
         WorkerArgs::command().debug_assert();
+    }
+
+    /// A tokens file of one worker hash, and its path.
+    fn tokens_file(dir: &tempfile::TempDir, name: &str, text: &str) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    fn serve_tokens(flags: &[&str], env: &Env) -> Result<Option<Tokens>, String> {
+        let serve = ServeArgs::try_parse_from(std::iter::once("serve").chain(flags.iter().copied())).unwrap();
+        tokens(serve.tokens_file, env)
+    }
+
+    /// The tokens file: the flag wins over the variable, a blank variable is unset, and an error names its source.
+    #[test]
+    fn the_tokens_file_flag_wins_over_its_variable_and_an_error_names_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = tokens_file(&dir, "good", &format!("worker sha256:{}\n", "ab".repeat(32)));
+        let bad = tokens_file(&dir, "bad", "worker not-a-hash\n");
+        assert!(serve_tokens(&[], &Env::new()).unwrap().is_none(), "no file: no check");
+        assert!(serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", " ")])).unwrap().is_none(), "blank is unset");
+        assert!(serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &good)])).unwrap().is_some());
+        let flag_wins = serve_tokens(&["--tokens-file", &good], &env(&[("CICADA_TOKENS_FILE", &bad)]));
+        assert!(flag_wins.unwrap().is_some());
+        let error = serve_tokens(&["--tokens-file", &bad], &env(&[("CICADA_TOKENS_FILE", &good)])).unwrap_err();
+        assert!(error.starts_with("--tokens-file: ") && error.contains("line 1"), "{error}");
+        let missing = dir.path().join("missing").display().to_string();
+        let error = serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &missing)])).unwrap_err();
+        assert!(error.starts_with("CICADA_TOKENS_FILE: "), "{error}");
+        let error = serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &bad)])).unwrap_err();
+        assert!(error.starts_with("CICADA_TOKENS_FILE: ") && !error.contains("not-a-hash"), "{error}");
+    }
+
+    /// `worker` has no tokens file: a client token never protects a server (ADR 0042).
+    #[test]
+    fn worker_refuses_a_tokens_file() {
+        let error = WorkerArgs::try_parse_from(["worker", "--tokens-file", "tokens"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{error}");
     }
 
     /// Scenario: A SQLite file.

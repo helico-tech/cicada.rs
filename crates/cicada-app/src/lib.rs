@@ -23,8 +23,9 @@
 //! The binary has three kinds of commands:
 //!
 //! - `serve` hosts the types, serves the HTTP API at the root and a public `/ready`, and stops in good order on SIGTERM
-//!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise, and has no
-//!   authentication of its own: a host adds its layer with [`App::http`].
+//!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. With
+//!   `--tokens-file` or `CICADA_TOKENS_FILE` it requires bearer tokens with a `worker` or `operator` scope (ADR 0087);
+//!   without one it has no authentication of its own, and a host adds its layer with [`App::http`].
 //! - `worker` hosts the types and serves nothing: on the store, or through a server's HTTP API with a
 //!   [`cicada::runtime::Worker`] (ADR 0042). `--store` selects the store, `--server` or `--context` HTTP (not both);
 //!   without them a non-blank `CICADA_STORE` wins over `CICADA_SERVER` and `CICADA_CONTEXT`. Over HTTP the server,
@@ -59,6 +60,7 @@ mod node;
 mod operator;
 mod output;
 mod settings;
+mod tokens;
 #[cfg(feature = "tui")]
 mod tui;
 
@@ -188,8 +190,9 @@ impl App {
 
     /// Lets the host change the HTTP side of `serve`: `f` gets the router of the API and the node, and returns the
     /// router to serve. A layer put on the router covers the API and what was merged before it; routes merged after it
-    /// are not covered, as in axum. Without a layer of the host the API has no authentication: it can change and delete
-    /// everything. `/ready` is answered by `App` outside this router and before it: no layer of the host covers it, and
+    /// are not covered, as in axum. Without a layer of the host or a tokens file the API has no authentication: it can
+    /// change and delete everything. With `serve --tokens-file`, the token check wraps the API before `f` runs, so a
+    /// layer of the host runs first, and a route `f` merges is not checked (ADR 0087). `/ready` is answered by `App` outside this router and before it: no layer of the host covers it, and
     /// a route `/ready` of the host is never reached. A route that the API has already makes axum panic while the
     /// router is built: the panic hook of the process prints axum's message to standard error, and then the command
     /// fails with that message as its error (exit code 1), before the node starts. `App` leaves the hook alone, as it
@@ -342,8 +345,9 @@ impl App {
                     let stop = Stop::watch(shutdown);
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
+                    let tokens = settings::tokens(args.tokens_file, &env).map_err(AppError::usage)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
-                    node::serve(self.into_parts(), settings, &mut out, stop).await
+                    node::serve(self.into_parts(), settings, tokens, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
                     self.check_task_names()?;

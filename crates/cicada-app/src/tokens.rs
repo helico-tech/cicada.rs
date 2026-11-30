@@ -1,0 +1,327 @@
+//! Scoped bearer tokens for `serve` (ADR 0087): the tokens file, read once at the start, and the check that wraps the
+//! API. A line of the file is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256 and compared
+//! with every stored hash in constant time. A `worker` token reaches the routes a worker needs ([`WORKER_ROUTES`]), an
+//! `operator` token every route, and `GET /health` needs none. A route is matched by its method and its route
+//! template, also under a prefix a host nests the API under; a request that matches no route needs `operator`.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use cicada::api::{Problem, problem_types};
+use sha2::{Digest, Sha256};
+use subtle::{Choice, ConstantTimeEq};
+
+/// The shortest token the check hashes: shorter ones are refused unhashed, so a weak token never works.
+const MIN_TOKEN_CHARS: usize = 32;
+
+/// The routes a `worker` token reaches, by method and route template: type registration, the four lease routes,
+/// create, send and watch.
+pub(crate) const WORKER_ROUTES: [(Method, &str); 10] = [
+    (Method::GET, "/types"),
+    (Method::GET, "/types/{name}"),
+    (Method::PUT, "/types/{name}"),
+    (Method::POST, "/leases"),
+    (Method::POST, "/leases/renew"),
+    (Method::POST, "/leases/release"),
+    (Method::POST, "/leases/complete"),
+    (Method::PUT, "/actors/{type}/{key}"),
+    (Method::POST, "/actors/{type}/{key}/messages"),
+    (Method::PUT, "/watches"),
+];
+
+/// The routes that need no token.
+const OPEN_ROUTES: [(Method, &str); 1] = [(Method::GET, "/health")];
+
+/// What a token may reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// The routes of [`WORKER_ROUTES`].
+    Worker,
+    /// Every route.
+    Operator,
+}
+
+/// The hashes of the tokens file, with their scopes.
+pub(crate) struct Tokens {
+    entries: Vec<([u8; 32], Scope)>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (workers, operators) = self.counts();
+        f.debug_struct("Tokens").field("worker", &workers).field("operator", &operators).finish()
+    }
+}
+
+impl Tokens {
+    /// Reads the tokens file at `path`; `source` (the flag or the variable that named it) heads an error, which names a
+    /// line by its number and never quotes it.
+    pub(crate) fn load(path: &Path, source: &str) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("{source}: cannot read the tokens file {}: {e}", path.display()))?;
+        Self::parse(&text).map_err(|e| format!("{source}: the tokens file {}: {e}", path.display()))
+    }
+
+    /// Parses the text of a tokens file.
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut entries: Vec<([u8; 32], Scope, usize)> = Vec::new();
+        for (at, line) in text.lines().enumerate() {
+            let number = at + 1;
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [scope, hash] = fields[..] else {
+                return Err(format!("line {number}: expected `<scope> sha256:<64 hex digits>`"));
+            };
+            let scope = match scope {
+                "worker" => Scope::Worker,
+                "operator" => Scope::Operator,
+                _ => return Err(format!("line {number}: the scope is not worker or operator")),
+            };
+            let digest = hash.strip_prefix("sha256:").and_then(hex_digest).ok_or_else(|| {
+                format!(
+                    "line {number}: the hash is not `sha256:` and 64 hex digits (put the token's hash, not the token)"
+                )
+            })?;
+            if let Some((_, _, first)) = entries.iter().find(|(d, _, _)| *d == digest) {
+                return Err(format!("line {number}: the hash of line {first} again"));
+            }
+            entries.push((digest, scope, number));
+        }
+        if entries.is_empty() {
+            return Err("it lists no tokens".to_owned());
+        }
+        Ok(Self { entries: entries.into_iter().map(|(digest, scope, _)| (digest, scope)).collect() })
+    }
+
+    /// The number of worker and of operator tokens.
+    fn counts(&self) -> (usize, usize) {
+        let workers = self.entries.iter().filter(|(_, s)| *s == Scope::Worker).count();
+        (workers, self.entries.len() - workers)
+    }
+
+    /// The scope of `token`: its SHA-256 compared with every stored hash in constant time, without stopping at a match.
+    fn scope_of(&self, token: &str) -> Option<Scope> {
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let (mut worker, mut operator) = (Choice::from(0), Choice::from(0));
+        for (stored, scope) in &self.entries {
+            let equal = digest.ct_eq(stored);
+            match scope {
+                Scope::Worker => worker |= equal,
+                Scope::Operator => operator |= equal,
+            }
+        }
+        if bool::from(operator) {
+            Some(Scope::Operator)
+        } else if bool::from(worker) {
+            Some(Scope::Worker)
+        } else {
+            None
+        }
+    }
+}
+
+/// 32 bytes from 64 hex digits of either case.
+fn hex_digest(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (byte, pair) in digest.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(digest)
+}
+
+/// Logs whether the check is on: with its counts, or that it is off, as a warning when `listen` is not loopback.
+pub(crate) fn log_start(tokens: Option<&Tokens>, listen: SocketAddr) {
+    match tokens {
+        Some(tokens) => {
+            let (workers, operators) = tokens.counts();
+            tracing::info!("API token check on: {workers} worker, {operators} operator tokens");
+        }
+        None if listen.ip().is_loopback() => tracing::info!("API token check off"),
+        None => tracing::warn!("API token check off, listening on {listen}: anyone who reaches it can use the API"),
+    }
+}
+
+/// `api` behind the token check.
+pub(crate) fn guard(api: Router, tokens: Tokens) -> Router {
+    api.layer(middleware::from_fn_with_state(Arc::new(tokens), check))
+}
+
+/// The scope a request needs: none for an open route, `worker` for a worker route, else `operator`. `matched` is the
+/// route template axum matched, with any prefix a host nests the API under; `None` (no route) needs `operator`.
+fn needs(method: &Method, matched: Option<&str>) -> Option<Scope> {
+    let Some(matched) = matched else { return Some(Scope::Operator) };
+    let is = |routes: &[(Method, &str)]| routes.iter().any(|(m, t)| m == method && matched.ends_with(t));
+    if is(&OPEN_ROUTES) {
+        None
+    } else if is(&WORKER_ROUTES) {
+        Some(Scope::Worker)
+    } else {
+        Some(Scope::Operator)
+    }
+}
+
+/// Why a request has no known token; holds neither the header nor the token.
+fn bearer_token(request: &Request) -> Result<&str, &'static str> {
+    let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (headers.next(), headers.next()) else {
+        return Err(if request.headers().contains_key(header::AUTHORIZATION) {
+            "Two Authorization headers"
+        } else {
+            "No Authorization header"
+        });
+    };
+    let (scheme, token) = value.to_str().ok().and_then(|v| v.split_once(' ')).ok_or("Not a bearer token")?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Err("Not a bearer token");
+    }
+    let token = token.trim();
+    if token.chars().count() < MIN_TOKEN_CHARS {
+        return Err("Unknown bearer token");
+    }
+    Ok(token)
+}
+
+/// The check: `401` without a known token, `403` for a known token whose scope lacks the route.
+async fn check(State(tokens): State<Arc<Tokens>>, request: Request, next: Next) -> Response {
+    let matched = request.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
+    let Some(needed) = needs(request.method(), matched.as_deref()) else { return next.run(request).await };
+    let path = request.uri().path().to_owned();
+    let scope = match bearer_token(&request) {
+        Ok(token) => tokens.scope_of(token).ok_or("Unknown bearer token"),
+        Err(why) => Err(why),
+    };
+    match (scope, needed) {
+        (Ok(Scope::Operator), _) | (Ok(Scope::Worker), Scope::Worker) => next.run(request).await,
+        (Ok(Scope::Worker), Scope::Operator) => {
+            tracing::debug!("API token check: {} {path} needs the operator scope", request.method());
+            problem(StatusCode::FORBIDDEN, problem_types::FORBIDDEN, "Forbidden", "needs the operator scope", path)
+        }
+        (Err(why), _) => {
+            tracing::debug!("API token check: {} {path} refused: {why}", request.method());
+            let mut response =
+                problem(StatusCode::UNAUTHORIZED, problem_types::UNAUTHORIZED, "Unauthorized", why, path);
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"cicada\""));
+            response
+        }
+    }
+}
+
+fn problem(status: StatusCode, problem_type: &str, title: &str, detail: &str, path: String) -> Response {
+    let body = Problem {
+        problem_type: problem_type.to_owned(),
+        title: title.to_owned(),
+        status: status.as_u16(),
+        detail: Some(detail.to_owned()),
+        instance: Some(path),
+    };
+    let json = serde_json::to_vec(&body).expect("a problem serializes");
+    (status, [(header::CONTENT_TYPE, cicada_axum::PROBLEM_JSON)], json).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORKER_HASH: &str = "sha256:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08";
+    const OPERATOR_HASH: &str = "sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";
+
+    fn hash_of(token: &str) -> String {
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    }
+
+    #[test]
+    fn a_good_file_with_comments_and_upper_case_hex() {
+        let text = format!("# the VM workers\nworker {WORKER_HASH}\n\n  # ops\noperator   {OPERATOR_HASH}  \n");
+        let tokens = Tokens::parse(&text).unwrap();
+        assert_eq!(tokens.counts(), (1, 1));
+        assert_eq!(tokens.scope_of("test"), Some(Scope::Worker), "upper-case hex of sha256(\"test\")");
+        assert_eq!(tokens.scope_of("test2"), Some(Scope::Operator));
+        assert_eq!(tokens.scope_of("other"), None);
+    }
+
+    #[test]
+    fn each_refusal_names_its_line_and_never_its_text() {
+        let plain = "a".repeat(64);
+        let cases = [
+            (format!("worker {plain}"), "line 1:"),
+            (format!("# c\nworker sha256:{}", "g".repeat(64)), "line 2:"),
+            (format!("worker {}", &WORKER_HASH[..70]), "line 1:"),
+            (format!("admin {WORKER_HASH}"), "line 1:"),
+            (format!("worker {WORKER_HASH} extra"), "line 1:"),
+            (format!("worker {WORKER_HASH}\noperator {}", WORKER_HASH.to_lowercase()), "line 2: the hash of line 1"),
+            (plain.clone(), "line 1:"),
+            ("# nothing\n\n".to_owned(), "no tokens"),
+        ];
+        for (text, expected) in cases {
+            let error = Tokens::parse(&text).unwrap_err();
+            assert!(error.contains(expected), "{error} for {text:?}");
+            assert!(!error.contains(&plain) && !error.contains("admin") && !error.contains("ggg"), "{error}");
+            assert!(!error.to_lowercase().contains(&WORKER_HASH[7..].to_lowercase()), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_plain_hex_token_without_the_prefix_is_refused() {
+        let token = "0123456789abcdef".repeat(4);
+        let error = Tokens::parse(&format!("worker {token}")).unwrap_err();
+        assert!(error.contains("line 1") && error.contains("sha256:") && !error.contains(&token), "{error}");
+    }
+
+    #[test]
+    fn a_missing_file_names_its_source() {
+        let error = Tokens::load(Path::new("/nonexistent/tokens"), "CICADA_TOKENS_FILE").unwrap_err();
+        assert!(error.starts_with("CICADA_TOKENS_FILE: "), "{error}");
+    }
+
+    #[test]
+    fn the_scope_follows_the_stored_hash() {
+        let token = "t".repeat(MIN_TOKEN_CHARS);
+        let tokens = Tokens::parse(&format!("operator {}", hash_of(&token))).unwrap();
+        assert_eq!(tokens.scope_of(&token), Some(Scope::Operator));
+    }
+
+    #[test]
+    fn needs_matches_method_and_template_also_under_a_prefix() {
+        assert_eq!(needs(&Method::GET, Some("/health")), None);
+        assert_eq!(needs(&Method::GET, Some("/api/health")), None);
+        assert_eq!(needs(&Method::POST, Some("/leases")), Some(Scope::Worker));
+        assert_eq!(needs(&Method::POST, Some("/api/leases")), Some(Scope::Worker));
+        assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/messages")), Some(Scope::Operator));
+        assert_eq!(needs(&Method::DELETE, Some("/actors/{type}/{key}")), Some(Scope::Operator));
+        assert_eq!(needs(&Method::GET, None), Some(Scope::Operator));
+    }
+
+    /// Every worker route exists with its method in the OpenAPI document, and no other template of the API ends with a
+    /// worker template, so the suffix match under a prefix cannot take another route for a worker route.
+    #[test]
+    fn the_worker_routes_exist_and_no_other_template_ends_with_one() {
+        let document = cicada_axum::openapi_document();
+        let paths = document["paths"].as_object().unwrap();
+        for (method, template) in &WORKER_ROUTES {
+            let item = paths.get(*template).unwrap_or_else(|| panic!("{template} is no route"));
+            let key = method.as_str().to_lowercase();
+            assert!(item.get(&key).is_some(), "{method} {template} is no route");
+        }
+        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
+            assert!(paths.contains_key(*template), "{method} {template}");
+            for other in paths.keys().filter(|p| p.as_str() != *template) {
+                assert!(!other.ends_with(template), "{other} ends with the worker or open route {template}");
+            }
+        }
+    }
+}

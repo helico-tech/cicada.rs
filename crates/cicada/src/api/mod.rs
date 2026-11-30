@@ -604,6 +604,12 @@ pub mod problem_types {
     /// depth), query parameter or path; a delivery time out of range; an envelope field that is too long or contains a
     /// NUL character; an invalid retry policy.
     pub const BAD_REQUEST: &str = "urn:cicada:problem:bad-request";
+    /// 401: `serve` checks tokens and the request has no known bearer token: no `Authorization` header, two of them,
+    /// another scheme than `Bearer`, a token under 32 characters or an unknown one (ADR 0087).
+    pub const UNAUTHORIZED: &str = "urn:cicada:problem:unauthorized";
+    /// 403: `serve` checks tokens and the request's token lacks the scope of the route; the detail names the scope it
+    /// needs (ADR 0087).
+    pub const FORBIDDEN: &str = "urn:cicada:problem:forbidden";
     /// 404: no registered type matches the address (create), or no type has this name (remove).
     pub const NO_SUCH_TYPE: &str = "urn:cicada:problem:no-such-type";
     /// 404: the instance does not exist.
