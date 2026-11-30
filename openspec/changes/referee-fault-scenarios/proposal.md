@@ -17,6 +17,11 @@ a rejected report, a redirect. The referee of `conformance-referee` judges only 
 To decide in the design: how a scenario injects each fault; how the referee tells a lost answer from a slow one in
 its record; which scenarios share one run.
 
+## Grouped
+
+Grouped with `conformance-referee` (ADR 0083): one design and tasks in that change's folder, one builder; archived
+together.
+
 ## Out of scope
 
 - A fault proxy in front of a real server (a later change, if wanted).

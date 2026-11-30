@@ -41,4 +41,4 @@ After `openapi-token-security`. Before `conformance-referee`.
 Crates: cicada.
 
 A new ADR and its row in `docs/adr/README.md`; a new fixture file checked by `crates/cicada/tests/fixtures.rs` and
-packed by `scripts/package-fixtures.py`; docs handoff for the rules table.
+packed by `scripts/package-fixtures.py` and the release driver `scripts/gate.py`; docs handoff for the rules table.

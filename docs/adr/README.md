@@ -93,6 +93,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0086](0086-one-actor-api-for-start-up-code.md) | An object-safe trait `ActorApi` next to `ActorSystem` (node id, hosted types, create, send, watch, `store_node`), with results both store and HTTP can give and one `ActorApiError`; `App::on_start` and `App::task` take an `Arc<dyn ActorApi>`. Amends 0042 and 0064. |
 | [0087](0087-scoped-bearer-tokens-for-serve.md) | `serve --tokens-file` checks bearer tokens stored as SHA-256 hashes, compared in constant time: `worker` reaches types, leases, create, send and watch, `operator` everything, health stays open; 401 `unauthorized`, 403 `forbidden`; without the file `serve` stays open. Adds to 0040 and 0042. |
 | [0088](0088-start-hooks-in-workers-over-http.md) | `worker --server` runs `App::on_start` and `App::task` with `cicada_client::HttpActorApi` (create, send, watch over today's routes, errors by HTTP status, no retry of its own), after the worker started, as on the store. Supersedes the refusals of 0042 and 0064. |
+| [0089](0089-rules-for-a-worker-over-http.md) | Proposed. The rules W1–W12 a worker over HTTP keeps (deadline, renewal, release, one report, rejection, abandon, transport, decoding, identity, batch check, token, actor API), with `cicada worker --server` as the reference, and the conformance app `conformance.probe` in `fixtures/worker.json`. |
 
 ## Design questions
 
