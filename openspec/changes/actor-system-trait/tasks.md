@@ -4,12 +4,12 @@ Normal lane. Version: 0.29.0, set as builder.md (Version) says. Follow `design.m
 spec is `specs/app/spec.md`. Built first of three grouped siblings (ADR 0083), then `server-token-scopes` and
 `http-actor-system`.
 
-- [ ] 1. **The trait, its results and its error.** `ActorApi` (object-safe, `async_trait`, `Send + Sync`) in
+- [x] 1. **The trait, its results and its error.** `ActorApi` (object-safe, `async_trait`, `Send + Sync`) in
   `cicada::runtime`, re-exported at the root, with the six calls of decision 2; `SendReceipt` (derives of decision 3);
   `ActorApiError`, `#[non_exhaustive]`, each kind defined in rustdoc by what failed (decision 4); the typed `create`,
   `create_with`, `send` and `send_with` as inherent methods of `dyn ActorApi + '_` (decision 5). Verify:
   `cargo test -p cicada --lib` and `cargo doc -p cicada --no-deps` without warnings.
-- [ ] 2. **The store's implementation.** `impl ActorApi for ActorSystem` with the mapping of decision 4 (`Duplicate`
+- [x] 2. **The store's implementation.** `impl ActorApi for ActorSystem` with the mapping of decision 4 (`Duplicate`
   is `Ok` with `duplicate: true`, `Exists` is `Ok(false)`, corrupt data and `OpError::Start` are `Fatal`). Verify: new
   `crates/cicada/tests/actor_api.rs` on virtual time with `TestActors`, through `&dyn ActorApi`, every case of the
   design's Tests (create twice, duplicate receipt, each `NoSuchType`, `NoSuchInstance` and `Invalid` case, watch twice,

@@ -1,5 +1,6 @@
 //! The node runtime: the dispatch loop, turn execution and the in-process operations behind the HTTP API.
 
+mod actor_api;
 mod completion;
 pub(crate) mod effects;
 pub(crate) mod executor;
@@ -10,6 +11,7 @@ mod source;
 mod system;
 mod worker;
 
+pub use actor_api::{ActorApi, ActorApiError, SendReceipt};
 pub use completion::{CompleteTurnResult, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnReport, TurnSend};
 pub use resolver::RegisteredType;
 pub use results::{
