@@ -12,7 +12,8 @@ use clap::Parser;
 /// The command starts once per scenario, under `sh -c` in a process group of its own, with CICADA_SERVER,
 /// CICADA_TOKEN and CICADA_NODE_ID set; it gets SIGTERM when the scenario ends and SIGKILL 5 s later. The worker hosts
 /// the conformance app of fixtures/worker.json. The report is JSON (format 1), and one line per rule goes to stderr.
-/// Exit status: 0 when no rule fails, 1 when one fails, 2 for a usage error or a worker that never called.
+/// Exit status: 0 when no rule fails, 1 when one fails, 2 for a usage error or a worker that never called; SIGINT or
+/// SIGTERM kills the workers and exits with 130 or 143, without a report.
 #[derive(Debug, Parser)]
 #[command(name = "cicada-conformance", version)]
 struct Args {
@@ -27,10 +28,31 @@ struct Args {
     only: Option<String>,
 }
 
+/// SIGINT or SIGTERM: the exit status for it, 128 plus its number.
+async fn interrupted() -> u8 {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut int), Ok(mut term)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = int.recv() => 130,
+        _ = term.recv() => 143,
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let report = match run(CommandLauncher::new(args.command), args.only.as_deref()).await {
+    // The workers run in process groups of their own, so a signal to the referee never reaches them: on SIGINT or
+    // SIGTERM the run is dropped, which kills each worker's group, and the runtime's end drops what is left.
+    let result = tokio::select! {
+        result = run(CommandLauncher::new(args.command), args.only.as_deref()) => result,
+        status = interrupted() => {
+            eprintln!("interrupted: the workers are killed, no report");
+            return ExitCode::from(status);
+        }
+    };
+    let report = match result {
         Ok(report) => report,
         Err(e) => {
             eprintln!("error: {e}");

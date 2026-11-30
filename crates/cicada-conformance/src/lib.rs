@@ -50,26 +50,26 @@ impl std::fmt::Display for UnknownScenario {
 impl std::error::Error for UnknownScenario {}
 
 /// Runs every scenario, or only the one named, each against a fresh worker of `launcher`, all at once, and reports.
+/// Dropping the future cancels the run: each scenario's worker is dropped, which ends it for good.
 pub async fn run<L: Launcher>(launcher: L, only: Option<&str>) -> Result<Report, UnknownScenario> {
     let chosen: Vec<_> = scenarios::all().into_iter().filter(|s| only.is_none_or(|name| s.name == name)).collect();
     if let (Some(name), true) = (only, chosen.is_empty()) {
         return Err(UnknownScenario(name.to_owned()));
     }
     let launcher = Arc::new(launcher);
-    let tasks: Vec<_> = chosen
-        .into_iter()
-        .map(|s| {
-            let launcher = launcher.clone();
-            tokio::spawn(async move { (s.name, scenario::run(launcher.as_ref(), &s).await) })
-        })
-        .collect();
-    let mut findings = Vec::new();
-    let mut calls = 0;
-    for task in tasks {
-        let (name, ran) = task.await.expect("a scenario does not panic");
-        calls += ran.calls;
-        findings.push((name.to_owned(), ran.findings));
+    // A dropped set aborts its tasks.
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, s) in chosen.into_iter().enumerate() {
+        let launcher = launcher.clone();
+        tasks.spawn(async move { (index, s.name, scenario::run(launcher.as_ref(), &s).await) });
     }
+    let mut ran = Vec::new();
+    while let Some(done) = tasks.join_next().await {
+        ran.push(done.expect("a scenario does not panic"));
+    }
+    ran.sort_by_key(|(index, _, _)| *index);
+    let calls = ran.iter().map(|(_, _, r)| r.calls).sum();
+    let findings = ran.into_iter().map(|(_, name, r)| (name.to_owned(), r.findings)).collect();
     Ok(Report::new(findings, calls))
 }
 
