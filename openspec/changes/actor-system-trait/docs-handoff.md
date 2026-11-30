@@ -31,7 +31,10 @@ Version: 0.29.0. Refresh the dependency pins of `docs/how-to/install.md` once it
   was `Ok`) now fails the hook.
 - `worker --server` still refuses hooks and tasks (exit code 2, before any request); the message is now "a worker over
   HTTP cannot run App::on_start or App::task: it has no actor API to give their functions yet; …".
-- The sample service's start hook now uses the trait (no behaviour change).
+- The sample service's start hook now uses the trait. One behaviour change: a refused dead-letters watch is now an
+  error that fails the start, where `WatchResult::NoSuchType`/`NoSuchInstance` passed before. It cannot happen today,
+  as the catalog creates `cicada.dead-letters/_` before the watch.
+- `impl From<OpError> for ActorApiError` is public: the mapping above, for hosts with their own `ActorApi`.
 
 Proof: `crates/cicada/tests/actor_api.rs` (create twice, duplicate receipt, `NoSuchType` for create/send/watch,
 `NoSuchInstance` for send/watch, each `Invalid` case, watch twice, identity and `store_node`, a closed `MemoryStore`
@@ -90,7 +93,7 @@ assert!(again.duplicate);
 
 ## 6. Upgrade note for 0.29.0
 
-**Where.** `docs/how-to/upgrading.md`, a 0.29.0 section.
+**Where.** `docs/how-to/upgrading.md`, the existing `Upgrade to 0.29.0` section (extend it; do not add one).
 **Text.** Hooks and tasks take `Arc<dyn ActorApi>`: a hook that matched `CreateActorResult`, `SendResult` or
 `WatchResult` matches `bool`/`SendReceipt`/`bool`; a refusal is now an error; a call not on the trait goes through
 `system.store_node().expect(…)` (or handles `None`); `member.run(system, …)` becomes `member.run(node, …)`.
@@ -98,58 +101,12 @@ assert!(again.duplicate);
 
 ## Blocking
 
-1. `cargo test -p cicada-examples --doc`, `AppGuideDoctests`: `docs/guide/app.md`, `Run it as a binary`, the
-   background-task block (`system.now()` is not on the trait). Proposed replacement of the `.task(…)` call:
-
-   ```rust,no_run
-   use std::time::Duration;
-
-   use cicada_app::App;
-   use cicada_examples::sync::ReportsActor;
-
-   fn main() -> std::process::ExitCode {
-       App::new()
-           .host(ReportsActor)
-           .task("runner", |system, stopping| async move {
-               // Store-only calls need the node on the store; over HTTP there is none.
-               let node = system.store_node().ok_or_else(|| anyhow::anyhow!("the runner needs the store"))?;
-               loop {
-                   tokio::select! {
-                       () = stopping.wait() => return Ok(()), // the stop began: end in good order
-                       () = tokio::time::sleep(Duration::from_secs(5)) => {
-                           let _ = node.now().await?; // take outside work here, using the node
-                       }
-                   }
-               }
-           })
-           .run()
-   }
-   ```
-
-   (`App::task`'s rustdoc example in `crates/cicada-app/src/lib.rs` uses the same shape and compiles.)
-
-2. `cargo test -p cicada-examples --doc`, `ActorsGuideDoctests`: `docs/guide/actors.md`, `Placement pool`, the member
-   block (`member.run(system, …)` wants an `ActorSystem`). Proposed replacement of the task:
-
-   ```rust,ignore
-   Ok(App::new().node_config(config).task("placement", move |system, stopping| async move {
-       let node = system.store_node().ok_or_else(|| anyhow::anyhow!("a placement member needs the store"))?;
-       member.run(node, stopping.wait()).await;
-       Ok(())
-   }))
-   ```
-
-No other doctest, link, guarantee row or skill route fails: `cargo test -p cicada-examples --doc` fails exactly these
-two blocks (54 passed, 2 failed).
+Both blocks are fixed by the owner-prepared docs commit `9ef6c7c05278aa28730f7b77909f436185b8dc51`, integrated into
+the commit that changes the hooks' argument, with exactly its paths `docs/guide/app.md` (the background-task block
+takes the node from `system.store_node()`) and `docs/guide/actors.md` (the placement member block, `member.run(node,
+…)`). The prose of items 1 to 6 is not written yet.
 
 ## Status
 
-- Finishing checks: `cargo fmt --all --check` clean; `cargo clippy -p cicada -p cicada-app -p cicada-sample-service
-  --all-targets --all-features -- -D warnings` clean; `cargo test -p cicada --all-features` with PostgreSQL 1933
-  passed, 0 failed; `cargo test -p cicada-app --all-features` 209 passed, 0 failed; `cargo test -p
-  cicada-sample-service` 38 passed, 0 failed; E2E `ClusterExamplesTest` (the sample's start hook makes the pricing
-  and payments singletons the carts and sagas use) 5 passed; `openspec validate actor-system-trait --strict` valid;
-  `cargo doc -p cicada --no-deps` without warnings.
-- `cargo test -p cicada-examples --doc`: 54 passed, 2 failed, exactly the two Blocking blocks (task 4 stays unticked).
-- Everything above is proposed text; no protected file was edited. The two Blocking blocks wait for the docs
-  session's fixes.
+Docs: owner fixes integrated (`9ef6c7c0`, `docs/guide/app.md`, `docs/guide/actors.md`). Checks are in the builder's
+report of fix round 1. Items 1 to 6 are proposed text for the docs session.

@@ -20,7 +20,7 @@ spec is `specs/app/spec.md`. Built first of three grouped siblings (ADR 0083), t
   unchanged); `sample-service`'s `start` uses the trait. Verify: `cargo test -p cicada-app --all-features` (an
   `on_start` that creates through the trait, a task that reads through `store_node()`, the refusal tests);
   `cargo test -p cicada-sample-service`.
-- [ ] 4. **Changelog, handoff, ADR.** A BREAKING line under `## 0.29.0 — unreleased` (hooks take `Arc<dyn ActorApi>`, refusals
+- [x] 4. **Changelog, handoff, ADR.** A BREAKING line under `## 0.29.0 — unreleased` (hooks take `Arc<dyn ActorApi>`, refusals
   are errors, store-only calls through `store_node()`); `docs-handoff.md` from the design's "Docs this breaks" (two
   doc blocks break: the docs session fixes them before landing); ADR 0086 stays Proposed. No edit to `README.md`,
   `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --doc` names exactly the two blocks the
