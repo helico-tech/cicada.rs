@@ -38,7 +38,9 @@ myapp worker --server https://actors.internal --types billing.invoices
 ```
 
 The first command assumes a tokens file or the host's own authentication. App defaults to loopback, and without
-`--tokens-file` it checks no tokens; the start log says whether the check is on.
+`--tokens-file` it checks no tokens; the start log says whether the check is on. The OpenAPI document
+(`GET /openapi.json`, [docs/openapi.json](openapi.json)) names the scope of every route from the same table the check
+uses, so a client or a proxy rule can be derived from it.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.
 See [App](guide/app.md) for mode selection and startup errors.
 

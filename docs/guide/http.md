@@ -124,6 +124,16 @@ Sends retry I/O failures and 503 responses with the **same id** (3 attempts by d
 
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
 `GET /openapi.json` serves the live copy. Payload/state schemas for each actor type come from `GET /types/{name}`.
+
+From 0.29.1 the document names each route's token scope: the scheme `bearer` and, per operation, `worker`,
+`operator` or none (`GET /health`). A client generated from it sends `Authorization: Bearer <token>` where the
+operation's security asks for it; a server without a token check ignores the header. The `401` and `403` answers are
+problems of type `urn:cicada:problem:unauthorized` and `urn:cicada:problem:forbidden`. `Problem.type` lists the known
+types as examples, not as an enum: classify an unknown one, which a later version may add, by its HTTP status. A host
+that mounts the routers in its own server applies its own check, so the scopes there describe `serve`, not the host;
+the route table is public as `cicada_axum::WORKER_ROUTES`, `OPEN_ROUTES` and `route_scope` for a host that wants the
+same split. The scopes are role names on a bearer scheme, not OAuth scopes, so a generator that only understands
+OAuth scopes may ignore them. `/openapi.json` itself needs an `operator` token under `serve` with tokens.
 Use `{type}/{key}` from the canonical address, preserving its percent-encoded key.
 
 | Task | Routes |
@@ -198,7 +208,8 @@ but schemas are not compiled at registration. This is a trusted write, available
 
 ### Run a worker over HTTP
 
-The easiest path is [App’s `worker --server`](app.md#a-worker-over-http).
+The easiest path is [App’s `worker --server`](app.md#a-worker-over-http). A worker in another language keeps the
+[rules for a worker](../worker-rules.md) and can [test them with the referee](../how-to/test-a-worker.md).
 For an embedded worker, `ActorClient` implements `TurnSource`; the complete tested implementation is
 [remote_worker.rs](../../examples/src/remote_worker.rs).
 
@@ -309,7 +320,8 @@ gh release download v0.20.0 --repo helico-tech/cicada.rs --pattern 'cicada-fixtu
 tar -xzf cicada-fixtures-v0.20.0.tar.gz
 ```
 
-`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The four files declare `format: 1`:
+`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`
+(archives before 0.29.1 hold the first four):
 
 | File | Check |
 | --- | --- |
@@ -317,6 +329,10 @@ tar -xzf cicada-fixtures-v0.20.0.tar.gz
 | [contracts.json](../../fixtures/contracts.json) | Contract hashes after removing schema descriptions |
 | [leases.json](../../fixtures/leases.json) | Bodies for the four lease operations: valid, accepted-and-normalized, and refused at decode or conversion |
 | [status.json](../../fixtures/status.json) | Success statuses, error classification and type-registration exceptions |
+| [worker.json](../../fixtures/worker.json) | The rules W1–W12 of a worker over HTTP (ADR 0089) and the conformance app: the contract and hash of `conformance.probe`, what each message does, and the start-up steps |
+
+To run the [referee](../how-to/test-a-worker.md) against a worker, implement `conformance.probe` as `app` in
+`worker.json` describes, register and lease it with `app.hash`, and optionally run `app.start` as start-up code.
 
 JSON inputs and bodies are strings inside the files. Parse those strings with a parser that distinguishes integers
 from floats. Match canonical text and hashes byte for byte using the [canonical rules](../architecture.md#http-contract).

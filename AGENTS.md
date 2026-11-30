@@ -22,6 +22,7 @@ cargo test -p cicada-examples --doc    # only the Rust blocks of README.md, the 
 cargo test -p cicada-examples --test docs   # the table of guarantees and the links between the Markdown files
 cargo test -p cicada-examples --test skill  # consumer skills: versions, routes, design/review structure, resolver and packaging (python3 3.11+)
 cargo test -p cicada --test fixtures   # fixed portable expectations in fixtures/; no update variable (ADR 0047)
+cargo test -p cicada-conformance --test self_test   # the Rust worker over HTTP through every scenario of the referee, ~11 s
 node --test examples/tests/websocket_session_client.test.mjs   # the example browser client (Node 26+)
 cargo clippy --workspace --all-targets
 cargo fmt --all                        # rustfmt.toml: 120 columns; the gate checks it
@@ -60,8 +61,9 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 | `crates/cicada-otel` | The telemetry observer |
 | `crates/cicada-actors` | The ready-made actors (layer 3): `supervisor`, `dead_letters`, `topic`, `scheduler`, `rate_limiter`, `debouncer`, `batcher`, `permits`, `placement`, `job_graph`, `heartbeat_watch`, `node_down`, `event`; `flow`, durable flows under a host's type name (a test flow's contract in `tests/contracts`); `StoredMessage` and `Schedule`; their contracts are checked against `docs/reference/contracts` in `tests/wire_formats.rs` |
 | `crates/cicada-containers` | The container runtime (ADR 0056): the `ContainerRuntime` trait, its types and `ContainerError`; `DockerRuntime` behind `docker` (`docker/map.rs`, its pure mappings; `docker/auth.rs`, registry logins); `FakeRuntime` behind `testing`; the container actor (`actor`, ADR 0057), with a test job's contract in `tests/contracts`; `outputs`, the host's `OutputStore` with `MemoryOutputStore` and `check_output_store` behind `testing`; `archive`, the `LogArchiver` that keeps container logs in it; `orphans`, the `OrphanWatch` that reports labelled containers without their actor; no other library crate depends on it |
+| `crates/cicada-conformance` | The referee of a worker over HTTP (ADR 0089): the binary `cicada-conformance`; `server` (the per-scenario server and its record), `launcher` (`Launcher`, `CommandLauncher`), `scenario` (running and the shared readings), `scenarios` (normal and faults, each with its judge), `report` (format 1); `tests/self_test.rs` runs the Rust worker through every scenario |
 | `examples/`, `sample-service/` | Worked examples, the doctests of the README and the guides (`src/lib.rs`, `build.rs`) and the checks of the docs (`tests/docs.rs`); a runnable node |
-| `fixtures/` | Portable test data for other implementations (ADR 0047): canonical JSON, contract hashes, lease bodies and status classification; fixed, reviewed and checked by `crates/cicada/tests/fixtures.rs` |
+| `fixtures/` | Portable test data for other implementations (ADR 0047): canonical JSON, contract hashes, lease bodies, status classification, and the worker rules with the conformance app; fixed, reviewed and checked by `crates/cicada/tests/fixtures.rs` |
 | `e2e/` | End-to-end and fault tests against sample nodes in Docker |
 | `docs/` | `architecture.md`; `guarantees.md`, the tests behind each guarantee; `guide/`, the layer and actor-design guides; `operations.md`; `reference/`, the generated help of the command line (`cli.md`) and the contracts of the ready-made actors (`contracts/`); `openapi.json`; `adr/` and its index `adr/README.md` |
 | `openspec/` | Specs, changes in progress and finished changes |

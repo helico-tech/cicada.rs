@@ -32,6 +32,7 @@ The guides assume you know Rust, serde and async functions.
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
 | Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [contract changes](operations.md#changing-a-contract) |
 | Publish a release | [Release procedure](how-to/releasing.md) |
+| Write a worker over HTTP in another language | [Worker rules](worker-rules.md), [test a worker](how-to/test-a-worker.md) |
 
 ## Look something up
 
@@ -39,6 +40,7 @@ The guides assume you know Rust, serde and async functions.
 | --- | --- |
 | [Architecture](architecture.md) | Current behavior, guarantees, turn and HTTP semantics |
 | [Guarantees and tests](guarantees.md) | Tests proving G1–G6 and S1–S10 |
+| [Worker rules](worker-rules.md) | Rules W1–W12 of a worker over HTTP and the referee's case for each |
 | [CLI](reference/cli.md) | Generated command help |
 | [Actor contracts](reference/contracts/) | Checked state and message wire formats |
 | [OpenAPI](openapi.json) | Generated HTTP schema |
