@@ -9,15 +9,15 @@ they match Rust exactly on canonical JSON, contract hashes, lease bodies and HTT
 ### Requirement: Releases publish versioned portable fixtures
 
 From this change onward, each new release SHALL include `cicada-fixtures-vX.Y.Z.tar.gz` beside the consumer skill.
-It SHALL contain the four format-1 fixture files and tag provenance under `cicada-fixtures/`, with stable unique case
+It SHALL contain the five format-1 fixture files and tag provenance under `cicada-fixtures/`, with stable unique case
 names. JSON inputs and bodies SHALL be strings that preserve numeric lexemes when the outer document is parsed.
 
 #### Scenario: Exact tag contents
 
 - **WHEN** the fixture archive is packaged with dirty or unrelated files in the caller's checkout
-- **THEN** only the four regular fixture blobs at the tag commit and its derived SOURCE are included
-- **AND** the only members are the root directory and `canonical.json`, `contracts.json`, `leases.json`, `status.json`
-  and `SOURCE.json` beneath it; SOURCE names repository, tag, full commit and workspace version
+- **THEN** only the five regular fixture blobs at the tag commit and its derived SOURCE are included
+- **AND** the only members are the root directory and `canonical.json`, `contracts.json`, `leases.json`, `status.json`,
+  `worker.json` and `SOURCE.json` beneath it; SOURCE names repository, tag, full commit and workspace version
 - **AND** a missing/extra file, nonregular mode, unsupported format or tag/workspace mismatch refuses packaging
 - **AND** packaging the same tag again produces the same bytes with fixed archive metadata and verified read-back
 
@@ -73,3 +73,20 @@ SHALL NOT provide an update mode that silently replaces expected output after an
 
 - **WHEN** a canonical expected digit or a saved expected hash is temporarily changed during implementation verification
 - **THEN** the appropriate fixture check fails, and the temporary mutation is removed before committing
+
+### Requirement: The worker rules and the conformance app are fixtures
+
+`fixtures/worker.json` SHALL list the rules W1–W12 of ADR 0089 by id, title and source ADRs, and SHALL hold the
+conformance app: the contract of `conformance.probe` as text, its hash, one sentence per message and the start-up
+steps. The fixture tests SHALL check the ids against ADR 0089 and the contract's hash and validity.
+
+#### Scenario: A port implements the conformance app
+
+- **WHEN** a worker author reads `app` in `fixtures/worker.json`
+- **THEN** it finds the contract text, the hash its worker must register and lease with, and what `Ping`, `Sleep`,
+  `Fail` and `Send` do
+
+#### Scenario: A rule is added
+
+- **WHEN** ADR 0089 gains a rule `W13`
+- **THEN** the fixture test fails until `fixtures/worker.json` lists it

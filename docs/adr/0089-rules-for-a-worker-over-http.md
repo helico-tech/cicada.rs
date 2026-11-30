@@ -4,7 +4,7 @@ Date: 2026-11-30
 
 ## Status
 
-Proposed for `worker-protocol-rules`. Collects duties decided in [ADR 0037](0037-leasing-turns-outside-the-node.md),
+Accepted for `worker-protocol-rules`. Collects duties decided in [ADR 0037](0037-leasing-turns-outside-the-node.md),
 [ADR 0038](0038-completing-leased-turns.md), [ADR 0040](0040-remote-turns-over-http.md),
 [ADR 0047](0047-canonical-json-and-conformance-fixtures.md), [ADR 0087](0087-scoped-bearer-tokens-for-serve.md) and
 [ADR 0088](0088-start-hooks-in-workers-over-http.md) as numbered rules, and adds the conformance app. No guarantee,
