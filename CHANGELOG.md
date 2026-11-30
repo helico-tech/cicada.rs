@@ -7,6 +7,23 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.29.1 — unreleased
+
+The OpenAPI document describes the token check of `serve`: which token each route needs, the refusals, and the problem
+types a client classifies on.
+
+### Added
+
+- The OpenAPI document (`GET /openapi.json`, `docs/openapi.json`) declares the security scheme `bearer` (HTTP bearer)
+  and gives every operation its `security`: `[{"bearer": ["worker"]}]` for the routes a worker token reaches,
+  `[{"bearer": ["operator"]}]` for the others and `[]` for the open `GET /health`. Every operation that needs a token
+  describes a `401` problem answer, and every one that needs `operator` a `403`. `Problem.type` lists every problem
+  type as `examples`, without an `enum`, so a type added later does not break a generated client. Both routers'
+  documents have them; a host that mounts the routers itself applies its own check. No route or behaviour changes.
+- `cicada-axum`: the route table of the token check, public: `Scope`, `OPEN_ROUTES`, `WORKER_ROUTES` and
+  `route_scope(method, template)`. `serve`'s check and the document read the same lists, so they cannot drift.
+- `cicada`: `api::problem_types::ALL`, every problem type URI, defined from the same list as the constants.
+
 ## 0.29.0 — 2026-11-30
 
 Start-up code reaches the actors through one API: `App::on_start` and `App::task` get an `Arc<dyn ActorApi>`, which the
