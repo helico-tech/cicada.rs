@@ -12,7 +12,7 @@ in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-t
   says so) and `crates/cicada/tests/fixtures.rs` (or the client's fixture test) checks the classifier for statuses
   100–599 and the success statuses against the client and OpenAPI. Verify: `cargo test -p cicada --test fixtures` and
   the client's fixture test.
-- [ ] 3. **`worker --server` runs hooks and tasks.** The order of decision 6, the races of decision 7 (shared `Tasks`
+- [x] 3. **`worker --server` runs hooks and tasks.** The order of decision 6, the races of decision 7 (shared `Tasks`
   code of `node.rs`), the refusal and its help sentence gone, `docs/reference/cli.md` regenerated
   (`CICADA_UPDATE_CLI=true`); the `cicada-app` crate doc and the rustdoc of `App::on_start`/`App::task`. Verify:
   `crates/cicada-app/tests/worker_http.rs`, every case of the design's Tests, the two "stops by itself" tests

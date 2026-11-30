@@ -95,6 +95,10 @@ pub(crate) type HttpFn = Box<dyn FnOnce(Router, &ActorSystem) -> Router + Send>;
 /// A function of `App::on_start`.
 pub(crate) type OnStartFn = Box<dyn FnOnce(Arc<dyn ActorApi>) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
+/// Makes the actor API that the functions of `App::on_start` and `App::task` get in a worker over HTTP, from the
+/// started worker.
+pub(crate) type ApiOf = Box<dyn FnOnce(&Worker) -> Arc<dyn ActorApi> + Send>;
+
 /// A function of `App::task`.
 pub(crate) type TaskFn = Box<dyn FnOnce(Arc<dyn ActorApi>, Stopping) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
@@ -394,6 +398,7 @@ pub(crate) async fn http_worker(
     parts: Parts,
     settings: HttpSettings,
     source: Arc<dyn TurnSource>,
+    api_of: ApiOf,
     stop: Stop,
 ) -> Result<(), AppError> {
     match wait_for_server(source.as_ref(), &stop).await {
@@ -401,6 +406,7 @@ pub(crate) async fn http_worker(
         Ok(false) => return Ok(()),
         Err(e) => return Err(AppError::Failed(anyhow!(e).context("the server is not ready"))),
     }
+    let grace = settings.worker.shutdown_grace_period;
     let worker = build_worker(parts.types, parts.observers, &settings.types, settings.worker, source);
     let started = tokio::select! {
         biased;
@@ -419,17 +425,74 @@ pub(crate) async fn http_worker(
         }
         Some(Ok(())) => {}
     }
-    run_until_stopped(&worker, &stop).await
+    let api = api_of(&worker);
+    if !run_hooks(&worker, &api, parts.on_start, &stop).await? {
+        return Ok(());
+    }
+    run_until_stopped(&worker, &api, parts.tasks, &stop, grace).await
 }
 
-/// Runs a started `worker` until the stop, which stops it with its grace period and cancel timeout, or until it stops
-/// by itself; then its end (see [`stopped`]).
-async fn run_until_stopped(worker: &Worker, stop: &Stop) -> Result<(), AppError> {
-    tokio::select! {
-        biased;
-        () = stop.wait() => worker.stop().await,
-        _ = worker.stopped() => {}
+/// Runs the functions of `on_start` in order with `api`, each racing the stop and the worker's own end. False when the
+/// stop came first: the function is dropped and the worker stopped. An error of a function stops the worker and is the
+/// command's; a worker that stops by itself drops the function and its error is the command's.
+async fn run_hooks(
+    worker: &Worker,
+    api: &Arc<dyn ActorApi>,
+    on_start: Vec<OnStartFn>,
+    stop: &Stop,
+) -> Result<bool, AppError> {
+    for f in on_start {
+        let ran = tokio::select! {
+            biased;
+            () = stop.wait() => None,
+            _ = worker.stopped() => return stopped_by_itself(worker).await.map(|()| false),
+            ran = f(api.clone()) => Some(ran),
+        };
+        match ran {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                worker.stop().await;
+                return Err(AppError::Failed(e));
+            }
+            None => {
+                worker.stop().await;
+                stopped(worker).await?;
+                return Ok(false);
+            }
+        }
     }
+    Ok(true)
+}
+
+/// The end of a worker that stopped by itself: its error, or one that says it stopped.
+async fn stopped_by_itself(worker: &Worker) -> Result<(), AppError> {
+    stopped(worker).await?;
+    Err(AppError::Failed(anyhow!("the worker stopped by itself")))
+}
+
+/// Starts `tasks` with `api` and runs a started `worker` until the stop, an early end of a task or the worker's own
+/// end: then `Stopping` is set, and the worker (with its grace period and cancel timeout) and the tasks (within `grace`)
+/// stop together. A worker that stopped by itself fails the command with its error; else the error of a task that ended
+/// early, else the worker's end (see [`stopped`]). When the stop and the worker's end are both ready, the stop is taken.
+async fn run_until_stopped(
+    worker: &Worker,
+    api: &Arc<dyn ActorApi>,
+    tasks: Vec<HostTask>,
+    stop: &Stop,
+    grace: Duration,
+) -> Result<(), AppError> {
+    let tasks = Tasks::start(tasks, api, stop).await;
+    let by_itself = tokio::select! {
+        biased;
+        () = tasks.stopping.wait() => false,
+        _ = worker.stopped() => true,
+    };
+    tasks.stopping.set();
+    let ((), ended) = tokio::join!(worker.stop(), tasks.finish(grace));
+    if by_itself {
+        return stopped_by_itself(worker).await;
+    }
+    ended?;
     stopped(worker).await
 }
 
@@ -1052,6 +1115,15 @@ mod worker_tests {
         App::new().host(TickActor).into_parts()
     }
 
+    /// The actor API of a worker, on a client that reaches nothing: these tests run no hook.
+    fn no_api(worker: &Worker) -> Arc<dyn ActorApi> {
+        Arc::new(cicada_client::HttpActorApi::new(cicada_client::ActorClient::new("http://127.0.0.1:1"), worker))
+    }
+
+    fn api_of() -> ApiOf {
+        Box::new(no_api)
+    }
+
     fn settings() -> HttpSettings {
         let worker = WorkerConfig {
             poll_interval: Duration::from_millis(50),
@@ -1135,7 +1207,9 @@ mod worker_tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_while_the_server_is_waited_for_starts_no_worker() {
         let fake = Arc::new(Fake::new().listing(|_| unavailable()));
-        http_worker(parts(), settings(), fake.clone(), stop_after(Duration::from_millis(1500))).await.unwrap();
+        http_worker(parts(), settings(), fake.clone(), api_of(), stop_after(Duration::from_millis(1500)))
+            .await
+            .unwrap();
         assert_eq!(fake.count("register") + fake.count("lease"), 0);
     }
 
@@ -1144,7 +1218,9 @@ mod worker_tests {
     async fn a_stop_during_registration_stops_the_worker_before_any_lease() {
         let fake = Arc::new(Fake::new().registering(|| Box::pin(std::future::pending())));
         let started = Instant::now();
-        http_worker(parts(), settings(), fake.clone(), stop_after(Duration::from_secs(2))).await.expect("success");
+        http_worker(parts(), settings(), fake.clone(), api_of(), stop_after(Duration::from_secs(2)))
+            .await
+            .expect("success");
         assert_eq!(started.elapsed(), Duration::from_secs(2));
         assert_eq!((fake.count("register"), fake.count("lease")), (1, 0));
     }
@@ -1155,7 +1231,7 @@ mod worker_tests {
         let fake = Fake::new();
         fake.system.register_contract(&contract_of::<OtherTickActor>().unwrap()).await.unwrap();
         let fake = Arc::new(fake);
-        let error = http_worker(parts(), settings(), fake.clone(), never()).await.unwrap_err();
+        let error = http_worker(parts(), settings(), fake.clone(), api_of(), never()).await.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         let text = error.to_string();
         assert!(text.starts_with("the worker cannot start") && text.contains("tick"), "{text}");
@@ -1166,7 +1242,7 @@ mod worker_tests {
     #[tokio::test(start_paused = true)]
     async fn an_unavailable_registration_fails_the_start_without_a_retry() {
         let fake = Arc::new(Fake::new().registering(unavailable));
-        let error = http_worker(parts(), settings(), fake.clone(), never()).await.unwrap_err();
+        let error = http_worker(parts(), settings(), fake.clone(), api_of(), never()).await.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().contains("connection refused"), "{error}");
         assert_eq!((fake.count("list"), fake.count("register"), fake.count("lease")), (1, 1, 0));
@@ -1176,7 +1252,9 @@ mod worker_tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_of_a_healthy_worker_succeeds() {
         let fake = Arc::new(Fake::new());
-        http_worker(parts(), settings(), fake.clone(), stop_after(Duration::from_secs(2))).await.expect("exit 0");
+        http_worker(parts(), settings(), fake.clone(), api_of(), stop_after(Duration::from_secs(2)))
+            .await
+            .expect("exit 0");
         assert!(fake.count("lease") >= 2, "it leased until the stop");
     }
 
@@ -1184,7 +1262,7 @@ mod worker_tests {
     #[tokio::test(start_paused = true)]
     async fn a_worker_that_stops_by_itself_fails_the_command() {
         let fake = Fake { lease_error: Some(SourceError::Fatal("Leasing turns: HTTP 307".into())), ..Fake::new() };
-        let error = http_worker(parts(), settings(), Arc::new(fake), never()).await.unwrap_err();
+        let error = http_worker(parts(), settings(), Arc::new(fake), api_of(), never()).await.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().starts_with("the worker stopped") && error.to_string().contains("307"), "{error}");
     }
@@ -1201,7 +1279,8 @@ mod worker_tests {
             tokio::task::yield_now().await;
         }
         // Both are ready; the stop is taken first.
-        let error = run_until_stopped(&worker, &stop).await.unwrap_err();
+        let error = run_until_stopped(&worker, &no_api(&worker), Vec::new(), &stop, Duration::from_secs(1)).await;
+        let error = error.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().contains("refused"), "{error}");
     }
@@ -1413,7 +1492,8 @@ mod worker_tests {
         let server = Server::start().await;
         let gate = gate();
         let (stop, stopped) = signal();
-        let worker = tokio::spawn(http_worker(gated_parts(&gate), gated_settings(), server.source("s3cret"), stopped));
+        let worker =
+            tokio::spawn(http_worker(gated_parts(&gate), gated_settings(), server.source("s3cret"), api_of(), stopped));
         let id = server.send_wait().await;
         gate.began.notified().await;
         tokio::time::sleep(Duration::from_millis(4500)).await;
@@ -1443,7 +1523,8 @@ mod worker_tests {
     async fn over_http_a_refused_token_fails_at_once() {
         let server = Server::start().await;
         let started = Instant::now();
-        let error = http_worker(gated_parts(&gate()), gated_settings(), server.source("wrong"), never()).await;
+        let error =
+            http_worker(gated_parts(&gate()), gated_settings(), server.source("wrong"), api_of(), never()).await;
         let error = error.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(
@@ -1463,7 +1544,7 @@ mod worker_tests {
         let gate = gate();
         let (stop, stopped) = signal();
         let mut worker =
-            tokio::spawn(http_worker(gated_parts(&gate), gated_settings(), server.source("s3cret"), stopped));
+            tokio::spawn(http_worker(gated_parts(&gate), gated_settings(), server.source("s3cret"), api_of(), stopped));
         let id = server.send_wait().await;
         gate.began.notified().await;
         stop.send(()).unwrap();

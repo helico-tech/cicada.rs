@@ -458,39 +458,190 @@ async fn a_stop_without_a_grace_period_releases_the_lease_of_an_unfinished_handl
     assert!(server.behaviour.seen().iter().all(|s| s.authorization.as_deref() == Some("Bearer s3cret")));
 }
 
-/// Scenario: Startup hooks require an ActorSystem: refused before the config file or the network. Scenario: A worker
-/// over HTTP (with `App::task`).
-#[tokio::test]
-async fn on_start_and_a_task_are_refused_over_http_before_any_request() {
-    let server = Server::start().await;
-    let broken = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(broken.path(), "this is = not [toml").unwrap();
-    let ran = Arc::new(AtomicBool::new(false));
-    let selectors = [&["--server", server.base.as_str()][..], &[]];
-    for (selector, task) in selectors.into_iter().flat_map(|s| [(s, false), (s, true)]) {
-        let flag = ran.clone();
-        let app = App::new().host(CounterActor).node_config_for(|_| panic!("HTTP mode refused the startup hook"));
-        let app = if task {
-            app.task("runner", move |_, _| async move {
-                flag.store(true, Ordering::SeqCst);
-                Ok(())
-            })
-        } else {
-            app.on_start(move |_| async move {
-                flag.store(true, Ordering::SeqCst);
-                Ok(())
-            })
-        };
-        let mut env = http_env();
-        env.insert("CICADA_CONFIG".into(), broken.path().display().to_string());
-        env.insert("CICADA_CONTEXT".into(), "prod".into());
-        let args: Vec<&str> = ["myapp", "worker"].into_iter().chain(selector.iter().copied()).collect();
-        let error = run(app, &env, &args).await.unwrap_err();
-        assert_eq!(error.exit_code(), 2, "{error}");
-        assert!(error.to_string().contains("App::on_start or App::task"), "{error}");
+// ---- start hooks and tasks over HTTP (ADR 0088) ----
+
+/// A watcher: its family declares `Failed` and `Stopped`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Guard {
+    id: String,
+}
+
+impl ActorRef for Guard {
+    const TYPE: &'static str = "guard";
+    type Message = GuardMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum GuardMsg {
+    Failed(cicada::Failed),
+    Stopped(cicada::Stopped),
+}
+
+struct GuardActor;
+
+impl Actor for GuardActor {
+    type Ref = Guard;
+    type State = NoState;
+
+    async fn handle(&self, _: &mut Turn<Self>, _: GuardMsg) -> HandlerResult {
+        Ok(())
     }
-    assert!(!ran.load(Ordering::SeqCst));
-    assert!(server.behaviour.seen().is_empty(), "no request: {:?}", server.behaviour.seen());
+}
+
+/// What the hooks and tasks of a test noted, in order.
+#[derive(Clone, Default)]
+struct Notes(Arc<Mutex<Vec<String>>>);
+
+impl Notes {
+    fn note(&self, what: impl Into<String>) {
+        self.0.lock().unwrap().push(what.into());
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn has(&self, what: &str) -> bool {
+        self.all().iter().any(|n| n == what)
+    }
+}
+
+fn http_worker_args(server: &Server) -> Vec<String> {
+    ["myapp", "worker", "--server", &server.base].map(str::to_owned).to_vec()
+}
+
+fn spawn_http(app: App, server: &Server) -> Running {
+    let args = http_worker_args(server);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Running::spawn(app, &http_env(), &args)
+}
+
+/// Scenario: A hook that creates, sends and watches. Scenario: A task over HTTP. Scenario: Store-only work over HTTP.
+/// Scenario: Startup hooks run over HTTP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_on_start_that_creates_sends_and_watches_runs_after_registration_and_before_the_first_task() {
+    let server = Server::start().await;
+    let notes = Notes::default();
+    let (hook, task) = (notes.clone(), notes.clone());
+    let app = App::new()
+        .host(CounterActor)
+        .host(GuardActor)
+        .on_start(move |api| async move {
+            hook.note(format!("store node: {}", api.store_node().is_some()));
+            let boot = Counter { name: "boot".into() };
+            hook.note(format!("created: {}", api.create(&boot, &CounterState::default()).await?));
+            api.send(&boot, CounterMsg::Add { amount: 1 }).await?;
+            let guard = Guard { id: "g".into() };
+            api.create(&guard, &NoState {}).await?;
+            hook.note(format!("watch: {}", api.watch(&cicada::WatchTarget::Every, &guard.address()?).await?));
+            hook.note("hook");
+            Ok(())
+        })
+        .task("runner", move |api, stopping| async move {
+            task.note(format!("task on {}", api.node_id()));
+            stopping.wait().await;
+            task.note("stopping");
+            Ok(())
+        });
+    let worker = spawn_http(app, &server);
+    eventually("the task began", || async { notes.all().iter().any(|n| n.starts_with("task on")) }).await;
+    let order = notes.all();
+    assert_eq!(&order[..4], ["store node: false", "created: true", "watch: true", "hook"], "{order:?}");
+    assert!(order[4].starts_with("task on "), "the task starts after the hook: {order:?}");
+    let seen = server.behaviour.seen();
+    let at = |method: &str, path: &str| seen.iter().position(|s| s.method == method && s.path == path).unwrap();
+    assert!(at("PUT", "/types/counter") < at("PUT", "/actors/counter/boot"), "the hook runs after registration");
+    let boot = Counter { name: "boot".into() };
+    eventually("the message was handled", || async {
+        server.client().state::<_, CounterState>(&boot).await.unwrap().is_some_and(|s| s.count == 1)
+    })
+    .await;
+    let watches = server.client().watches(None, None, None, None).await.unwrap();
+    assert_eq!(watches.items.len(), 1, "the watch is stored: {watches:?}");
+    worker.stop().await.expect("exit code 0");
+    assert!(notes.has("stopping"), "the task got its Stopping");
+}
+
+/// Scenario: A hook that fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_error_stops_the_worker_and_exits_1() {
+    let server = Server::start().await;
+    let app = App::new().host(CounterActor).on_start(|_| async { anyhow::bail!("the dead letters cannot be created") });
+    let args = http_worker_args(&server);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = run(app, &http_env(), &args).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().contains("the dead letters cannot be created"), "{error}");
+    let leases = server.behaviour.count("POST", "/leases");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(server.behaviour.count("POST", "/leases"), leases, "the worker leases no more");
+}
+
+/// A stop while a hook runs drops it and exits 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_hook_exits_0() {
+    let server = Server::start().await;
+    let notes = Notes::default();
+    let hook = notes.clone();
+    let app = App::new().host(CounterActor).on_start(move |_| async move {
+        hook.note("began");
+        std::future::pending::<anyhow::Result<()>>().await
+    });
+    let worker = spawn_http(app, &server);
+    eventually("the hook began", || async { notes.has("began") }).await;
+    worker.stop().await.expect("exit code 0");
+}
+
+/// A task that ends before the stop stops the worker and exits 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_ends_early_exits_1() {
+    let server = Server::start().await;
+    let app = App::new().host(CounterActor).task("runner", |_, _| async { anyhow::bail!("the queue is gone") });
+    let args = http_worker_args(&server);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = run(app, &http_env(), &args).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().contains("task runner ended before the stop"), "{error}");
+}
+
+/// Scenario: The worker stops by itself during a hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_stops_by_itself_during_a_hook_exits_1() {
+    let server = Server::start().await;
+    let notes = Notes::default();
+    let hook = notes.clone();
+    let app = App::new().host(CounterActor).on_start(move |_| async move {
+        hook.note("began");
+        std::future::pending::<anyhow::Result<()>>().await
+    });
+    let worker = spawn_http(app, &server);
+    eventually("the hook began", || async { notes.has("began") }).await;
+    server.behaviour.refuse_leases.store(true, Ordering::SeqCst);
+    let error = worker.ended().await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().starts_with("the worker stopped") && error.to_string().contains("403"), "{error}");
+}
+
+/// Scenario: The worker stops by itself during the tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_stops_by_itself_during_tasks_exits_1() {
+    let server = Server::start().await;
+    let notes = Notes::default();
+    let task = notes.clone();
+    let app = App::new().host(CounterActor).task("runner", move |_, stopping| async move {
+        task.note("began");
+        stopping.wait().await;
+        task.note("stopping");
+        Ok(())
+    });
+    let worker = spawn_http(app, &server);
+    eventually("the task began", || async { notes.has("began") }).await;
+    server.behaviour.refuse_leases.store(true, Ordering::SeqCst);
+    let error = worker.ended().await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().starts_with("the worker stopped") && error.to_string().contains("403"), "{error}");
+    assert!(notes.has("stopping"), "the task got its Stopping");
 }
 
 /// Scenario: Explicit selection overrides ambient settings (the flags before `worker`). Scenario: Explicit server

@@ -66,7 +66,7 @@ selects HTTP; a token, or the current context of the config file, alone selects 
 
 Over HTTP the server owns the store and the leases: --store-schema, --store-pool-size, --retention, --lease-ttl,
 --heartbeat-interval and --max-lost-claims are refused, and their variables are not read. The server, the token
-and the headers come as for the operator commands. A binary with App::on_start or App::task cannot run over HTTP.";
+and the headers come as for the operator commands.";
 
 /// The flags `flags` of the operator commands, hidden: clap then does not give the global ones to `command`, so its
 /// help does not show them, and [`refuse_flags`] still sees them.
@@ -259,6 +259,14 @@ mod tests {
         assert!(help.contains("Usage: myapp") && help.contains("\n  serve ") && help.contains("\n  worker "), "{help}");
         let Ok(Parsed::Help(help)) = parse(&args(&["cicada", "--help"]), false) else { panic!("help") };
         assert!(!help.contains("\n  serve ") && !help.contains("\n  worker "), "{help}");
+    }
+
+    /// Scenario: Startup hooks run over HTTP (the worker's help no longer refuses them; ADR 0088).
+    #[test]
+    fn the_worker_help_names_the_mode_and_refuses_no_hook() {
+        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "worker", "--help"]), true) else { panic!("help") };
+        assert!(help.contains("the server owns the store and the leases"), "{help}");
+        assert!(!help.contains("App::on_start") && !help.contains("App::task"), "{help}");
     }
 
     #[test]

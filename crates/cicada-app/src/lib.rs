@@ -30,10 +30,10 @@
 //!   [`cicada::runtime::Worker`] (ADR 0042). `--store` selects the store, `--server` or `--context` HTTP (not both);
 //!   without them a non-blank `CICADA_STORE` wins over `CICADA_SERVER` and `CICADA_CONTEXT`. Over HTTP the server,
 //!   token and headers resolve as for the operator commands, the settings the server owns (`--lease-ttl`,
-//!   `--retention`, the store's, …) are refused, no store is opened (no store feature is needed), and an `App` with
-//!   [`App::on_start`] or [`App::task`] is refused. It lists the server's types while they answer "unavailable", a
-//!   second apart and no try after a minute, then registers its contracts and runs until the stop or until the worker
-//!   stops by itself.
+//!   `--retention`, the store's, …) are refused, and no store is opened (no store feature is needed). It lists the
+//!   server's types while they answer "unavailable", a second apart and no try after a minute, then registers its
+//!   contracts, runs [`App::on_start`] and [`App::task`] with a [`cicada_client::HttpActorApi`] (ADR 0088), and runs
+//!   until the stop or until the worker stops by itself.
 //! - The operator commands of `cicada` (`get`, `send`, `create`, …), which talk to a node only over HTTP, through
 //!   [`cicada_client::ActorClient`], also in a binary that serves. The server comes from `--server`, `CICADA_SERVER` or
 //!   a context of the config file.
@@ -203,12 +203,14 @@ impl App {
         self
     }
 
-    /// Runs `f` once after the node started, in `serve` before it listens and in a `worker` on the store: to create an
-    /// actor that must exist, for example. `f` gets the node as an [`ActorApi`] (ADR 0086); work
-    /// beyond its calls takes the node from [`store_node`](cicada::ActorApi::store_node). An error stops the node and
-    /// fails the command; a stop while it runs drops it. Functions of several calls run in the order of the calls. A
-    /// worker over HTTP has no actor API to give `f` yet, so an `App` with `on_start` refuses to run one (exit code
-    /// 2), before it reads the config file or sends a request.
+    /// Runs `f` once after the node started, in `serve` before it listens, in a `worker` on the store, and in a
+    /// `worker` over HTTP after the worker registered its contracts and started leasing: to create an actor that must
+    /// exist, for example. `f` gets the node as an [`ActorApi`] (ADR 0086), over HTTP a
+    /// [`cicada_client::HttpActorApi`] (ADR 0088); work beyond its calls takes the node from
+    /// [`store_node`](cicada::ActorApi::store_node), which is `None` over HTTP. An error stops the node or the worker
+    /// and fails the command (exit code 1); a stop while it runs drops it (exit code 0), and so does a worker over HTTP
+    /// that stops by itself, which fails the command with its error. Functions of several calls run in the order of
+    /// the calls.
     ///
     /// ```no_run
     /// # use cicada::prelude::*;
@@ -237,10 +239,11 @@ impl App {
     }
 
     /// Adds a task named `name` that lives as long as the node (ADR 0064): for work next to the node, such as a loop
-    /// that takes jobs from outside. In `serve` and `worker` on the store, `f` gets the node as an
-    /// [`ActorApi`] and a [`Stopping`] once every function of [`Self::on_start`] has finished, in the
-    /// order of the calls, and is polled once before `serve` listens. Work beyond the calls of the trait takes the node
-    /// from [`store_node`](cicada::ActorApi::store_node).
+    /// that takes jobs from outside. In `serve` and in `worker` on the store or over HTTP, `f` gets the node as an
+    /// [`ActorApi`] (over HTTP a [`cicada_client::HttpActorApi`]) and a [`Stopping`] once every
+    /// function of [`Self::on_start`] has finished, in the order of the calls, and is polled once before `serve`
+    /// listens. Work beyond the calls of the trait takes the node from [`store_node`](cicada::ActorApi::store_node),
+    /// which is `None` over HTTP.
     ///
     /// The task is meant to run until the stop. If it returns `Ok`, returns `Err` or panics before the stop, the node
     /// stops in good order, as at a signal, and the command fails (exit code 1) with
@@ -249,11 +252,10 @@ impl App {
     /// At a stop, `Stopping` is set when the node's stop begins: the node claims no more and `/ready` answers 503 at
     /// once. The tasks share the node's shutdown grace period: a task still running at its end is aborted with a
     /// warning that names it, and the store closes after the tasks and the node. An error or a panic after the stop is
-    /// logged as a warning and leaves the exit code alone. A task can still use the node while it ends.
+    /// logged as a warning and leaves the exit code alone. A task can still use the node while it ends. A worker over
+    /// HTTP that stops by itself sets `Stopping` too, gives the tasks the grace period and fails the command.
     ///
-    /// Two tasks with one name refuse `serve` and `worker` (exit code 2); the operator commands run no task. A worker
-    /// over HTTP has no actor API to give `f` yet, so an `App` with a task refuses to run one (exit code 2), before it
-    /// reads the config file or sends a request.
+    /// Two tasks with one name refuse `serve` and `worker` (exit code 2); the operator commands run no task.
     ///
     /// ```no_run
     /// # fn app(app: cicada_app::App) -> cicada_app::App {
@@ -361,20 +363,15 @@ impl App {
                             node::worker(self.into_parts(), settings, stop).await
                         }
                         WorkerMode::Http => {
-                            if !self.on_start.is_empty() || !self.tasks.is_empty() {
-                                return Err(AppError::usage(
-                                    "a worker over HTTP cannot run App::on_start or App::task: it has no actor API to \
-                                     give their functions yet; bootstrap with serve or a worker on the store, or move \
-                                     that work out of this binary's App"
-                                        .to_owned(),
-                                ));
-                            }
                             let parsed = settings::parse_http(&args.node, &env, &names).map_err(AppError::usage)?;
                             let target = settings::http_target(&args, &env, &name).map_err(AppError::Failed)?;
                             let client = target.worker_client().map_err(AppError::Failed)?;
                             let config = self.take_node_config(&parsed.types)?;
                             let settings = parsed.apply(config);
-                            node::http_worker(self.into_parts(), settings, Arc::new(client), stop).await
+                            let source = Arc::new(client.clone());
+                            let api_of: node::ApiOf =
+                                Box::new(move |worker| Arc::new(cicada_client::HttpActorApi::new(client, worker)));
+                            node::http_worker(self.into_parts(), settings, source, api_of, stop).await
                         }
                     }
                 }
