@@ -62,4 +62,6 @@ None.
 ## Status
 
 Proposed text only; no protected prose is written. The `conformance-fixtures` spec delta in the change adds the fifth
-file. Checks run are in the builder's report.
+file. Checks run: `cargo test -p cicada --all-features` with PostgreSQL (1936 passed, 0 failed), the fixture tests (9
+passed), the script tests (133 passed), `cargo test -p cicada-examples --test docs` (11 passed), fmt, clippy and
+`openspec validate --strict`.
