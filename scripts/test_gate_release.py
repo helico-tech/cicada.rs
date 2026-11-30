@@ -32,7 +32,7 @@ FILES = {
     ".claude-plugin/plugin.json": '{"name": "cicada", "version": "0.9.0"}\n',
     "CHANGELOG.md": "# Changelog\n\n## 0.9.0 — 2026-11-01\n\n- Old.\n",
     **{f"fixtures/{name}": f'{{"format": 1, "name": "{name}"}}\n'
-       for name in ("canonical.json", "contracts.json", "leases.json", "status.json")},
+       for name in ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")},
 }
 SKILL = "cicada-skill-v1.0.0.tar.gz"
 FIXTURES = "cicada-fixtures-v1.0.0.tar.gz"

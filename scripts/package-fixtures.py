@@ -5,12 +5,12 @@
 
 Run it in the repository. It reads the tag's commit from Git, never the working tree, and writes
 OUTPUT_DIR/cicada-fixtures-vX.Y.Z.tar.gz with cicada-fixtures/ and in it canonical.json, contracts.json, leases.json,
-status.json and SOURCE.json (repository, tag, commit, version). It fails, naming the problem, and writes nothing when
-the tag is malformed or missing, the workspace version differs from the tag, `fixtures/` at the tag holds another set
-of entries, an entry that is not a regular file (a folder, a link or a submodule) or a file that is not a JSON object
-with `format: 1`, or when the archive does not read back as exactly those files. The archive has fixed times, owners
-and modes, so packaging one commit again gives the same bytes. Python 3.11 or newer, standard library only; it shares
-scripts/release_archive.py with the skill packager.
+status.json, worker.json and SOURCE.json (repository, tag, commit, version). It fails, naming the problem, and writes
+nothing when the tag is malformed or missing, the workspace version differs from the tag, `fixtures/` at the tag holds
+another set of entries, an entry that is not a regular file (a folder, a link or a submodule) or a file that is not a
+JSON object with `format: 1`, or when the archive does not read back as exactly those files. The archive has fixed
+times, owners and modes, so packaging one commit again gives the same bytes. Python 3.11 or newer, standard library
+only; it shares scripts/release_archive.py with the skill packager.
 """
 
 from __future__ import annotations
@@ -27,14 +27,14 @@ sys.dont_write_bytecode = True  # never write into the checkout, whatever the in
 _spec.loader.exec_module(release_archive)
 PackageError = release_archive.PackageError
 
-FIXTURES = ("canonical.json", "contracts.json", "leases.json", "status.json")
+FIXTURES = ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")
 FORMAT = 1
 ROOT = "cicada-fixtures"
 REGULAR = ("100644", "100755")  # Git's modes of a regular file
 
 
 def read_fixtures(found) -> dict[str, bytes]:
-    """The four fixture files at the tag's commit, checked: exactly those entries, regular files, format 1."""
+    """The five fixture files at the tag's commit, checked: exactly those entries, regular files, format 1."""
     folder = entries_of(found.commit, "--", "fixtures")
     if not folder:
         raise PackageError(f"fixtures/ is missing at {found.tag} ({found.commit})")

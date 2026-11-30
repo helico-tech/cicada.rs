@@ -20,7 +20,7 @@ SCRIPT = SCRIPTS / "package-fixtures.py"
 GIT = ["git", "-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
        "-c", "tag.gpgsign=false"]
 REPOSITORY = "https://example.test/cicada.rs"
-FIXTURES = ["canonical.json", "contracts.json", "leases.json", "status.json"]
+FIXTURES = ["canonical.json", "contracts.json", "leases.json", "status.json", "worker.json"]
 NAMES = ["cicada-fixtures", "cicada-fixtures/SOURCE.json", *(f"cicada-fixtures/{name}" for name in FIXTURES)]
 
 
@@ -59,7 +59,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), str(path))
         return path.read_bytes()
 
-    def test_an_annotated_tag_packages_the_four_fixtures_of_its_commit(self):
+    def test_an_annotated_tag_packages_the_five_fixtures_of_its_commit(self):
         commit = self.git("rev-parse", "HEAD")
         self.git("tag", "-a", "v0.18.12", "-m", "v0.18.12")
         data = self.archive("v0.18.12")
@@ -119,6 +119,9 @@ class Packaging(unittest.TestCase):
 
     def test_a_missing_file_is_refused(self):
         self.refused_after(lambda: (self.repo / "fixtures" / "leases.json").unlink(), "not ['canonical.json'")
+
+    def test_a_missing_worker_fixture_is_refused(self):
+        self.refused_after(lambda: (self.repo / "fixtures" / "worker.json").unlink(), "not ['canonical.json'")
 
     def test_an_extra_file_is_refused(self):
         self.refused_after(lambda: (self.repo / "fixtures" / "more.json").write_text('{"format": 1}\n'), "more.json")

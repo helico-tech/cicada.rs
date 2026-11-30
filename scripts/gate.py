@@ -1138,7 +1138,7 @@ class Release:
     def archives(self, commit: str) -> list[tuple[str, str, str, dict[str, str | None]]]:
         """Each release archive: what it is, its packager, its file name, and its members, each with the path at the
         tag whose bytes it holds (None for a folder, and for each SOURCE.json, which is checked on its own)."""
-        fixtures = ("canonical.json", "contracts.json", "leases.json", "status.json")
+        fixtures = ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")
         return [
             ("skill", "scripts/package-skill.py", f"cicada-skill-{self.tag}.tar.gz", self.skill_members(commit)),
             ("fixtures", "scripts/package-fixtures.py", f"cicada-fixtures-{self.tag}.tar.gz", {
