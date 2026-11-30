@@ -43,6 +43,11 @@ fn sigterm_to_the_referee_kills_each_workers_group() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(143));
+    // A killed child can linger as a zombie for a moment: up to a second.
+    let exited = Instant::now();
+    while group_alive(&pgid) && exited.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!group_alive(&pgid), "the worker's group is gone");
     std::fs::remove_dir_all(&dir).unwrap();
 }

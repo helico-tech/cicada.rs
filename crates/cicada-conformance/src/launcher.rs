@@ -189,8 +189,20 @@ mod tests {
         assert!(!launcher.ended(&mut worker), "its child still runs");
         let pid = worker.child.id();
         drop(worker);
-        let alive = Command::new("kill").args(["-0", "--", &format!("-{pid}")]).stderr(Stdio::null()).status().unwrap();
-        assert!(!alive.success(), "the drop killed the group");
+        // A killed child can linger as a zombie for a moment: up to a second.
+        let gone = || {
+            !Command::new("kill")
+                .args(["-0", "--", &format!("-{pid}")])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        while !gone() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(), "the drop killed the group");
     }
 
     #[tokio::test]
