@@ -9,9 +9,13 @@ moves: a correction is a new version.
 
 ## 0.29.0 — unreleased
 
-A flow can run a container job directly: `ContainerMsg::StartWithReply` takes a flow's reply route, and the container
-actor sends the end through it, so `Step::request` with `Target::child` and `Step::wait` replace the small actor that
-passed the end on (ADR 0085).
+Start-up code reaches the actors through one API: `App::on_start` and `App::task` get an `Arc<dyn ActorApi>`, which
+the node on the store implements. A flow can run a container job directly: `ContainerMsg::StartWithReply` takes a
+flow's reply route, and the container actor sends the end through it, so `Step::request` with `Target::child` and
+`Step::wait` replace the small actor that passed the end on (ADR 0085).
+
+**BREAKING** for hosts with `App::on_start` or `App::task`: their functions take an `Arc<dyn ActorApi>` instead of an
+`ActorSystem`, a refusal is an error, and store-only calls go through `store_node()`.
 
 **BREAKING** for hosts of container jobs: `ContainerMsg` gains a variant and `ContainerState` a field, so the contract
 hash of every container job type changes. Their type names are the hosts', so follow `docs/operations.md`, "Changing a
@@ -35,6 +39,21 @@ contract", for each. Owner types whose messages take a `ContainerEnded` do not c
 
 ### Changed
 
+- **BREAKING:** `App::on_start` and `App::task` give their functions an `Arc<dyn ActorApi>` (ADR 0086), a new
+  object-safe trait in `cicada::runtime`, re-exported at the root, that `ActorSystem` implements. It has `node_id`,
+  `hosted_types`, `create_actor_with` (`true` when created, `false` when the actor existed), `send_message` (a new
+  `SendReceipt { id, deliver_at, duplicate }`; a repeated id is `Ok` with `duplicate: true`), `watch` (`true` when the
+  watch is new) and `store_node` (`Some` node on the store, `None` by default). The typed `create`, `create_with`,
+  `send` and `send_with` are inherent methods of `dyn ActorApi`, so a hook needs no import. A refusal is an
+  `ActorApiError` (`#[non_exhaustive]`): `NoSuchType`, `NoSuchInstance`, `Invalid` (a bad state, address, message type
+  or payload, an id conflict, a watcher without `Failed` and `Stopped`), `Unavailable` (an unavailable store) or `Fatal`
+  (corrupt stored data, a node that cannot start); the public `impl From<OpError> for ActorApiError` is this mapping. A
+  `?` in a hook now stops on a refusal that passed before, such as `CreateActorResult::NoSuchType`. To upgrade: a hook
+  that matched `CreateActorResult`, `SendResult` or `WatchResult` matches the new results; one that used a call not on
+  the trait takes `system.store_node()` first, and `member.run(system, …)` of a placement member becomes
+  `member.run(node, …)` with that node. `App::http` keeps `&ActorSystem`. A worker over HTTP still refuses hooks and
+  tasks (exit code 2), with a new message. Covered by `crates/cicada/tests/actor_api.rs`,
+  `crates/cicada/src/tests/sqlite/actor_api.rs` and the hooks and tasks tests of `cicada-app`.
 - **BREAKING** `cicada-containers`: an exhaustive `match` on `ContainerMsg` needs a `StartWithReply` arm, and a
   `ContainerState` literal needs `reply: None`. The contract of every container job type changes (see above).
 
