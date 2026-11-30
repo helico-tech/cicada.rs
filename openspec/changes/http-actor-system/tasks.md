@@ -26,7 +26,7 @@ in `specs/`. Last of three grouped siblings (ADR 0083): built on `actor-system-t
   "partly superseded by 0088"; ADR 0088 stays Proposed; `docs-handoff.md` from the design's "Docs this breaks". No
   edit to `README.md`, `AGENTS.md`, `e2e/README.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-client
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-client
   -p cicada-app -p cicada-sample-service -p cicada-e2e --all-targets --all-features -- -D warnings`;
   `cargo test -p cicada-client -p cicada-app -p cicada-sample-service --all-features`;
   `cargo test -p cicada --test fixtures`; the `SampleExecutorTest` E2E class; `openspec validate http-actor-system

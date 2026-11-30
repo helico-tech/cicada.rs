@@ -114,5 +114,12 @@ None. No doctest, link, guarantee row or skill route breaks.
 
 ## Status
 
-Checks are listed in the builder's report. Everything above is proposed text; no protected file was edited
-(`docs/reference/cli.md` is generated; ADRs belong to the change).
+- Finishing checks: `cargo fmt --all --check` clean; `cargo clippy -p cicada -p cicada-client -p cicada-app
+  -p cicada-sample-service -p cicada-e2e --all-targets --all-features -- -D warnings` clean; `cargo test
+  -p cicada-client -p cicada-app -p cicada-sample-service --all-features` (with PostgreSQL) 361 passed, 0 failed;
+  `cargo test -p cicada --test fixtures` 7 passed; E2E `SampleExecutorTest` 6 passed; `cargo test -p cicada-examples
+  --test docs` 11 passed; `openspec validate http-actor-system --strict` valid.
+- `cargo test -p cicada-examples --doc` still fails the two blocks of `actor-system-trait`'s handoff (Blocking there),
+  nothing else.
+- Everything above is proposed text; no protected file was edited (`docs/reference/cli.md` is generated; ADRs belong
+  to the change).
