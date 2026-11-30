@@ -18,11 +18,11 @@ spec is `specs/container-actor/spec.md`.
 - [x] 3. **One caller.** The first route is saved; the same route re-arms only, and on an ended container sends the
   saved end again; another route, a `Start` after a route, and a route after a target `Start` fail for good and change
   nothing (decision 4). Verify: one test per scenario of the second requirement, in `actor.rs`.
-- [ ] 4. **Contract, changelog, handoff, ADR.** Regenerate `crates/cicada-containers/tests/contracts/test.container.json`
+- [x] 4. **Contract, changelog, handoff, ADR.** Regenerate `crates/cicada-containers/tests/contracts/test.container.json`
   (`CICADA_UPDATE_CONTRACTS=true`); a BREAKING line under `## 0.29.0 — unreleased` in `CHANGELOG.md` (every container job
   type's contract hash changes; Rust adds a `ContainerMsg` arm and `reply: None`); `docs-handoff.md` from the design's
   "Docs this breaks"; ADR 0085 stays Proposed. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-containers --all-features`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features`;
   `cargo test -p cicada-examples`; `openspec validate container-start-reply-route --strict`; commit.

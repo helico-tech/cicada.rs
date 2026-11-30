@@ -7,6 +7,37 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.29.0 — unreleased
+
+A flow can run a container job directly: `ContainerMsg::StartWithReply` takes a flow's reply route, and the container
+actor sends the end through it, so `Step::request` with `Target::child` and `Step::wait` replace the small actor that
+passed the end on (ADR 0085).
+
+**BREAKING** for hosts of container jobs: `ContainerMsg` gains a variant and `ContainerState` a field, so the contract
+hash of every container job type changes. Their type names are the hosts', so follow `docs/operations.md`, "Changing a
+contract", for each. Owner types whose messages take a `ContainerEnded` do not change.
+
+### Added
+
+- `cicada-containers`: a flow as the caller of a container actor. `ContainerMsg::StartWithReply { reply }`, with
+  `reply` a `ReplyTo<ContainerEnd>` that `Step::request` builds, acts as `Start` and sends the `ContainerEnd` alone
+  through the route in the commit that records it, after the collection when the actor has an output store; it carries
+  the correlation id of the message that last armed the poll and has no retry policy. No progress is read for a route.
+  `ContainerState::reply` saves the route; absent is none, so a state saved by 0.28 decodes, and a state with both a
+  `target` and a `reply` does not. A route has one caller: the first `StartWithReply` saves it, the same route again
+  only re-arms and on an ended container sends the saved end again, and another route, a route after a target `Start`
+  and a `Start` after a route fail for good and save nothing. A send the registry refuses (the run's type is not
+  registered) is saved as `undelivered`, as for a target. Keep the run until its container is removed: a reply to a
+  deleted run rejects every commit that records the end. Create the container with `Target::child` and send it
+  `Remove` from the flow. `cicada-containers` now depends on `cicada-actors`. Covered by
+  `crates/cicada-containers/tests/actor.rs` (the `test.caller` flow and its scenarios) and the unit tests of
+  `actor/wire.rs`.
+
+### Changed
+
+- **BREAKING** `cicada-containers`: an exhaustive `match` on `ContainerMsg` needs a `StartWithReply` arm, and a
+  `ContainerState` literal needs `reply: None`. The contract of every container job type changes (see above).
+
 ## 0.28.1 — 2026-11-29
 
 A container can get small secret files on a tmpfs at its start, read a network without creating it, choose when
