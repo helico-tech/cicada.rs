@@ -211,6 +211,10 @@ if args[:2] == ["api", "--paginate"]:
     if args[2] != f"repos/{state['repo']}/releases":
         sys.exit(f"unexpected repository {args[2]}")
     fail("list")
+    if state.get("hidden"):  # GitHub's list lagging behind a create
+        state["hidden"] -= 1
+        save()
+        sys.exit(0)
     save()
     for r in releases:
         print(json.dumps({k: r[k] for k in ("id", "tag_name", "name", "draft", "body")}
@@ -232,6 +236,7 @@ elif args[:2] == ["release", "create"]:
         files.append(arg)
     releases.append({"id": state["next_id"], "tag_name": tag, "name": opt("--title"), "draft": True,
                      "body": open(opt("--notes-file")).read(), "assets": [asset(f) for f in files]})
+    state["hidden"] = state.get("lag", 0)  # this many lookups after the create list nothing
     save()
     fail("create-after")
 elif args[:2] == ["release", "upload"]:

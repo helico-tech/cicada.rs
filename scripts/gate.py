@@ -54,6 +54,9 @@ SEARCH_LIMIT = 100
 KINDS = ("full", "docs", "e2e")
 VERSION_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 DEFAULT_PG_URL = "postgres://cicada:cicada@localhost:55432/cicada"
+# GitHub's release list can lag behind `gh release create`: the draft is looked up this often, with this pause between.
+DRAFT_LOOKUPS = 5
+DRAFT_LOOKUP_PAUSE = float(os.environ.get("CICADA_GATE_DRAFT_LOOKUP_PAUSE", "2"))  # seconds; the tests set 0
 # The caller's environment that reaches check commands; everything else (update flags, test filters, compiler flags
 # and wrappers, target directories) is dropped.
 KEEP_ENV = {
@@ -1261,6 +1264,16 @@ class Release:
                 raise GateError(f"draft release {found.get('id')} holds another {asset['name']}; left as is")
         return [name for name in expected if name not in names]
 
+    def created_draft(self, slug: str) -> dict | None:
+        """The release of the tag right after its creation, looked up again while GitHub's list does not show it."""
+        for attempt in range(DRAFT_LOOKUPS):
+            if attempt:
+                time.sleep(DRAFT_LOOKUP_PAUSE)
+            found = self.one_release(slug)
+            if found is not None:
+                return found
+        return None
+
     def publish_github(self, obj: str, notes_file: Path, notes: str, assets: list[Path]) -> None:
         slug = github_repo(self.repo)
         found = self.one_release(slug)
@@ -1273,9 +1286,14 @@ class Release:
         if found is None:
             created = self.gh("release", "create", self.tag, *map(str, assets), "--draft", "--verify-tag", "--title",
                               self.tag, "--notes-file", str(notes_file), "--repo", slug, check=False)
-            found = self.one_release(slug)  # also after a failure: the draft may exist anyway
+            found = self.created_draft(slug)  # also after a failure: the draft may exist anyway
             if found is None:
-                raise GateError(f"creating the draft failed: {created.stderr.decode().strip()}")
+                if created.returncode:
+                    raise GateError(f"gh release create exited {created.returncode}: "
+                                    f"{created.stderr.decode().strip()}; GitHub listed no draft for {self.tag} after "
+                                    f"{DRAFT_LOOKUPS} lookups; run the release again to resume")
+                raise GateError(f"gh release create exited 0, but GitHub listed no draft for {self.tag} after "
+                                f"{DRAFT_LOOKUPS} lookups; run the release again to resume")
             if found.get("draft") is not True:
                 raise GateError(f"release {found.get('id')} is not a draft after creation; inspect it by hand")
         for asset in assets:

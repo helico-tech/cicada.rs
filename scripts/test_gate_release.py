@@ -71,6 +71,7 @@ class ReleaseTests(unittest.TestCase):
         self.s.git("fetch", "-q", "origin")
         self.assertEqual(self.s.gate("install-hook").returncode, 0)
         self.gh_state = install_fake_gh(self.s, self.bare)
+        self.s.env["CICADA_GATE_DRAFT_LOOKUP_PAUSE"] = "0"
         self.c = self.s.commit("Release 1.0.0", RELEASE)
 
     def gh(self) -> dict:
@@ -166,6 +167,40 @@ class ReleaseTests(unittest.TestCase):
         self.assert_published()
         creates = [c for c in self.writes() if c[:2] == ["release", "create"]]
         self.assertEqual(len(creates), 1, "the existing draft was resumed, not created again")
+
+    def lookups_after_create(self) -> int:
+        calls = self.gh()["calls"]
+        create = next(i for i, c in enumerate(calls) if c[:2] == ["release", "create"])
+        return sum(1 for c in calls[create + 1:] if c[:2] == ["api", "--paginate"])
+
+    def test_a_draft_listed_late_is_published_in_one_run(self):
+        self.set_gh(lag=1)
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_published()
+
+    def test_a_draft_never_listed_after_a_create_fails_and_a_rerun_resumes(self):
+        self.set_gh(lag=5)
+        failed = self.release()
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("gh release create exited 0, but GitHub listed no draft for v1.0.0 after 5 lookups",
+                      failed.stderr)
+        self.assertIn("run the release again to resume", failed.stderr)
+        self.assertEqual(self.lookups_after_create(), 5)
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_published()
+        creates = [c for c in self.writes() if c[:2] == ["release", "create"]]
+        self.assertEqual(len(creates), 1, "the late draft was resumed, not created again")
+
+    def test_a_failed_create_without_a_draft_names_the_exit_code_and_stderr(self):
+        self.set_gh(fail=["create"])
+        failed = self.release()
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("gh release create exited 1: injected failure: create; GitHub listed no draft for v1.0.0 after "
+                      "5 lookups", failed.stderr)
+        self.assertIn("run the release again to resume", failed.stderr)
+        self.assertEqual(self.lookups_after_create(), 5)
 
     def draft(self, body=NOTES, assets=None, tag="v1.0.0"):
         self.set_gh(releases=[{"id": 7, "tag_name": tag, "name": tag, "draft": True, "body": body,
