@@ -21,7 +21,7 @@ Normal lane. Version: 0.29.0, set as builder.md (Version) says. Follow `design.m
 - [x] 4. **Changelog, handoff, ADR.** An Added line under `## 0.29.0 — unreleased`; `docs-handoff.md` from the design's "Docs
   this breaks"; ADR 0087 stays Proposed. No edit to `README.md`, `AGENTS.md`, `e2e/README.md` or the handwritten docs.
   Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-app
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-app
   -p cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test -p cicada --all-features`;
   `cargo test -p cicada-app --all-features`; the `SampleExecutorTest` E2E class; `openspec validate server-token-scopes
   --strict`; commit.

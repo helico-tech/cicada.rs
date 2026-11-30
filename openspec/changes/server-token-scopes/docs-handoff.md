@@ -119,5 +119,10 @@ None. No doctest, link, guarantee row or skill route breaks.
 
 ## Status
 
-Checks are listed in the builder's report. Everything above is proposed text; no protected file was edited
-(`docs/reference/cli.md` is generated and committed with the change).
+- Finishing checks: `cargo fmt --all --check` clean; `cargo clippy -p cicada -p cicada-app -p cicada-e2e --all-targets
+  --all-features -- -D warnings` clean; `cargo test -p cicada --all-features` with PostgreSQL 1933 passed, 0 failed;
+  `cargo test -p cicada-app --all-features` 225 passed, 0 failed; E2E `SampleExecutorTest` 5 passed;
+  `cargo test -p cicada-examples --test docs` 11 passed; `cargo deny check advisories` ok (with `sha2` and `subtle`);
+  `openspec validate server-token-scopes --strict` valid.
+- Everything above is proposed text; no protected file was edited (`docs/reference/cli.md` is generated and
+  committed with the change).
