@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.29.2 — unreleased
+## 0.29.2 — 2026-11-30
 
 A container can get resource limits (ulimits), such as no core dumps for a container that holds secret files.
 

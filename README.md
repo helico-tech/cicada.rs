@@ -52,8 +52,8 @@ The crates are private Git dependencies. Use the **same tag for every Cicada cra
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.29.1" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.29.1", features = ["sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.29.2" }
+cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.29.2", features = ["sqlite"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 ```
