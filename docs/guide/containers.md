@@ -153,6 +153,16 @@ before anything is made; Docker itself would fail only at start. A name in the s
 start. Host sysctls, such as `vm.*`, cannot be set per container. A value may hold spaces, and values are not secret:
 `Debug` shows them.
 
+`ulimits` (from 0.29.2) sets resource limits of the container's processes, as Docker's `--ulimit` does: a map from a
+limit's name to a `Ulimit::new(soft, hard)`, such as `spec.ulimits.insert("core".into(), Ulimit::new(0, 0))`; -1 means
+unlimited. The names are Docker's: `core`, `cpu`, `data`, `fsize`, `locks`, `memlock`, `msgqueue`, `nice`, `nofile`,
+`nproc`, `rss`, `rtprio`, `rttime`, `sigpending` and `stack`. Another name, a limit below -1, or a soft limit above
+the hard one (-1 counts as unlimited) fails `create` with `InvalidSpec` before anything is made; Docker itself would
+fail only at start. The map is empty by default, so the container gets the daemon's limits. Limits are not secret:
+`Debug` shows them. The check cannot know the host's limits: a valid limit the host does not allow still fails at
+start with the runtime's error, such as `nofile` unlimited, which is always above the kernel's `fs.nr_open`, a hard
+limit above the daemon's own on rootless Docker, or a `nice` or `rtprio` value outside the small range Docker takes.
+
 **Isolate a network from the host.** Set both `NetworkSpec::internal` and `NetworkSpec::isolated` (from 0.26.0) when
 containers must not reach the Docker host and its published ports through this bridge. Docker 28 or later (API 1.48)
 then leaves the bridge without a host address, with its IPv4 and IPv6 gateway modes set to `isolated`; the option is off
@@ -232,6 +242,13 @@ breaks a rule, are `InvalidSpec` and start nothing; no message names contents.
 
 Why not `copy_in`: it writes before start, and a tmpfs is mounted at start over what was written; a copy into a running
 container with a read-only root fails, and with a writable root it lands in the container's layer on disk.
+
+**No core dumps.** Give a container with secret files the ulimit `core` with soft and hard limit 0
+(`spec.ulimits.insert("core".into(), Ulimit::new(0, 0))`, from 0.29.2). Docker's daemon often runs with an unlimited
+core size (`LimitCORE=infinity` in the upstream `docker.service`), and the default core pattern writes into the
+working directory, which often sits on a named volume: a crash would then write the process's memory, the secrets
+included, to disk. `secret_files` does not set it for you, and no container gets a default ulimit. A process inside
+can lower its limits but not raise the hard one.
 
 On Docker the entrypoint becomes a fixed `/bin/sh` script that reads the files from the container's stdin, writes them,
 then runs the real command (the spec's or the image's) in its place. The contents travel only over Docker's attach
@@ -981,7 +998,7 @@ trait's defaults answer `Unsupported`.
 `FakeRuntime` is an in-memory runtime without timers, so it runs under paused time with
 [`TestActors`](core.md#testing-with-testactors). Clones share one state, and it refuses the same paths and pages
 the same way as the Docker backend. It models no images, so a pull policy changes nothing there; it refuses the same
-sysctls as the Docker backend.
+sysctls and ulimits as the Docker backend.
 
 | Method | Effect |
 | --- | --- |
