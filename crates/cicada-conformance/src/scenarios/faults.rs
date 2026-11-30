@@ -146,7 +146,7 @@ fn silent_renewals_retried(view: &View, lease: &Grant) -> Result<String, String>
     // The worker's own deadline is earlier than the bound by its margin.
     let deadline = view.record.bound(lease).saturating_sub((lease.ttl / 10).min(Duration::from_secs(1)));
     for r in &renewals {
-        if let Some(cut) = r.cut.filter(|&cut| cut + window < deadline)
+        if let Some(cut) = cut_by_worker(view, r).filter(|&cut| cut + window < deadline)
             && !renewals.iter().any(|next| next.at > cut && next.at <= cut + window)
         {
             return Err(format!("the renewal cut off at {} was not retried within {}", secs(cut), secs(window)));
@@ -155,19 +155,31 @@ fn silent_renewals_retried(view: &View, lease: &Grant) -> Result<String, String>
     Ok(format!("{} renewal(s); each one cut off before the deadline was retried in time", renewals.len()))
 }
 
-/// W7: every call of `path` that the referee left unanswered was cut off by the worker's own time limit.
+/// When the worker cut `call` off itself: a call closed once the referee stopped the worker was closed by the stop or
+/// the kill, not by the worker's time limit.
+fn cut_by_worker(view: &View, call: &Call) -> Option<Duration> {
+    call.cut.filter(|&cut| view.stopped.is_none_or(|stop| cut < stop))
+}
+
+/// W7: every call of `path` that the referee left unanswered was cut off by the worker's own time limit, before the
+/// referee stopped it.
 fn closed(view: &View, path: &str) -> Finding {
     let silent: Vec<&Call> = view.record.route("POST", path).filter(|c| c.status.is_none()).collect();
-    if let Some(c) = silent.iter().find(|c| c.cut.is_none()) {
+    if let Some(c) = silent.iter().find(|c| cut_by_worker(view, c).is_none()) {
+        let until = view.stopped.unwrap_or(view.now);
         return Finding::fail(
             "W7",
-            format!("the call of {path} at {} was still open at {}: it has no time limit", secs(c.at), secs(view.now)),
+            format!(
+                "the call of {path} at {} was still open at the stop at {}: it has no time limit",
+                secs(c.at),
+                secs(until)
+            ),
         );
     }
-    let cuts = silent.iter().filter_map(|c| c.cut.map(|cut| secs(cut - c.at))).collect::<Vec<_>>().join(", ");
+    let cuts = silent.iter().filter_map(|c| cut_by_worker(view, c).map(|cut| secs(cut - c.at))).collect::<Vec<_>>();
     Finding::pass(
         "W7",
-        format!("{} unanswered call(s) of {path}, each cut off by the worker after {cuts}", silent.len()),
+        format!("{} unanswered call(s) of {path}, each cut off by the worker after {}", silent.len(), cuts.join(", ")),
     )
 }
 
@@ -239,6 +251,12 @@ fn complete_silent(view: &View) -> Vec<Finding> {
         }
         same_report(&completions)?;
         within_budget(view, &lease, &completions)?;
+        if let Some(c) = completions.iter().find(|c| c.status.is_none() && cut_by_worker(view, c).is_none()) {
+            return Err(format!(
+                "the completion at {} was still open when the worker was stopped: it never gave up within its budget",
+                secs(c.at)
+            ));
+        }
         if let Some(c) = view.record.releases(&lease).next() {
             return Err(format!("the turn was released at {}; its handler returned", secs(c.at)));
         }
@@ -456,6 +474,25 @@ mod tests {
         assert_eq!(complete_silent(&open.view(13_000, None))[1].verdict, Verdict::Fail);
         let released = Builder::default().grant(0, 2000).complete(10, returned(1), None).cut(2010).release(2020);
         assert_eq!(complete_silent(&released.view(6000, None))[0].verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn a_call_closed_by_the_stop_is_no_cut_of_the_worker() {
+        fn stopped_at(b: &Builder, stop: u64) -> View<'_> {
+            View { stopped: Some(ms(stop)), ..b.view(stop + 100, Some(stop + 50)) }
+        }
+        let late = Builder::default().grant(0, 2000).complete(10, returned(1), None).cut(12_020).lease_request(2500);
+        let findings = complete_silent(&stopped_at(&late, 12_010));
+        assert_eq!(
+            findings.iter().map(|f| f.verdict).collect::<Vec<_>>(),
+            [Verdict::Fail, Verdict::Fail],
+            "{findings:?}"
+        );
+        assert!(findings[1].detail.contains("still open at the stop at 12.01 s"), "{}", findings[1].detail);
+        let early = Builder::default().grant(0, 2000).complete(10, returned(1), None).cut(2010).lease_request(2500);
+        assert!(complete_silent(&stopped_at(&early, 6000)).iter().all(|f| f.verdict == Verdict::Pass));
+        let renewal = Builder::default().grant(0, 2000).probe(5, "start").renew(670, UNAVAILABLE).cut(30_020);
+        assert_eq!(renew_silent(&stopped_at(&renewal, 30_000))[2].verdict, Verdict::Fail);
     }
 
     #[test]
