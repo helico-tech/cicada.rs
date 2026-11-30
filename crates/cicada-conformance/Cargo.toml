@@ -1,0 +1,32 @@
+[package]
+name = "cicada-conformance"
+description = "The referee: runs a worker over HTTP through scenarios and judges it against the rules of ADR 0089."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cicada-conformance"
+path = "src/main.rs"
+
+[dependencies]
+cicada.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# The self-test: the Rust worker over HTTP, with a client like `cicada worker`'s.
+cicada-client.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+
+[lints]
+workspace = true

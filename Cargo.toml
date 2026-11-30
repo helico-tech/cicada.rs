@@ -9,6 +9,7 @@ members = [
     "crates/cicada-actors",
     "crates/cicada-app",
     "crates/cicada-containers",
+    "crates/cicada-conformance",
     "examples",
     "sample-service",
     "e2e",
