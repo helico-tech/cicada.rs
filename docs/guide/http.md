@@ -332,7 +332,8 @@ tar -xzf cicada-fixtures-v0.20.0.tar.gz
 | [worker.json](../../fixtures/worker.json) | The rules W1–W12 of a worker over HTTP (ADR 0089) and the conformance app: the contract and hash of `conformance.probe`, what each message does, and the start-up steps |
 
 To run the [referee](../how-to/test-a-worker.md) against a worker, implement `conformance.probe` as `app` in
-`worker.json` describes, register and lease it with `app.hash`, and optionally run `app.start` as start-up code.
+`worker.json` describes, register the text of `app.contract` as it is and lease with `app.hash`, and optionally run
+`app.start` as start-up code; `cicada-conformance-app` is a reference worker that passes every rule.
 
 JSON inputs and bodies are strings inside the files. Parse those strings with a parser that distinguishes integers
 from floats. Match canonical text and hashes byte for byte using the [canonical rules](../architecture.md#http-contract).

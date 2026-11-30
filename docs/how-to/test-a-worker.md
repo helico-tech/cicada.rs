@@ -7,10 +7,15 @@ from it, and it records every call and checks the record.
 ## Prepare the worker
 
 1. Implement the conformance app that `app` in [fixtures/worker.json](../../fixtures/worker.json) describes: the type
-   `conformance.probe`, registered and leased with `app.hash`, and its four messages as `app.messages` says. A
-   `Sleep` POSTs to the probe URL it is given, without a token. The start-up steps of `app.start` are optional;
-   without them W12 is not applicable.
-2. Read `CICADA_SERVER` (the server's URL), `CICADA_TOKEN` (send `Authorization: Bearer <token>` on every call) and
+   `conformance.probe` and its four messages as `app.messages` says. A `Sleep` POSTs to the probe URL it is given,
+   without a token. The start-up steps of `app.start` are optional; without them W12 is not applicable.
+2. Register and lease the type with the contract text of `app.contract` as it is, and its hash `app.hash`. It is the
+   contract the Rust actor derives, keywords such as `$schema`, `title` and `format` included. A contract written by
+   hand from the message descriptions has another hash, and the referee refuses it as a contract conflict. The schemas
+   carry `"format": "uint64"` (`pings`, `ms`) and `"format": "uint32"` (`count`), which are no formats of JSON Schema,
+   so a strict validator, such as ajv in strict mode, refuses them: a port that validates payloads itself turns that
+   check off or registers the unknown formats, and still registers the text as it is, never a cleaned copy.
+3. Read `CICADA_SERVER` (the server's URL), `CICADA_TOKEN` (send `Authorization: Bearer <token>` on every call) and
    `CICADA_NODE_ID` (the owner id), as `cicada worker --server` does, and end on `SIGTERM`.
 
 ## Run the referee
@@ -18,6 +23,27 @@ from it, and it records every call and checks the record.
 ```sh
 cargo install --git https://github.com/helico-tech/cicada.rs --tag v0.29.1 cicada-conformance
 cicada-conformance --command './my-worker' --report report.json
+```
+
+**Try a passing worker first.** `cargo install` also installs `cicada-conformance-app`, the reference worker: an
+`App` that hosts `conformance.probe` and runs `app.start` from its `on_start`. Run the referee against it to see what a
+passing report looks like; every rule passes, W12 included. Then replace the command with the one that starts your
+worker:
+
+```sh
+cicada-conformance --command 'cicada-conformance-app worker --server "$CICADA_SERVER"'
+```
+
+The referee sets only `CICADA_SERVER`, `CICADA_TOKEN` and `CICADA_NODE_ID`; the worker inherits the rest of the
+environment. A worker under test should read no other settings from it, or the run depends on the shell it starts in.
+An `App` worker reads `CICADA_STORE`, which wins over the server, `CICADA_CONTEXT`, the user's config file,
+`CICADA_TYPES` and the tuning variables, so clear the environment for it, as the workspace test does (a missing
+config file reads as empty):
+
+```sh
+cicada-conformance --command 'exec env -i CICADA_SERVER="$CICADA_SERVER" CICADA_TOKEN="$CICADA_TOKEN" \
+  CICADA_NODE_ID="$CICADA_NODE_ID" CICADA_CONFIG=/nonexistent RUST_LOG=warn \
+  cicada-conformance-app worker --server "$CICADA_SERVER"'
 ```
 
 The referee runs the command once per scenario under `sh -c`, in a process group of its own, with the three variables
@@ -85,9 +111,8 @@ and 3 s in `renew`. Each scenario runs at most 30 s.
   after the answer. Both assume the worker asks for leases at least every ~2.5 s while it has nothing to run: a slower
   poller can pass "stops" wrongly and fail "abandoned" wrongly.
 - **What it cannot see.** The worker's clock, and what start-up code does with an error: W8 and W12 are partly judged.
-- **A Rust worker.** A Rust actor's contract is derived from its types, and its hash is not `app.hash`, so a Rust
-  conformance app does not pass `register` through the command line yet. The referee's own self-test runs the Rust
-  worker with the fixture's contract and hash.
+- **A Rust worker.** It hosts the fixture's type as `cicada-conformance-app` does: its derived contract is
+  `app.contract`. The workspace tests run that binary through every scenario.
 
 The referee is also a library (`crates/cicada-conformance`): `run(launcher, only)` with the `Launcher` trait or the
 ready `CommandLauncher`, and the `Report` it returns.
