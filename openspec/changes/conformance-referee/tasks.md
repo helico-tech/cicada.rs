@@ -22,6 +22,6 @@ Normal lane. Version: 0.29.1, set as builder.md (Version) says. Grouped siblings
 - [x] 6. **Changelog and handoff.** An Added line under `## 0.29.1 — unreleased`; `docs-handoff.md` from the design's
   Docs section, naming both changes. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+- [x] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
   -- -D warnings`; `cargo test --workspace`; `cargo deny check advisories` if a dependency was added;
   `openspec validate conformance-referee --strict`; commit.

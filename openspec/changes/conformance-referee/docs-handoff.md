@@ -112,7 +112,7 @@ None.
 
 ## Status
 
-Checks run on the branch: see the build report. All text above is proposed; nothing protected was edited. Open for
+Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` with PostgreSQL (4055 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11 passed); `cargo deny check advisories` (ok); `openspec validate conformance-referee --strict` (valid). All text above is proposed; nothing protected was edited. Open for
 the owner: the self-test puts a small `TurnSource` wrapper (`FixtureHash`) between the `Worker` and `ActorClient` that
 registers and leases `conformance.probe` with the fixture's contract and hash, because the derived contract of a Rust
 actor (its message schemas carry `$schema` and `title`) never equals `app.contract`. So `cicada worker --server` with a
