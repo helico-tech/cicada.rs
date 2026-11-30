@@ -84,5 +84,5 @@ pub use runtime::{
 };
 pub use spec::{
     ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, PullPolicy,
-    Tmpfs, VolumeSpec,
+    Tmpfs, Ulimit, VolumeSpec,
 };

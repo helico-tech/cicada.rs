@@ -34,8 +34,9 @@ const STOPPED_CODE: i64 = 143;
 /// [`set_info`](Self::set_info) sets what [`info`](ContainerRuntime::info) answers (`amd64` on `linux` until then),
 /// [`fail_next`](Self::fail_next) and [`fail_always`](Self::fail_always) make calls of a
 /// method fail without effect, and [`calls`](Self::calls) lists every call in order. It models no images, so a
-/// [`pull`](ContainerSpec::pull) policy changes nothing; it checks [`sysctls`](ContainerSpec::sysctls) as Docker does
-/// and keeps them with the spec. A started
+/// [`pull`](ContainerSpec::pull) policy changes nothing; it checks [`sysctls`](ContainerSpec::sysctls) and
+/// [`ulimits`](ContainerSpec::ulimits) as Docker does and keeps them with the spec, running no process they could
+/// limit. A started
 /// container runs until a test ends it or [`stop`](ContainerRuntime::stop) does (exit code 143).
 #[derive(Clone, Debug, Default)]
 pub struct FakeRuntime {
@@ -382,7 +383,7 @@ fn has(labels: &BTreeMap<String, String>, label: &Label) -> bool {
 impl ContainerRuntime for FakeRuntime {
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
         let call = Call::Create(Box::new(spec.clone()));
-        if let Err(error) = spec.check_sysctls() {
+        if let Err(error) = spec.check_sysctls().and_then(|()| spec.check_ulimits()) {
             self.lock().calls.push(call);
             return Err(error);
         }
@@ -652,7 +653,7 @@ impl ContainerRuntime for FakeRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Mount, NetworkAttachment, PullPolicy, Tmpfs};
+    use crate::{Mount, NetworkAttachment, PullPolicy, Tmpfs, Ulimit};
 
     /// Runs a future of the fake, which never waits: it is ready at its first poll.
     fn now<T>(future: impl Future<Output = T>) -> T {
@@ -1354,6 +1355,24 @@ mod tests {
             assert_eq!(fake.calls().last(), Some(&Call::Create(Box::new(spec))));
         }
         assert!(fake.lock().containers.is_empty());
+    }
+
+    #[test]
+    fn a_bad_ulimit_fails_the_create_before_anything_is_made_and_is_recorded() {
+        let fake = FakeRuntime::new();
+        for (name, soft, hard) in [("cores", 0, 0), ("nofile", 4096, 1024), ("core", -2, -2)] {
+            let mut spec = ContainerSpec::new("job-1", "alpine:3");
+            spec.ulimits.insert(name.into(), Ulimit::new(soft, hard));
+            let error = now(fake.create(&spec)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}");
+            assert!(error.message.contains(&format!("ulimit {name:?}")), "{error}");
+            assert_eq!(fake.calls().last(), Some(&Call::Create(Box::new(spec))));
+        }
+        assert!(fake.lock().containers.is_empty());
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.ulimits.insert("core".into(), Ulimit::new(0, 0));
+        now(fake.create(&spec)).unwrap();
+        assert_eq!(fake.lock().containers["job-1"].spec, spec, "a valid ulimit is kept with the spec");
     }
 
     #[test]

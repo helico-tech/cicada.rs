@@ -11,7 +11,7 @@ use bollard::errors::Error as DockerError;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerState, ContainerStateStatusEnum, EndpointSettings,
     HostConfig, Mount as DockerMount, MountPoint, MountType, NetworkCreateRequest, NetworkInspect, NetworkingConfig,
-    SystemInfo, SystemVersion,
+    ResourcesUlimits, SystemInfo, SystemVersion,
 };
 
 use crate::dirs::{Make, Stat};
@@ -273,6 +273,16 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
         init: spec.init.then_some(true),
         pids_limit: spec.pids_limit.map(saturating),
         sysctls: (!spec.sysctls.is_empty()).then(|| hash_map(&spec.sysctls)),
+        ulimits: (!spec.ulimits.is_empty()).then(|| {
+            spec.ulimits
+                .iter()
+                .map(|(name, limit)| ResourcesUlimits {
+                    name: Some(name.clone()),
+                    soft: Some(limit.soft),
+                    hard: Some(limit.hard),
+                })
+                .collect()
+        }),
         ..Default::default()
     };
     ContainerCreateBody {
@@ -569,7 +579,7 @@ pub(super) fn runtime_info(version: &SystemVersion, system: &SystemInfo) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Mount, NetworkAttachment};
+    use crate::{Mount, NetworkAttachment, Ulimit};
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
@@ -892,6 +902,7 @@ mod tests {
         assert_eq!(tmpfs["/run"], "");
         assert_eq!((host.init, host.pids_limit), (Some(true), Some(256)));
         assert_eq!(host.sysctls, None, "no sysctls, no map");
+        assert_eq!(host.ulimits, None, "no ulimits, no list");
     }
 
     #[test]
@@ -902,6 +913,20 @@ mod tests {
         let host = create_body(&spec).host_config.unwrap();
         let expected = [("net.ipv4.ip_forward", "0"), ("net.ipv4.ip_local_port_range", "40000 50000")];
         assert_eq!(host.sysctls, Some(expected.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()));
+    }
+
+    #[test]
+    fn the_ulimits_of_a_spec_are_the_host_configs_ulimits_in_name_order() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.ulimits.insert("nofile".into(), Ulimit::new(1024, 4096));
+        spec.ulimits.insert("core".into(), Ulimit::new(0, 0));
+        let host = create_body(&spec).host_config.unwrap();
+        let limit = |name: &str, soft, hard| ResourcesUlimits {
+            name: Some(name.to_owned()),
+            soft: Some(soft),
+            hard: Some(hard),
+        };
+        assert_eq!(host.ulimits, Some(vec![limit("core", 0, 0), limit("nofile", 1024, 4096)]));
     }
 
     #[test]

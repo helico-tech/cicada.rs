@@ -70,6 +70,15 @@ pub struct ContainerSpec {
     /// name, an empty one, one with whitespace, `=` or a control character, or a value with a control character. A
     /// value may hold spaces. Values are not secret: `Debug` shows them.
     pub sysctls: BTreeMap<String, String>,
+    /// Resource limits of the container's processes by name, such as `core` with soft and hard limit 0, which keeps a
+    /// crash from writing a core dump (one could put a secret file on a volume). The names are Docker's: `core`,
+    /// `cpu`, `data`, `fsize`, `locks`, `memlock`, `msgqueue`, `nice`, `nofile`, `nproc`, `rss`, `rtprio`, `rttime`,
+    /// `sigpending` and `stack`. [`create`](crate::ContainerRuntime::create) fails with `InvalidSpec`, before
+    /// anything is made, for another name, a limit below -1 or a soft limit above the hard one; -1 means unlimited.
+    /// A valid limit that the host does not allow, such as `nofile` unlimited (above the kernel's `fs.nr_open`) or,
+    /// on rootless Docker, a hard limit above the daemon's own, still fails at start. Limits are not secret: `Debug`
+    /// shows them.
+    pub ulimits: BTreeMap<String, Ulimit>,
 }
 
 impl ContainerSpec {
@@ -98,6 +107,7 @@ impl ContainerSpec {
             secret_files: false,
             pull: PullPolicy::IfMissing,
             sysctls: BTreeMap::new(),
+            ulimits: BTreeMap::new(),
         }
     }
 
@@ -126,7 +136,52 @@ impl ContainerSpec {
         }
         Ok(())
     }
+
+    /// Fails with `InvalidSpec` for the first ulimit with a name outside Docker's list, a limit below -1, or a soft
+    /// limit above the hard one ([`ulimits`](Self::ulimits)).
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    pub(crate) fn check_ulimits(&self) -> Result<(), crate::ContainerError> {
+        for (name, limit) in &self.ulimits {
+            let unlimited = |value: i64| if value == -1 { i64::MAX } else { value };
+            let problem = if !ULIMITS.contains(&name.as_str()) {
+                Some("is not one of Docker's ulimits")
+            } else if limit.soft < -1 || limit.hard < -1 {
+                Some("has a limit below -1")
+            } else if unlimited(limit.soft) > unlimited(limit.hard) {
+                Some("has a soft limit above its hard limit")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(crate::ContainerError::new(
+                    crate::ErrorKind::InvalidSpec,
+                    format!("create {}: ulimit {name:?} {problem}", self.name),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
+
+/// The ulimit names of Docker's command line (go-units).
+#[cfg(any(feature = "docker", feature = "testing"))]
+const ULIMITS: [&str; 15] = [
+    "core",
+    "cpu",
+    "data",
+    "fsize",
+    "locks",
+    "memlock",
+    "msgqueue",
+    "nice",
+    "nofile",
+    "nproc",
+    "rss",
+    "rtprio",
+    "rttime",
+    "sigpending",
+    "stack",
+];
 
 /// Whether `name` is a sysctl that `runc` sets per container: `net.*`, `fs.mqueue.*`, the IPC `kernel.*` sysctls and
 /// `kernel.domainname`. Not `kernel.hostname`: Docker always sets the hostname, and that sysctl fails the start.
@@ -187,6 +242,7 @@ impl fmt::Debug for ContainerSpec {
             .field("secret_files", &self.secret_files)
             .field("pull", &self.pull)
             .field("sysctls", &self.sysctls)
+            .field("ulimits", &self.ulimits)
             .finish()
     }
 }
@@ -291,6 +347,23 @@ impl Tmpfs {
     /// A tmpfs at `target` with the runtime's defaults.
     pub fn new(target: impl Into<String>) -> Self {
         Self { target: target.into(), size_bytes: None, mode: None, uid: None, gid: None, exec: false }
+    }
+}
+
+/// A resource limit of a container's processes, an entry of [`ulimits`](ContainerSpec::ulimits): -1 means unlimited.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ulimit {
+    /// The soft limit, which a process may raise up to the hard one.
+    pub soft: i64,
+    /// The hard limit.
+    pub hard: i64,
+}
+
+impl Ulimit {
+    /// The limit with soft limit `soft` and hard limit `hard`.
+    pub fn new(soft: i64, hard: i64) -> Self {
+        Self { soft, hard }
     }
 }
 
@@ -431,7 +504,7 @@ mod tests {
         assert!(!spec.read_only_root && !spec.drop_all_capabilities && !spec.no_new_privileges && !spec.init);
         assert!(spec.tmpfs.is_empty() && !spec.secret_files);
         assert_eq!(spec.pull, PullPolicy::IfMissing);
-        assert!(spec.sysctls.is_empty());
+        assert!(spec.sysctls.is_empty() && spec.ulimits.is_empty());
     }
 
     #[test]
@@ -442,6 +515,52 @@ mod tests {
         let debug = format!("{spec:?}");
         assert!(debug.contains("pull: Never"), "{debug}");
         assert!(debug.contains(r#"sysctls: {"net.ipv4.ip_forward": "0"}"#), "{debug}");
+    }
+
+    #[test]
+    fn debug_output_shows_the_ulimits() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.ulimits.insert("core".into(), Ulimit::new(0, 0));
+        let debug = format!("{spec:?}");
+        assert!(debug.contains(r#"ulimits: {"core": Ulimit { soft: 0, hard: 0 }}"#), "{debug}");
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    fn ulimit(name: &str, soft: i64, hard: i64) -> Result<(), crate::ContainerError> {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.ulimits.insert(name.into(), Ulimit::new(soft, hard));
+        spec.check_ulimits()
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    #[test]
+    fn dockers_ulimits_within_their_hard_limits_are_accepted() {
+        assert!(ContainerSpec::new("job-1", "alpine:3").check_ulimits().is_ok(), "none");
+        assert!(ulimit("core", 0, 0).is_ok(), "no core dumps");
+        assert!(ulimit("nofile", 1024, 4096).is_ok(), "soft below hard");
+        assert!(ulimit("core", -1, -1).is_ok(), "unlimited");
+        assert!(ulimit("nofile", 1024, -1).is_ok(), "a finite soft limit below an unlimited hard one");
+        for name in super::ULIMITS {
+            assert!(ulimit(name, 1, 1).is_ok(), "{name}");
+        }
+    }
+
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    #[test]
+    fn other_names_limits_below_minus_one_and_soft_above_hard_are_invalid() {
+        for (name, soft, hard, problem) in [
+            ("cores", 0, 0, "not one of Docker's"),
+            ("", 0, 0, "not one of Docker's"),
+            ("CORE", 0, 0, "not one of Docker's"),
+            ("core", -2, 0, "below -1"),
+            ("core", 0, -2, "below -1"),
+            ("nofile", 4096, 1024, "soft limit above"),
+            ("nofile", -1, 4096, "soft limit above"),
+        ] {
+            let error = ulimit(name, soft, hard).unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::InvalidSpec, "{name:?} {soft} {hard}");
+            assert!(error.message.contains(problem) && error.message.contains(&format!("{name:?}")), "{error}");
+        }
     }
 
     #[cfg(any(feature = "docker", feature = "testing"))]

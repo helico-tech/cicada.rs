@@ -27,7 +27,8 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// [`pull`](ContainerSpec::pull) policy says. An existing container of that name is kept as it is, without
     /// comparing it to `spec` and without a pull, and the call is `Ok`: the name is its identity. Fails with
     /// `InvalidSpec` first, before anything is looked up or made, for a sysctl that
-    /// [`sysctls`](ContainerSpec::sysctls) does not allow.
+    /// [`sysctls`](ContainerSpec::sysctls) does not allow or a ulimit that [`ulimits`](ContainerSpec::ulimits) does not
+    /// allow.
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError>;
 
     /// Writes `files` into the container `name`, which must be `Created`: meant for a container before
