@@ -116,8 +116,8 @@ whose messages take a `ContainerEnded` do not change.
 In Rust, add a `ContainerMsg::StartWithReply { .. }` arm to exhaustive matches on `ContainerMsg`, and `reply: None`
 where you build a `ContainerState` by its fields; `ContainerState::new` needs no change.
 
-**Caveats.** Do not roll back to 0.28 while a container actor has a route: 0.28 ignores the `reply` field and the end
-would go nowhere. The store schema, the HTTP API, the ready-made actors' contracts and the guarantees do not change
+**Caveats.** Do not roll back to 0.28 while a container actor has a route: a 0.28 node refuses the job type, because its contract hash differs,
+and even with a matching contract its decoder would ignore the `reply` field, so the end would go nowhere. The store schema, the HTTP API, the ready-made actors' contracts and the guarantees do not change
 with this change.
 
 ## Blocking

@@ -521,8 +521,9 @@ fn retry_policy() -> RetryPolicy {
 /// the job's [`MAX_TURN`](ContainerJob::MAX_TURN) or else the node's default.
 ///
 /// Its polls, its end and its progress messages carry the correlation id of the turn that sends them, so they carry
-/// that of the message that last armed the poll: the `Start`, or a later `Stop`, `Remove`, `Check` or `Start`. A
-/// caller that needs the starter's id on the end gives its later messages to the job the same correlation id.
+/// that of the message that last armed the poll: the `Start` or `StartWithReply`, or a later `Stop`, `Remove`,
+/// `Check`, `Start` or `StartWithReply`. A caller that needs the starter's id on the end gives its later messages to
+/// the job the same correlation id.
 pub struct ContainerActor<J> {
     job: J,
     runtime: Arc<dyn ContainerRuntime>,
