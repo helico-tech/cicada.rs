@@ -15,7 +15,7 @@ deep dive on HTTP worker conformance).
   routes; taken from the same route table that `serve` checks, so the two cannot drift.
 - 401 and 403 problem answers on the operations that need a token.
 - The problem types the API returns, named in the document.
-- `/health` and `/ready` as open operations.
+- `/health` as an open operation (`/ready` stays out: see the design).
 
 To decide in the design: where the scope table lives so both `cicada-axum`'s document and `cicada-app`'s check use it;
 whether a router without tokens serves the document with or without the security part; how the problem types are
@@ -33,7 +33,7 @@ After `release-draft-lookup` (archived). Before `worker-protocol-rules`.
 
 ## Impact
 
-Crates: cicada-axum, cicada-app.
+Crates: cicada, cicada-axum, cicada-app.
 
 `docs/openapi.json` (regenerated with `CICADA_UPDATE_OPENAPI=true`); the OpenAPI drift test; the scope test in
 `crates/cicada-app/src/tokens.rs`. A wire-description change only: no route or behaviour changes.
