@@ -1,0 +1,123 @@
+{
+  "format": 1,
+  "about": "The rules a worker over HTTP keeps and the conformance app it runs for the referee (ADR 0089). rules lists W1-W12 by id and title with the ADRs they come from; ADR 0089 holds their text. app is one actor type, conformance.probe: contract is its contract's JSON text, hash the contract hash a worker registers and leases it with (as contracts.json computes it), messages says what each message does, and start the optional start-up steps for W12, in order; state and payload are JSON text.",
+  "rules": [
+    {
+      "id": "W1",
+      "title": "Deadline",
+      "sources": [
+        "0037",
+        "0040"
+      ]
+    },
+    {
+      "id": "W2",
+      "title": "Renewal",
+      "sources": [
+        "0037",
+        "0040"
+      ]
+    },
+    {
+      "id": "W3",
+      "title": "Release",
+      "sources": [
+        "0037",
+        "0038"
+      ]
+    },
+    {
+      "id": "W4",
+      "title": "One report",
+      "sources": [
+        "0038",
+        "0040"
+      ]
+    },
+    {
+      "id": "W5",
+      "title": "Rejected",
+      "sources": [
+        "0038",
+        "0040"
+      ]
+    },
+    {
+      "id": "W6",
+      "title": "Abandon",
+      "sources": [
+        "0038",
+        "0040"
+      ]
+    },
+    {
+      "id": "W7",
+      "title": "Transport",
+      "sources": [
+        "0040",
+        "0047"
+      ]
+    },
+    {
+      "id": "W8",
+      "title": "Decoding",
+      "sources": [
+        "0040",
+        "0047"
+      ]
+    },
+    {
+      "id": "W9",
+      "title": "Identity",
+      "sources": [
+        "0037",
+        "0047"
+      ]
+    },
+    {
+      "id": "W10",
+      "title": "Batch check",
+      "sources": [
+        "0037",
+        "0040"
+      ]
+    },
+    {
+      "id": "W11",
+      "title": "Token",
+      "sources": [
+        "0087"
+      ]
+    },
+    {
+      "id": "W12",
+      "title": "Actor API",
+      "sources": [
+        "0088"
+      ]
+    }
+  ],
+  "app": {
+    "contract": "{\"type\":\"conformance.probe\",\"state\":{\"type\":\"object\",\"properties\":{\"pings\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"pings\"],\"additionalProperties\":false},\"messages\":{\"Ping\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"Sleep\":{\"type\":\"object\",\"properties\":{\"ms\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":600000},\"probe\":{\"type\":\"string\"}},\"required\":[\"ms\",\"probe\"],\"additionalProperties\":false},\"Fail\":{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"}},\"required\":[\"reason\"],\"additionalProperties\":false},\"Send\":{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10}},\"required\":[\"to\",\"count\"],\"additionalProperties\":false}}}",
+    "hash": "sha256:789d9fd742f18bae0a10cd5e9784642da32df863e5423c1160f87b9920d20692",
+    "messages": {
+      "Ping": "Adds 1 to pings.",
+      "Sleep": "POSTs to probe + \"/start\", sleeps ms milliseconds, then POSTs to probe + \"/end\"; the state stays, and a handler stopped before the end never posts \"/end\" (W1).",
+      "Fail": "Fails the handler with reason as a handler error; whether the message is retried follows the retry policy its sender set.",
+      "Send": "Sends count messages Ping, payload {}, to the address to; the state stays."
+    },
+    "start": [
+      {
+        "op": "create",
+        "address": "conformance.probe/a",
+        "state": "{\"pings\":0}"
+      },
+      {
+        "op": "send",
+        "to": "conformance.probe/a",
+        "type": "Ping",
+        "payload": "{}"
+      }
+    ]
+  }
+}

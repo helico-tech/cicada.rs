@@ -509,9 +509,9 @@ fn every_invalid_lease_input_fails_at_its_declared_stage() {
 // ---- the set of files ----
 
 /// conformance-fixtures, Requirement: Fixed fixtures are checked against the implementation (membership, format,
-/// unique names and references across the four files).
+/// unique names and references across the five files).
 #[test]
-fn the_fixtures_are_four_format_1_files_with_unique_names_and_resolving_references() {
+fn the_fixtures_are_five_format_1_files_with_unique_names_and_resolving_references() {
     let mut found = BTreeSet::new();
     for entry in std::fs::read_dir(dir()).unwrap() {
         let entry = entry.unwrap();
@@ -519,8 +519,8 @@ fn the_fixtures_are_four_format_1_files_with_unique_names_and_resolving_referenc
         found.insert(entry.file_name().into_string().unwrap());
     }
     let expected: BTreeSet<String> =
-        ["canonical.json", "contracts.json", "leases.json", "status.json"].map(String::from).into();
-    assert_eq!(found, expected, "fixtures/ holds exactly the four files");
+        ["canonical.json", "contracts.json", "leases.json", "status.json", "worker.json"].map(String::from).into();
+    assert_eq!(found, expected, "fixtures/ holds exactly the five files");
 
     let canonical = fixture("canonical.json");
     cases(&canonical, "valid");
@@ -582,4 +582,70 @@ fn check_actor_api(api: &Value) {
     assert_eq!(not_found[problem_types::NO_SUCH_TYPE], "noSuchType");
     assert_eq!(not_found[problem_types::NO_SUCH_INSTANCE], "noSuchInstance");
     assert_eq!(not_found.len(), 3);
+}
+
+/// conformance-fixtures, Scenario: A rule is added (the ids of `worker.json` are W1, W2, ... in order, and each names a
+/// rule of ADR 0089 and the ADR has no other).
+#[test]
+fn the_worker_rules_are_the_rules_of_adr_0089_in_order() {
+    let file = fixture("worker.json");
+    let adr_path = dir().join("../docs/adr/0089-rules-for-a-worker-over-http.md");
+    let adr = std::fs::read_to_string(&adr_path).unwrap_or_else(|e| panic!("{}: {e}", adr_path.display()));
+    let rules = file["rules"].as_array().expect("rules");
+    for (n, rule) in rules.iter().enumerate() {
+        let id = format!("W{}", n + 1);
+        assert_eq!(rule["id"], id.as_str(), "rule {n}");
+        let title = rule["title"].as_str().unwrap_or_else(|| panic!("{id}: title"));
+        assert!(adr.contains(&format!("**{id} {title}.**")), "ADR 0089 names {id} {title}");
+        let sources = rule["sources"].as_array().unwrap_or_else(|| panic!("{id}: sources"));
+        assert!(!sources.is_empty(), "{id}: sources");
+        for source in sources {
+            let source = source.as_str().unwrap_or_else(|| panic!("{id}: a source is not a string"));
+            assert!(adr.contains(&format!("[ADR {source}]")), "{id}: ADR 0089 links ADR {source}");
+        }
+    }
+    let named = adr.matches("- **W").count();
+    assert_eq!(named, rules.len(), "ADR 0089 names {named} rules, worker.json lists {}", rules.len());
+}
+
+/// conformance-fixtures, Scenario: A port implements the conformance app (the contract text, its hash, its messages,
+/// and start-up steps that name its type and messages).
+#[tokio::test(start_paused = true)]
+async fn the_conformance_app_has_its_hash_registers_and_documents_each_message() {
+    use cicada::runtime::RegisterContractResult;
+    use cicada::{ActorAddress, ActorSystem, Store};
+
+    let file = fixture("worker.json");
+    let app = &file["app"];
+    let contract = Contract::from_json(&parse(app, "contract")).expect("the contract parses");
+    assert_eq!(contract.type_name().as_str(), "conformance.probe");
+    assert_eq!(contract.hash(), text(app, "hash"), "the contract hash");
+
+    let system = ActorSystem::builder(Store::memory()).build();
+    match system.register_contract(&contract).await.unwrap() {
+        RegisterContractResult::Registered(stored) => assert_eq!(stored.definition.contract_hash, contract.hash()),
+        other => panic!("the contract does not register: {other:?}"),
+    }
+
+    let documented: BTreeSet<&str> =
+        app["messages"].as_object().expect("messages").keys().map(String::as_str).collect();
+    let declared: BTreeSet<&str> = contract.message_schemas().keys().map(String::as_str).collect();
+    assert_eq!(documented, declared, "one sentence per message of the contract");
+    assert_eq!(declared, ["Fail", "Ping", "Send", "Sleep"].into());
+    for (name, sentence) in app["messages"].as_object().unwrap() {
+        assert!(sentence.as_str().is_some_and(|s| !s.is_empty()), "{name}: a sentence");
+    }
+
+    let start = app["start"].as_array().expect("start");
+    let ops: Vec<&str> = start.iter().map(|s| s["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["create", "send"]);
+    let probe = |field: &str, step: &Value| {
+        let address = ActorAddress::parse(step[field].as_str().unwrap()).unwrap();
+        assert_eq!(address.type_name(), contract.type_name(), "{step}");
+    };
+    probe("address", &start[0]);
+    assert_eq!(serde_json::from_str::<Value>(text(&start[0], "state")).unwrap(), serde_json::json!({"pings": 0}));
+    probe("to", &start[1]);
+    assert!(contract.accepts(text(&start[1], "type")), "{}", start[1]);
+    assert_eq!(serde_json::from_str::<Value>(text(&start[1], "payload")).unwrap(), serde_json::json!({}));
 }
