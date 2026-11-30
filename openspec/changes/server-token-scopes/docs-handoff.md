@@ -39,8 +39,9 @@ Version: 0.29.0. Refresh the dependency pins of `docs/how-to/install.md` once it
   wrap outside and run first; routes the host merges are not checked; `/ready` stays outside both.
 - Without a file nothing changes.
 - The command line: `serve --help` has `--tokens-file`; the `--listen` help says "so set --tokens-file or add a layer
-  of your own first"; the `serve` summary says "without --tokens-file it has no authentication"; the error for
-  `serve --token` names `--tokens-file`. `docs/reference/cli.md` is regenerated in this change.
+  of your own first". `docs/reference/cli.md` is regenerated in this change. The `serve` summary and the error for
+  `serve --token` still say "no authentication of its own", as the app spec's scenario "An operator flag on `serve`"
+  requires; the builder reports it as a follow-up.
 
 Proof: unit tests in `crates/cicada-app/src/tokens.rs` (good file, each refusal by line number, a plain hex token,
 the worker routes exist in `cicada_axum::openapi_document()` and no other template ends with one) and
