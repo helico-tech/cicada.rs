@@ -22,11 +22,12 @@ Version: 0.29.1. Refresh the dependency pins of `docs/how-to/install.md` once it
   the fixture's, text and hash.
 - The spec of the referee now names the exit statuses 130 and 143 for SIGINT and SIGTERM; the code had them already.
 
-## 1. The reference run in the worker author's how-to
+## 1. The reference run in the how-to
 
-**Where.** The how-to for worker authors that introduces `cicada-conformance` (asked for by the `conformance-referee`
-handoff; not written yet), a section such as `Try a passing worker first`.
-**Text.** Before porting, run the referee against the reference worker to see what a passing report looks like:
+**Where.** `docs/how-to/test-a-worker.md`, `Run the referee`: after the install command block, or a short section of
+its own such as `Try a passing worker first`.
+**Text.** Before porting, run the referee against the reference worker that `cargo install` installed with it, to see
+what a passing report looks like:
 
 ```sh
 cicada-conformance --command 'cicada-conformance-app worker --server "$CICADA_SERVER"'
@@ -39,22 +40,40 @@ starts in. An `App` worker reads `CICADA_STORE` (which wins over the server), `C
 `CICADA_TYPES` and the tuning variables; the workspace test therefore clears the environment:
 `exec env -i CICADA_SERVER="$CICADA_SERVER" CICADA_TOKEN="$CICADA_TOKEN" CICADA_NODE_ID="$CICADA_NODE_ID"
 CICADA_CONFIG=<a path that does not exist> RUST_LOG=warn cicada-conformance-app worker --server "$CICADA_SERVER"`. A
-missing config file reads as empty.
+missing config file reads as empty. The exit statuses 130 and 143 of an interrupted run are documented there already
+(lines 27-28, `On SIGINT or SIGTERM ...`) and stay true: no change.
 
-## 2. The fixture's contract text
+## 2. The note on a Rust worker goes
 
-**Where.** The same how-to, where it tells a port to implement the conformance app of `fixtures/worker.json`.
+**Where.** `docs/how-to/test-a-worker.md`, `Read the report` (the list of limits), the item `**A Rust worker.**`
+(lines 88-90).
+**Text.** Remove the item: it says a Rust conformance app does not pass `register` through the command line and that
+the referee's self-test runs the Rust worker with the fixture's contract and hash, and both are false now. If a line
+on Rust stays, it says: a Rust worker hosts the fixture's type as `cicada-conformance-app` does, its derived contract
+is `app.contract`, and the workspace tests run that binary through every scenario.
+
+## 3. The fixture's contract text
+
+**Where.** `docs/how-to/test-a-worker.md`, `Prepare the worker`, step 1 (`registered and leased with app.hash`).
 **Text.** Register the contract text of `app.contract` as it is: it is the contract the Rust actor derives, keywords
 such as `$schema`, `title` and `format` included, and its hash is `app.hash`. A contract written by hand from the
 message descriptions has another hash, and the referee refuses it as a contract conflict.
+**Caveats.** The schemas carry schemars' `"format": "uint64"` (`pings`, `ms`) and `"format": "uint32"` (`count`), which
+are no formats of JSON Schema: a strict validator, such as ajv in strict mode, refuses the schema. A port that
+validates payloads itself turns that check off or registers unknown formats; it registers the text as it is, never a
+cleaned copy, or the hash differs.
 
-## 3. The map row of `AGENTS.md`
+## 4. `AGENTS.md`: the command and the map row
 
-**Where.** `AGENTS.md`, `Map`, the row of `crates/cicada-conformance` (added by the `conformance-referee` handoff, if
-not yet there).
-**Text.** Name both binaries: `cicada-conformance`, the referee, and `cicada-conformance-app`, the reference worker
-(the conformance app in the library's hidden module `app`), with `tests/app_worker.rs` running the second through the
-first.
+**Where.** `AGENTS.md`, `Build and test`, line 25.
+**Text.** `cargo test -p cicada-conformance --test self_test` becomes
+`cargo test -p cicada-conformance --test app_worker   # the App worker (cicada-conformance-app worker --server) through every scenario of the referee, ~11 s`.
+
+**Where.** `AGENTS.md`, `Map`, the row of `crates/cicada-conformance` (line 64).
+**Text.** Name both binaries, `cicada-conformance` (the referee) and `cicada-conformance-app` (the reference worker, an
+`App` hosting the conformance app); add `app` (hidden: the conformance app in Rust, its actor and start-up steps); and
+replace `tests/self_test.rs runs the Rust worker through every scenario` by `tests/app_worker.rs runs
+cicada-conformance-app worker --server through every scenario in a cleared environment`.
 
 ## Blocking
 
@@ -63,5 +82,7 @@ None.
 ## Status
 
 Proposed text only; no protected file was edited. Checks: `cargo test -p cicada-conformance` (39 passed),
-`cargo test -p cicada --test fixtures` (9 passed), `cargo test -p cicada-examples --test docs` (11 passed); the
-workspace checks are in the build report.
+`cargo test -p cicada --test fixtures` (9 passed), `cargo test -p cicada-examples --test docs` (11 passed), on the
+branch rebased onto the docs commit 713b7ba5; the workspace checks are in the build report. Items 1-4 change prose
+that exists: `docs/how-to/test-a-worker.md` and `AGENTS.md` are not edited by this change. No doctest, link, guarantee
+row or skill route fails without them.
