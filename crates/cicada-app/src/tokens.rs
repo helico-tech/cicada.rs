@@ -1,8 +1,9 @@
 //! Scoped bearer tokens for `serve` (ADR 0087): the tokens file, read once at the start, and the check that wraps the
 //! API. A line of the file is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256 and compared
 //! with every stored hash in constant time. A `worker` token reaches the routes a worker needs ([`WORKER_ROUTES`]), an
-//! `operator` token every route, and `GET /health` needs none. A route is matched by its method and its route
-//! template, also under a prefix a host nests the API under; a request that matches no route needs `operator`.
+//! `operator` token every route, and `GET /health` needs none; the route lists are `cicada-axum`'s, which also give the
+//! OpenAPI document its scopes. A route is matched by its method and its route template, also under a prefix a host
+//! nests the API under; a request that matches no route needs `operator`.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -14,38 +15,12 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::api::{Problem, problem_types};
+use cicada_axum::{OPEN_ROUTES, Scope, WORKER_ROUTES};
 use sha2::{Digest, Sha256};
 use subtle::{Choice, ConstantTimeEq};
 
 /// The shortest token the check hashes: shorter ones are refused unhashed, so a weak token never works.
 const MIN_TOKEN_CHARS: usize = 32;
-
-/// The routes a `worker` token reaches, by method and route template: type registration, the four lease routes,
-/// create, send and watch.
-pub(crate) const WORKER_ROUTES: [(Method, &str); 10] = [
-    (Method::GET, "/types"),
-    (Method::GET, "/types/{name}"),
-    (Method::PUT, "/types/{name}"),
-    (Method::POST, "/leases"),
-    (Method::POST, "/leases/renew"),
-    (Method::POST, "/leases/release"),
-    (Method::POST, "/leases/complete"),
-    (Method::PUT, "/actors/{type}/{key}"),
-    (Method::POST, "/actors/{type}/{key}/messages"),
-    (Method::PUT, "/watches"),
-];
-
-/// The routes that need no token: the health check, also as `HEAD`, which axum answers on a `GET` route.
-const OPEN_ROUTES: [(Method, &str); 2] = [(Method::GET, "/health"), (Method::HEAD, "/health")];
-
-/// What a token may reach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scope {
-    /// The routes of [`WORKER_ROUTES`].
-    Worker,
-    /// Every route.
-    Operator,
-}
 
 /// The hashes of the tokens file, with their scopes.
 pub(crate) struct Tokens {
