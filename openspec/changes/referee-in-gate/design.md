@@ -41,6 +41,10 @@ without redirects and with a time limit per call (`crates/cicada-app/src/config.
    of `cicada` keeps checking the hash of the text. The wrapper goes with the self-test. Not taken: an actor type with
    a hand-written contract (a new API in `cicada` for a test tool), keeping the wrapper (then no real worker passes).
 
+5. **Two findings of the referee's code review** go here, as this change works in the same crate: the process-group
+   checks of two tests retry for up to a second (a killed child can linger as a zombie), and the spec lists the exit
+   statuses 130 and 143 that the referee already has.
+
 ## Tests
 
 - `crates/cicada-conformance/tests/app_worker.rs` as above; about 30 s of real time. The judges' unit tests stay.

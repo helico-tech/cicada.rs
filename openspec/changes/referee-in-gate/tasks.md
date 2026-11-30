@@ -14,8 +14,12 @@ Normal lane. Version: 0.29.1, set as builder.md (Version) says. Follow `design.m
 - [ ] 3. **The test.** `tests/app_worker.rs` runs every scenario at once through the binary in a clean environment
   (decision 2); every rule passes, W12 included. Remove `tests/self_test.rs`. Verify:
   `cargo test -p cicada-conformance --test app_worker`. A scenario the App worker fails is reported, not loosened.
-- [ ] 4. **Changelog and handoff.** An Added line under `## 0.29.1 — unreleased`; `docs-handoff.md` from the design's
+- [ ] 4. **Two findings of the referee's review.** The tests that check a worker's process group is gone after the
+  kill (the launcher test and `tests/interrupt.rs`) retry the check for up to a second, as a killed child can linger
+  as a zombie for a moment. The spec's exit statuses now include 130 and 143 (this change's spec delta); the code
+  already has them. Verify: `cargo test -p cicada-conformance`.
+- [ ] 5. **Changelog and handoff.** An Added line under `## 0.29.1 — unreleased`; `docs-handoff.md` from the design's
   Docs section. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
   -- -D warnings`; `cargo test --workspace`; `openspec validate referee-in-gate --strict`; commit.
