@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull policies, the pull from a private registry, the sysctls, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, Label, LogCursor, LogLine, LogStream, Mount, MountKind, NetworkAttachment, NetworkInfo,
-    NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, VolumeSpec,
+    NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -65,6 +65,7 @@ pub fn class() -> Class {
                 step!(never_fails_on_a_missing_image_and_pulls_nothing),
                 step!(always_pulls_so_a_local_only_image_fails_and_if_missing_uses_it),
                 step!(sysctls_reach_the_container_and_a_refused_one_makes_nothing),
+                step!(ulimits_reach_the_container_a_refused_one_makes_nothing_and_one_the_host_refuses_fails_start),
                 step!(a_public_image_is_pulled_past_a_helper_that_is_not_installed),
                 step!(a_private_image_is_pulled_with_the_login_of_config_json),
                 step!(a_hardened_container_gets_its_limits_and_secret),
@@ -795,6 +796,35 @@ async fn sysctls_reach_the_container_and_a_refused_one_makes_nothing() {
         assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}: {error}");
         assert_eq!(status(&refused.name).await, ContainerStatus::Missing, "{name}");
     }
+}
+
+/// Scenarios: No core dumps, An unknown ulimit, Soft above hard and A limit the host does not allow.
+async fn ulimits_reach_the_container_a_refused_one_makes_nothing_and_one_the_host_refuses_fails_start() {
+    let mut spec = spec("ulimits", "ulimit -c; ulimit -Hc");
+    spec.ulimits.insert("core".into(), Ulimit::new(0, 0));
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+    assert_eq!(runtime().logs(&spec.name, 100).await.unwrap(), "0\n0\n");
+    runtime().remove(&spec.name).await.unwrap();
+
+    for (name, soft, hard) in [("cores", 0, 0), ("nofile", 4096, 1024)] {
+        let mut refused = self::spec("ulimit-refused", "true");
+        refused.ulimits.insert(name.into(), Ulimit::new(soft, hard));
+        let error = runtime().create(&refused).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}: {error}");
+        assert!(error.message.contains(&format!("ulimit {name:?}")), "{error}");
+        assert_eq!(status(&refused.name).await, ContainerStatus::Missing, "{name}");
+    }
+
+    // Unlimited is always above the kernel's `fs.nr_open`: valid for the check, refused by the host at start.
+    let mut unlimited = self::spec("ulimit-unlimited", "true");
+    unlimited.ulimits.insert("nofile".into(), Ulimit::new(-1, -1));
+    runtime().create(&unlimited).await.unwrap();
+    assert_eq!(status(&unlimited.name).await, ContainerStatus::Created);
+    let error = runtime().start(&unlimited.name).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Other, "the runtime's error: {error}");
+    runtime().remove(&unlimited.name).await.unwrap();
 }
 
 /// The user, password and `htpasswd -Bbn` line of the private registry.
