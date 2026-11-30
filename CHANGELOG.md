@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.29.0 — unreleased
+## 0.29.0 — 2026-11-30
 
 Start-up code reaches the actors through one API: `App::on_start` and `App::task` get an `Arc<dyn ActorApi>`, which the
 node on the store implements, and a worker over HTTP runs them through `HttpActorApi`. A flow can run a container job
