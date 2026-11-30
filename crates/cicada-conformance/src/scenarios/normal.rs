@@ -176,7 +176,7 @@ fn end_before_bound(view: &View) -> Result<String, String> {
 }
 
 /// W2 from the grant until the completion: no two confirmations and renewals more than TTL / 2 apart.
-pub(crate) fn renewal_gaps(view: &View) -> Result<String, String> {
+fn renewal_gaps(view: &View) -> Result<String, String> {
     let lease = granted(view)?;
     let until = view.record.completions(&lease).next().map(|c| c.at).ok_or("the turn was not completed")?;
     let limit = lease.ttl / 2;
