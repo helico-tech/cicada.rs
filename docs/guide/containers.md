@@ -438,6 +438,55 @@ impl ContainerJob for Tests {
    also takes `Progress(ContainerProgress)`.
 4. Later send `ContainerMsg::Stop` to stop it early, and `ContainerMsg::Remove` to remove the container.
 
+**A flow as the caller.** From 0.29.0 a flow can run a container job itself, without an actor that passes the end on
+([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)). Request the container as the run's child
+with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This flow runs one scan per repository and
+removes the container when it ends:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_containers::{ContainerJob, ContainerSpec};
+# use serde::{Deserialize, Serialize};
+# #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+# struct Scan { id: String }
+# struct Scans;
+# impl ContainerJob for Scans {
+#     const TYPE: &'static str = "ci.scans";
+#     type Request = Scan;
+#     fn spec(&self, name: &str, _: &Scan) -> Result<ContainerSpec, String> {
+#         Ok(ContainerSpec::new(name, "scanner:1"))
+#     }
+# }
+@@20
+-->
+```rust
+use cicada_actors::{Flow, Step, Target};
+use cicada_containers::{Container, ContainerEnd, ContainerMsg, ContainerState};
+
+struct Scanner;
+
+impl Flow for Scanner {
+    const TYPE: &'static str = "ci.scanner";
+    type Input = Scan;
+    type Output = ContainerEnd;
+
+    async fn run(&self, step: &mut Step, scan: Scan) -> Result<ContainerEnd, HandlerError> {
+        let job = Container::<Scans>::named(format!("scan-{}", scan.id));
+        let initial = ContainerState::new(scan);
+        let child = Target::child(&job, &initial);
+        let request = step.request("scan", child, |reply| ContainerMsg::StartWithReply { reply }).await?;
+        let end: ContainerEnd = step.wait("scanned", &request).await?;
+        step.send("remove", &job, ContainerMsg::Remove).await?;
+        Ok(end)
+    }
+}
+```
+
+`StartWithReply` acts as `Start` in every other way: it moves the goal to run and arms a poll. No progress is read for
+a route, and `CICADA_PROGRESS_FILE` is not set: use an actor target with `start_with_progress` for progress. Register
+the flow's type where the container actor runs, or the end is saved as `undelivered`. The compiled source is the
+`Caller` flow of [actor.rs](../../crates/cicada-containers/tests/actor.rs).
+
 `Start`, `Stop` and `Remove` only move the goal forward (run, then stop, then remove). `Check` brings back a lost poll;
 a repeated goal does the same. The settings are `non_exhaustive`, with public fields to set on the binding:
 
@@ -460,6 +509,12 @@ A container ends once: `exited`, `failed`, `timedOut` or `stopped`. The `Contain
 `code`, a `reason`, the tail of the `logs` and, for `failed`, a `kind`. It is saved and sent to the first `Start`'s
 target in the commit that records it, before any removal. An end the target's type refuses (not registered, or not
 taking the message) is saved as `undelivered`, and the actor goes on.
+
+With `StartWithReply` the end goes through the flow's route instead of to a target, in the same commit, and alone,
+without a key: the flow knows which container it asked. A route the registry refuses is saved as `undelivered`, as for
+a target. The reply carries the correlation id of the message that last armed the poll, as an end to a target does,
+and has no retry policy. The same route sent again to an ended container sends the saved end again; the run keeps its
+first reply.
 
 | `FailureKind` | When |
 | --- | --- |
@@ -670,6 +725,14 @@ Mind these limits:
   leftovers. With a store, also remove its stored outputs, or wait for its [retention](#retention) first.
 - **Keep the target until the end.** A target deleted before it makes the poll's commit fail, which blocks the actor
   until the target exists again. A target whose type is not registered does not block: the end is `undelivered`.
+- **One caller.** A container has a target or a route, never both. Once a `StartWithReply` named a route, another
+  route and a `Start` fail for good and change nothing; a `StartWithReply` after a target `Start` fails the same way.
+  Their error says "one caller".
+- **Keep the flow run until its container is removed.** A reply to a deleted run rejects every commit that records
+  the end, so the container's end is blocked for good. Create the container with `Target::child`, so the run outlives
+  it, and send `ContainerMsg::Remove` from the flow, also from its `on_cancel`. A run deleted before that `Remove`
+  deletes the child actor with it and leaves the Docker container behind; the
+  [orphan watch](#find-containers-without-their-actor) finds it.
 - **Set the job's `MAX_TURN` above an image pull and the stop grace**, which run inside one turn; without it the
   node's default applies. A step past the limit ends `failed` (`timeout`) and does not count as a runtime error: the
   poll's retry policy runs it again up to 7 times (1 to 32 s apart), finding by name what the cut-off step made. Then

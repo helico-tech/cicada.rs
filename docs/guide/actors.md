@@ -1151,7 +1151,9 @@ with a new message id. [Flow tests](../../crates/cicada-actors/tests/flow.rs) co
 
 `step.request(id, to, build)` sends work carrying a typed `ReplyTo<T>` route; `step.wait(id, &request)` returns its
 reply as `T`. Use `step.wait_timeout` to branch on a reply or timeout. Targets use the same existing/create/child
-choices as `step.send`. This purchase sets a one-week decision deadline, from
+choices as `step.send`. A container actor is such a target from 0.29.0: request it with
+`ContainerMsg::StartWithReply` and wait for its `ContainerEnd` ([a flow as the
+caller](containers.md#host-and-start)). This purchase sets a one-week decision deadline, from
 [flow_approval.rs](../../examples/src/flow_approval.rs):
 
 <!-- doctest

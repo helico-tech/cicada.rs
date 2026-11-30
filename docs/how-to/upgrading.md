@@ -281,6 +281,21 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.29.0
+
+**Version 0.29.0 changes container contracts.** `ContainerMsg` gains `StartWithReply` and the container actor's state
+gains `reply`, so the contract hash of every container job type changes. A node requires the exact registered hash,
+so for each such type follow [Changing a contract](../operations.md#changing-a-contract): a versioned type name for
+new runs while old actors finish on old hosts, or a maintenance window. Send `Remove` to a container actor before
+deleting it, or its container stays. Owner types whose messages take a `ContainerEnded` do not change.
+
+In Rust, add a `ContainerMsg::StartWithReply { .. }` arm to exhaustive matches on `ContainerMsg`, and `reply: None`
+where you build a `ContainerState` by its fields; `ContainerState::new` needs no change.
+
+Do not roll back to 0.28 while a container actor has a route: a 0.28 node refuses the job type, because its contract
+hash differs, and even with a matching contract its decoder would ignore the `reply` field, so the end would go
+nowhere.
+
 ## Upgrade to 0.28.1
 
 **Version 0.28.1 changes the contracts of `cicada.permits`, `cicada.placement`, `cicada.job-graph` and
