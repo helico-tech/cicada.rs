@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Proposed for `actor-system-trait`. Amends [ADR 0064](0064-background-tasks-of-an-app.md) and
+Accepted for `actor-system-trait`. Amends [ADR 0064](0064-background-tasks-of-an-app.md) and
 [ADR 0042](0042-app-workers-over-http.md) in the argument of `App::on_start` and `App::task`; a worker over HTTP
 still refuses them until `http-actor-system`. No guarantee or wire format changes.
 
