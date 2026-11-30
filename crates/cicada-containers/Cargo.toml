@@ -20,6 +20,8 @@ base64 = { workspace = true, optional = true }
 bollard = { workspace = true, optional = true }
 # The container actor runs on Cicada's public API; no store feature: the host picks its store.
 cicada.workspace = true
+# `ReplyTo`, the route of a flow that starts a container with `StartWithReply` (ADR 0085).
+cicada-actors.workspace = true
 futures = { workspace = true, optional = true }
 schemars.workspace = true
 serde.workspace = true

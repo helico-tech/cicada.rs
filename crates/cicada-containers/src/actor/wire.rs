@@ -3,6 +3,7 @@
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
 use cicada::time::Timestamp;
+use cicada_actors::ReplyTo;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -13,8 +14,8 @@ use crate::SkippedFile;
 #[error("{0}")]
 pub struct InvalidContainer(pub(crate) String);
 
-/// The messages of a container actor. `Start`, `Stop` and `Remove` only set the goal and arm a poll; the goal moves only
-/// forward, from run to stop to remove. Only the armed `Poll` acts.
+/// The messages of a container actor. `Start`, `StartWithReply`, `Stop` and `Remove` only set the goal and arm a poll;
+/// the goal moves only forward, from run to stop to remove. Only the armed `Poll` acts.
 ///
 /// ```
 /// use cicada_containers::ContainerMsg;
@@ -29,7 +30,8 @@ pub enum ContainerMsg {
     /// given. The first `Start` sets the target; a later one changes nothing, unless the container has ended: then it
     /// sends the saved end to its own target at once, again for each such `Start`. While the outputs are collected
     /// the end is not saved yet: it goes to the first target when the collection finishes. A message type out of
-    /// bounds is refused for good, and nothing is saved.
+    /// bounds, and a `Start` on a container whose `StartWithReply` named a route, are refused for good, and nothing is
+    /// saved.
     Start {
         /// The target of the end.
         to: ActorAddress,
@@ -43,6 +45,18 @@ pub enum ContainerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(min = 1, max = 200))]
         progress_type: Option<String>,
+    },
+    /// Runs the container until it ends, as `Start` does, and sends the end through `reply` to the flow run that asked,
+    /// in the commit that records it: a flow's `Step::request` builds it, and its wait returns the [`ContainerEnd`].
+    /// No progress is read. A container with a route has one caller: the first `StartWithReply` saves its route; the
+    /// same route again only re-arms, and on an ended container sends the saved end again. Another route, or a route
+    /// on a container whose first `Start` named a target, is refused for good, and nothing is saved.
+    ///
+    /// Keep the run until the container is removed, as a reply to a deleted run rejects every commit that records the
+    /// end: create the container as the run's child (`Target::child`), and send it `Remove` from the flow.
+    StartWithReply {
+        /// The route of the end: the flow run that waits and the id of its request.
+        reply: ReplyTo<ContainerEnd>,
     },
     /// Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.
     Stop,
@@ -338,8 +352,11 @@ pub struct ContainerState<R> {
     pub goal: Option<Goal>,
     /// Where the container is.
     pub phase: Phase,
-    /// Where the end goes; none before the first `Start`.
+    /// Where the end goes; none before the first `Start`, and with a reply route.
     pub target: Option<EndTarget>,
+    /// The flow run the end goes to, and its request: the route of the first `StartWithReply`; none before it, and
+    /// with a target.
+    pub reply: Option<ReplyTo<ContainerEnd>>,
     /// The store time after which a running container is stopped and ends `timedOut`; set at its start when its job's
     /// `timeout` gives one, capped at the largest instant, and never moved.
     pub deadline: Option<Timestamp>,
@@ -379,9 +396,12 @@ struct RawState<R> {
     /// New, started, collecting, ended or removed; absent: new.
     #[serde(default)]
     phase: Phase,
-    /// Where the end goes; absent or null before the first `Start`.
+    /// Where the end goes; absent or null before the first `Start`, and with a reply route.
     #[serde(default)]
     target: Option<EndTarget>,
+    /// The route of the end to a flow run; absent or null before the first `StartWithReply`, and with a target.
+    #[serde(default)]
+    reply: Option<ReplyTo<ContainerEnd>>,
     /// The deadline of a running container; absent or null without a timeout.
     #[serde(default)]
     deadline: Option<Timestamp>,
@@ -424,6 +444,7 @@ impl<R> TryFrom<RawState<R>> for ContainerState<R> {
             goal: raw.goal,
             phase: raw.phase,
             target: raw.target,
+            reply: raw.reply,
             deadline: raw.deadline,
             end: raw.end,
             pending: raw.pending,
@@ -441,15 +462,17 @@ impl<R> TryFrom<RawState<R>> for ContainerState<R> {
 }
 
 impl<R> ContainerState<R> {
-    /// A container of `request` with no goal, nothing made and no target: create it, then send it a `Start`.
+    /// A container of `request` with no goal, nothing made, no target and no route: create it, then send it a `Start`
+    /// or a `StartWithReply`.
     ///
     /// ```
     /// use cicada_containers::ContainerState;
     ///
     /// let state = ContainerState::new(serde_json::json!({"commit": "abc"}));
     /// assert_eq!(serde_json::to_value(&state)?, serde_json::json!({"request": {"commit": "abc"}, "goal": null,
-    ///     "phase": "new", "target": null, "deadline": null, "end": null, "pending": null, "undelivered": null,
-    ///     "armed": null, "due": null, "errors": 0, "progressSeq": 0, "progressHash": null, "outputsUntil": null}));
+    ///     "phase": "new", "target": null, "reply": null, "deadline": null, "end": null, "pending": null,
+    ///     "undelivered": null, "armed": null, "due": null, "errors": 0, "progressSeq": 0, "progressHash": null,
+    ///     "outputsUntil": null}));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(request: R) -> Self {
@@ -458,6 +481,7 @@ impl<R> ContainerState<R> {
             goal: None,
             phase: Phase::New,
             target: None,
+            reply: None,
             deadline: None,
             end: None,
             pending: None,
@@ -485,6 +509,9 @@ impl<R> ContainerState<R> {
         }
         if self.armed.is_some() != self.due.is_some() {
             return Err(InvalidContainer("an armed poll has a due time, and only an armed poll".to_owned()));
+        }
+        if self.target.is_some() && self.reply.is_some() {
+            return Err(InvalidContainer("a container has a target or a reply route, not both".to_owned()));
         }
         if let Some(target) = &self.target {
             check_type("messageType", &target.message_type)?;
@@ -555,6 +582,21 @@ mod tests {
         assert_eq!(serde_json::to_value(&decoded).unwrap()["outputsUntil"], waiting["outputsUntil"]);
         let collecting = json!({"request": 1, "goal": "remove", "phase": "collecting", "pending": end});
         assert!(decode(collecting).is_ok());
+    }
+
+    #[test]
+    fn a_state_has_a_target_or_a_reply_route_not_both() {
+        let target = json!({"to": "build/b1", "messageType": "Ended"});
+        let reply = json!({"run": "test.flow/f1", "request": "m1"});
+        let both = decode(json!({"request": 1, "goal": "run", "target": target, "reply": reply}));
+        assert!(both.as_ref().is_err_and(|e| e.to_string().contains("not both")), "{both:?}");
+        let saved_by_0_28 = decode(json!({"request": 1, "goal": "run", "phase": "started", "target": target})).unwrap();
+        assert_eq!((saved_by_0_28.reply, saved_by_0_28.target.is_some()), (None, true), "no reply field: none");
+        let routed = decode(json!({"request": 1, "goal": "run", "phase": "started", "reply": reply})).unwrap();
+        let route = routed.reply.clone().unwrap();
+        assert_eq!((route.run.as_str(), route.request.as_str()), ("test.flow/f1", "m1"));
+        assert_eq!(serde_json::to_value(&routed).unwrap()["reply"], reply);
+        assert!(decode(json!({"request": 1, "reply": {"run": "test.flow/f1"}})).is_err(), "a route names its request");
     }
 
     #[test]

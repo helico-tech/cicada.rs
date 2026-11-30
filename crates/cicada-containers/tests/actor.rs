@@ -15,12 +15,14 @@ use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::time::{self, MAX_INSTANT, Timestamp};
+use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, ReplyTo, Step, Target};
 use cicada_axum::{assert_message_sample, assert_state_sample};
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
-    ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, Method, NetworkSpec,
-    OUT_OF_MEMORY, Outcome, PREFIX_LABEL, Phase, Swept, Tmpfs, VolumeSpec,
+    ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, MemoryOutputStore,
+    Method, NetworkSpec, OUT_OF_MEMORY, Outcome, OutputStore, OutputsReport, PREFIX_LABEL, Phase, Swept, Tmpfs,
+    VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes};
 use serde::{Deserialize, Serialize};
@@ -1697,6 +1699,314 @@ async fn ends_without_a_run_read_nothing() {
     assert_eq!(copy_outs(&fake), 0);
 }
 
+/// What the test flow asks: the container `key` of `image`, stopped first when `stop_first`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct Ask {
+    key: String,
+    image: String,
+    #[serde(default)]
+    stop_first: bool,
+}
+
+/// `test.caller`: a flow that runs its child container with `StartWithReply`, waits for its end, removes it and returns
+/// the end (ADR 0085).
+struct Caller;
+
+impl Flow for Caller {
+    const TYPE: &'static str = "test.caller";
+    type Input = Ask;
+    type Output = ContainerEnd;
+
+    async fn run(&self, step: &mut Step, ask: Ask) -> Result<ContainerEnd, HandlerError> {
+        let job = Container::<TestJob>::named(ask.key);
+        let initial = ContainerState::new(Run { image: ask.image });
+        if ask.stop_first {
+            step.send("stop", Target::child(&job, &initial), ContainerMsg::Stop).await?;
+        }
+        let run =
+            step.request("run", Target::child(&job, &initial), |reply| ContainerMsg::StartWithReply { reply }).await?;
+        let end: ContainerEnd = step.wait("ended", &run).await?;
+        step.send("remove", &job, ContainerMsg::Remove).await?;
+        Ok(end)
+    }
+}
+
+fn caller(key: &str) -> FlowRun<Caller> {
+    FlowRun::named(key)
+}
+
+/// A node that hosts the test job on `fake`, with `store` when given, the target, which exists, and the test flow.
+async fn flow_harness(fake: &FakeRuntime, store: Option<MemoryOutputStore>) -> TestActors {
+    let runtime = Arc::new(fake.clone());
+    let test = TestActors::builder()
+        .with(move |node| {
+            let actor = ContainerActor::new(TestJob::plain(), runtime, settings());
+            let actor = match store {
+                Some(store) => actor.with_store(Arc::new(store)),
+                None => actor,
+            };
+            node.host(actor).host(WatcherActor).host(FlowActor::new(Caller))
+        })
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &Ends::default()).await;
+    test
+}
+
+fn asking(key: &str, stop_first: bool) -> Ask {
+    Ask { key: key.into(), image: "alpine:3".into(), stop_first }
+}
+
+/// Creates the run `run` of the test flow asking `ask`, and runs it until it waits.
+async fn ask(test: &TestActors, run: &str, ask: Ask) {
+    test.create(&caller(run), &FlowState::<_>::new(ask)).await;
+    test.send(&caller(run), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn caller_state(test: &TestActors, run: &str) -> FlowState<Ask, ContainerEnd> {
+    test.state(&caller(run)).await
+}
+
+/// A run of the test flow that never runs: created, its mailbox paused, so every reply it is sent stays pending.
+async fn parked(test: &TestActors, run: &str) {
+    test.create(&caller(run), &FlowState::<_>::new(asking("unused", false))).await;
+    test.system().pause_mailbox(&caller(run).address().unwrap()).await.unwrap();
+}
+
+/// The route of request `request` of the run `run` of the test flow.
+fn route(run: &str, request: &str) -> ReplyTo<ContainerEnd> {
+    serde_json::from_value(json!({"run": format!("test.caller/{run}"), "request": request})).unwrap()
+}
+
+fn start_with_reply(run: &str, request: &str) -> ContainerMsg {
+    ContainerMsg::StartWithReply { reply: route(run, request) }
+}
+
+/// The replies pending for the run `run`: the request, the value and the correlation id of each.
+async fn replies(test: &TestActors, run: &str) -> Vec<(String, Value, Option<String>)> {
+    test.pending(&caller(run))
+        .await
+        .into_iter()
+        .filter(|m| m.message_type == "Reply")
+        .map(|m| (m.payload["request"].as_str().unwrap().to_owned(), m.payload["value"].clone(), m.correlation_id))
+        .collect()
+}
+
+/// The reasons of the failed messages.
+async fn failed(test: &TestActors) -> Vec<String> {
+    test.failures().await.into_iter().map(|f| f.error.unwrap_or_default()).collect()
+}
+
+/// Scenario: A flow waits for its container. Its route is saved instead of a target, and no progress is read.
+#[tokio::test(start_paused = true)]
+async fn a_flow_waits_for_its_child_container_and_gets_its_end() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    ask(&test, "f1", asking("j1", false)).await;
+    let job = Container::<TestJob>::named("j1");
+    let state: State = test.state(&job).await;
+    assert_eq!((state.goal, state.phase, state.target), (Some(Goal::Run), Phase::Started, None));
+    assert_eq!(state.reply.unwrap().run, caller("f1").address().unwrap());
+    assert_eq!(caller_state(&test, "f1").await.status, FlowStatus::Running);
+    let Call::Create(spec) = &fake.calls()[1] else { panic!("{:?}", fake.calls()) };
+    assert!(!spec.env.contains_key(PROGRESS_ENV), "no progress for a route");
+
+    fake.set_logs("app-j1", "done");
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    test.run_until_idle().await;
+    let flow = caller_state(&test, "f1").await;
+    assert_eq!(flow.status, FlowStatus::Done);
+    let end = flow.output.unwrap();
+    assert_eq!(
+        (end.outcome, end.code, end.logs.as_str(), end.outputs.clone()),
+        (Outcome::Exited, Some(0), "done\n", None)
+    );
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.end, state.undelivered), (Phase::Removed, Some(end), None), "the flow removed it");
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
+    assert!(ends(&test).await.is_empty() && progress(&test).await.is_empty(), "nothing to the watcher");
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: The reply after the collection.
+#[tokio::test(start_paused = true)]
+async fn with_a_store_the_reply_comes_once_after_the_collection_with_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = flow_harness(&fake, Some(store.clone())).await;
+    ask(&test, "f1", asking("j1", false)).await;
+    let address = caller("f1").address().unwrap();
+    test.system().pause_mailbox(&address).await.unwrap();
+    fake.set_logs("app-j1", "one\ntwo");
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+
+    let state: State = test.state(&Container::<TestJob>::named("j1")).await;
+    assert_eq!((state.phase, state.pending), (Phase::Ended, None));
+    let end = state.end.unwrap();
+    assert_eq!(end.outputs, Some(OutputsReport::default()), "collected: no outputs folder");
+    let logs: Vec<String> = store.read_logs("app-j1", 0, 100).await.unwrap().into_iter().map(|s| s.line.text).collect();
+    assert_eq!(logs, ["one", "two"]);
+    let replies = replies(&test, "f1").await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].1, serde_json::to_value(&end).unwrap());
+
+    test.system().resume_mailbox(&address).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(caller_state(&test, "f1").await.output, Some(end));
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: Stop before the request. The run keeps its first reply when the same route sends the end again.
+#[tokio::test(start_paused = true)]
+async fn a_stop_before_the_request_makes_nothing_and_the_wait_returns_stopped() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    ask(&test, "f1", asking("j1", true)).await;
+    let flow = caller_state(&test, "f1").await;
+    assert_eq!(flow.status, FlowStatus::Done);
+    let end = flow.output.unwrap();
+    assert_eq!((end.outcome, end.code, end.logs.as_str()), (Outcome::Stopped, None, ""));
+    assert!(!methods(&fake).contains(&"create"), "nothing is created: {:?}", methods(&fake));
+    let job = Container::<TestJob>::named("j1");
+    let state: State = test.state(&job).await;
+    assert_eq!(state.phase, Phase::Removed);
+
+    let route = state.reply.unwrap();
+    test.send(&job, ContainerMsg::StartWithReply { reply: route }).await;
+    test.run_until_idle().await;
+    assert_eq!(caller_state(&test, "f1").await.output, Some(end), "the run keeps its first reply");
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A late request. The end goes at once, without a poll, and again for the same route.
+#[tokio::test(start_paused = true)]
+async fn a_late_request_replies_at_once_and_the_same_route_sends_again() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    parked(&test, "p1").await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, ContainerMsg::Stop).await;
+    test.run_until_idle().await;
+    let end = serde_json::to_value(test.state::<_, State>(&job).await.end.unwrap()).unwrap();
+
+    for sent in 1..=2 {
+        test.send(&job, start_with_reply("p1", "m1")).await;
+        test.run_until_idle_max(1).await;
+        let replies = replies(&test, "p1").await;
+        assert_eq!(replies.len(), sent, "{replies:?}");
+        assert!(replies.iter().all(|(request, value, _)| request == "m1" && *value == end));
+    }
+    let state: State = test.state(&job).await;
+    assert_eq!((state.reply, state.target, state.armed), (Some(route("p1", "m1")), None, None));
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: The same route on a running container. Scenario: A second caller.
+#[tokio::test(start_paused = true)]
+async fn a_container_with_a_route_has_one_caller() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    parked(&test, "p1").await;
+    parked(&test, "p2").await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start_with_reply("p1", "m1")).await;
+    test.run_until_idle().await;
+    let armed = test.state::<_, State>(&job).await.armed;
+
+    test.send(&job, start_with_reply("p1", "m1")).await;
+    test.run_until_idle().await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.reply.clone()), (Phase::Started, Some(route("p1", "m1"))));
+    assert_ne!(state.armed, armed, "re-armed");
+    assert!(replies(&test, "p1").await.is_empty(), "nothing sent");
+    assert!(test.failures().await.is_empty());
+
+    let before = test.state_json(&job).await;
+    test.send(&job, start_with_reply("p2", "m2")).await;
+    test.send(&job, start_with_reply("p1", "m9")).await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state_json(&job).await, before, "nothing saved");
+    let reasons = failed(&test).await;
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert!(reasons.iter().all(|reason| reason.contains("one caller")), "{reasons:?}");
+
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(replies(&test, "p1").await.len(), 1);
+    assert!(replies(&test, "p2").await.is_empty() && ends(&test).await.is_empty(), "the first route only");
+}
+
+/// Scenario: A route after a target.
+#[tokio::test(start_paused = true)]
+async fn a_route_after_a_target_fails_and_the_end_goes_to_the_target_only() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    parked(&test, "p1").await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    let before = test.state_json(&job).await;
+    test.send(&job, start_with_reply("p1", "m1")).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state_json(&job).await, before, "nothing saved");
+    let reasons = failed(&test).await;
+    assert!(reasons.len() == 1 && reasons[0].contains("one caller"), "{reasons:?}");
+
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(ends(&test).await.len(), 1);
+    assert!(replies(&test, "p1").await.is_empty());
+}
+
+/// Scenario: A route to an unregistered type.
+#[tokio::test(start_paused = true)]
+async fn a_route_to_an_unregistered_type_saves_undelivered_and_remove_still_removes() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    let reply = serde_json::from_value(json!({"run": "nobody.flow/x", "request": "m1"})).unwrap();
+    test.send(&job, ContainerMsg::StartWithReply { reply }).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 1 });
+    test.advance_time_by(2 * SECOND).await;
+    let state: State = test.state(&job).await;
+    assert_eq!(state.end.unwrap().outcome, Outcome::Exited);
+    assert!(state.undelivered.is_some_and(|why| why.contains("nobody.flow")), "with the reason");
+
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
+    assert!(test.failures().await.is_empty(), "no poll fails");
+}
+
+/// The reply carries the correlation id of the message that last armed the poll: the request's, or a later stop's.
+#[tokio::test(start_paused = true)]
+async fn the_reply_carries_the_correlation_id_of_the_last_arming_message() {
+    let fake = FakeRuntime::new();
+    let test = flow_harness(&fake, None).await;
+    parked(&test, "p1").await;
+    let j1 = container(&test, "j1", "alpine:3").await;
+    test.send_with(&j1, start_with_reply("p1", "m1"), correlated("c1")).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    let j2 = container(&test, "j2", "alpine:3").await;
+    test.send_with(&j2, start_with_reply("p1", "m2"), correlated("c1")).await;
+    test.run_until_idle().await;
+    test.send_with(&j2, ContainerMsg::Stop, correlated("c2")).await;
+    test.run_until_idle().await;
+
+    let got: Vec<(String, Option<String>)> =
+        replies(&test, "p1").await.into_iter().map(|(request, _, correlation)| (request, correlation)).collect();
+    assert_eq!(got, [("m1".into(), Some("c1".into())), ("m2".into(), Some("c2".into()))]);
+}
+
 /// The progress payload passes as a host's message, as the target gets it.
 #[test]
 fn the_progress_payload_passes_its_sample() {
@@ -1762,7 +2072,10 @@ fn the_contract_of_a_test_job_matches_its_fixture() {
     }
     let json = contract.to_json();
     let messages: Vec<&String> = json["messages"].as_object().unwrap().keys().collect();
-    assert_eq!(messages, ["Check", "Poll", "Remove", "Start", "Stop"]);
+    assert_eq!(messages, ["Check", "Poll", "Remove", "Start", "StartWithReply", "Stop"]);
+    let with_reply = &json["messages"]["StartWithReply"];
+    assert_eq!(with_reply["required"], json!(["reply"]));
+    assert!(json["state"]["properties"]["reply"].is_object(), "the saved route, optional");
     let start = &json["messages"]["Start"];
     assert_eq!(start["required"], json!(["to", "messageType"]));
     assert_eq!(
@@ -1812,6 +2125,11 @@ fn the_messages_pass_their_samples() {
     for message in [ContainerMsg::Stop, ContainerMsg::Remove, ContainerMsg::Check, ContainerMsg::Poll] {
         assert_message_sample::<ContainerMsg>(&serde_json::to_value(message).unwrap());
     }
+    let with_reply = serde_json::to_value(start_with_reply("f1", "m1")).unwrap();
+    assert_eq!(with_reply, json!({"type": "StartWithReply", "reply": {"run": "test.caller/f1", "request": "m1"}}));
+    assert_message_sample::<ContainerMsg>(&with_reply);
+    let no_request = json!({"reply": {"run": "test.caller/f1"}});
+    assert!(cicada::message::decode::<ContainerMsg>("StartWithReply", &no_request).is_err());
     assert!(cicada::message::decode::<ContainerMsg>("Start", &json!({"to": "test.watcher/_"})).is_err());
     assert!(cicada::message::decode::<ContainerMsg>("Start", &json!({"to": "nope", "messageType": "E"})).is_err());
 }
@@ -1829,7 +2147,7 @@ async fn the_states_of_each_phase_and_the_end_payload_pass_their_samples() {
     let new = test.state_json(&job).await.unwrap();
     assert_eq!(
         new,
-        json!({"request": {"image": "alpine:3"}, "goal": null, "phase": "new", "target": null,
+        json!({"request": {"image": "alpine:3"}, "goal": null, "phase": "new", "target": null, "reply": null,
         "deadline": null, "end": null, "pending": null, "undelivered": null, "armed": null, "due": null, "errors": 0,
         "progressSeq": 0, "progressHash": null, "outputsUntil": null})
     );
@@ -1850,6 +2168,13 @@ async fn the_states_of_each_phase_and_the_end_payload_pass_their_samples() {
         assert_state_sample::<State>(state);
     }
     assert_state_sample::<State>(&json!({"request": {"image": "alpine:3"}}));
+    let routed = json!({"request": {"image": "alpine:3"}, "goal": "run", "phase": "started",
+        "reply": {"run": "test.caller/f1", "request": "m1"}});
+    assert_state_sample::<State>(&routed);
+    let saved_by_0_28 = json!({"request": {"image": "alpine:3"}, "goal": "run", "phase": "started",
+        "target": {"to": "test.watcher/_", "messageType": "Ended"}});
+    assert_state_sample::<State>(&saved_by_0_28);
+    assert_eq!(serde_json::from_value::<State>(saved_by_0_28).unwrap().reply, None);
     let end = &phases[3]["end"];
     assert_eq!(
         end,
@@ -1881,6 +2206,8 @@ async fn the_states_of_each_phase_and_the_end_payload_pass_their_samples() {
         json!({"request": {"image": "a"}, "goal": "stop", "phase": "ended"}),
         json!({"request": {"image": "a"}, "phase": "started"}),
         json!({"request": {"image": "a"}, "armed": "m1"}),
+        json!({"request": {"image": "a"}, "target": {"to": "test.watcher/_", "messageType": "Ended"},
+            "reply": {"run": "test.caller/f1", "request": "m1"}}),
         json!({"request": {"image": "a"}, "goal": "stop", "phase": "ended", "end": {"outcome": "gone", "reason": ""}}),
         json!({"request": {"image": "a"}, "goal": "stop", "phase": "ended",
             "end": {"outcome": "stopped", "kind": "missing", "reason": "stopped"}}),

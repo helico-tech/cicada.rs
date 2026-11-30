@@ -16,6 +16,7 @@ use cicada::prelude::*;
 use cicada::runtime::limits::storable_text;
 use cicada::time::{self, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
+use cicada_actors::ReplyTo;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -595,6 +596,11 @@ impl<J: ContainerJob> Actor for ContainerActor<J> {
                 if let Some(progress_type) = &progress_type {
                     wire::check_type("progressType", progress_type).map_err(HandlerError::permanent)?;
                 }
+                if turn.state().reply.is_some() {
+                    return Err(HandlerError::permanent(
+                        "this container's StartWithReply named a reply route: it takes no Start, as it has one caller",
+                    ));
+                }
                 let target = EndTarget { to, message_type, progress_type };
                 let state = turn.state_mut();
                 if state.target.is_none() {
@@ -602,6 +608,28 @@ impl<J: ContainerJob> Actor for ContainerActor<J> {
                 }
                 if let Some(end) = state.end.clone() {
                     deliver(turn, &target, end).await?;
+                }
+                ask(turn, Goal::Run)
+            }
+            ContainerMsg::StartWithReply { reply } => {
+                let state = turn.state_mut();
+                if state.target.is_some() {
+                    return Err(HandlerError::permanent(
+                        "this container's Start named a target: it takes no StartWithReply, as a route has one caller",
+                    ));
+                }
+                match &state.reply {
+                    Some(saved) if *saved != reply => {
+                        return Err(HandlerError::permanent(format!(
+                            "this container replies to request {} of {}: it takes no other route, as it has one caller",
+                            saved.request, saved.run
+                        )));
+                    }
+                    Some(_) => {}
+                    None => state.reply = Some(reply.clone()),
+                }
+                if let Some(end) = state.end.clone() {
+                    answer(turn, &reply, &end).await?;
                 }
                 ask(turn, Goal::Run)
             }
@@ -694,7 +722,24 @@ fn arm_after<J: ContainerJob>(turn: &mut ContainerTurn<J>, wait: Duration) -> Ha
 async fn deliver<J: ContainerJob>(turn: &mut ContainerTurn<J>, target: &EndTarget, end: ContainerEnd) -> HandlerResult {
     let payload = serde_json::to_value(ContainerEnded { key: turn.self_ref().key.clone(), end })?;
     let options = correlated(turn).retry(retry_policy());
-    match turn.send_raw(&target.to, &target.message_type, payload, options).await {
+    let sent = turn.send_raw(&target.to, &target.message_type, payload, options).await;
+    delivered(turn, sent)
+}
+
+/// Sends `end` through the flow's `route` with the turn's correlation id and no retry policy (ADR 0085), and saves the
+/// result as [`deliver`] does.
+async fn answer<J: ContainerJob>(
+    turn: &mut ContainerTurn<J>,
+    route: &ReplyTo<ContainerEnd>,
+    end: &ContainerEnd,
+) -> HandlerResult {
+    let sent = route.send(turn, end).await;
+    delivered(turn, sent)
+}
+
+/// Saves how the send of an end went: a refused send as undelivered, with its reason; a store error fails the turn.
+fn delivered<J: ContainerJob>(turn: &mut ContainerTurn<J>, sent: Result<MessageId, TurnError>) -> HandlerResult {
+    match sent {
         Ok(_) => turn.state_mut().undelivered = None,
         Err(e @ TurnError::Store(_)) => return Err(e.into()),
         Err(e) => turn.state_mut().undelivered = Some(text::reason(&e.to_string())),
@@ -1119,7 +1164,8 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.record(turn, end).await
     }
 
-    /// Records `end`, sends it to the target in the same commit, and arms the removal when that is the goal.
+    /// Records `end`, sends it to the target or through the route in the same commit, and arms the removal when that is
+    /// the goal.
     async fn record(&self, turn: &mut ContainerTurn<J>, end: ContainerEnd) -> HandlerResult {
         let state = turn.state_mut();
         state.pending = None;
@@ -1128,6 +1174,8 @@ impl<J: ContainerJob> ContainerActor<J> {
         state.errors = 0;
         if let Some(target) = state.target.clone() {
             deliver(turn, &target, end).await?;
+        } else if let Some(route) = state.reply.clone() {
+            answer(turn, &route, &end).await?;
         }
         if turn.state().goal == Some(Goal::Remove) {
             let now = turn.current_time();

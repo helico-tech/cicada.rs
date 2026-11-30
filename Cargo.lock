@@ -628,6 +628,7 @@ dependencies = [
  "base64 0.22.1",
  "bollard",
  "cicada",
+ "cicada-actors",
  "cicada-axum",
  "cicada-containers",
  "cicada-test",

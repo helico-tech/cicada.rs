@@ -23,7 +23,7 @@
     },
     "Start": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Runs the container until it ends, and sends the end to `to`, with its progress first when `progressType` is\ngiven. The first `Start` sets the target; a later one changes nothing, unless the container has ended: then it\nsends the saved end to its own target at once, again for each such `Start`. While the outputs are collected\nthe end is not saved yet: it goes to the first target when the collection finishes. A message type out of\nbounds is refused for good, and nothing is saved.",
+      "description": "Runs the container until it ends, and sends the end to `to`, with its progress first when `progressType` is\ngiven. The first `Start` sets the target; a later one changes nothing, unless the container has ended: then it\nsends the saved end to its own target at once, again for each such `Start`. While the outputs are collected\nthe end is not saved yet: it goes to the first target when the collection finishes. A message type out of\nbounds, and a `Start` on a container whose `StartWithReply` named a route, are refused for good, and nothing is\nsaved.",
       "properties": {
         "messageType": {
           "description": "The message type of the end, whose payload is `{\"key\": …, \"end\": …}`, a [`ContainerEnded`]; not empty, at\nmost 200 characters, without NUL. The target's registry is checked only when the end is sent.",
@@ -51,6 +51,43 @@
         "messageType"
       ],
       "title": "Start",
+      "type": "object"
+    },
+    "StartWithReply": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Runs the container until it ends, as `Start` does, and sends the end through `reply` to the flow run that asked,\nin the commit that records it: a flow's `Step::request` builds it, and its wait returns the [`ContainerEnd`].\nNo progress is read. A container with a route has one caller: the first `StartWithReply` saves its route; the\nsame route again only re-arms, and on an ended container sends the saved end again. Another route, or a route\non a container whose first `Start` named a target, is refused for good, and nothing is saved.\n\nKeep the run until the container is removed, as a reply to a deleted run rejects every commit that records the\nend: create the container as the run's child (`Target::child`), and send it `Remove` from the flow.",
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The route of the end: the flow run that waits and the id of its request."
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "title": "StartWithReply",
       "type": "object"
     },
     "Stop": {
@@ -296,6 +333,26 @@
           }
         ]
       },
+      "ReplyTo": {
+        "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+        "properties": {
+          "request": {
+            "description": "The id of the request's message.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "description": "The run that waits for the reply.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "request"
+        ],
+        "type": "object"
+      },
       "Run": {
         "description": "The request of a test container.",
         "properties": {
@@ -422,6 +479,17 @@
         "minimum": 0,
         "type": "integer"
       },
+      "reply": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReplyTo"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The route of the end to a flow run; absent or null before the first `StartWithReply`, and with a target."
+      },
       "request": {
         "$ref": "#/$defs/Run",
         "description": "The host's request, from which its job builds the spec at each create."
@@ -435,7 +503,7 @@
             "type": "null"
           }
         ],
-        "description": "Where the end goes; absent or null before the first `Start`."
+        "description": "Where the end goes; absent or null before the first `Start`, and with a reply route."
       },
       "undelivered": {
         "description": "Why the end could not be sent; absent or null when it was, or was not yet.",
