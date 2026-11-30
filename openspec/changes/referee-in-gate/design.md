@@ -32,9 +32,19 @@ without redirects and with a time limit per call (`crates/cicada-app/src/config.
    and two runs would add about 60 s of real time to `cargo test`. Not taken: a shared file through `#[path]` (two
    copies compiled), keeping both tests (time for no extra coverage).
 
+4. **The fixture takes the contract Rust derives.** A Rust actor's contract comes from its types, and its message
+   schemas always carry `$schema` and `title`, so the hash of a Rust conformance app never equals the hand-written
+   contract of `fixtures/worker.json` (found while building `conformance-referee`, whose self-test works around it
+   with a `FixtureHash` wrapper). `app.contract` and `app.hash` become the contract the Rust actor derives, keywords
+   included; ports copy the contract text from the fixture, so it costs them nothing. A test in `cicada-conformance`
+   compares the actor's derived contract with the fixture's, text and hash, so they cannot drift; the fixtures test
+   of `cicada` keeps checking the hash of the text. The wrapper goes with the self-test. Not taken: an actor type with
+   a hand-written contract (a new API in `cicada` for a test tool), keeping the wrapper (then no real worker passes).
+
 ## Tests
 
 - `crates/cicada-conformance/tests/app_worker.rs` as above; about 30 s of real time. The judges' unit tests stay.
+- The derived contract of the Rust conformance actor equals `app.contract` and `app.hash` of `fixtures/worker.json`.
 
 ## Docs
 

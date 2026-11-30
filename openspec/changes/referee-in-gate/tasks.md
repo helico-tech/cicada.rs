@@ -3,8 +3,11 @@
 Normal lane. Version: 0.29.1, set as builder.md (Version) says. Follow `design.md`; the spec is
 `specs/worker-conformance/spec.md`. Built on `conformance-referee` (with `referee-fault-scenarios`), landed before.
 
-- [ ] 1. **The app in the library.** Move the Rust conformance actor of `tests/self_test.rs` into the `pub`
-  `#[doc(hidden)]` module `app` of `cicada-conformance` (decision 3). Verify: `cargo test -p cicada-conformance --lib`.
+- [ ] 1. **The app in the library and its contract in the fixture.** Move the Rust conformance actor of
+  `tests/self_test.rs` into the `pub` `#[doc(hidden)]` module `app` of `cicada-conformance` (decision 3). Replace
+  `app.contract` and `app.hash` of `fixtures/worker.json` with the contract the actor derives, and add the test that
+  they are equal (decision 4); drop the `FixtureHash` wrapper. Verify: `cargo test -p cicada-conformance --lib`;
+  `cargo test -p cicada --test fixtures`.
 - [ ] 2. **The reference binary.** `cicada-conformance-app`, a second `[[bin]]`: an `App` hosting the actor, with
   `app.start` in `App::on_start` (decision 1); `cicada-app` as a dependency without store features. Verify:
   `cargo run -p cicada-conformance --bin cicada-conformance-app -- --help`.
