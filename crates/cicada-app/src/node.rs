@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use cicada::observer::TurnObserver;
 use cicada::runtime::{ActorSystemBuilder, SourceError, TurnSource, Worker, WorkerBuilder, WorkerConfig};
 use cicada::store::StoreError;
-use cicada::{Actor, ActorSystem, ActorType, Store};
+use cicada::{Actor, ActorApi, ActorSystem, ActorType, Store};
 use cicada_axum::{actor_api, actor_health};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -92,12 +92,12 @@ impl Hosting {
 /// A function of `App::http`.
 pub(crate) type HttpFn = Box<dyn FnOnce(Router, &ActorSystem) -> Router + Send>;
 /// A function of `App::on_start`.
-pub(crate) type OnStartFn = Box<dyn FnOnce(ActorSystem) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
+pub(crate) type OnStartFn = Box<dyn FnOnce(Arc<dyn ActorApi>) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
 /// A task of `App::task`: its name and its function.
 pub(crate) struct HostTask {
     pub name: String,
-    pub run: Box<dyn FnOnce(ActorSystem, Stopping) -> BoxFuture<'static, anyhow::Result<()>> + Send>,
+    pub run: Box<dyn FnOnce(Arc<dyn ActorApi>, Stopping) -> BoxFuture<'static, anyhow::Result<()>> + Send>,
 }
 
 /// What the host gave `App` for a node.
@@ -182,20 +182,20 @@ pub(crate) struct Tasks {
 }
 
 impl Tasks {
-    /// Starts `tasks` on `system` in order and returns once each was polled once, so the code of each before its first
+    /// Starts `tasks` with `api` in order and returns once each was polled once, so the code of each before its first
     /// `await` has run. Their `Stopping` is set by `stop` too.
-    async fn start(tasks: Vec<HostTask>, system: &ActorSystem, stop: &Stop) -> Self {
+    async fn start(tasks: Vec<HostTask>, api: &Arc<dyn ActorApi>, stop: &Stop) -> Self {
         let stopping = Stopping(stop.token.child_token());
         let book = Arc::new(std::sync::Mutex::new(TaskBook::default()));
         let mut running = JoinSet::new();
         let mut began = Vec::with_capacity(tasks.len());
         for task in tasks {
             let (polled, first_poll) = tokio::sync::oneshot::channel();
-            let (system, given) = (system.clone(), stopping.clone());
+            let (api, given) = (api.clone(), stopping.clone());
             let run = task.run;
             book.lock().expect("the book of the tasks").running.push(task.name.clone());
             let ending = TaskEnding { name: task.name, stopping: stopping.clone(), book: book.clone() };
-            running.spawn(run_task(async move { run(system, given).await }, ending, polled));
+            running.spawn(run_task(async move { run(api, given).await }, ending, polled));
             began.push(first_poll);
         }
         for first_poll in began {
@@ -320,7 +320,7 @@ pub(crate) async fn serve(
     if !start(&system, &store, parts.on_start, &stop).await? {
         return Ok(());
     }
-    let tasks = Tasks::start(parts.tasks, &system, &stop).await;
+    let tasks = Tasks::start(parts.tasks, &api(&system), &stop).await;
     let grace = settings.node.shutdown_grace_period;
     let address = match listener.local_addr() {
         Ok(address) => address,
@@ -376,7 +376,7 @@ pub(crate) async fn worker(parts: Parts, settings: Settings, stop: Stop) -> Resu
     if !start(&system, &store, parts.on_start, &stop).await? {
         return Ok(());
     }
-    let tasks = Tasks::start(parts.tasks, &system, &stop).await;
+    let tasks = Tasks::start(parts.tasks, &api(&system), &stop).await;
     tasks.stopping.wait().await;
     stop_all(&system, &store, tasks, settings.node.shutdown_grace_period).await
 }
@@ -584,6 +584,11 @@ fn routes(http: Vec<HttpFn>, system: &ActorSystem) -> Router {
     actor_health(system.clone(), "/ready").fallback_service(api)
 }
 
+/// The node as the functions of `on_start` and the tasks get it.
+fn api(system: &ActorSystem) -> Arc<dyn ActorApi> {
+    Arc::new(system.clone())
+}
+
 /// Starts `system` and runs the host's functions of `on_start`. False when the stop came first: the node is then stopped
 /// and the store closed. An error of the start or of a function stops the node and closes the store too.
 async fn start(system: &ActorSystem, store: &Store, on_start: Vec<OnStartFn>, stop: &Stop) -> Result<bool, AppError> {
@@ -596,7 +601,7 @@ async fn start(system: &ActorSystem, store: &Store, on_start: Vec<OnStartFn>, st
         let ran = tokio::select! {
             biased;
             () = stop.wait() => None,
-            ran = f(system.clone()) => Some(ran),
+            ran = f(api(system)) => Some(ran),
         };
         match ran {
             Some(Ok(())) => {}
@@ -813,7 +818,7 @@ mod tests {
             let (system, store) = (system.clone(), store.clone());
             let routes = actor_api(system.clone());
             tokio::spawn(async move {
-                let tasks = Tasks::start(Vec::new(), &system, &stop).await;
+                let tasks = Tasks::start(Vec::new(), &api(&system), &stop).await;
                 serve_and_close(listener, routes, &system, &store, tasks, Duration::from_secs(30), drain).await
             })
         };

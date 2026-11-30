@@ -652,7 +652,7 @@ when it does not, and the node then goes silent at the pool by itself. Here Dock
 [`info()`](containers.md#the-runtimes-machine) is the probe:
 
 <!-- doctest
-@@27
+@@28
 -->
 ```rust,no_run
 use std::sync::Arc;
@@ -678,7 +678,8 @@ fn app() -> Result<App, Box<dyn std::error::Error>> {
         }
     });
     Ok(App::new().node_config(config).task("placement", move |system, stopping| async move {
-        member.run(system, stopping.wait()).await;
+        let node = system.store_node().ok_or_else(|| anyhow::anyhow!("a placement member needs the store"))?;
+        member.run(node, stopping.wait()).await;
         Ok(())
     }))
 }

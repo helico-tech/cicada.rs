@@ -7,13 +7,14 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use anyhow::Context;
 use axum::Router;
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
-use cicada::{ActorRef, ActorSystem, CreateActorResult, WatchTarget};
+use cicada::{ActorApi, ActorRef, ActorSystem, CreateOptions, WatchTarget};
 use cicada_actors::DeadLetters;
 use cicada_app::{App, Env, node_command};
 use serde::{Deserialize, Serialize};
@@ -122,13 +123,13 @@ pub async fn run_process(definition: Definition) -> ExitCode {
 
 /// The work after the start: the singletons of the hosted types, and the watch on every type of
 /// `cicada.dead-letters/_` when the node hosts the dead letters.
-async fn start(system: ActorSystem, singletons: Vec<Singleton>) -> anyhow::Result<()> {
+async fn start(system: Arc<dyn ActorApi>, singletons: Vec<Singleton>) -> anyhow::Result<()> {
     let hosted = system.hosted_types();
     for singleton in singletons.iter().filter(|s| hosted.contains(s.address.type_name())) {
-        let result = system.create_actor(&singleton.address, singleton.initial_state.clone()).await?;
-        if !matches!(result, CreateActorResult::Created | CreateActorResult::Exists(_)) {
-            anyhow::bail!("Cannot create {}: {result:?}", singleton.address);
-        }
+        system
+            .create_actor_with(&singleton.address, singleton.initial_state.clone(), CreateOptions::default())
+            .await
+            .with_context(|| format!("Cannot create {}", singleton.address))?;
     }
     if hosted.iter().any(|t| t.as_str() == DeadLetters::TYPE) {
         system.watch(&WatchTarget::Every, &DeadLetters::default().address()?).await?;

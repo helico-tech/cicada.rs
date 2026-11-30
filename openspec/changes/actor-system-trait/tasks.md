@@ -15,7 +15,7 @@ spec is `specs/app/spec.md`. Built first of three grouped siblings (ADR 0083), t
   design's Tests (create twice, duplicate receipt, each `NoSuchType`, `NoSuchInstance` and `Invalid` case, watch twice,
   `hosted_types`, `node_id`, `store_node`, a closed `MemoryStore` is `Unavailable`, a contract conflict is `Fatal`); in
   `crates/cicada/src/tests/sqlite` the corrupt row (`'{not json'`) is `Fatal`, and a unit test maps each `OpError`.
-- [ ] 3. **Hooks and tasks take `Arc<dyn ActorApi>`.** `App::on_start` and `App::task` (decision 6), `App::http` keeps
+- [x] 3. **Hooks and tasks take `Arc<dyn ActorApi>`.** `App::on_start` and `App::task` (decision 6), `App::http` keeps
   `&ActorSystem`; fix `App::task`'s rustdoc example; rewrite the HTTP refusal message (decision 7, exit code 2
   unchanged); `sample-service`'s `start` uses the trait. Verify: `cargo test -p cicada-app --all-features` (an
   `on_start` that creates through the trait, a task that reads through `store_node()`, the refusal tests);

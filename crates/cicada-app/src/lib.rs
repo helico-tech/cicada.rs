@@ -74,7 +74,7 @@ use std::sync::Arc;
 use axum::Router;
 use cicada::observer::TurnObserver;
 use cicada::runtime::NodeConfig;
-use cicada::{Actor, ActorSystem, ActorType};
+use cicada::{Actor, ActorApi, ActorSystem, ActorType};
 
 use crate::command::Parsed;
 pub use crate::node::Stopping;
@@ -200,13 +200,32 @@ impl App {
     }
 
     /// Runs `f` once after the node started, in `serve` before it listens and in a `worker` on the store: to create an
-    /// actor that must exist, for example. An error stops the node and fails the command; a stop while it runs drops
-    /// it. Functions of several calls run in the order of the calls. A worker over HTTP has no `ActorSystem` to give
-    /// `f`, so an `App` with `on_start` refuses to run one (exit code 2), before it reads the config file or sends a
-    /// request.
+    /// actor that must exist, for example. `f` gets the node as an [`ActorApi`] (ADR 0086); work
+    /// beyond its calls takes the node from [`store_node`](cicada::ActorApi::store_node). An error stops the node and
+    /// fails the command; a stop while it runs drops it. Functions of several calls run in the order of the calls. A
+    /// worker over HTTP has no actor API to give `f` yet, so an `App` with `on_start` refuses to run one (exit code
+    /// 2), before it reads the config file or sends a request.
+    ///
+    /// ```no_run
+    /// # use cicada::prelude::*;
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Debug, Clone, Serialize, Deserialize)]
+    /// # struct Counter { name: String }
+    /// # impl ActorRef for Counter { const TYPE: &'static str = "counter"; type Message = CounterMsg; }
+    /// # #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+    /// # #[serde(tag = "type")]
+    /// # enum CounterMsg { Add { amount: i64 } }
+    /// # fn app(app: cicada_app::App) -> cicada_app::App {
+    /// app.on_start(|system| async move {
+    ///     let total = Counter { name: "total".into() };
+    ///     system.create(&total, &NoState {}).await?;
+    ///     Ok(())
+    /// })
+    /// # }
+    /// ```
     pub fn on_start<F, Fut>(mut self, f: F) -> Self
     where
-        F: FnOnce(ActorSystem) -> Fut + Send + 'static,
+        F: FnOnce(Arc<dyn ActorApi>) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.on_start.push(Box::new(move |system| Box::pin(f(system))));
@@ -214,9 +233,10 @@ impl App {
     }
 
     /// Adds a task named `name` that lives as long as the node (ADR 0064): for work next to the node, such as a loop
-    /// that takes jobs from outside. In `serve` and `worker` on the store, `f` gets the node's `ActorSystem` and a
-    /// [`Stopping`] once every function of [`Self::on_start`] has finished, in the order of the calls, and is polled
-    /// once before `serve` listens.
+    /// that takes jobs from outside. In `serve` and `worker` on the store, `f` gets the node as an
+    /// [`ActorApi`] and a [`Stopping`] once every function of [`Self::on_start`] has finished, in the
+    /// order of the calls, and is polled once before `serve` listens. Work beyond the calls of the trait takes the node
+    /// from [`store_node`](cicada::ActorApi::store_node).
     ///
     /// The task is meant to run until the stop. If it returns `Ok`, returns `Err` or panics before the stop, the node
     /// stops in good order, as at a signal, and the command fails (exit code 1) with
@@ -225,20 +245,21 @@ impl App {
     /// At a stop, `Stopping` is set when the node's stop begins: the node claims no more and `/ready` answers 503 at
     /// once. The tasks share the node's shutdown grace period: a task still running at its end is aborted with a
     /// warning that names it, and the store closes after the tasks and the node. An error or a panic after the stop is
-    /// logged as a warning and leaves the exit code alone. A task can still use the `ActorSystem` while it ends.
+    /// logged as a warning and leaves the exit code alone. A task can still use the node while it ends.
     ///
     /// Two tasks with one name refuse `serve` and `worker` (exit code 2); the operator commands run no task. A worker
-    /// over HTTP has no `ActorSystem` to give `f`, so an `App` with a task refuses to run one (exit code 2), before it
+    /// over HTTP has no actor API to give `f` yet, so an `App` with a task refuses to run one (exit code 2), before it
     /// reads the config file or sends a request.
     ///
     /// ```no_run
     /// # fn app(app: cicada_app::App) -> cicada_app::App {
     /// app.task("runner", |system, stopping| async move {
+    ///     let node = system.store_node().ok_or_else(|| anyhow::anyhow!("the runner needs the store"))?;
     ///     loop {
     ///         tokio::select! {
     ///             () = stopping.wait() => return Ok(()),
     ///             () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-    ///                 let _ = system.now().await?;
+    ///                 let _ = node.now().await?;
     ///             }
     ///         }
     ///     }
@@ -247,7 +268,7 @@ impl App {
     /// ```
     pub fn task<F, Fut>(mut self, name: impl Into<String>, f: F) -> Self
     where
-        F: FnOnce(ActorSystem, Stopping) -> Fut + Send + 'static,
+        F: FnOnce(Arc<dyn ActorApi>, Stopping) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.tasks
@@ -337,9 +358,9 @@ impl App {
                         WorkerMode::Http => {
                             if !self.on_start.is_empty() || !self.tasks.is_empty() {
                                 return Err(AppError::usage(
-                                    "a worker over HTTP cannot run App::on_start or App::task: their functions need an \
-                                     ActorSystem, which only a node on the store has; bootstrap with serve or a worker \
-                                     on the store, or move that work out of this binary's App"
+                                    "a worker over HTTP cannot run App::on_start or App::task: it has no actor API to \
+                                     give their functions yet; bootstrap with serve or a worker on the store, or move \
+                                     that work out of this binary's App"
                                         .to_owned(),
                                 ));
                             }

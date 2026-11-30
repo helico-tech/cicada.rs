@@ -62,11 +62,13 @@ fn main() -> std::process::ExitCode {
     App::new()
         .host(ReportsActor)
         .task("runner", |system, stopping| async move {
+            // Store-only calls need the node on the store; over HTTP there is none.
+            let node = system.store_node().ok_or_else(|| anyhow::anyhow!("the runner needs the store"))?;
             loop {
                 tokio::select! {
                     () = stopping.wait() => return Ok(()), // the stop began: end in good order
                     () = tokio::time::sleep(Duration::from_secs(5)) => {
-                        let _ = system.now().await?; // take outside work here, using the node
+                        let _ = node.now().await?; // take outside work here, using the node
                     }
                 }
             }

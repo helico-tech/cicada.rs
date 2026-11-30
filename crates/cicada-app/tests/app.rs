@@ -401,7 +401,8 @@ async fn on_start_runs_once_in_a_worker_after_the_node_started() {
     let (runs, started) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
     let (r, s) = (runs.clone(), started.clone());
     let app = counter_app().on_start(move |system| async move {
-        s.store(system.state() == NodeState::Started, Ordering::SeqCst);
+        let node = system.store_node().expect("a worker on the store");
+        s.store(node.state() == NodeState::Started, Ordering::SeqCst);
         r.fetch_add(1, Ordering::SeqCst);
         Ok(())
     });

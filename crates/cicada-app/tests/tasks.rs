@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use cicada::store::SqliteOptions;
-use cicada::{ActorSystem, Store};
+use cicada::{ActorApi, ActorSystem, Store};
 use cicada_app::{App, AppError, Stopping};
 
 use crate::common::{CounterActor, Out, Registry, RegistryActor, Running, TempDb, args, eventually, run};
@@ -31,7 +31,9 @@ impl Flag {
 }
 
 /// A task that waits for the stop and then sets `saw`.
-fn waits(saw: Flag) -> impl FnOnce(ActorSystem, Stopping) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
+fn waits(
+    saw: Flag,
+) -> impl FnOnce(Arc<dyn ActorApi>, Stopping) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
     move |_, stopping| {
         Box::pin(async move {
             stopping.wait().await;
@@ -68,7 +70,9 @@ async fn a_task_starts_after_on_start_finds_its_actor_and_runs_before_serve_list
                 l.set();
             }
             b.set();
-            if system.get_actor(&cicada::ActorRef::address(&Registry)?).await?.is_some() {
+            // Store-only work: the node from `store_node()`.
+            let node = system.store_node().expect("serve runs on the store");
+            if node.get_actor(&cicada::ActorRef::address(&Registry)?).await?.is_some() {
                 f.set();
             }
             stopping.wait().await;
@@ -163,7 +167,7 @@ async fn a_stop_of_a_worker_ends_its_task_with_exit_code_0() {
     let app = App::new().host(CounterActor).task("runner", move |system, stopping| async move {
         b.set();
         stopping.wait().await;
-        system.now().await?; // the node's ActorSystem still answers while the task ends
+        system.store_node().expect("a worker on the store").now().await?; // the node still answers while the task ends
         s.set();
         Ok(())
     });
