@@ -626,10 +626,12 @@ dependencies = [
 name = "cicada-conformance"
 version = "0.29.1"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "chrono",
  "cicada",
+ "cicada-app",
  "cicada-client",
  "clap",
  "reqwest",

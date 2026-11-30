@@ -22,6 +22,8 @@
 
 use std::sync::Arc;
 
+#[doc(hidden)]
+pub mod app;
 pub mod launcher;
 pub mod record;
 pub mod report;
