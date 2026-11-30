@@ -7,6 +7,22 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.29.2 — unreleased
+
+A container can get resource limits (ulimits), such as no core dumps for a container that holds secret files.
+
+### Added
+
+- `cicada-containers`: ulimits. `ContainerSpec::ulimits` is a map from a limit's name to a `Ulimit { soft, hard }`
+  (`Ulimit::new(soft, hard)`, -1 for unlimited), passed to Docker's create as `HostConfig.Ulimits`; empty by default,
+  so no container changes. `core` with soft and hard limit 0 keeps a crash from writing a core dump, which could put
+  a secret file on a volume. Both runtimes fail `create` with `InvalidSpec`, before anything is looked up or made, for
+  a name outside Docker's list (`core`, `cpu`, `data`, `fsize`, `locks`, `memlock`, `msgqueue`, `nice`, `nofile`,
+  `nproc`, `rss`, `rtprio`, `rttime`, `sigpending`, `stack`), a limit below -1 or a soft limit above the hard one;
+  Docker would accept those at create and fail only at start. A valid limit the host does not allow, such as `nofile`
+  unlimited, still fails at start. Covered by the unit tests of `spec.rs`, `fake.rs` and `docker/map.rs` and the E2E
+  class `ContainerDockerTest`.
+
 ## 0.29.1 — 2026-11-30
 
 The OpenAPI document describes the token check of `serve`: which token each route needs, the refusals, and the problem
