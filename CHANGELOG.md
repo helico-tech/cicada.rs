@@ -39,6 +39,12 @@ them with a conformance app for workers in other languages.
   rule to stderr, and exits 0, 1 when a rule fails, or 2 for a usage error or a worker that never called; `--only
   <scenario>` runs one. The library takes a `Launcher` for other ways to start a worker. The workspace tests run the
   Rust worker over HTTP through every scenario.
+- `cicada-conformance-app`, a second binary of `cicada-conformance` that `cargo install` installs with the referee: the
+  reference worker, an `App` that hosts the conformance app and runs its start-up steps.
+  `cicada-conformance --command 'cicada-conformance-app worker --server "$CICADA_SERVER"'` shows what a passing run
+  looks like. The workspace tests run it through every scenario in a cleared environment, so a change that makes
+  `worker --server` of an `App` break a rule fails `cargo test`. The contract of `fixtures/worker.json` is the one the
+  Rust actor derives (with `$schema`, `title` and `format`); ports copy its text.
 
 ## 0.29.0 — 2026-11-30
 
