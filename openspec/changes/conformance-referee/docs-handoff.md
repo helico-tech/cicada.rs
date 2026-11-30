@@ -13,7 +13,9 @@ Version: 0.29.1. Refresh the dependency pins of `docs/how-to/install.md` once it
   - runs the command once per scenario under `sh -c`, in a process group of its own, with `CICADA_SERVER` (the
     referee's URL for that scenario, `http://127.0.0.1:<port>`), `CICADA_TOKEN` (64 random hex characters) and
     `CICADA_NODE_ID` (a fresh worker id); the worker's stdout and stderr go to the referee's stderr. At the scenario's
-    end the group gets `SIGTERM`, and `SIGKILL` 5 s later;
+    end the group gets `SIGTERM`, and `SIGKILL` 5 s later unless the group is empty by then (the worker counts as
+    ended only when every process of its group is gone, so `cd x && ./w` or `npm start` get the same 5 s);
+  - on `SIGINT` or `SIGTERM` the referee kills every worker's group and exits with 130 or 143, without a report;
   - serves per scenario: `GET /types`, `GET`/`PUT /types/{name}` (a registry that holds only `conformance.probe` with
     the hash of `fixtures/worker.json`; another contract under that name is `409 contract-conflict`), the four lease
     routes, the actor API routes (`PUT /actors/{address}`, `POST /actors/{address}/messages`, `PUT /watches`, all
@@ -81,8 +83,10 @@ Then the scenario table above, shortened to name and rules.
 renewals) but a stalled machine can fail a timing rule. All scenarios run at once, so the command starts about 25
 workers at the same time. The referee judges in the worker's favour and cannot see its clock or what start-up code
 does with an error: W8 and W12 are partly judged, the rest of them stays with `fixtures/leases.json` and
-`fixtures/status.json`. A worker's time limit per call must be shorter than about 10 s, or `renew-silent` and
-`complete-silent` fail W7. A Rust worker cannot run it through the command line today: a Rust actor's contract is
+`fixtures/status.json`. A worker's time limit per call must be at most about 10 s, or `renew-silent` and
+`complete-silent` fail W7 (a call closed by the referee's stop or kill does not count as the worker's own cut). The
+judges of "the worker stops" and "the turn is abandoned" assume the worker asks for leases at least every ~2.5 s while
+it has nothing to run: a slower poller can pass "stops" wrongly and fail "abandoned" wrongly. A Rust worker cannot run it through the command line today: a Rust actor's contract is
 derived from its types, and its hash is not `app.hash` (see Status).
 
 ## 2. The referee case per rule
@@ -112,7 +116,7 @@ None.
 
 ## Status
 
-Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` with PostgreSQL (4055 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11 passed); `cargo deny check advisories` (ok); `openspec validate conformance-referee --strict` (valid). All text above is proposed; nothing protected was edited. Open for
+Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` with PostgreSQL (4058 passed, 0 failed, after fix round 1); `cargo test -p cicada-examples --test docs` (11 passed); `cargo deny check advisories` (ok); `openspec validate conformance-referee --strict` (valid). All text above is proposed; nothing protected was edited. Open for
 the owner: the self-test puts a small `TurnSource` wrapper (`FixtureHash`) between the `Worker` and `ActorClient` that
 registers and leases `conformance.probe` with the fixture's contract and hash, because the derived contract of a Rust
 actor (its message schemas carry `$schema` and `title`) never equals `app.contract`. So `cicada worker --server` with a

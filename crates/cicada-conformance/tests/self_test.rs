@@ -174,10 +174,11 @@ impl Launcher for InProcess {
         let mut token = reqwest::header::HeaderValue::try_from(format!("Bearer {}", env.token)).unwrap();
         token.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, token);
-        // As `cicada worker`'s client: the token, a time limit on every request, no redirects and no retries.
+        // As `cicada worker`'s client: the token, a time limit of 10 s on every call (its turn timeout), no redirects
+        // and no retries.
         let http = reqwest::Client::builder()
             .default_headers(headers)
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
