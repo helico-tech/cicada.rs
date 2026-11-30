@@ -54,9 +54,8 @@ SEARCH_LIMIT = 100
 KINDS = ("full", "docs", "e2e")
 VERSION_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 DEFAULT_PG_URL = "postgres://cicada:cicada@localhost:55432/cicada"
-# GitHub's release list can lag behind `gh release create`: the draft is looked up this often, with this pause between.
+# GitHub's release list can lag behind `gh release create`: the draft is looked up this often (draft_lookup_pause).
 DRAFT_LOOKUPS = 5
-DRAFT_LOOKUP_PAUSE = float(os.environ.get("CICADA_GATE_DRAFT_LOOKUP_PAUSE", "2"))  # seconds; the tests set 0
 # The caller's environment that reaches check commands; everything else (update flags, test filters, compiler flags
 # and wrappers, target directories) is dropped.
 KEEP_ENV = {
@@ -1024,6 +1023,15 @@ def github_repo(repo: Repo) -> str:
     return found.group(1)
 
 
+def draft_lookup_pause() -> float:
+    """Seconds between draft lookups: CICADA_GATE_DRAFT_LOOKUP_PAUSE (the tests set 0), else 2; limited to 0-60."""
+    try:
+        pause = float(os.environ.get("CICADA_GATE_DRAFT_LOOKUP_PAUSE", "2"))
+    except ValueError:
+        return 2.0
+    return min(max(pause, 0.0), 60.0) if pause == pause else 2.0
+
+
 class Release:
     def __init__(self, sess: Session, tag: str):
         self.sess, self.repo, self.tag = sess, sess.repo, tag
@@ -1266,9 +1274,10 @@ class Release:
 
     def created_draft(self, slug: str) -> dict | None:
         """The release of the tag right after its creation, looked up again while GitHub's list does not show it."""
+        pause = draft_lookup_pause()
         for attempt in range(DRAFT_LOOKUPS):
             if attempt:
-                time.sleep(DRAFT_LOOKUP_PAUSE)
+                time.sleep(pause)
             found = self.one_release(slug)
             if found is not None:
                 return found

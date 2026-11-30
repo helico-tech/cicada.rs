@@ -12,9 +12,11 @@ import subprocess
 import sys
 import tarfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gate_testing import Sandbox, copy_script, flag_command, group_gone, install_fake_gh, policy  # noqa: E402
+import gate  # noqa: E402
 
 GITHUB = "https://github.com/acme/cicada.git"
 FILES = {
@@ -53,6 +55,20 @@ def legacy_release_check() -> str:
     start = lines.index("# Format 2 of the skill archive: the format file and the second skill, in the same version.")
     end = lines.index("", start)
     return "\n".join(lines[:start] + lines[end + 1:])
+
+
+class DraftLookupPauseTests(unittest.TestCase):
+    def pause(self, value):
+        with unittest.mock.patch.dict(os.environ, {"CICADA_GATE_DRAFT_LOOKUP_PAUSE": value}):
+            return gate.draft_lookup_pause()
+
+    def test_a_bad_value_never_breaks_the_script(self):
+        self.assertEqual([self.pause(v) for v in ("0", "1.5", "2s", "-1", "nan", "inf")], [0, 1.5, 2, 0, 2, 60])
+
+    def test_unset_is_two_seconds(self):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("CICADA_GATE_DRAFT_LOOKUP_PAUSE", None)
+            self.assertEqual(gate.draft_lookup_pause(), 2)
 
 
 class ReleaseTests(unittest.TestCase):
