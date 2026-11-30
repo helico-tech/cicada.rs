@@ -10,7 +10,8 @@ moves: a correction is a new version.
 ## 0.29.1 — unreleased
 
 The OpenAPI document describes the token check of `serve`: which token each route needs, the refusals, and the problem
-types a client classifies on.
+types a client classifies on. The rules a worker over HTTP keeps are numbered W1–W12 in ADR 0089, and the fixtures hold
+them with a conformance app for workers in other languages.
 
 ### Added
 
@@ -23,6 +24,10 @@ types a client classifies on.
 - `cicada-axum`: the route table of the token check, public: `Scope`, `OPEN_ROUTES`, `WORKER_ROUTES` and
   `route_scope(method, template)`. `serve`'s check and the document read the same lists, so they cannot drift.
 - `cicada`: `api::problem_types::ALL`, every problem type URI, defined from the same list as the constants.
+- `fixtures/worker.json`, a fifth portable fixture (ADR 0089): the rules W1–W12 of a worker over HTTP by id, title and
+  source ADRs, and the conformance app, one actor type `conformance.probe` with its contract text, its hash, what each
+  message (`Ping`, `Sleep`, `Fail`, `Send`) does and optional start-up steps. A worker author implements it to run the
+  referee against their worker. The release's `cicada-fixtures-vX.Y.Z.tar.gz` holds it; no behaviour changes.
 
 ## 0.29.0 — 2026-11-30
 
