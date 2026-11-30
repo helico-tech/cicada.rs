@@ -632,7 +632,6 @@ dependencies = [
  "chrono",
  "cicada",
  "cicada-app",
- "cicada-client",
  "clap",
  "reqwest",
  "schemars",
