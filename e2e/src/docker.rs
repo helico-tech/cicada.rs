@@ -198,6 +198,7 @@ pub struct SingleNode {
     volume: Option<&'static str>,
     network: Option<&'static str>,
     args: Vec<String>,
+    files: Vec<(PathBuf, &'static str)>,
     /// The node, reachable on the host.
     pub node: Node,
 }
@@ -213,7 +214,14 @@ impl SingleNode {
         token: Option<&str>,
     ) -> Self {
         let env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        Self { name, port, env, volume, network: None, args: Vec::new(), node: Node::new(name, port, true, token) }
+        let node = Node::new(name, port, true, token);
+        Self { name, port, env, volume, network: None, args: Vec::new(), files: Vec::new(), node }
+    }
+
+    /// This node with the host file `host` mounted read-only at `target` in the container.
+    pub fn with_file(mut self, host: impl Into<PathBuf>, target: &'static str) -> Self {
+        self.files.push((host.into(), target));
+        self
     }
 
     /// This node on the docker network `network`, where other containers reach it by its name, with `args` after the
@@ -234,6 +242,9 @@ impl SingleNode {
         }
         if let Some(network) = self.network {
             args.extend(["--network".to_owned(), network.to_owned()]);
+        }
+        for (host, target) in &self.files {
+            args.extend(["-v".to_owned(), format!("{}:{target}:ro", host.display())]);
         }
         for (key, value) in &self.env {
             args.extend(["-e".to_owned(), format!("{key}={value}")]);

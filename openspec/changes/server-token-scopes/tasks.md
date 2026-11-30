@@ -15,10 +15,10 @@ Normal lane. Version: 0.29.0, set as builder.md (Version) says. Follow `design.m
   Add `sha2` and `subtle` with `cargo deny check advisories` clean. Verify: the table test against
   `cicada_axum::openapi_document()` (every worker route exists, no other template ends with one); the socket tests in
   `crates/cicada-app/tests/app.rs` listed in the design's Tests, the captured log holding no token included.
-- [ ] 3. **E2E.** `SingleNode` gains a read-only file mount; `SampleExecutorTest` uses a tokens file instead of
+- [x] 3. **E2E.** `SingleNode` gains a read-only file mount; `SampleExecutorTest` uses a tokens file instead of
   `API_TOKEN`, the executor the worker token, the harness the operator token, and the new step of decision 9. Verify:
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`.
-- [ ] 4. **Changelog, handoff, ADR.** An Added line under `## 0.29.0 — unreleased`; `docs-handoff.md` from the design's "Docs
+- [x] 4. **Changelog, handoff, ADR.** An Added line under `## 0.29.0 — unreleased`; `docs-handoff.md` from the design's "Docs
   this breaks"; ADR 0087 stays Proposed. No edit to `README.md`, `AGENTS.md`, `e2e/README.md` or the handwritten docs.
   Verify: `cargo test -p cicada-examples --test docs`.
 - [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-app

@@ -1,9 +1,12 @@
-//! `cicada-sample-executor worker --server` from the sample image: an authenticated send-only server and the executor
-//! on a docker network of their own, both started with `docker run`. The executor gets its entry point overridden, no
-//! health check, no database volume, an ambient `CICADA_STORE` it cannot reach and its client token in
-//! `CICADA_TOKEN`.
+//! `cicada-sample-executor worker --server` from the sample image: a send-only server that checks the scoped tokens of a
+//! read-only mounted tokens file (ADR 0087) and the executor on a docker network of their own, both started with
+//! `docker run`. The executor gets its entry point overridden, no health check, no database volume, an ambient
+//! `CICADA_STORE` it cannot reach and the worker token in `CICADA_TOKEN`; the harness uses the operator token.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
+
+use reqwest::Method;
 
 use cicada::api::MessageState;
 use cicada_e2e::cluster::{Node, eventually, run_id};
@@ -14,7 +17,12 @@ use cicada_sample_service::e2e::{Counter, CounterMsg, CounterState};
 
 use crate::secs;
 
-const TOKEN: &str = "e2e-executor-secret";
+/// The executor's token, of the `worker` scope.
+const WORKER_TOKEN: &str = "e2e-worker-token-0123456789abcdef01234567";
+/// The harness's token, of the `operator` scope.
+const OPERATOR_TOKEN: &str = "e2e-operator-token-0123456789abcdef012345";
+/// Where the server reads its tokens file.
+const TOKENS_FILE: &str = "/run/cicada/tokens";
 /// The executor's worker id, given with `--node-id`; its `CICADA_NODE_ID` names another.
 const WORKER_ID: &str = "exec-worker";
 
@@ -28,20 +36,41 @@ pub fn class() -> Class {
                 step!(the_executor_registers_the_selected_types_without_bootstrap),
                 step!(a_counter_runs_under_the_worker_id),
                 step!(get_workers_lists_the_executor_and_get_nodes_only_the_server),
+                step!(a_worker_token_creates_sends_and_watches_and_no_more),
                 step!(sigterm_stops_the_executor_with_exit_code_0),
             ],
         )
     }
 }
 
-/// The send-only server `exec-server` on host port 9095, requiring `Authorization: Bearer <TOKEN>`.
+/// The tokens file on the host: one worker and one operator hash.
+fn tokens_file() -> PathBuf {
+    cicada_e2e::logs_dir().with_file_name("e2e-tokens").join("executor-tokens")
+}
+
+fn hash_line(scope: &str, token: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(token.as_bytes());
+    format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The send-only server `exec-server` on host port 9095, checking the tokens of its tokens file; the harness's node
+/// uses the operator token.
 fn server() -> &'static SingleNode {
     static NODE: OnceLock<SingleNode> = OnceLock::new();
     NODE.get_or_init(|| {
-        let env = [("CICADA_NODE_ID", "exec-server"), ("API_TOKEN", TOKEN), ("CICADA_POLL_INTERVAL", "200ms")];
-        SingleNode::new(EXECUTOR_CONTAINERS[0], 9095, &env, None, Some(TOKEN))
+        let env =
+            [("CICADA_NODE_ID", "exec-server"), ("CICADA_TOKENS_FILE", TOKENS_FILE), ("CICADA_POLL_INTERVAL", "200ms")];
+        SingleNode::new(EXECUTOR_CONTAINERS[0], 9095, &env, None, Some(OPERATOR_TOKEN))
+            .with_file(tokens_file(), TOKENS_FILE)
             .on_network(EXECUTOR_NETWORK, &["--types", "none"])
     })
+}
+
+/// The server as the executor reaches it from the host: with the worker token.
+fn as_worker() -> &'static Node {
+    static NODE: OnceLock<Node> = OnceLock::new();
+    NODE.get_or_init(|| Node::new("exec-server", 9095, false, Some(WORKER_TOKEN)))
 }
 
 fn node() -> &'static Node {
@@ -54,11 +83,16 @@ fn executor() -> &'static str {
 
 async fn start() {
     remove_all().await;
+    let file = tokens_file();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text =
+        format!("# SampleExecutorTest\n{}{}", hash_line("worker", WORKER_TOKEN), hash_line("operator", OPERATOR_TOKEN));
+    std::fs::write(&file, text).unwrap();
     docker(&["network", "create", EXECUTOR_NETWORK], secs(60), true).await.unwrap();
     server().start().await.unwrap();
     server().await_healthy().await;
     let target = format!("http://{}:8080", server().name);
-    let token = format!("CICADA_TOKEN={TOKEN}");
+    let token = format!("CICADA_TOKEN={WORKER_TOKEN}");
     #[rustfmt::skip]
     let args = [
         "run", "-d", "--name", executor(), "--network", EXECUTOR_NETWORK, "--no-healthcheck",
@@ -68,7 +102,7 @@ async fn start() {
         "-e", "CICADA_NODE_ID=exec-env",
         "-e", "CICADA_POLL_INTERVAL=200ms",
         IMAGE,
-        "worker", "--server", &target, "--types", "e2e.counter,e2e.slow", "--node-id", WORKER_ID,
+        "worker", "--server", &target, "--types", "e2e.counter,e2e.slow,cicada.dead-letters", "--node-id", WORKER_ID,
     ];
     docker(&args, secs(120), true).await.unwrap();
 }
@@ -95,10 +129,10 @@ async fn the_executor_registers_the_selected_types_without_bootstrap() {
     let names = eventually("the executor registered its types", secs(90), async || {
         let mut names: Vec<String> = node.client.types().await?.into_iter().map(|t| t.name.to_string()).collect();
         names.sort();
-        Ok((names.len() == 2).then_some(names))
+        Ok((names.len() == 3).then_some(names))
     })
     .await;
-    assert_eq!(names, ["e2e.counter", "e2e.slow"]);
+    assert_eq!(names, ["cicada.dead-letters", "e2e.counter", "e2e.slow"]);
     assert!(node.client.get(&DeviceRegistry).await.unwrap().is_none(), "no singleton");
     let dead_letters = node.get("/actors/cicada.dead-letters/_").await;
     assert_eq!(dead_letters.status, 404, "no dead letters: {dead_letters}");
@@ -126,10 +160,35 @@ async fn get_workers_lists_the_executor_and_get_nodes_only_the_server() {
     assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [WORKER_ID], "{workers:?}");
     let mut hosted = workers[0].hosted.clone();
     hosted.sort();
-    assert_eq!(hosted, ["e2e.counter", "e2e.slow"]);
+    assert_eq!(hosted, ["cicada.dead-letters", "e2e.counter", "e2e.slow"]);
     assert_eq!(workers[0].status, cicada::runtime::NodeHealth::Alive);
     let nodes = node.client.nodes().await.unwrap();
     assert_eq!(nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["exec-server"], "{nodes:?}");
+}
+
+/// The scopes (ADR 0087): the worker token creates, sends and sets a watch, and is refused the operator's routes; the
+/// operator token reads and deletes; no token is `401`; `/ready` needs none.
+async fn a_worker_token_creates_sends_and_watches_and_no_more() {
+    let (node, worker) = (node(), as_worker());
+    let counter = Counter { id: format!("scoped-{}", run_id()) };
+    let path = format!("/actors/e2e.counter/{}", counter.id);
+    assert!(worker.client.create(&counter, &CounterState::default()).await.unwrap().created, "201");
+    let sent = worker.client.send(&counter, CounterMsg::Step { seq: 1, hold_millis: 0 }).await.unwrap();
+    assert!(!sent.duplicate, "202");
+    let dead_letters = worker.request(Method::PUT, "/actors/cicada.dead-letters/_", Some(r#"{"state":{}}"#)).await;
+    let status = dead_letters.unwrap().status;
+    assert!(status == 201 || status == 200, "the dead letters: {status}");
+    let watch = worker.request(Method::PUT, "/watches", Some(r#"{"target":"*","watcher":"cicada.dead-letters/_"}"#));
+    let watch = watch.await.unwrap();
+    assert!(watch.status == 201 || watch.status == 200, "the watch: {watch}");
+    let refused = worker.request(Method::DELETE, &path, None).await.unwrap();
+    assert_eq!((refused.status, refused.text("/type").as_deref()), (403, Some("urn:cicada:problem:forbidden")));
+    assert_eq!(worker.request(Method::GET, "/actors", None).await.unwrap().status, 403);
+    assert_eq!(node.request_as(Method::GET, &path, None, None).await.unwrap().status, 401, "no token");
+    assert_eq!(node.request_as(Method::GET, "/ready", None, None).await.unwrap().status, 200);
+    assert_eq!(node.await_finished(&sent.id).await.status, MessageState::Done);
+    assert_eq!(node.get(&path).await.status, 200, "the operator reads");
+    assert_eq!(node.delete(&path).await.status, 204, "the operator deletes");
 }
 
 async fn sigterm_stops_the_executor_with_exit_code_0() {
