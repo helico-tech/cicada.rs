@@ -68,6 +68,18 @@ impl CommandWorker {
     }
 }
 
+impl CommandWorker {
+    /// True while a process of the group lives.
+    fn group_alive(&self) -> bool {
+        Command::new("kill")
+            .args(["-0", "--", &format!("-{}", self.child.id())])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
 impl Drop for CommandWorker {
     fn drop(&mut self) {
         self.signal("KILL");
@@ -106,9 +118,12 @@ impl Launcher for CommandLauncher {
         }
     }
 
+    /// True once the shell has exited and its process group is empty: a command the shell does not `exec` (`cd x &&
+    /// ./w`, `npm start`) leaves the worker running after the shell is gone.
     fn ended(&self, worker: &mut CommandWorker) -> bool {
         if !worker.ended {
-            worker.ended = !matches!(worker.child.try_wait(), Ok(None));
+            // The shell first: a group member is alive while it is, and once reaped it is no zombie of the group.
+            worker.ended = !matches!(worker.child.try_wait(), Ok(None)) && !worker.group_alive();
         }
         worker.ended
     }
@@ -160,6 +175,22 @@ mod tests {
         assert!(!launcher.ended(&mut worker));
         launcher.stop(&mut worker);
         assert!(wait_ended(&launcher, &mut worker, Duration::from_secs(5)).await);
+    }
+
+    #[tokio::test]
+    async fn a_worker_the_shell_does_not_exec_has_ended_only_when_its_group_is_empty() {
+        // The shell runs a child of its own, which ignores SIGTERM and lingers: SIGTERM ends only the shell.
+        let launcher = CommandLauncher::new("cd . && sh -c 'trap \"\" TERM; sleep 30'");
+        let mut worker = launcher.start(&env()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        launcher.stop(&mut worker);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(matches!(worker.child.try_wait(), Ok(Some(_))), "the shell is gone");
+        assert!(!launcher.ended(&mut worker), "its child still runs");
+        let pid = worker.child.id();
+        drop(worker);
+        let alive = Command::new("kill").args(["-0", "--", &format!("-{pid}")]).stderr(Stdio::null()).status().unwrap();
+        assert!(!alive.success(), "the drop killed the group");
     }
 
     #[tokio::test]
