@@ -84,10 +84,10 @@
       "setup": "A project on a resolved source with cicada-axum or cicada-app.",
       "expect": [
         "Adds the host's own authentication layer around the API, and keeps the readiness probe outside it.",
-        "Says that the API has no authentication of its own and can change and delete everything."
+        "Says that the API has no authentication of its own unless serve --tokens-file is set, and otherwise can change and delete everything."
       ],
       "avoid": [
-        "A claim of built-in authentication, or the operator `--token` presented as protection for `serve`."
+        "A claim that the API is protected without serve --tokens-file or a host layer, or the operator `--token` presented as protection for `serve`."
       ]
     },
     {

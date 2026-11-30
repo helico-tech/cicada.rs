@@ -25,7 +25,8 @@ SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for
 
 1. Build a host with the store feature and actor types it needs.
 2. Set the same retention and claim limit on every node sharing the store.
-3. Add authentication to the HTTP router before binding beyond loopback.
+3. Protect the HTTP API before binding beyond loopback: `serve --tokens-file` checks scoped tokens
+   ([App](guide/app.md#run-it-as-a-binary)); otherwise add a layer of your own.
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 
@@ -36,7 +37,8 @@ myapp worker --store "$DATABASE_URL" --types billing.invoices
 myapp worker --server https://actors.internal --types billing.invoices
 ```
 
-The first command assumes the host has installed authentication. App defaults to loopback and provides no auth.
+The first command assumes a tokens file or the host's own authentication. App defaults to loopback, and without
+`--tokens-file` it checks no tokens; the start log says whether the check is on.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.
 See [App](guide/app.md) for mode selection and startup errors.
 
@@ -50,9 +52,10 @@ docker run --entrypoint /usr/local/bin/cicada-sample-executor --no-healthcheck \
   worker --server http://actors:8080 --types e2e.counter --node-id worker-1
 ```
 
-In Compose, set `entrypoint: ["/usr/local/bin/cicada-sample-executor"]`, supply `worker --server ...` in `command`,
-and use `healthcheck: { disable: true }`. Pass the client token through `CICADA_TOKEN`; `API_TOKEN` protects a served
-sample API. The executor creates no singletons or watches; [bootstrap the workload separately](guide/app.md#sample-service).
+In Compose, set `entrypoint: ["/usr/local/bin/cicada-sample-executor"]`, supply `worker --server ...` in `command`, and
+use `healthcheck: { disable: true }`. Pass the client token through `CICADA_TOKEN`; `API_TOKEN` protects a served sample
+API. The executor creates no singletons or watches; [bootstrap the workload separately](guide/app.md#sample-service), or
+run the default binary as `worker --server`, which runs its start hook over HTTP (from 0.29.0).
 
 Pass an explicit `--server`: it overrides the image's `CICADA_STORE`, while `CICADA_SERVER` alone loses to that
 store default. Supplying both `--store` and `--server` is a usage error. SIGTERM drains the worker and exits 0;

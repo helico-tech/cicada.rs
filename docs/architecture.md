@@ -27,7 +27,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Decision | Choice | Consequence |
 | --- | --- | --- |
 | Topology | Embedded peer nodes, one shared store | No coordinator and no cluster protocol. |
-| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; the host supplies authentication. |
+| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` can check scoped bearer tokens (ADR 0087), otherwise the host supplies authentication. |
 | Long work | Lease + heartbeat | A handler may run for minutes. A turn whose node dies can run again on an eligible executor, until its message reaches the claim limit. |
 | Retries | Per message, at dispatch | The sender attaches a retry policy; a failed run puts the same message back until the policy is exhausted. |
 | Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a hosting node also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
@@ -394,8 +394,9 @@ nothing. Over HTTP it maps the id, concurrency, poll interval, longest turn and 
 `NodeConfig`, default) and the host's cancel timeout to a `WorkerConfig`, refuses the flags of the store and of the
 lease policy, which the server owns, and reads none of their variables; it opens no store and no listener, and resolves
 the server, token and headers as the operator commands do. The types and observers move into a private
-`Hosting::{System, Worker}`, so one `App` feeds either builder; `on_start` and `App::task`, which take the node as
-an `Arc<dyn ActorApi>` (ADR 0086), are refused before any request: a worker over HTTP has no actor API to give them.
+`Hosting::{System, Worker}`, so one `App` feeds either builder; `on_start` and `App::task` take the node as an `Arc<dyn
+ActorApi>` (ADR 0086); a worker over HTTP runs them after it registered and started leasing, with an `HttpActorApi`
+whose `store_node()` is `None` (ADR 0088).
 In `serve` and a worker on the store, tasks start after every `on_start`; an early end stops the node with an error,
 and at a stop they share the node's grace period, with the store closed after both (ADR 0064). The client has no
 redirects (a `307` would send a POST again), no retry of its own, a 30 s total
@@ -542,7 +543,8 @@ after it, all `400` before any operation; the byte limit and serde_json's nestin
 that budget meets the core's storage checks (a too deep new state fails the turn, `completed` with cause `handler`).
 `epoch`, `version` and `seq` are exact `i64` JSON integers, durations keep nanoseconds. A completion calls the core once:
 no retry, fallback commit, release or observer is added by HTTP. These routes are trusted writes: an epoch is a fence,
-not a secret, so the host's authentication covers `/leases` and its children and `PUT /types/{name}`.
+not a secret, so authentication covers `/leases` and its children and `PUT /types/{name}`: the host's, or the
+`worker` scope of `serve --tokens-file` (ADR 0087).
 `ActorClient` is a `TurnSource` over them and the type routes: one request per call (no use of `send_attempts`), each
 of the four bounded by `turn_timeout` (default 10 s) through the response body, and errors classified by the HTTP
 status alone (`400`/`413`/`422` invalid; `408`/`429`/`502`/`503`/`504`, transport and timeout unavailable; anything

@@ -28,10 +28,45 @@ fn main() -> std::process::ExitCode {
 `--types` accepts `all` (default), comma-separated type names, or `none` for serve only.
 A binary without hosted types, including the standalone `cicada`, has neither serve nor worker.
 
-**Authentication.** App supplies none. Before binding beyond loopback, use `App::http` to wrap the API in your
-middleware. Apply the layer after merging routes it must protect. `/ready` is public outside that router;
-a host route named `/ready` cannot replace it. See [HTTP composition](http.md#run-it-in-an-axum-service) and the
-[sample’s middleware](../../sample-service/src/lib.rs). `serve --token` is rejected; a client token does not protect a server.
+**Authentication.** Before binding beyond loopback, protect the API: with `serve --tokens-file` (from 0.29.0, [ADR
+0087](../adr/0087-scoped-bearer-tokens-for-serve.md)), or with a layer of your own in `App::http`. Use one of the two,
+not both: a request carries one `Authorization` header, which both would have to accept. `serve --token` is rejected; a
+client token does not protect a server.
+
+`serve --tokens-file PATH`, or a non-blank `CICADA_TOKENS_FILE`, turns on a bearer-token check. The file holds one
+`<scope> sha256:<64 hex digits>` per line, the scope `worker` or `operator`; blank lines and lines starting with `#`
+are skipped. Make a random token of at least 32 characters and add its hash (on macOS, `shasum -a 256` instead of
+`sha256sum`):
+
+```sh
+TOKEN=$(openssl rand -hex 32)                       # give this to the worker (CICADA_TOKEN)
+printf 'worker sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)" >> tokens
+```
+
+| Scope | Routes |
+| --- | --- |
+| none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
+| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches` |
+| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
+
+- **What a worker token can do.** Workers have trusted write authority
+  ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
+  reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
+  included, so on a server that hosts the container actor it starts containers. The scope keeps workers off the admin
+  and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
+- **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
+  (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
+  Neither answer nor any log line holds the token.
+- **The file.** It is read once at the start: a missing or bad file fails `serve` with exit code 2 before the store
+  opens, naming the line, never quoting it. It holds unsalted SHA-256 hashes, which are safe for random tokens only.
+  Mount it read-only, as a secret or config map. The start log says whether the check is on, and warns when it is off
+  on an address beyond loopback.
+- **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
+  old hash and restart again.
+- **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
+  outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
+  `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP
+  composition](http.md#run-it-in-an-axum-service) and the [sample’s middleware](../../sample-service/src/lib.rs).
 
 **Lifecycle.** SIGTERM/SIGINT stops claims, drains turns within the grace period, then cancels them. Serve keeps HTTP
 answering during the node stop, with `/ready` returning 503; afterward it drains HTTP for up to 5 s and closes the
@@ -40,7 +75,8 @@ background tasks see `Stopping` as claims stop and get the same grace period as 
 aborted with a warning. Serve keeps answering HTTP until the node and the tasks have stopped, and closes the store
 after both. A task's error after the stop is a warning, not a failure.
 
-**Host hooks.** `on_start` runs after the local node starts and before serve listens; use it to create required actors.
+**Host hooks.** `on_start` runs after the local node starts and before serve listens, and in a
+[worker over HTTP](#a-worker-over-http) after the worker started leasing; use it to create required actors.
 Errors stop the node. From 0.29.0 it gets the node as an `Arc<dyn ActorApi>` ([ADR
 0086](../adr/0086-one-actor-api-for-start-up-code.md), see [the actor API](core.md#the-actor-api-of-start-up-code)):
 `system.create(&r, &state).await?` is `true` when it created the actor and `false` when the actor existed, and a refusal
@@ -52,10 +88,10 @@ commands by checking `cicada_app::node_command` before building dependencies.
 **Background tasks.** Work that runs next to the node, such as a loop that takes jobs from outside, belongs in
 `App::task` (from 0.22.0, [ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
 `on_start`: nothing watches that one, so a crash leaves the node running with `/ready` at 200. A task starts in `serve`
-and in a worker on the store, after every `on_start`, in the order of the calls, and before serve listens. It gets
+and in every worker, after every `on_start`, in the order of the calls, and before serve listens. It gets
 the node as an `Arc<dyn ActorApi>` and a `Stopping`, and must run until the stop: watch `stopping.wait()` and return
-when it completes. Work beyond the trait's calls takes the node from `system.store_node()`, which is `None` where
-there is no store.
+when it completes. Work beyond the trait's calls takes the node from `system.store_node()`, which is `None` in a
+worker over HTTP.
 
 ```rust,no_run
 use std::time::Duration;
@@ -161,7 +197,7 @@ Exit codes: **0** success or requested stop, **2** invalid usage/environment, **
 
 ### A worker over HTTP
 
-Use the same App without `on_start` hooks or tasks:
+The same App runs over HTTP, its hooks and tasks included:
 
 ```sh
 myapp worker --server https://actors.internal --token "$TOKEN"
@@ -185,8 +221,21 @@ variables ignored. Worker id, concurrency, poll interval, maximum turn and grace
 An HTTP worker has no node row: `--node-label` is refused, while `CICADA_NODE_LABEL` and the host's label are ignored.
 It does appear by its worker id in `GET /workers` on its server from its first lease request (from 0.28.1), which has
 no label either.
-`on_start` and `App::task` are refused before any request (exit code 2); bootstrap and run tasks through serve or a
-local-store worker instead.
+
+From 0.29.0 hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)).
+The worker waits for the server, registers its contracts and starts leasing, then runs each `on_start` in order and
+then the tasks, with a [`HttpActorApi`](http.md#the-actor-api-over-http) that creates, sends and watches through the
+server. Turns may already run while the hooks run, as on the store. `store_node()` is `None` there, so a hook that
+needs the store checks it and decides. The server checks state and payload against the registered schema, also for
+types the worker does not host, and a transport failure is `Unavailable`: a hook that retries a send gives it an id.
+A [worker token](#run-it-as-a-binary) covers exactly these routes.
+
+- A stop during a hook drops it and stops the worker with exit code 0.
+- A hook error stops the worker with exit code 1 and that error.
+- A worker that stops by itself, such as on a `Fatal` lease error like a `403`, drops a running hook and exits 1 with
+  `the worker stopped: …`; during the tasks it sets `Stopping` and gives them the grace period, then exits 1.
+- At a stop, `Stopping` is set, and the worker's stop and the tasks' grace period run together. A task that ends early
+  stops the worker with exit code 1 (`task <name> ended before the stop`).
 
 The HTTP client disables redirects and retries of its own. Requests have a 30 s total timeout, with a 10 s turn-call
 timeout. Startup probes `GET /types` while unavailable, with no new probe after a minute, then registers contracts
@@ -303,8 +352,9 @@ cargo run -p cicada-sample-service --bin cicada-sample-executor -- worker --serv
 
 It has the same catalog, routes, API-token protection and full App command line, but no bootstrap in any mode:
 it creates no sample singletons or wildcard dead-letter watch. A store-connected sample node hosting the needed
-types, or an API caller, creates what the workload needs; registering contracts creates no actor. The original
-binary still refuses `worker --server` because it has an `App::on_start` hook.
+types, or an API caller, creates what the workload needs; registering contracts creates no actor. From 0.29.0 the
+original binary runs `worker --server` too, with its start hook: the singletons, the dead-letters watch and, over HTTP
+only, the counter `e2e.counter/started-<worker id>` with one step, which exists for E2E.
 
 Both binaries also host the ready-made heartbeat watch, `cicada.heartbeat-watch`, selected by `--types` like any
 other type. Hosting it creates no watch and sends no `Beat`: create `cicada.heartbeat-watch/<name>` with its

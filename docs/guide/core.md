@@ -239,7 +239,8 @@ For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../ope
 
 `cicada::ActorApi` (from 0.29.0, [ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)) is the small set of calls
 that start-up code needs, such as [App](app.md#run-it-as-a-binary)'s `on_start` hooks and background tasks, which get
-the node as an `Arc<dyn ActorApi>`. `ActorSystem` implements it. Its six calls:
+the node as an `Arc<dyn ActorApi>`. `ActorSystem` implements it, and over HTTP
+[`HttpActorApi`](http.md#the-actor-api-over-http). Its six calls:
 
 | Call | Result |
 | --- | --- |

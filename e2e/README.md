@@ -9,13 +9,21 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
 - `tests/suite/` — the automated suite (fault tests and E2E) against that stack,
   plus single SQLite nodes started with `docker run` (9090, and 9091 with `API_TOKEN`). One module per test
   class; `src/` is the harness (docker CLI, nodes, polling, ordering checks, the suite runner).
-- `SampleExecutorTest` runs ninth, after the SQLite class: an authenticated send-only server (`--types none`,
-  `API_TOKEN`, host port 9095) and `cicada-sample-executor worker --server` from the same image, on their own network
-  `cicada-rs-e2e-executor`. The executor has no HTTP health check or database mount; it gets an unreachable
-  `CICADA_STORE`, its client token in `CICADA_TOKEN` and `--node-id exec-worker` overriding its environment id.
-  The class checks selected-type registration, no sample singleton or watch, a counter recording `exec-worker`,
-  `exec-worker` alone in `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM.
-  Teardown removes both containers, their anonymous volumes and the network, also after a failure.
+- `SampleExecutorTest` runs ninth, after the SQLite class: a send-only server (`--types none`, host port 9095) and
+  `cicada-sample-executor worker --server` from the same image, on their own network `cicada-rs-e2e-executor`. The
+  server reads a read-only bind-mounted tokens file, written to `<target>/e2e-tokens/executor-tokens`, with one worker
+  and one operator hash. The executor uses the worker token in `CICADA_TOKEN` and also hosts `cicada.dead-letters`, so
+  registration lists three types; the harness uses the operator token. The executor has no HTTP health check or
+  database mount; it gets an unreachable `CICADA_STORE` and `--node-id exec-worker` overriding its environment id.
+  The class checks selected-type registration, no sample singleton or watch, a counter recording `exec-worker`, the
+  worker rows in `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM. A token step
+  checks that the worker token creates (201), sends (202), creates `cicada.dead-letters/_` and sets the `*` watch, and
+  gets 403 on `DELETE /actors/…` and `GET /actors`; that no token is 401 and `/ready` 200; and that the operator token
+  reads and deletes. A third container, `cicada-rs-e2e-boot-worker`, runs the original `cicada-sample-service worker
+  --server` with the worker token, `--types e2e.counter,cicada.dead-letters` and `--node-id boot-worker`: its start
+  hook creates `e2e.counter/started-boot-worker` with exactly one step, and SIGTERM exits 0.
+  `target/e2e-logs/executor-<time>.log` holds the logs of both workers. Teardown removes the three containers, their
+  anonymous volumes and the network, also after a failure.
 - `ContainerDockerTest` runs tenth: `DockerRuntime` of `cicada-containers` against the daemon `connect()` finds, as
   the `docker` CLI does, so no `DOCKER_HOST` is needed. It uses `postgres:18`, pulls `busybox:1.37.0` (removed first when no container uses it) and runs a
   `registry:2` with basic auth for the private pull, so it needs registry access. Everything it makes is named

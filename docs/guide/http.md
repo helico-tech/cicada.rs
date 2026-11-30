@@ -171,7 +171,7 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | 422 | Schema/decoder refused the payload, state, address or contract |
 | 503 | Store unavailable; operations may be retried according to their idempotency rules |
 | 500 | Unexpected server failure, including unreadable stored data |
-| 401/403 | Host authentication/authorization response |
+| 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from `serve --tokens-file`; a host's own layer may answer without these types |
 
 Ids and message type names are at most 200 characters; messages have at most 64 headers.
 `pinnedTo` must be a non-blank string of at most 200 characters with no NUL, or null; invalid pins are `400`.
@@ -253,10 +253,53 @@ Lost leases, contract mismatches and rejected commits are **200 tagged results**
 A completion whose answer was lost may have applied; `leaseLost` after a repeat does not settle it.
 After `rejected`, submit only the returned failure. Never rerun a finished handler or release its lease.
 
-Protect the type-registration and all lease routes with authentication. Epochs are fencing tokens, not secrets.
+Protect the type-registration and all lease routes with authentication; a `worker` token of
+[`serve --tokens-file`](app.md#run-it-as-a-binary) covers exactly the routes a worker needs. Epochs are fencing
+tokens, not secrets.
 Workers need type reads as well as writes. No sticky session is required, but every selected server must support the
 protocol (0.16.16 or newer). Size proxy/server body limits for a whole completion report, not one outgoing message:
 repeated 413 responses can exhaust the [claim limit](core.md#claim-limit).
+
+### The actor API over HTTP
+
+`cicada_client::HttpActorApi` (from 0.29.0, [ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
+[actor API](core.md#the-actor-api-of-start-up-code) of a worker over HTTP, which App gives its hooks and tasks.
+`HttpActorApi::new(client, &worker)` takes the worker's id and hosted types:
+
+<!-- doctest
+# use std::sync::Arc;
+# async fn example(worker: &cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {
+@@8
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::ActorApi;
+use cicada_client::{ActorClient, HttpActorApi};
+
+// No redirects: a redirect can send a POST again.
+let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+let client = ActorClient::with_client("https://actors.internal", http);
+let api: Arc<dyn ActorApi> = Arc::new(HttpActorApi::new(client, worker));
+assert!(api.store_node().is_none());
+```
+
+`create_actor_with` is `PUT /actors/{address}` (`201` is `true`, `200` is `false`), `send_message` is
+`POST /actors/{address}/messages` (`200` is a duplicate), and `watch` is `PUT /watches`, also for every type; the
+watcher must exist and take `Failed` and `Stopped`. `node_id()` and `hosted_types()` are the worker's, without a
+request. Only a send is retried, with the same id, on transport errors and `503` (`send_attempts`, 3 by default).
+Errors follow the response's status, never a problem body's, and each detail names the call:
+
+| Response | `ActorApiError` |
+| --- | --- |
+| 400, 409, 413, 422, a request the client cannot build | `Invalid` |
+| 404 with `urn:cicada:problem:no-such-type` / `no-such-instance` | `NoSuchType` / `NoSuchInstance` |
+| Any other 404, such as a wrong base URL | `Fatal` |
+| 408, 429, 502, 503, 504, transport failure or timeout | `Unavailable` |
+| 401, 403, 500, any other status, a success whose body does not decode | `Fatal` |
+
+A `409` is `Invalid` here and `Fatal` in the turn source. Use a client without redirects: with a following client a
+redirect resends a POST and is not `Fatal`, and too many redirects come out as `Unavailable`. The portable fixtures
+classify these statuses under `actorApi` in `status.json`.
 
 For a worker implementation in another language, test against the portable fixtures shipped from 0.18.12 onward.
 Download the archive matching your server version; for 0.20.0:
