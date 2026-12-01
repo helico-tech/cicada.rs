@@ -3,7 +3,7 @@
 Fast lane (test types of the sample service and an E2E step). Version: none (leave every version place and
 `CHANGELOG.md` alone).
 
-- [ ] 1. **The flow.** In `sample-service/src/e2e.rs`, add the flow `e2e.flow` (`E2eFlow`, run with `FlowActor`):
+- [x] 1. **The flow.** In `sample-service/src/e2e.rs`, add the flow `e2e.flow` (`E2eFlow`, run with `FlowActor`):
   input `E2eFlowInput { counter: String, child: Option<String> }` (camelCase JSON), output `u32`. Its code: send
   `CounterMsg::Step { seq: 1, hold_millis: 0 }` to `e2e.counter/<counter>`, creating it with its default state when
   absent (the flow's create target of a send); `sleep` 2 s (a public constant); when `child` is set, `request_flow`

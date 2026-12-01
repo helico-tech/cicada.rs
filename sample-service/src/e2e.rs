@@ -7,6 +7,8 @@
 //!   and the same record in state; comparing both shows at-least-once execution vs exactly-once effects (G4).
 //! - [`Flaky`]: fails a given number of times; senders attach a retry policy ([`flaky_retry`]: 3 attempts, 1 s apart)
 //!   or none, for `/outcomes` and retry checks.
+//! - [`E2eFlow`]: a durable flow, `e2e.flow`: a step to a counter, a durable sleep of [`FLOW_SLEEP`], and optionally a
+//!   child run it starts and waits for, so a test sees a flow's journal, sleep and reply run where it is hosted.
 //!
 //! The id they record is [`Turn::node_id`], the claim owner that ran the turn: a node's id on the store, or a worker's
 //! id over HTTP, never the server's. The constructors still take the node id they took before 0.20.3, so existing
@@ -20,6 +22,7 @@ use std::time::Duration;
 use chrono::Utc;
 use cicada::prelude::*;
 use cicada::time::Timestamp;
+use cicada_actors::{Flow, FlowOutcome, FlowRun, FlowState, Step, Target};
 use serde::{Deserialize, Serialize};
 
 /// A node's in-memory log of external side effects; what a crashed node did is lost with it, as in reality. Cheap to
@@ -469,5 +472,51 @@ impl Actor for FlakyActor {
             }
         }
         Ok(())
+    }
+}
+
+// ---- Flow ----
+
+/// How long each run of [`E2eFlow`] sleeps, durably, after its step.
+pub const FLOW_SLEEP: Duration = Duration::from_secs(2);
+
+/// The input of an [`E2eFlow`] run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct E2eFlowInput {
+    /// The id of the counter (`e2e.counter/<counter>`) the run sends one step to, created by the send when absent.
+    pub counter: String,
+    /// The key of a child run (`e2e.flow/<child>`) started after the sleep, whose counter is `<counter>-child`.
+    #[serde(default)]
+    pub child: Option<String>,
+}
+
+/// The flow `e2e.flow`: sends `Step { seq: 1 }` to its counter, sleeps [`FLOW_SLEEP`], then, with a child, starts the
+/// child run and waits for its outcome. It returns the number of runs in its chain: 1 without a child, the child's
+/// output + 1 with one.
+pub struct E2eFlow;
+
+impl Flow for E2eFlow {
+    const TYPE: &'static str = "e2e.flow";
+    type Input = E2eFlowInput;
+    /// The number of runs in the chain.
+    type Output = u32;
+
+    async fn run(&self, step: &mut Step, input: E2eFlowInput) -> Result<u32, HandlerError> {
+        let counter = Counter { id: input.counter.clone() };
+        let initial = CounterState::default();
+        step.send("step", Target::create(&counter, &initial), CounterMsg::Step { seq: 1, hold_millis: 0 }).await?;
+        step.sleep("sleep", FLOW_SLEEP).await?;
+        let Some(child) = input.child else {
+            return Ok(1);
+        };
+        let run = FlowRun::<E2eFlow>::named(child);
+        let initial = FlowState::new(E2eFlowInput { counter: format!("{}-child", input.counter), child: None });
+        let request = step.request_flow::<E2eFlow>("child", Target::child(&run, &initial)).await?;
+        match step.wait("child-done", &request).await? {
+            FlowOutcome::FlowDone { output, .. } => Ok(output + 1),
+            FlowOutcome::FlowCancelled { run } => Err(HandlerError::permanent(format!("{run} was cancelled"))),
+            FlowOutcome::FlowFailed { run, reason } => Err(HandlerError::permanent(format!("{run} failed: {reason}"))),
+        }
     }
 }

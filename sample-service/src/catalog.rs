@@ -24,7 +24,7 @@ use cicada_examples::timer::CheckoutActor;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::e2e::{CounterActor, EffectLog, FlakyActor, RecorderActor, SlowActor};
+use crate::e2e::{CounterActor, E2eFlow, EffectLog, FlakyActor, RecorderActor, SlowActor};
 use crate::fakes::Fakes;
 
 /// One actor type of the catalog, with its generic parameters erased.
@@ -135,6 +135,7 @@ impl Catalog {
             CatalogType::of(CounterActor::fresh()),
             CatalogType::of(RecorderActor::recording(effects)),
             CatalogType::of(FlakyActor),
+            CatalogType::of(FlowActor::new(E2eFlow)),
         ];
         let singletons = vec![
             Singleton::of(&Cleanup, &NoState {}),
