@@ -20,7 +20,7 @@ Fast lane (test types of the sample service and an E2E step). Version: none (lea
   whose node is `WORKER_ID`, and at least 4 s passed between the send and the first poll that saw `done`. Update the
   class's description in `e2e/README.md`. Verify:
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture` (Docker).
-- [ ] 3. **Handoff and finishing checks** (ADR 0083: no gate). `docs-handoff.md` says `None` (no user-visible
+- [x] 3. **Handoff and finishing checks** (ADR 0083: no gate). `docs-handoff.md` says `None` (no user-visible
   change; test types only) and `Version: none`. Run `cargo fmt --all --check`, `cargo clippy -p cicada-sample-service
   -p cicada-e2e --all-targets --all-features -- -D warnings`, `cargo test -p cicada-sample-service --all-features`,
   `cargo test -p cicada-e2e` (without Docker) and the E2E class of task 2 once more; commit.
