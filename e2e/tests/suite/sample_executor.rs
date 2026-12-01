@@ -5,15 +5,17 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use reqwest::Method;
 
 use cicada::api::MessageState;
+use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_e2e::cluster::{Node, eventually, run_id};
 use cicada_e2e::docker::{IMAGE, SingleNode, docker};
 use cicada_e2e::{Class, EXECUTOR_CONTAINERS, EXECUTOR_NETWORK, save_logs, step};
 use cicada_examples::registry::DeviceRegistry;
-use cicada_sample_service::e2e::{Counter, CounterMsg, CounterState};
+use cicada_sample_service::e2e::{Counter, CounterMsg, CounterState, E2eFlow, E2eFlowInput, FLOW_SLEEP};
 
 use crate::secs;
 
@@ -38,6 +40,7 @@ pub fn class() -> Class {
                 step!(a_counter_runs_under_the_worker_id),
                 step!(get_workers_lists_the_executor_and_get_nodes_only_the_server),
                 step!(a_worker_token_creates_sends_and_watches_and_no_more),
+                step!(a_flow_runs_in_the_worker_over_http),
                 step!(sigterm_stops_the_executor_with_exit_code_0),
             ],
         )
@@ -103,7 +106,7 @@ async fn start() {
         "-e", "CICADA_NODE_ID=exec-env",
         "-e", "CICADA_POLL_INTERVAL=200ms",
         IMAGE,
-        "worker", "--server", &target, "--types", "e2e.counter,e2e.slow,cicada.dead-letters", "--node-id", WORKER_ID,
+        "worker", "--server", &target, "--types", "e2e.counter,e2e.slow,e2e.flow,cicada.dead-letters", "--node-id", WORKER_ID,
     ];
     docker(&args, secs(120), true).await.unwrap();
 }
@@ -140,10 +143,10 @@ async fn the_executor_registers_the_selected_types_without_bootstrap() {
     let names = eventually("the executor registered its types", secs(90), async || {
         let mut names: Vec<String> = node.client.types().await?.into_iter().map(|t| t.name.to_string()).collect();
         names.sort();
-        Ok((names.len() == 3).then_some(names))
+        Ok((names.len() == 4).then_some(names))
     })
     .await;
-    assert_eq!(names, ["cicada.dead-letters", "e2e.counter", "e2e.slow"]);
+    assert_eq!(names, ["cicada.dead-letters", "e2e.counter", "e2e.flow", "e2e.slow"]);
     assert!(node.client.get(&DeviceRegistry).await.unwrap().is_none(), "no singleton");
     let dead_letters = node.get("/actors/cicada.dead-letters/_").await;
     assert_eq!(dead_letters.status, 404, "no dead letters: {dead_letters}");
@@ -205,7 +208,7 @@ async fn get_workers_lists_the_executor_and_get_nodes_only_the_server() {
     let executor = workers.iter().find(|w| w.id.as_str() == WORKER_ID).unwrap();
     let mut hosted = executor.hosted.clone();
     hosted.sort();
-    assert_eq!(hosted, ["cicada.dead-letters", "e2e.counter", "e2e.slow"]);
+    assert_eq!(hosted, ["cicada.dead-letters", "e2e.counter", "e2e.flow", "e2e.slow"]);
     assert_eq!(executor.status, cicada::runtime::NodeHealth::Alive);
     let nodes = node.client.nodes().await.unwrap();
     assert_eq!(nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["exec-server"], "{nodes:?}");
@@ -234,6 +237,34 @@ async fn a_worker_token_creates_sends_and_watches_and_no_more() {
     assert_eq!(node.await_finished(&sent.id).await.status, MessageState::Done);
     assert_eq!(node.get(&path).await.status, 200, "the operator reads");
     assert_eq!(node.delete(&path).await.status, 204, "the operator deletes");
+}
+
+/// A durable flow through the HTTP turn routes: only the executor hosts `e2e.flow`, so every turn of the parent run and
+/// of the child it starts ran in the worker. Both end done, the parent with 2, so the child's `FlowDone` reached it as
+/// its `Reply`; each counter holds one step under the worker id; and two durable sleeps took at least their time.
+async fn a_flow_runs_in_the_worker_over_http() {
+    let node = node();
+    let key = format!("flow-{}", run_id());
+    let child_key = format!("{key}-child");
+    let (parent, child) = (FlowRun::<E2eFlow>::named(&key), FlowRun::<E2eFlow>::named(&child_key));
+    let input = E2eFlowInput { counter: key.clone(), child: Some(child_key.clone()) };
+    assert!(node.client.create(&parent, &FlowState::<E2eFlowInput, u32>::new(input)).await.unwrap().created);
+    let sent_at = Instant::now();
+    node.client.send(&parent, FlowMsg::Continue).await.unwrap();
+    let state = eventually("the parent run is done", secs(60), async || {
+        let state: Option<FlowState<E2eFlowInput, u32>> = node.client.state(&parent).await?;
+        Ok(state.filter(|s| s.status != FlowStatus::Running))
+    })
+    .await;
+    let elapsed = sent_at.elapsed();
+    assert_eq!((state.status, state.output), (FlowStatus::Done, Some(2)), "{state:?}");
+    assert!(elapsed >= FLOW_SLEEP * 2, "two sleeps of {FLOW_SLEEP:?} took {elapsed:?}");
+    let state = node.state::<FlowState<E2eFlowInput, u32>, _>(&child).await;
+    assert_eq!((state.status, state.output), (FlowStatus::Done, Some(1)), "{state:?}");
+    for id in [key, child_key] {
+        let entries = node.state::<CounterState, _>(&Counter { id }).await.entries;
+        assert_eq!(entries.iter().map(|e| e.node.as_str()).collect::<Vec<_>>(), [WORKER_ID], "{entries:?}");
+    }
 }
 
 async fn sigterm_stops_the_executor_with_exit_code_0() {

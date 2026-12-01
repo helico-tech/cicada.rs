@@ -674,6 +674,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "cicada",
+ "cicada-actors",
  "cicada-client",
  "cicada-containers",
  "cicada-examples",

@@ -11,6 +11,8 @@ publish.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 cicada.workspace = true
+# The flow messages and states of the sample's test flow.
+cicada-actors.workspace = true
 cicada-client.workspace = true
 # The Docker backend under test in the container class (ADR 0056 allows it in a test crate).
 cicada-containers = { path = "../crates/cicada-containers", features = ["docker"] }

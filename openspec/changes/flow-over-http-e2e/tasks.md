@@ -12,7 +12,7 @@ Fast lane (test types of the sample service and an E2E step). Version: none (lea
   Update the module comment's list. Add it to `Catalog::build` in `catalog.rs` next to the other E2E types. Verify:
   `cargo test -p cicada-sample-service`, with the new contract snapshot written by `CICADA_UPDATE_CONTRACTS=true`
   and committed; a unit test with `TestActors` (virtual time) runs a parent with a child to `done` with output 2.
-- [ ] 2. **The E2E step.** In `e2e/tests/suite/sample_executor.rs`, add `e2e.flow` to the executor's `--types`, fix
+- [x] 2. **The E2E step.** In `e2e/tests/suite/sample_executor.rs`, add `e2e.flow` to the executor's `--types`, fix
   the type lists the class checks (registered types, the worker's hosted types), and add the step
   `a_flow_runs_in_the_worker_over_http` before the SIGTERM step: create `e2e.flow/flow-<run id>` with the input
   `{ counter: "flow-<run id>", child: "flow-<run id>-child" }`, send `FlowMsg::Continue`, wait (up to 60 s) until the
