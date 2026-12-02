@@ -61,5 +61,7 @@ None.
 
 ## Status
 
-All text above is proposed; no protected prose was edited. Checks: see the report of the build (the finishing checks of
-`cicada-app`, the docs and doctest checks of `cicada-examples`, the E2E class `SampleExecutorTest`).
+All text above is proposed; no protected prose was edited. Checks that pass: `cargo fmt --all --check`, `cargo clippy
+-p cicada-app --all-targets --all-features -- -D warnings`, `cargo test -p cicada-app --all-features` (with
+PostgreSQL), `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill`, `cargo deny check advisories`, the
+E2E class `SampleExecutorTest` (7 passed) and `openspec validate log-filter-caps-bollard --strict`.

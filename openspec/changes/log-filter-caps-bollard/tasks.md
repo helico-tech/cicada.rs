@@ -15,7 +15,7 @@ Normal lane, `Release: now`. Version: 0.29.4. Follow `design.md`; the spec is `s
   `CHANGELOG.md` (start the section if it is not there; see builder.md, Version); `docs-handoff.md` from the design's
   "Docs this breaks". No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p
   cicada-examples --test docs`.
-- [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app
+- [x] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-app --all-features`; `cargo test -p
   cicada-examples --doc`; the E2E class this touches through `serve`'s logging: `CICADA_E2E=1
   CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`; `openspec validate
