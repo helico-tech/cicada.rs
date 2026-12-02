@@ -47,6 +47,19 @@ pub fn no_config() -> Env {
     Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/cicada/config.toml".to_owned())])
 }
 
+/// An output whose writes fail, as a closed pipe.
+pub struct Broken;
+
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("the pipe is closed"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Runs `app` with `args` (the name of the program first) and `env`, and no stop; its output, or the error.
 pub async fn run(app: App, env: &Env, list: &[&str]) -> Result<String, AppError> {
     let out = Out::default();
@@ -76,6 +89,16 @@ impl Running {
         };
         let task = tokio::spawn(app.run_with(args(list), env.clone(), out.clone(), shutdown));
         Self { out, stop: Some(stop), task }
+    }
+
+    /// Starts `app` with `args` and `env`, writing to `writer`; [`Self::out`] stays empty.
+    pub fn spawn_writing(app: App, env: &Env, list: &[&str], writer: impl Write + Send + 'static) -> Self {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let shutdown = async move {
+            let _ = stopped.await;
+        };
+        let task = tokio::spawn(app.run_with(args(list), env.clone(), writer, shutdown));
+        Self { out: Out::default(), stop: Some(stop), task }
     }
 
     /// Starts `serve` and waits until it takes requests; its base URL.

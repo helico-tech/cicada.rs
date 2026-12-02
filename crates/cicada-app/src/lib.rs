@@ -338,7 +338,7 @@ impl App {
     /// program, as [`std::env::args_os`] does. `shutdown` stops `serve` and `worker`, and is watched from the moment
     /// the command begins; the other commands do not look at it. It never ends the process and sets up no logging: the
     /// help and the version go to `out` and return `Ok`, and `serve` writes `Listening on http://<address>` there when
-    /// it takes requests.
+    /// it takes requests; a failed write of that line is logged as a warning and ignored, and `serve` goes on serving.
     // The signature promises a future that is `Send` and `'static`, and the compiler checks it.
     #[allow(clippy::manual_async_fn)]
     pub fn run_with(

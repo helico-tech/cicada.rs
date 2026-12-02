@@ -355,10 +355,10 @@ pub(crate) async fn serve(
     }
     let tasks = Tasks::start(parts.tasks, &api(&system), &stop).await;
     let grace = settings.node.shutdown_grace_period;
+    // Whoever reads the output can no longer read the line, so a closed output (`| head -1`) does not stop the node.
     let written = writeln!(out, "Listening on http://{address}").and_then(|()| out.flush());
     if let Err(e) = written {
-        stop_all(&system, &store, tasks, grace).await?;
-        return Err(AppError::Failed(anyhow!(e).context("cannot write to the output")));
+        tracing::warn!("cannot write \"Listening on\" to the output: {e}");
     }
     tracing::info!("Serving the HTTP API on {address}");
     serve_and_close(listener, routes, &system, &store, tasks, grace, DRAIN).await

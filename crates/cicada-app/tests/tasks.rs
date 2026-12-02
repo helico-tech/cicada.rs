@@ -3,8 +3,8 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -12,7 +12,7 @@ use cicada::store::SqliteOptions;
 use cicada::{ActorApi, ActorSystem, Store};
 use cicada_app::{App, AppError, Stopping};
 
-use crate::common::{CounterActor, Out, Registry, RegistryActor, Running, TempDb, args, eventually, run};
+use crate::common::{Broken, CounterActor, Out, Registry, RegistryActor, Running, TempDb, eventually, run};
 
 const LOOPBACK_ANY: [&str; 4] = ["myapp", "serve", "--listen", "127.0.0.1:0"];
 
@@ -177,31 +177,32 @@ async fn a_stop_of_a_worker_ends_its_task_with_exit_code_0() {
     assert!(saw.get());
 }
 
-/// An output that cannot be written to.
-struct Broken;
-
-impl std::io::Write for Broken {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::other("the pipe is closed"))
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Scenario: The server fails after the tasks started (the write of `Listening on`).
+/// Scenario: The output fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_write_of_listening_on_stops_the_tasks() {
+async fn serve_goes_on_serving_when_the_write_of_listening_on_fails() {
     let db = TempDb::new();
     let saw = Flag::default();
-    let app = App::new().host(CounterActor).task("runner", waits(saw.clone()));
-    let error =
-        app.run_with(args(&LOOPBACK_ANY), db.env(), Broken, std::future::pending()).await.expect_err("it fails");
-    assert_eq!(error.exit_code(), 1);
-    assert!(error.to_string().contains("cannot write to the output"), "{error}");
-    assert!(saw.get(), "the task saw Stopping before the command ended");
-    assert_eq!(nodes(&db).await, 0, "the node stopped");
+    let listen = Arc::new(Mutex::new(None));
+    let record = listen.clone();
+    let app = App::new()
+        .host(CounterActor)
+        .http_with(move |api, _, ctx| {
+            *record.lock().unwrap() = Some(ctx.listen);
+            api
+        })
+        .task("runner", waits(saw.clone()));
+    let node = Running::spawn_writing(app, &db.env(), &LOOPBACK_ANY, Broken);
+    eventually("the routes were built", || async { listen.lock().unwrap().is_some() }).await;
+    let base = format!("http://{}", listen.lock().unwrap().unwrap());
+    let http = reqwest::Client::new();
+    eventually("GET /ready answers 200", || async {
+        http.get(format!("{base}/ready")).send().await.is_ok_and(|r| r.status() == StatusCode::OK)
+    })
+    .await;
+    assert!(!node.is_finished(), "serve goes on");
+    assert!(!saw.get(), "the task has not seen Stopping");
+    node.stop().await.expect("the stop ends the command with Ok");
+    assert!(saw.get(), "the task saw Stopping at the stop");
 }
 
 /// Two tasks with one name refuse `serve` and `worker`; the operator commands run no task.
