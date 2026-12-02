@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -90,8 +91,22 @@ impl Hosting {
     }
 }
 
-/// A function of `App::http`.
-pub(crate) type HttpFn = Box<dyn FnOnce(Router, &ActorSystem) -> Router + Send>;
+/// A function of `App::http` or `App::http_with`.
+pub(crate) type HttpFn = Box<dyn FnOnce(Router, &ActorSystem, &HttpContext) -> Router + Send>;
+
+/// What a function of [`App::http_with`](crate::App::http_with) learns about `serve`. Its fields are read as they
+/// are; it is built only by `App`, and fields may be added.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HttpContext {
+    /// The address `serve` is bound to: the real port for `--listen 127.0.0.1:0`, the address of `Listening on
+    /// http://…`. `0.0.0.0`, `::` and `::ffff:127.0.0.1` are not loopback by
+    /// [`IpAddr::is_loopback`](std::net::IpAddr::is_loopback).
+    pub listen: SocketAddr,
+    /// Whether `serve` checks the tokens of `--tokens-file` or `CICADA_TOKENS_FILE` on the API. Routes a host merges
+    /// are never checked by it (ADR 0087); it says nothing about the host's own layers.
+    pub token_check: bool,
+}
 /// A function of `App::on_start`.
 pub(crate) type OnStartFn = Box<dyn FnOnce(Arc<dyn ActorApi>) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
@@ -318,9 +333,17 @@ pub(crate) async fn serve(
             return Err(AppError::Failed(anyhow!(e).context(format!("cannot listen on {}", settings.listen))));
         }
     };
+    let address = match listener.local_addr() {
+        Ok(address) => address,
+        Err(e) => {
+            store.close().await;
+            return Err(AppError::Failed(anyhow!(e).context(format!("cannot listen on {}", settings.listen))));
+        }
+    };
+    let context = HttpContext { listen: address, token_check: tokens.is_some() };
     let system = build(parts.types, parts.observers, &settings, &store);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
-    let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system, tokens))) {
+    let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system, tokens, &context))) {
         Ok(routes) => routes,
         Err(panic) => {
             store.close().await;
@@ -332,13 +355,6 @@ pub(crate) async fn serve(
     }
     let tasks = Tasks::start(parts.tasks, &api(&system), &stop).await;
     let grace = settings.node.shutdown_grace_period;
-    let address = match listener.local_addr() {
-        Ok(address) => address,
-        Err(e) => {
-            stop_all(&system, &store, tasks, grace).await?;
-            return Err(AppError::Failed(e.into()));
-        }
-    };
     let written = writeln!(out, "Listening on http://{address}").and_then(|()| out.flush());
     if let Err(e) = written {
         stop_all(&system, &store, tasks, grace).await?;
@@ -646,15 +662,15 @@ fn build(
     }
 }
 
-/// The API, behind the token check when there are `tokens`, with the host's functions applied in order over it, behind
-/// `/ready`, which `App` answers outside the host's router: no layer of the host covers it, and a route `/ready` of the
-/// host is never reached.
-fn routes(http: Vec<HttpFn>, system: &ActorSystem, tokens: Option<Tokens>) -> Router {
+/// The API, behind the token check when there are `tokens`, with the host's functions applied in order over it with
+/// `context`, behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it, and a
+/// route `/ready` of the host is never reached.
+fn routes(http: Vec<HttpFn>, system: &ActorSystem, tokens: Option<Tokens>, context: &HttpContext) -> Router {
     let api = match tokens {
         Some(tokens) => tokens::guard(actor_api(system.clone()), tokens),
         None => actor_api(system.clone()),
     };
-    let api = http.into_iter().fold(api, |router, f| f(router, system));
+    let api = http.into_iter().fold(api, |router, f| f(router, system, context));
     actor_health(system.clone(), "/ready").fallback_service(api)
 }
 

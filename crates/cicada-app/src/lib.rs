@@ -79,8 +79,8 @@ use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
 
 use crate::command::Parsed;
-pub use crate::node::Stopping;
 use crate::node::{HostTask, HostedType, HttpFn, OnStartFn, Parts, Stop};
+pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};
 
 /// Environment variables, by name: the process environment in [`App::run`], a literal map in tests.
@@ -197,8 +197,25 @@ impl App {
     /// reached. A route that the API has already makes axum panic while the router is built: the panic hook of the
     /// process prints axum's message to standard error, and then the command fails with that message as its error (exit
     /// code 1), before the node starts. `App` leaves the hook alone, as it is shared by every thread of the process.
-    /// Functions of several calls apply in the order of the calls.
+    /// Functions of several calls apply in the order of the calls. [`Self::http_with`] also gives `f` the address
+    /// `serve` listens on.
     pub fn http(mut self, f: impl FnOnce(Router, &ActorSystem) -> Router + Send + 'static) -> Self {
+        self.http.push(Box::new(move |router, system, _: &HttpContext| f(router, system)));
+        self
+    }
+
+    /// As [`Self::http`], with an [`HttpContext`]: the address `serve` is bound to and whether it checks the tokens of
+    /// a tokens file. A host can merge routes that no token check covers only when `serve` listens on loopback, for
+    /// example. Functions of this method and of [`Self::http`] apply in the order of the calls.
+    ///
+    /// ```
+    /// # use axum::Router;
+    /// # fn dashboard() -> Router { Router::new() }
+    /// cicada_app::App::new().http_with(|router, _system, ctx| {
+    ///     if ctx.listen.ip().is_loopback() { router.merge(dashboard()) } else { router }
+    /// });
+    /// ```
+    pub fn http_with(mut self, f: impl FnOnce(Router, &ActorSystem, &HttpContext) -> Router + Send + 'static) -> Self {
         self.http.push(Box::new(f));
         self
     }

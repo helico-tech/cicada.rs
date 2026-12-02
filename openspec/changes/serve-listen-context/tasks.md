@@ -2,7 +2,7 @@
 
 Normal lane. Version: 0.29.3. Follow `design.md`; the spec is `specs/app/spec.md`. Factory's ask (epic 0021).
 
-- [ ] 1. **`HttpContext` and `App::http_with`.** The type of decision 2 at the crate root of `cicada-app`, with rustdoc
+- [x] 1. **`HttpContext` and `App::http_with`.** The type of decision 2 at the crate root of `cicada-app`, with rustdoc
   on each field (`token_check`: merged routes are never checked by it, ADR 0087); `App::http_with` of decision 1;
   `HttpFn` takes the context and `App::http` wraps its closure; the rustdoc of `App::http` points to `App::http_with`.
   Verify: `cargo build -p cicada-app`, `cargo test -p cicada-app --lib` (the unit test of `routes` in `node.rs` passes
