@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.29.3 — unreleased
+## 0.29.3 — 2026-12-02
 
 A host that adds HTTP routes to `serve` can see the address `serve` listens on, and a closed stdout no longer stops
 `serve`.
