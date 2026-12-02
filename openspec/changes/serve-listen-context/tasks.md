@@ -7,7 +7,7 @@ Normal lane. Version: 0.29.3. Follow `design.md`; the spec is `specs/app/spec.md
   `HttpFn` takes the context and `App::http` wraps its closure; the rustdoc of `App::http` points to `App::http_with`.
   Verify: `cargo build -p cicada-app`, `cargo test -p cicada-app --lib` (the unit test of `routes` in `node.rs` passes
   a context).
-- [ ] 2. **The bound address.** `serve` reads `local_addr` right after the bind (decision 3), builds the context from
+- [x] 2. **The bound address.** `serve` reads `local_addr` right after the bind (decision 3), builds the context from
   it and `tokens.is_some()`, and passes it to `routes`. Verify: the socket tests of the design's Tests in
   `crates/cicada-app/tests/app.rs` (port 0 equals the printed address; `token_check` without and with a tokens file;
   `http` then `http_with` in the order of the calls); the existing `App::http` tests still pass.

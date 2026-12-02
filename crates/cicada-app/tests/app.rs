@@ -3,8 +3,8 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -18,7 +18,7 @@ use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::runtime::{NodeConfig, NodeState};
 use cicada::store::{MessageStatus, NodeId, OutcomeStatus, SqliteOptions};
 use cicada::{ActorSystem, Store};
-use cicada_app::{App, AppError, Env, node_command};
+use cicada_app::{App, AppError, Env, HttpContext, node_command};
 use cicada_client::ActorClient;
 
 use crate::common::{
@@ -379,6 +379,45 @@ async fn a_route_that_clashes_with_the_api_fails_before_the_node_starts() {
     assert!(error.to_string().contains("the HTTP routes cannot be built"), "{error}");
     assert!(!ran.load(Ordering::SeqCst));
     assert_eq!(registered(&db).await, 0, "the node did not start");
+}
+
+/// `counter_app` with a function of `App::http_with` that records its context.
+fn recording_app() -> (App, Arc<Mutex<Option<HttpContext>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let record = seen.clone();
+    let app = counter_app().http_with(move |api, _, ctx| {
+        *record.lock().unwrap() = Some(ctx.clone());
+        api
+    });
+    (app, seen)
+}
+
+/// Scenario: Port 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_with_sees_the_bound_address_of_port_0() {
+    let db = TempDb::new();
+    let (app, seen) = recording_app();
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_ANY).await;
+    let ctx = seen.lock().unwrap().clone().expect("the function ran");
+    assert_eq!(format!("http://{}", ctx.listen), base);
+    assert_ne!(ctx.listen.port(), 0);
+    assert!(ctx.listen.ip().is_loopback());
+    assert!(!ctx.token_check, "no tokens file");
+    node.stop().await.unwrap();
+}
+
+/// Scenario: Both methods.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_and_http_with_apply_in_the_order_of_the_calls() {
+    let db = TempDb::new();
+    let app = counter_app()
+        .http(|api, _| api.route("/a", get(|| async { "a" })))
+        .http_with(|api, _, _| api.layer(middleware::from_fn(require_token)));
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_ANY).await;
+    let http = reqwest::Client::new();
+    assert_eq!(http.get(format!("{base}/a")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(http.get(format!("{base}/a")).bearer_auth("t1").send().await.unwrap().status(), StatusCode::OK);
+    node.stop().await.unwrap();
 }
 
 /// Scenario: An actor that must exist.
@@ -903,6 +942,20 @@ async fn without_a_tokens_file_every_route_answers_as_before() {
         assert_eq!(http.get(format!("{base}{path}")).send().await.unwrap().status(), StatusCode::OK, "{path}");
     }
     node.stop().await.unwrap();
+}
+
+/// Scenario: The token check.
+#[tokio::test]
+async fn http_with_sees_whether_serve_checks_tokens() {
+    let (app, seen) = recording_app();
+    let without = TempDb::new();
+    let (node, _) = Running::serve(app, &without.env(), &LOOPBACK_ANY).await;
+    assert!(!seen.lock().unwrap().as_ref().unwrap().token_check);
+    node.stop().await.unwrap();
+    let (app, seen) = recording_app();
+    let guarded = Guarded::start(app).await;
+    assert!(seen.lock().unwrap().as_ref().unwrap().token_check);
+    guarded.node.stop().await.unwrap();
 }
 
 /// Scenario: A missing file. Scenario: A plain token pasted into the file.
