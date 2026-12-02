@@ -47,5 +47,5 @@ None.
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` (passes; see the build report). The text above is proposed; no
-protected prose is written yet.
+Ran `cargo test -p cicada-examples --test docs` (11 passed), `--doc` (59 passed) and `--test skill` (18 passed). The
+text above is proposed; no protected prose is written yet.
