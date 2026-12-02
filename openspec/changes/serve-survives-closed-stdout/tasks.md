@@ -16,7 +16,7 @@ the spec is `specs/app/spec.md`. Factory's bug report of 2026-12-02.
 - [x] 4. **Changelog and handoff.** A Fixed line under `## 0.29.3 — unreleased` in `CHANGELOG.md`; `docs-handoff.md`
   from the design's "Docs this breaks". No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test
   -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app -p
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app -p
   cicada-sample-service --all-targets --all-features -- -D warnings`; `cargo test -p cicada-app --all-features`;
   `cargo test -p cicada-sample-service`; the E2E class this touches through `serve` and the sample service:
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`; `openspec validate

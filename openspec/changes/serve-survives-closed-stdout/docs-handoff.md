@@ -34,4 +34,8 @@ None.
 
 ## Status
 
-Checks are listed in the builder's report. All text above is proposed; no protected prose was edited.
+`cargo fmt --all --check`, `cargo clippy -p cicada-app -p cicada-sample-service --all-targets --all-features -- -D
+warnings`, `cargo test -p cicada-app --all-features`, `cargo test -p cicada-sample-service`, `cargo test -p
+cicada-examples --test docs`, the E2E class `SampleExecutorTest` (7 passed) and `openspec validate
+serve-survives-closed-stdout --strict` pass. All text above is proposed; no protected prose was edited, and none is
+written yet.
