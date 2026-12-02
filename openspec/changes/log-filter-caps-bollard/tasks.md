@@ -11,7 +11,7 @@ Normal lane, `Release: now`. Version: 0.29.4. Follow `design.md`; the spec is `s
 - [x] 2. **`init_logging`.** Decision 4 through a private filter function, `try_init` kept; the rustdoc of `App::run`
   names the cap. Verify: the unit test of that function for `RUST_LOG=debug` and a `RUST_LOG` that does not parse;
   `cargo test -p cicada-app --test app`.
-- [ ] 3. **Changelog and handoff.** A Security (or Fixed) line and an Added line under `## 0.29.4 — unreleased` in
+- [x] 3. **Changelog and handoff.** A Security (or Fixed) line and an Added line under `## 0.29.4 — unreleased` in
   `CHANGELOG.md` (start the section if it is not there; see builder.md, Version); `docs-handoff.md` from the design's
   "Docs this breaks". No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p
   cicada-examples --test docs`.

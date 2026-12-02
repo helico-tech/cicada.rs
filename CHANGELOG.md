@@ -9,10 +9,26 @@ moves: a correction is a new version.
 
 ## 0.29.4 — unreleased
 
-A flow can write a log line once per run instead of once per turn.
+`RUST_LOG=debug` no longer writes the secret environment of a container to the log: the logging of `App::run` keeps
+bollard at `info`, and `cicada_app::log_filter` gives a host's own subscriber the same cap. A flow can write a log
+line once per run instead of once per turn.
+
+### Security
+
+- `cicada-app`: the logging of `serve` and `worker` (`App::run`) never writes an event or span of the target `bollard`
+  or `bollard::…` below `info`, whatever `RUST_LOG` says (`bollard=debug`, `bollard::docker=trace` and span directives
+  such as `[run]=debug` included). bollard logs Docker request bodies, `secret_env` of a container included, at
+  `debug`, also through the `log` crate. `RUST_LOG` that is missing or does not parse still means `info,sqlx=warn`;
+  other output is unchanged. Covered by `the_logging_of_run_caps_bollard` in `crates/cicada-app/src/logging.rs`.
 
 ### Added
 
+- `cicada-app`: `cicada_app::log_filter(directives)` returns the per-layer filter of `App::run`: the `EnvFilter` of
+  `directives` with the cap on `bollard`, or the `ParseError` of a directive that does not parse. A host with its own
+  subscriber puts it on each layer that writes:
+  `registry().with(fmt::layer().with_filter(cicada_app::log_filter("debug")?)).init()`; a layer without it writes what
+  its own filter lets through. Covered by the tests of `crates/cicada-app/src/logging.rs`, including a `log` record of
+  target `bollard::docker` through the `log` bridge.
 - `cicada-actors`: `Step::replaying()` is true while the journal holds saved entries ahead of this point of the flow, or
   once a helper of this execution suspended it. `if !step.replaying() { tracing::info!(…) }` between steps writes the
   line once per run, in the turn that first reaches it, at least once: a turn that fails before its commit, such as a
