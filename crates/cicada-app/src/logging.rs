@@ -7,7 +7,33 @@ use tracing::{Level, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::{FilterExt, ParseError};
 use tracing_subscriber::layer::{Context, Filter};
+use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
+
+/// The directives when `RUST_LOG` is missing or does not parse.
+const DEFAULT_DIRECTIVES: &str = "info,sqlx=warn";
+
+/// The logging of `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`], with colours only on
+/// a terminal; nothing when the process has logging already. `try_init` also forwards the records of the `log` crate,
+/// through which bollard logs.
+pub(crate) fn init() {
+    let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let filter = run_filter(std::env::var("RUST_LOG").ok().as_deref());
+    let _ = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_ansi(ansi).with_filter(filter))
+        .try_init();
+}
+
+/// [`log_filter`] of `rust_log`, or of the default directives when it is missing or does not parse.
+fn run_filter<S>(rust_log: Option<&str>) -> impl Filter<S> + Send + Sync + 'static
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    match rust_log.map(log_filter) {
+        Some(Ok(filter)) => filter,
+        _ => log_filter(DEFAULT_DIRECTIVES).expect("the default directives parse"),
+    }
+}
 
 /// The filter of a layer that writes logs: the [`EnvFilter`] of `directives` (the syntax of `RUST_LOG`, such as
 /// `info,sqlx=warn`), with a cap that never lets an event or span of the target `bollard` or `bollard::…` through below
@@ -89,9 +115,16 @@ mod tests {
 
     /// The events `emit` sends that reach a layer filtered by `log_filter(directives)`.
     fn reaching(directives: &str, emit: impl FnOnce()) -> Vec<(String, Level)> {
+        reaching_through(log_filter(directives).unwrap(), emit)
+    }
+
+    /// The events `emit` sends that reach a layer filtered by `filter`.
+    fn reaching_through(
+        filter: impl Filter<tracing_subscriber::Registry> + Send + Sync + 'static,
+        emit: impl FnOnce(),
+    ) -> Vec<(String, Level)> {
         let recorder = Recorder::default();
-        let subscriber =
-            tracing_subscriber::registry().with(recorder.clone().with_filter(log_filter(directives).unwrap()));
+        let subscriber = tracing_subscriber::registry().with(recorder.clone().with_filter(filter));
         tracing::subscriber::with_default(subscriber, emit);
         recorder.0.lock().unwrap().clone()
     }
@@ -158,5 +191,20 @@ mod tests {
             record(log::Level::Info);
         });
         assert_eq!(got, [event("bollard::docker", Level::INFO)]);
+    }
+
+    #[test]
+    fn the_logging_of_run_caps_bollard() {
+        let emit = || {
+            tracing::debug!(target: "bollard", "body");
+            tracing::info!(target: "bollard", "kept");
+            tracing::debug!(target: "cicada", "debug only");
+        };
+        let debug = reaching_through(run_filter(Some("debug")), emit);
+        assert_eq!(debug, [event("bollard", Level::INFO), event("cicada", Level::DEBUG)]);
+        let unparsed = reaching_through(run_filter(Some("cicada=loud")), emit);
+        assert_eq!(unparsed, [event("bollard", Level::INFO)]);
+        let missing = reaching_through(run_filter(None), emit);
+        assert_eq!(missing, [event("bollard", Level::INFO)]);
     }
 }

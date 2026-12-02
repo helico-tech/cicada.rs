@@ -309,11 +309,12 @@ impl App {
     }
 
     /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `serve` and
-    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`, `info,sqlx=warn` when unset,
-    /// unless the process has logging already) and stops the node on SIGTERM or SIGINT; for an operator command it
-    /// installs nothing. Returns the exit code: 0 for success, the help, the version and a node that was stopped, 2 for
-    /// a command line that cannot be used, 1 for a command that failed; an error is printed to standard error as
-    /// `error: …`. It must not be called inside a runtime.
+    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`, `info,sqlx=warn` when unset or
+    /// when it does not parse, with the cap of [`log_filter`] on `bollard`, unless the process has logging already) and
+    /// stops the node on SIGTERM or SIGINT; for an operator command it installs nothing. Returns the exit code: 0 for
+    /// success, the help, the version and a node that was stopped, 2 for a command line that cannot be used, 1 for a
+    /// command that failed; an error is printed to standard error as `error: …`. It must not be called inside a
+    /// runtime.
     pub fn run(self) -> ExitCode {
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(self.run_async()),
@@ -328,7 +329,7 @@ impl App {
     pub async fn run_async(self) -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().collect();
         let shutdown: Pin<Box<dyn Future<Output = ()> + Send>> = if !self.types.is_empty() && node_command(&args) {
-            init_logging();
+            logging::init();
             Box::pin(shutdown_signal())
         } else {
             Box::pin(std::future::pending())
@@ -513,15 +514,6 @@ fn exit_code(result: Result<(), AppError>) -> ExitCode {
             ExitCode::from(e.exit_code())
         }
     }
-}
-
-/// `tracing` to standard output, filtered by `RUST_LOG`, with colours only on a terminal; nothing when the process has
-/// logging already.
-fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,sqlx=warn"));
-    let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(ansi).try_init();
 }
 
 /// Completes on SIGTERM (`docker stop`, Kubernetes) or SIGINT (Ctrl-C). The handlers are installed at once, so that

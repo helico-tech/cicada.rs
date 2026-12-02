@@ -8,7 +8,7 @@ Normal lane, `Release: now`. Version: 0.29.4. Follow `design.md`; the spec is `s
   Verify: `cargo test -p cicada-app --lib` with the tests of the design's Tests (tracing events, the span directive,
   `bollardx`, a bad directive, and the `log::Record` path through `tracing_log::format_trace`; `log` and `tracing-log`
   as dev-dependencies, `cargo deny check advisories` clean).
-- [ ] 2. **`init_logging`.** Decision 4 through a private filter function, `try_init` kept; the rustdoc of `App::run`
+- [x] 2. **`init_logging`.** Decision 4 through a private filter function, `try_init` kept; the rustdoc of `App::run`
   names the cap. Verify: the unit test of that function for `RUST_LOG=debug` and a `RUST_LOG` that does not parse;
   `cargo test -p cicada-app --test app`.
 - [ ] 3. **Changelog and handoff.** A Security (or Fixed) line and an Added line under `## 0.29.4 — unreleased` in
