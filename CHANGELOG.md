@@ -7,6 +7,22 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.29.3 — unreleased
+
+A host that adds HTTP routes to `serve` can see the address `serve` listens on.
+
+### Added
+
+- `cicada-app`: `App::http_with(|router, system, ctx| …)` works as `App::http` and also gives the function an
+  `HttpContext` (`cicada_app::HttpContext`, `#[non_exhaustive]`, built only by `App`): `listen`, the address `serve` is
+  bound to (the real port for `--listen 127.0.0.1:0`, the address of `Listening on http://…`), and `token_check`,
+  whether `serve` checks the tokens of `--tokens-file` or `CICADA_TOKENS_FILE`. Routes a host merges are never checked
+  by the tokens file (ADR 0087), so a host can merge routes without a check of its own only when
+  `ctx.listen.ip().is_loopback()`. Functions of `App::http` and `App::http_with` apply in the order of the calls;
+  `App::http` is unchanged. Covered by `http_with_sees_the_bound_address_of_port_0`,
+  `http_with_sees_whether_serve_checks_tokens` and `http_and_http_with_apply_in_the_order_of_the_calls` in
+  `crates/cicada-app/tests/app.rs`.
+
 ## 0.29.2 — 2026-11-30
 
 A container can get resource limits (ulimits), such as no core dumps for a container that holds secret files.
