@@ -453,6 +453,65 @@ fn the_binary_serves_and_stops_on_sigterm_with_exit_code_0() {
     assert_eq!(status.code(), Some(0), "{stderr}");
 }
 
+/// app, Scenario: The binary's stdout is closed. The first write of the binary, `Listening on`, fails: it still
+/// answers, and stops on SIGTERM with exit code 0.
+#[cfg(unix)]
+#[test]
+fn the_binary_with_a_closed_stdout_serves_and_stops_on_sigterm_with_exit_code_0() {
+    use std::process::{Command, Stdio};
+
+    let db = temp_db();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let address = format!("127.0.0.1:{port}");
+    // The reader is gone before the spawn, so the first write always fails; dropping it later would race the write.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    // A file, so the subscriber's own error lines cannot fill a pipe and block the child.
+    let stderr = tempfile::NamedTempFile::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
+        .args(["serve", "--listen", &address])
+        .env_clear()
+        .env("CICADA_STORE", &db.path)
+        .env("RUST_LOG", "info")
+        .stdout(writer)
+        .stderr(Stdio::from(stderr.reopen().unwrap()))
+        .spawn()
+        .expect("the binary starts");
+    let log = || std::fs::read_to_string(stderr.path()).unwrap();
+    let ready = || -> Option<String> {
+        let mut socket = std::net::TcpStream::connect(&address).ok()?;
+        socket.write_all(b"GET /ready HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n").ok()?;
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut socket, &mut answer).ok()?;
+        Some(answer)
+    };
+    let started = Instant::now();
+    loop {
+        if ready().is_some_and(|answer| answer.starts_with("HTTP/1.1 200")) {
+            break;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the binary ended before it was ready: {status}: {}", log());
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "GET /ready did not answer 200: {}", log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let killed = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(killed.success());
+    let stopped = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if stopped.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            panic!("the binary did not stop on SIGTERM: {}", log());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0), "{}", log());
+}
+
 // ---- the executor: the sample without bootstrap ----
 
 /// A `worker` of a sample definition, running in the background until [`Worker::stop`].

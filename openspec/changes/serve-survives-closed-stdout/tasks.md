@@ -9,7 +9,7 @@ the spec is `specs/app/spec.md`. Factory's bug report of 2026-12-02.
   (address through `App::http_with`, `GET /ready` 200, the task has not seen `Stopping`, the stop ends with `Ok`).
 - [x] 2. **The log line.** The warning found in a captured log, in a test binary of its own as `tests/token_logs.rs`.
   Verify: `cargo test -p cicada-app --test <that binary>`.
-- [ ] 3. **The binary with a closed stdout.** The process test of the design in `sample-service/tests/sample_service.rs`
+- [x] 3. **The binary with a closed stdout.** The process test of the design in `sample-service/tests/sample_service.rs`
   (a `std::io::pipe()` whose reader is dropped before the spawn, stderr to a file, `GET /ready` 200, SIGTERM ends it
   with exit code 0 within a deadline). If it hangs, report it as a design question. Verify: `cargo test -p
   cicada-sample-service --test sample_service`.
