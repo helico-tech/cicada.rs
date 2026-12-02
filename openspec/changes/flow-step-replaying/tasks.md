@@ -11,7 +11,7 @@ Normal lane. Version: 0.29.4. Follow `design.md`; the spec is `specs/flows/spec.
   point over a run of several turns, the armed `Continue` delivered now during the sleep, a public `Continue` while
   parked; a step closure that fails once retryably makes the point before it count 2). Verify: `cargo test -p
   cicada-actors --test flow`.
-- [ ] 3. **Changelog and handoff.** An Added line under `## 0.29.4 — unreleased` in `CHANGELOG.md` (start the
+- [x] 3. **Changelog and handoff.** An Added line under `## 0.29.4 — unreleased` in `CHANGELOG.md` (start the
   section if it is not there; see builder.md, Version); `docs-handoff.md` from the design's "Docs this breaks". No edit
   to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
 - [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-actors

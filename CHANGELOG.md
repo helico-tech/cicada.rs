@@ -7,6 +7,22 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.29.4 — unreleased
+
+A flow can write a log line once per run instead of once per turn.
+
+### Added
+
+- `cicada-actors`: `Step::replaying()` is true while the journal holds saved entries ahead of this point of the flow, or
+  once a helper of this execution suspended it. `if !step.replaying() { tracing::info!(…) }` between steps writes the
+  line once per run, in the turn that first reaches it, at least once: a turn that fails before its commit, such as a
+  step closure's retryable error, writes it again. Never put an effect that must not repeat there, and never branch on
+  it or call a helper only under it. Over a `Cleanup` it reads the cleanup journal. Covered by
+  `replaying_holds_ahead_of_saved_entries_and_after_a_suspension_in_the_same_execution` in
+  `crates/cicada-actors/src/flow.rs` and
+  `a_mark_under_not_replaying_is_noted_once_per_point_and_again_by_a_retried_turn` in
+  `crates/cicada-actors/tests/flow.rs`.
+
 ## 0.29.3 — 2026-12-02
 
 A host that adds HTTP routes to `serve` can see the address `serve` listens on, and a closed stdout no longer stops
