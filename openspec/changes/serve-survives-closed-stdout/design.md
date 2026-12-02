@@ -49,3 +49,8 @@ line and the logs are dropped, a warning is logged, and the node goes on serving
 
 Design review 1: ready, no blocking findings. Taken: the pipe closed before the spawn, stderr to a file, a test of the
 warning, the place in the guide. Note 5 (needs `App::http_with`): `serve-listen-context` has landed.
+
+Code review 1: the scenario "The server fails after the tasks started" is dropped. Its only test was the failed write
+of `Listening on`, and axum 0.8's `serve(..).with_graceful_shutdown(..)` never errors, so no test can reach it. OpenSpec
+refuses a MODIFIED block that drops a scenario, so the spec delta removes "An early end of a task stops the node" and
+adds it back, with the same text and its two other scenarios, as "A task that ends early stops the node".
