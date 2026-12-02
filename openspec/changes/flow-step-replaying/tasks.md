@@ -2,7 +2,7 @@
 
 Normal lane. Version: 0.29.4. Follow `design.md`; the spec is `specs/flows/spec.md`. Factory's ask of 2026-12-02.
 
-- [ ] 1. **`Step::replaying`.** The method of decision 1 in `crates/cicada-actors/src/flow.rs`, with the rustdoc of
+- [x] 1. **`Step::replaying`.** The method of decision 1 in `crates/cicada-actors/src/flow.rs`, with the rustdoc of
   decision 4 (a doctest: a line before the first step and one between two steps; the at-least-once and
   no-control-flow rules). Verify: `cargo test -p cicada-actors --lib flow` with a unit test that `replaying()` is true
   after a new step and after a sleep not over as the last entry, in the same execution; `cargo test -p cicada-actors

@@ -49,7 +49,8 @@ const MAX_REASON: usize = 1_000;
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
 /// `run` is replayed from the top on every execution, so the code outside step closures must be deterministic and
-/// free of external effects: it may only decide which step comes next from the input and earlier results. Each
+/// free of external effects: it may only decide which step comes next from the input and earlier results; a log line
+/// under `!step.replaying()` ([`Step::replaying`]) is the exception, written once per run, at least once. Each
 /// closure executes at least once; it receives a stable idempotency key, `<run address>/<step id>`. A changed step
 /// order, id or result type can break the replay of running runs without changing the contract: drain them first, or
 /// give the new code a new type name.
@@ -1200,6 +1201,47 @@ impl Step {
     /// The cleanup's steps over `cleanup`, with the fixed `main` journal for its lookups and waits.
     fn cleanup(cleanup: Vec<JournalEntry>, main: Vec<JournalEntry>, address: &ActorAddress, now: Timestamp) -> Self {
         Self { prefix: format!("{address}/cancel"), main: Some(main), ..Self::new(cleanup, address, now) }
+    }
+
+    /// Whether this point of the flow was reached before: true while the journal holds saved entries ahead of it, or
+    /// once a helper of this execution suspended it (a new entry, a sleep not over, a parked wait, a wait's decision, a
+    /// failed step or a misuse), so that nothing after it is committed in this turn. Over a [`Cleanup`] it reads the
+    /// cleanup journal.
+    ///
+    /// Code guarded by `!step.replaying()` runs once per point of a run, in the turn that first reaches it: a log line
+    /// such as "run started" that should not repeat on every replay. Two rules:
+    ///
+    /// - **At least once.** A turn that fails before its commit, such as a step closure's retryable error, runs the
+    ///   code again in its retry. Never put an effect that must not repeat here: use [`Step::run`].
+    /// - **Never control flow.** Calling a helper only under `!replaying()`, or branching on it, makes the next replay
+    ///   miss the journal, and the run fails for good.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Build;
+    ///
+    /// impl Flow for Build {
+    ///     const TYPE: &'static str = "build";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, repo: String) -> HandlerResult {
+    ///         if !step.replaying() {
+    ///             tracing::info!(%repo, "run started");
+    ///         }
+    ///         let commit: String = step.run("fetch", |_key| async { Ok("abc123".to_owned()) }).await?;
+    ///         if !step.replaying() {
+    ///             tracing::info!(%commit, "repo fetched");
+    ///         }
+    ///         step.run("note", |_key| async { Ok(()) }).await?;
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn replaying(&self) -> bool {
+        self.latch.is_some() || self.cursor < self.journal.len()
     }
 
     /// The step `id`. When the journal holds its result, returns it decoded as a `T` without calling `call`.
@@ -4210,6 +4252,31 @@ mod sleep_tests {
         let mut step = execution(vec![], now);
         drop(step.sleep("w", SECOND));
         assert_eq!((latched(&step), step.seen.len()), ("none".to_owned(), 0), "an unpolled sleep does nothing");
+    }
+
+    /// Scenario: After a suspension; and replaying while saved entries are ahead.
+    #[test]
+    fn replaying_holds_ahead_of_saved_entries_and_after_a_suspension_in_the_same_execution() {
+        let now = at("2026-11-14T00:00:00Z");
+        let mut step = execution(vec![saved_step("a"), saved_sleep("w", "2026-11-13T00:00:00Z")], now);
+        assert!(step.replaying(), "two saved entries ahead");
+        block_on(step.run("a", |_key| async { Ok(()) })).unwrap();
+        assert!(step.replaying(), "the elapsed sleep is ahead");
+        assert!(!sleep(&mut step, "w", SECOND), "elapsed");
+        assert!(!step.replaying(), "nothing saved ahead, nothing suspended: a first run of this point");
+        assert!(block_on(step.run("b", |_key| async { Ok(()) })).is_err(), "a new step suspends");
+        assert!(step.replaying(), "after a new step");
+
+        let mut step = execution(vec![saved_step("a"), saved_sleep("w", "2026-11-15T00:00:00Z")], now);
+        block_on(step.run("a", |_key| async { Ok(()) })).unwrap();
+        assert!(sleep(&mut step, "w", SECOND), "not over");
+        assert_eq!(step.cursor, step.journal.len(), "the sleep is the last entry");
+        assert!(step.replaying(), "after a sleep not over as the last entry");
+
+        let mut step = execution(vec![], now);
+        assert!(!step.replaying(), "a new run");
+        assert!(sleep(&mut step, "w", SECOND));
+        assert!(step.replaying(), "after a new sleep");
     }
 }
 
