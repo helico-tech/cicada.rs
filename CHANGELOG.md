@@ -9,7 +9,8 @@ moves: a correction is a new version.
 
 ## 0.29.3 — unreleased
 
-A host that adds HTTP routes to `serve` can see the address `serve` listens on.
+A host that adds HTTP routes to `serve` can see the address `serve` listens on, and a closed stdout no longer stops
+`serve`.
 
 ### Added
 
@@ -22,6 +23,17 @@ A host that adds HTTP routes to `serve` can see the address `serve` listens on.
   `App::http` is unchanged. Covered by `http_with_sees_the_bound_address_of_port_0`,
   `http_with_sees_whether_serve_checks_tokens` and `http_and_http_with_apply_in_the_order_of_the_calls` in
   `crates/cicada-app/tests/app.rs`.
+
+### Fixed
+
+- `cicada-app`: `serve` with a closed stdout (`… serve | head -1`, a log shipper that restarts, a closed terminal) goes
+  on serving. A failed write or flush of `Listening on http://<address>` is logged once as the warning
+  `cannot write "Listening on" to the output: …` instead of stopping the node with `cannot write to the output` and
+  exit code 1; the line is unchanged when stdout works. Covered by
+  `serve_goes_on_serving_when_the_write_of_listening_on_fails` in `crates/cicada-app/tests/tasks.rs`,
+  `a_failed_write_of_listening_on_is_logged_as_a_warning` in `crates/cicada-app/tests/output_logs.rs`, and
+  `the_binary_with_a_closed_stdout_serves_and_stops_on_sigterm_with_exit_code_0` in
+  `sample-service/tests/sample_service.rs`.
 
 ## 0.29.2 — 2026-11-30
 
