@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.29.4 — unreleased
+## 0.29.4 — 2026-12-02
 
 `RUST_LOG=debug` no longer writes the secret environment of a container to the log: the logging of `App::run` keeps
 bollard at `info`, and `cicada_app::log_filter` gives a host's own subscriber the same cap. A flow can write a log
