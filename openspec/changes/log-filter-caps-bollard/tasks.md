@@ -3,7 +3,7 @@
 Normal lane, `Release: now`. Version: 0.29.4. Follow `design.md`; the spec is `specs/app/spec.md`. Factory's ask of
 2026-12-02 (security: secrets through bollard's debug lines).
 
-- [ ] 1. **`log_filter`.** The function of decisions 1-3 and 5 at the crate root of `cicada-app`, with rustdoc (each
+- [x] 1. **`log_filter`.** The function of decisions 1-3 and 5 at the crate root of `cicada-app`, with rustdoc (each
   layer that writes needs it; the cap cannot be lifted; an example with `registry().with(fmt::layer().with_filter(..))`).
   Verify: `cargo test -p cicada-app --lib` with the tests of the design's Tests (tracing events, the span directive,
   `bollardx`, a bad directive, and the `log::Record` path through `tracing_log::format_trace`; `log` and `tracing-log`

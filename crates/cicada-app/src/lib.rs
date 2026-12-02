@@ -56,6 +56,7 @@ mod cli;
 mod cli_reference;
 mod command;
 mod config;
+mod logging;
 mod node;
 mod operator;
 mod output;
@@ -79,6 +80,7 @@ use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
 
 use crate::command::Parsed;
+pub use crate::logging::log_filter;
 use crate::node::{HostTask, HostedType, HttpFn, OnStartFn, Parts, Stop};
 pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};

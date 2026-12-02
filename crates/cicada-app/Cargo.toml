@@ -50,8 +50,10 @@ tracing-subscriber.workspace = true
 cicada-app = { path = ".", features = ["sqlite", "postgres"] }
 async-trait.workspace = true
 cicada-test.workspace = true
+log.workspace = true
 schemars.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tracing-log.workspace = true
 
 [lints]
 workspace = true
