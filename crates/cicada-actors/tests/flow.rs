@@ -19,7 +19,8 @@
 //! default hooks that skip the cleanup; and the ends of a run (ADR 0080): saved outputs, a `()` output read back, the
 //! failed end after the last attempt or a permanent error, a lost claim, a `Continue` without a policy, the cleanup of
 //! a failed run, a failing cleanup, the reason's cleaning and cut, refused outputs and ignored messages of a failed
-//! run. A probe counts every closure invocation and notes what each wait and lookup returned.
+//! run; and log lines under `!step.replaying()`, written once per point of a run. A probe counts every closure
+//! invocation and notes what each wait and lookup returned.
 
 mod common;
 
@@ -97,6 +98,8 @@ struct Probe {
     fixed: Arc<AtomicBool>,
     /// The barrier a planned [`Op::Gate`] waits at.
     gate: Arc<tokio::sync::Notify>,
+    /// The ids of the [`Op::Mark`]s reached while not replaying, in order.
+    marks: Arc<Mutex<Vec<String>>>,
 }
 
 impl Probe {
@@ -141,6 +144,11 @@ impl Probe {
     /// Whether the flow code planned to glitch at `id` does so this time: it fails outside any step.
     fn glitch(&self, id: &str) -> bool {
         self.plans.lock().unwrap().get_mut(id).and_then(VecDeque::pop_front).is_some()
+    }
+
+    /// The ids of the marks reached while not replaying, in order.
+    fn marks(&self) -> Vec<String> {
+        self.marks.lock().unwrap().clone()
     }
 
     /// The keys of every call, in order.
@@ -290,6 +298,8 @@ enum Op {
     },
     /// Cleanup only: notes `main_journal` and the ids of the main journal.
     MainJournal,
+    /// Notes `id` in the probe's marks when the step is not replaying: a log line written once per run.
+    Mark { id: String },
 }
 
 /// A request of [`Op::TypedJoin`]: `id` to `responder/<to>`, which answers as `answer`.
@@ -820,6 +830,11 @@ impl ScriptFlow {
             Op::Gate { id } => {
                 if p.glitch(&id) {
                     p.gate.notified().await;
+                }
+            }
+            Op::Mark { id } => {
+                if !step.replaying() {
+                    p.marks.lock().unwrap().push(id);
                 }
             }
             Op::WaitAll { id, requests: names, secs } => {
@@ -6078,4 +6093,67 @@ async fn an_output_that_cannot_be_saved_is_refused_and_a_fix_recovers_the_run() 
     test.run_until_idle().await;
     let recovered = end_state(&test, "too-deep").await;
     assert_eq!((recovered.status, recovered.output), (FlowStatus::Done, Some(json!([]))));
+}
+
+// Replaying (flow-step-replaying).
+
+fn mark(id: &str) -> Op {
+    Op::Mark { id: id.into() }
+}
+
+/// Scenarios: Once per point; and A retried turn. Marks before the first step, between a step and a sleep, after a
+/// wait and at the end are noted once over a run of many turns: the armed `Continue` delivered now during the sleep
+/// and a public `Continue` while parked replay without noting; the mark before a step whose closure fails once is
+/// noted again by the retry.
+#[tokio::test(start_paused = true)]
+async fn a_mark_under_not_replaying_is_noted_once_per_point_and_again_by_a_retried_turn() {
+    let probe = Probe::default();
+    probe.plan("c", &[Act::Fail]);
+    let test = node(&probe).await;
+    test.create(&responder("r1"), &ResponderState::default()).await;
+    let ops = vec![
+        mark("start"),
+        op(|id| Op::Step { id }, "a"),
+        mark("before-sleep"),
+        sleep("w", MINUTE),
+        ask("ask", "r1", Answer::Later),
+        wait_op("done", "ask"),
+        mark("waited"),
+        op(|id| Op::Step { id }, "b"),
+        mark("before-c"),
+        op(|id| Op::Step { id }, "c"),
+        mark("end"),
+    ];
+    start(&test, "k", script(ops)).await;
+    test.run_until_idle().await;
+    let timer = armed(&test, "k").await;
+    assert_eq!(probe.marks(), ["start", "before-sleep"], "the sleep is saved");
+
+    let DeliverNowResult::Delivered(_) = test.system().deliver_now(&timer.id).await.unwrap() else {
+        panic!("delivered now")
+    };
+    assert_eq!(test.run_until_idle().await, 1, "the early Continue replays the sleep");
+    assert!(armed(&test, "k").await.id != timer.id, "re-armed");
+    assert_eq!(probe.marks(), ["start", "before-sleep"], "an early Continue notes nothing");
+
+    test.advance_time_by(MINUTE).await;
+    assert_parked(&test, "k", "done").await;
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_parked(&test, "k", "done").await;
+    assert_eq!(probe.marks(), ["start", "before-sleep"], "a parked run's poke notes nothing");
+
+    test.send(&responder("r1"), ResponderMsg::Answer { value: json!("v") }).await;
+    test.run_until_idle().await;
+    assert_eq!(probe.ids(), ["a", "b", "c"], "step c failed once");
+    assert_eq!(probe.marks(), ["start", "before-sleep", "waited", "before-c"]);
+
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.ids(), ["a", "b", "c", "c"]);
+    assert_eq!(
+        probe.marks(),
+        ["start", "before-sleep", "waited", "before-c", "before-c", "end"],
+        "once per point; the point before the retried step twice"
+    );
 }

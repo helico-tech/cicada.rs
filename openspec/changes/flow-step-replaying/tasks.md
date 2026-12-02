@@ -7,7 +7,7 @@ Normal lane. Version: 0.29.4. Follow `design.md`; the spec is `specs/flows/spec.
   no-control-flow rules). Verify: `cargo test -p cicada-actors --lib flow` with a unit test that `replaying()` is true
   after a new step and after a sleep not over as the last entry, in the same execution; `cargo test -p cicada-actors
   --doc`.
-- [ ] 2. **Once per point.** The virtual-time test of the design in `crates/cicada-actors/tests/flow.rs` (counts per
+- [x] 2. **Once per point.** The virtual-time test of the design in `crates/cicada-actors/tests/flow.rs` (counts per
   point over a run of several turns, the armed `Continue` delivered now during the sleep, a public `Continue` while
   parked; a step closure that fails once retryably makes the point before it count 2). Verify: `cargo test -p
   cicada-actors --test flow`.
