@@ -28,7 +28,7 @@ A1, F1, host auth kept (2026-12-02); the change loop's decisions on design revie
   `e2e/README.md` and `skills/cicada/SKILL.md`. No edit to `README.md`, `AGENTS.md`, `e2e/README.md`, `SKILL.md` or
   the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`; `cargo test -p cicada-examples --test
   skill`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app -p
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app -p
   cicada-sample-service -p cicada-e2e -p cicada-axum -p cicada-client --all-targets --all-features -- -D warnings`;
   `cargo test -p cicada-app --all-features`; `cargo test -p cicada-sample-service`; `cargo test -p cicada-axum
   --all-features`; `cargo test -p cicada-client --all-features`; `cargo test -p cicada-examples --doc`; the whole E2E

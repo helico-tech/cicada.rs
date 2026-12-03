@@ -149,6 +149,6 @@ are shell blocks, and the skill tests check structure and routes, not this bulle
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` and `--test skill` on this branch (results in the build report). All
-prose above is proposed text; none is written yet. The ADR (0090), `docs/reference/cli.md`, `docs/openapi.json`,
+On this branch `cargo test -p cicada-examples --test docs` (11 passed), `--test skill` (18 passed) and `--doc` (59
+passed) pass, and so does the whole E2E suite (77 passed). All prose above is proposed text; none is written yet. The ADR (0090), `docs/reference/cli.md`, `docs/openapi.json`,
 `CHANGELOG.md` and `examples/tests/skill/evals.json` are in the change itself.
