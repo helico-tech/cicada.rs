@@ -16,23 +16,24 @@ use clap::{Args, Parser};
 
 use crate::Env;
 use crate::config::{self, Config, Overrides, Target};
-use crate::tokens::Tokens;
+use crate::tokens::{Auth, Tokens};
 
-/// Where `serve` listens unless told otherwise: the loopback address, as `App` checks no token without a tokens file.
+/// Where `serve` listens unless told otherwise: the loopback address, reached by this machine only.
 pub(crate) const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
 /// The flags of `serve`.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "serve")]
 pub(crate) struct ServeArgs {
-    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so set --tokens-file or add a layer of your
-    /// own first [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so let the host give tokens with App::tokens
+    /// rather than run with --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
     #[arg(long, value_name = "ADDRESS", value_parser = socket_address)]
     pub listen: Option<SocketAddr>,
-    /// A file of token hashes that the API then requires: one `<scope> sha256:<hex>` per line, scope worker or
-    /// operator; GET /health and /ready stay open [env: CICADA_TOKENS_FILE]
-    #[arg(long, value_name = "PATH")]
-    pub tokens_file: Option<PathBuf>,
+    /// Run without auth, when the host gives no tokens (App::tokens) and has no layer of its own (App::host_auth):
+    /// anyone who reaches the address, a web page in a browser on this machine included, can use the API
+    /// [env: CICADA_NO_AUTH]
+    #[arg(long)]
+    pub no_auth: bool,
     /// The settings of the node.
     #[command(flatten)]
     pub node: NodeArgs,
@@ -293,15 +294,36 @@ pub(crate) fn parse(
     })
 }
 
-/// The tokens file of `serve` (ADR 0087): `--tokens-file`, else a non-blank `CICADA_TOKENS_FILE`, read at once; `None`
-/// without either. An error names the flag or the variable, and a line of the file only by its number.
-pub(crate) fn tokens(flag: Option<PathBuf>, env: &Env) -> Result<Option<Tokens>, String> {
-    let (path, source) = match (flag, variable(env, "CICADA_TOKENS_FILE")) {
-        (Some(path), _) => (path, "--tokens-file"),
-        (None, Some(value)) => (PathBuf::from(value), "CICADA_TOKENS_FILE"),
-        (None, None) => return Ok(None),
+/// The auth of `serve` (ADR 0090): the host's `tokens` (the text of `App::tokens`), its `host_auth`, or the opt-out of
+/// `--no-auth` (`no_auth`), else a non-blank `CICADA_NO_AUTH` of `true` or `false`; exactly one of the opt-out and the
+/// host's auth, which may be both tokens and `host_auth`. A non-blank `CICADA_TOKENS_FILE`, the variable of the removed
+/// tokens file, is refused, so that no operator believes it still checks tokens. An error names the flag, the variable
+/// or `App::tokens`, and a line of the tokens only by its number.
+pub(crate) fn auth(tokens: Option<&str>, host_auth: bool, no_auth: bool, env: &Env) -> Result<Auth, String> {
+    if variable(env, "CICADA_TOKENS_FILE").is_some() {
+        return Err("CICADA_TOKENS_FILE: serve reads no tokens file any more; the host gives its tokens with \
+                    App::tokens (ADR 0090)"
+            .to_owned());
+    }
+    let opt_out = match (no_auth, variable(env, "CICADA_NO_AUTH")) {
+        (true, _) => Some("--no-auth"),
+        (false, None | Some("false")) => None,
+        (false, Some("true")) => Some("CICADA_NO_AUTH=true"),
+        (false, Some(_)) => return Err("CICADA_NO_AUTH: expected true or false".to_owned()),
     };
-    Tokens::load(&path, source).map(Some)
+    let tokens = tokens.map(Tokens::from_host).transpose()?;
+    match (opt_out, tokens) {
+        (Some(source), Some(_)) => Err(format!("{source} conflicts with the tokens the host gives with App::tokens")),
+        (Some(source), None) if host_auth => {
+            Err(format!("{source} conflicts with App::host_auth, the host's statement that it authenticates"))
+        }
+        (Some(_), None) => Ok(Auth::Off),
+        (None, Some(tokens)) => Ok(Auth::Tokens(tokens)),
+        (None, None) if host_auth => Ok(Auth::Host),
+        (None, None) => Err("serve needs auth: the host gives tokens with App::tokens, or calls App::host_auth when \
+                             its own layer authenticates; pass --no-auth (or CICADA_NO_AUTH=true) to run without"
+            .to_owned()),
+    }
 }
 
 /// Where a worker runs its turns.
@@ -660,43 +682,83 @@ mod tests {
         WorkerArgs::command().debug_assert();
     }
 
-    /// A tokens file of one worker hash, and its path.
-    fn tokens_file(dir: &tempfile::TempDir, name: &str, text: &str) -> String {
-        let path = dir.path().join(name);
-        std::fs::write(&path, text).unwrap();
-        path.display().to_string()
-    }
-
-    fn serve_tokens(flags: &[&str], env: &Env) -> Result<Option<Tokens>, String> {
+    /// The auth of `serve` with the `flags`, the `env`, the host's `tokens` and its `host_auth`.
+    fn serve_auth(flags: &[&str], env: &Env, tokens: Option<&str>, host_auth: bool) -> Result<Auth, String> {
         let serve = ServeArgs::try_parse_from(std::iter::once("serve").chain(flags.iter().copied())).unwrap();
-        tokens(serve.tokens_file, env)
+        auth(tokens, host_auth, serve.no_auth, env)
     }
 
-    /// The tokens file: the flag wins over the variable, a blank variable is unset, and an error names its source.
+    /// Scenario: No auth and no opt-out.
     #[test]
-    fn the_tokens_file_flag_wins_over_its_variable_and_an_error_names_its_source() {
-        let dir = tempfile::tempdir().unwrap();
-        let good = tokens_file(&dir, "good", &format!("worker sha256:{}\n", "ab".repeat(32)));
-        let bad = tokens_file(&dir, "bad", "worker not-a-hash\n");
-        assert!(serve_tokens(&[], &Env::new()).unwrap().is_none(), "no file: no check");
-        assert!(serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", " ")])).unwrap().is_none(), "blank is unset");
-        assert!(serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &good)])).unwrap().is_some());
-        let flag_wins = serve_tokens(&["--tokens-file", &good], &env(&[("CICADA_TOKENS_FILE", &bad)]));
-        assert!(flag_wins.unwrap().is_some());
-        let error = serve_tokens(&["--tokens-file", &bad], &env(&[("CICADA_TOKENS_FILE", &good)])).unwrap_err();
-        assert!(error.starts_with("--tokens-file: ") && error.contains("line 1"), "{error}");
-        let missing = dir.path().join("missing").display().to_string();
-        let error = serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &missing)])).unwrap_err();
-        assert!(error.starts_with("CICADA_TOKENS_FILE: "), "{error}");
-        let error = serve_tokens(&[], &env(&[("CICADA_TOKENS_FILE", &bad)])).unwrap_err();
-        assert!(error.starts_with("CICADA_TOKENS_FILE: ") && !error.contains("not-a-hash"), "{error}");
+    fn serve_without_auth_or_opt_out_names_all_three() {
+        for env in [Env::new(), env(&[("CICADA_NO_AUTH", " ")]), env(&[("CICADA_NO_AUTH", "false")])] {
+            let error = serve_auth(&[], &env, None, false).unwrap_err();
+            assert!(error.starts_with("serve needs auth: "), "{error}");
+            assert!(["App::tokens", "App::host_auth", "--no-auth"].iter().all(|n| error.contains(n)), "{error}");
+        }
     }
 
-    /// `worker` has no tokens file: a client token never protects a server (ADR 0042).
+    /// The opt-out by the flag or the variable; the flag wins over a variable that it would refuse.
     #[test]
-    fn worker_refuses_a_tokens_file() {
-        let error = WorkerArgs::try_parse_from(["worker", "--tokens-file", "tokens"]).unwrap_err();
+    fn no_auth_comes_from_the_flag_or_its_variable() {
+        assert!(matches!(serve_auth(&["--no-auth"], &Env::new(), None, false), Ok(Auth::Off)));
+        assert!(matches!(serve_auth(&[], &env(&[("CICADA_NO_AUTH", "true")]), None, false), Ok(Auth::Off)));
+        let flag_wins = serve_auth(&["--no-auth"], &env(&[("CICADA_NO_AUTH", "yes")]), None, false);
+        assert!(matches!(flag_wins, Ok(Auth::Off)), "{flag_wins:?}");
+        let error = serve_auth(&[], &env(&[("CICADA_NO_AUTH", "yes")]), None, false).unwrap_err();
+        assert!(error.starts_with("CICADA_NO_AUTH: ") && error.contains("true or false"), "{error}");
+    }
+
+    /// The host's auth: tokens, `host_auth`, or both.
+    #[test]
+    fn the_host_gives_tokens_or_says_it_authenticates() {
+        let line = format!("worker sha256:{}\n", "ab".repeat(32));
+        assert!(matches!(serve_auth(&[], &Env::new(), Some(&line), false), Ok(Auth::Tokens(_))));
+        assert!(matches!(serve_auth(&[], &Env::new(), Some(&line), true), Ok(Auth::Tokens(_))));
+        assert!(matches!(serve_auth(&[], &Env::new(), None, true), Ok(Auth::Host)));
+        let error = serve_auth(&[], &Env::new(), Some("worker not-a-hash"), false).unwrap_err();
+        assert!(error.starts_with("App::tokens: line 1") && !error.contains("not-a-hash"), "{error}");
+        let error = serve_auth(&[], &Env::new(), Some("# none yet\n"), true).unwrap_err();
+        assert!(error.starts_with("App::tokens: ") && error.contains("no tokens"), "{error}");
+    }
+
+    /// Scenario: Conflicting settings.
+    #[test]
+    fn the_opt_out_with_the_host_s_auth_is_a_usage_error() {
+        let line = format!("operator sha256:{}\n", "cd".repeat(32));
+        let variable = env(&[("CICADA_NO_AUTH", "true")]);
+        for (flags, env, source) in [(&["--no-auth"][..], &Env::new(), "--no-auth"), (&[], &variable, "CICADA_NO_AUTH")]
+        {
+            let error = serve_auth(flags, env, Some(&line), false).unwrap_err();
+            assert!(error.starts_with(source) && error.contains("App::tokens"), "{error}");
+            let error = serve_auth(flags, env, None, true).unwrap_err();
+            assert!(error.starts_with(source) && error.contains("App::host_auth"), "{error}");
+        }
+    }
+
+    /// Scenario: A left-over tokens file. The flag is gone, and its variable is refused rather than ignored.
+    #[test]
+    fn the_tokens_file_is_gone() {
+        let error = ServeArgs::try_parse_from(["serve", "--tokens-file", "tokens"]).unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{error}");
+        let line = format!("worker sha256:{}\n", "ab".repeat(32));
+        let left_over = env(&[("CICADA_TOKENS_FILE", "/run/tokens")]);
+        for (tokens, host_auth, flags) in
+            [(Some(line.as_str()), false, &[][..]), (None, true, &[]), (None, false, &["--no-auth"])]
+        {
+            let error = serve_auth(flags, &left_over, tokens, host_auth).unwrap_err();
+            assert!(error.starts_with("CICADA_TOKENS_FILE: ") && error.contains("App::tokens"), "{error}");
+        }
+        assert!(matches!(serve_auth(&["--no-auth"], &env(&[("CICADA_TOKENS_FILE", " ")]), None, false), Ok(Auth::Off)));
+    }
+
+    /// `worker` has no tokens and no opt-out: a client token never protects a server (ADR 0042).
+    #[test]
+    fn worker_takes_no_auth_flags() {
+        for flag in [&["worker", "--tokens-file", "tokens"][..], &["worker", "--no-auth"]] {
+            let error = WorkerArgs::try_parse_from(flag).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{error}");
+        }
     }
 
     /// Scenario: A SQLite file.

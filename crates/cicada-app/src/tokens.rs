@@ -1,12 +1,11 @@
-//! Scoped bearer tokens for `serve` (ADR 0087): the tokens file, read once at the start, and the check that wraps the
-//! API. A line of the file is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256 and compared
-//! with every stored hash in constant time. A `worker` token reaches the routes a worker needs ([`WORKER_ROUTES`]), an
+//! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090): the lines of `App::tokens`, parsed once at the start, and
+//! the check that wraps the API. A line is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256
+//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs ([`WORKER_ROUTES`]), an
 //! `operator` token every route, and `GET /health` needs none; the route lists are `cicada-axum`'s, which also give the
 //! OpenAPI document its scopes. A route is matched by its method and its route template, also under a prefix a host
 //! nests the API under; a request that matches no route needs `operator`.
 
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -22,7 +21,18 @@ use subtle::{Choice, ConstantTimeEq};
 /// The shortest token the check hashes: shorter ones are refused unhashed, so a weak token never works.
 const MIN_TOKEN_CHARS: usize = 32;
 
-/// The hashes of the tokens file, with their scopes.
+/// How `serve` is protected (ADR 0090): it starts only with one of these.
+#[derive(Debug)]
+pub(crate) enum Auth {
+    /// The tokens of `App::tokens`, checked on the API; a layer of a host that called `App::host_auth` runs as well.
+    Tokens(Tokens),
+    /// No token check: a layer of the host authenticates (`App::host_auth`).
+    Host,
+    /// No auth: the operator opted out with `--no-auth` or `CICADA_NO_AUTH=true`.
+    Off,
+}
+
+/// The hashes of the lines of `App::tokens`, with their scopes.
 pub(crate) struct Tokens {
     entries: Vec<([u8; 32], Scope)>,
 }
@@ -35,15 +45,13 @@ impl std::fmt::Debug for Tokens {
 }
 
 impl Tokens {
-    /// Reads the tokens file at `path`; `source` (the flag or the variable that named it) heads an error, which names a
-    /// line by its number and never quotes it.
-    pub(crate) fn load(path: &Path, source: &str) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("{source}: cannot read the tokens file {}: {e}", path.display()))?;
-        Self::parse(&text).map_err(|e| format!("{source}: the tokens file {}: {e}", path.display()))
+    /// Parses the lines of `App::tokens`. An error starts with `App::tokens: ` and names a line by its number, never
+    /// quoting it; lines that hold no token are an error too.
+    pub(crate) fn from_host(text: &str) -> Result<Self, String> {
+        Self::parse(text).map_err(|e| format!("App::tokens: {e}"))
     }
 
-    /// Parses the text of a tokens file.
+    /// Parses lines of tokens.
     fn parse(text: &str) -> Result<Self, String> {
         let mut entries: Vec<([u8; 32], Scope, usize)> = Vec::new();
         for (at, line) in text.lines().enumerate() {
@@ -116,15 +124,19 @@ fn hex_digest(text: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-/// Logs whether the check is on: with its counts, or that it is off, as a warning when `listen` is not loopback.
-pub(crate) fn log_start(tokens: Option<&Tokens>, listen: SocketAddr) {
-    match tokens {
-        Some(tokens) => {
+/// Logs how the API is protected: the counts of the token check, that the host authenticates, or, as a warning on
+/// loopback too, that `--no-auth` leaves it open.
+pub(crate) fn log_start(auth: &Auth, listen: SocketAddr) {
+    match auth {
+        Auth::Tokens(tokens) => {
             let (workers, operators) = tokens.counts();
             tracing::info!("API token check on: {workers} worker, {operators} operator tokens");
         }
-        None if listen.ip().is_loopback() => tracing::info!("API token check off"),
-        None => tracing::warn!("API token check off, listening on {listen}: anyone who reaches it can use the API"),
+        Auth::Host => tracing::info!("API token check off: the host authenticates"),
+        Auth::Off => tracing::warn!(
+            "API token check off (--no-auth): anyone who reaches {listen}, a web page in a browser on this machine \
+             included, can use the API"
+        ),
     }
 }
 
@@ -225,10 +237,14 @@ mod tests {
         format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
     }
 
+    fn parse(text: &str) -> Result<Tokens, String> {
+        Tokens::from_host(text)
+    }
+
     #[test]
-    fn a_good_file_with_comments_and_upper_case_hex() {
+    fn good_lines_with_comments_and_upper_case_hex() {
         let text = format!("# the VM workers\nworker {WORKER_HASH}\n\n  # ops\noperator   {OPERATOR_HASH}  \n");
-        let tokens = Tokens::parse(&text).unwrap();
+        let tokens = parse(&text).unwrap();
         assert_eq!(tokens.counts(), (1, 1));
         assert_eq!(tokens.scope_of("test"), Some(Scope::Worker), "upper-case hex of sha256(\"test\")");
         assert_eq!(tokens.scope_of("test2"), Some(Scope::Operator));
@@ -249,8 +265,8 @@ mod tests {
             ("# nothing\n\n".to_owned(), "no tokens"),
         ];
         for (text, expected) in cases {
-            let error = Tokens::parse(&text).unwrap_err();
-            assert!(error.contains(expected), "{error} for {text:?}");
+            let error = parse(&text).unwrap_err();
+            assert!(error.starts_with("App::tokens: ") && error.contains(expected), "{error} for {text:?}");
             assert!(!error.contains(&plain) && !error.contains("admin") && !error.contains("ggg"), "{error}");
             assert!(!error.to_lowercase().contains(&WORKER_HASH[7..].to_lowercase()), "{error}");
         }
@@ -259,20 +275,14 @@ mod tests {
     #[test]
     fn a_plain_hex_token_without_the_prefix_is_refused() {
         let token = "0123456789abcdef".repeat(4);
-        let error = Tokens::parse(&format!("worker {token}")).unwrap_err();
+        let error = parse(&format!("worker {token}")).unwrap_err();
         assert!(error.contains("line 1") && error.contains("sha256:") && !error.contains(&token), "{error}");
-    }
-
-    #[test]
-    fn a_missing_file_names_its_source() {
-        let error = Tokens::load(Path::new("/nonexistent/tokens"), "CICADA_TOKENS_FILE").unwrap_err();
-        assert!(error.starts_with("CICADA_TOKENS_FILE: "), "{error}");
     }
 
     #[test]
     fn the_scope_follows_the_stored_hash() {
         let token = "t".repeat(MIN_TOKEN_CHARS);
-        let tokens = Tokens::parse(&format!("operator {}", hash_of(&token))).unwrap();
+        let tokens = parse(&format!("operator {}", hash_of(&token))).unwrap();
         assert_eq!(tokens.scope_of(&token), Some(Scope::Operator));
     }
 

@@ -30,7 +30,11 @@ fn counter_app() -> App {
     App::new().host(CounterActor)
 }
 
-const LOOPBACK_ANY: [&str; 4] = ["myapp", "serve", "--listen", "127.0.0.1:0"];
+/// `serve` on a port of the loopback address, without auth.
+const LOOPBACK_ANY: [&str; 5] = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
+
+/// `serve` on a port of the loopback address, with the auth the app gives.
+const LOOPBACK_AUTH: [&str; 4] = ["myapp", "serve", "--listen", "127.0.0.1:0"];
 
 #[tokio::test]
 async fn node_config_for_sees_the_selected_types_in_host_order_and_flags_win() {
@@ -192,7 +196,7 @@ async fn an_address_that_is_taken_fails_before_the_node_starts() {
         flag.store(true, Ordering::SeqCst);
         Ok(())
     });
-    let error = run(app, &db.env(), &["myapp", "serve", "--listen", &address]).await.unwrap_err();
+    let error = run(app, &db.env(), &["myapp", "serve", "--listen", &address, "--no-auth"]).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert!(error.to_string().contains(&format!("cannot listen on {address}")), "{error}");
     assert!(!ran.load(Ordering::SeqCst), "on_start did not run");
@@ -208,7 +212,7 @@ async fn a_node_that_cannot_start_fails_with_the_problem_and_nothing_listens() {
     store.close().await;
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
-    let error = run(counter_app(), &db.env(), &["myapp", "serve", "--listen", &listen]).await.unwrap_err();
+    let error = run(counter_app(), &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert!(error.to_string().contains("the node cannot start") && error.to_string().contains("contract"), "{error}");
     assert!(!answers(port).await, "nothing listens");
@@ -285,7 +289,7 @@ async fn a_stop_while_on_start_runs_drops_it_and_no_request_is_taken() {
     });
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
-    let mut node = Running::spawn(app, &db.env(), &["myapp", "serve", "--listen", &listen]);
+    let mut node = Running::spawn(app, &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]);
     eventually("on_start began", || async { began.load(Ordering::SeqCst) }).await;
     assert!(!answers(port).await, "no request is taken while on_start runs");
     node.signal();
@@ -307,9 +311,12 @@ async fn a_worker_handles_what_a_serving_node_that_hosts_nothing_accepts() {
     });
     let worker = Running::spawn(worker_app, &db.env(), &["myapp", "worker"]);
     eventually("the worker started", || async { started.load(Ordering::SeqCst) }).await;
-    let (server, base) =
-        Running::serve(counter_app(), &db.env(), &["myapp", "serve", "--listen", "127.0.0.1:0", "--types", "none"])
-            .await;
+    let (server, base) = Running::serve(
+        counter_app(),
+        &db.env(),
+        &["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth", "--types", "none"],
+    )
+    .await;
     let client = ActorClient::new(&base);
     let counter = Counter { name: "c".into() };
     client.create(&counter, &CounterState::default()).await.unwrap();
@@ -460,7 +467,7 @@ async fn a_failing_on_start_stops_the_node_and_fails_the_command() {
     let app = counter_app().on_start(|_| async { anyhow::bail!("the dead letters cannot be created") });
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
-    let error = run(app, &db.env(), &["myapp", "serve", "--listen", &listen]).await.unwrap_err();
+    let error = run(app, &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert_eq!(error.to_string(), "the dead letters cannot be created");
     assert!(!answers(port).await, "nothing listens");
@@ -530,7 +537,7 @@ async fn serve_refuses_an_operator_flag_before_anything_starts() {
     else {
         panic!("a usage error")
     };
-    assert!(error.contains("--tokens-file") && error.contains("App::http"), "{error}");
+    assert!(error.contains("App::tokens") && error.contains("App::http"), "{error}");
     assert!(!db.path.exists(), "no store was opened");
 }
 
@@ -716,7 +723,7 @@ async fn a_worker_handles_a_message_on_postgres() {
     worker.stop().await.unwrap();
 }
 
-// ---- the token check of `serve` (ADR 0087) ----
+// ---- the auth of `serve` (ADR 0087, ADR 0090) ----
 
 const WORKER_TOKEN: &str = "worker-0123456789abcdef0123456789abcdef";
 const OPERATOR_TOKEN: &str = "operator-0123456789abcdef0123456789abcdef";
@@ -727,10 +734,9 @@ fn sha256_line(scope: &str, token: &str) -> String {
     format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// A node with a tokens file of one worker and one operator token, and a comment.
+/// A node whose host gives `App::tokens` one worker and one operator token, and a comment.
 struct Guarded {
     _db: TempDb,
-    _tokens: tempfile::NamedTempFile,
     node: Running,
     base: String,
     http: reqwest::Client,
@@ -741,20 +747,16 @@ impl Guarded {
         Self::start_with(app, "").await
     }
 
-    /// [`Self::start`] with `more` lines in the tokens file.
+    /// [`Self::start`] with `more` lines of tokens.
     async fn start_with(app: App, more: &str) -> Self {
         let db = TempDb::new();
-        let tokens = tempfile::NamedTempFile::new().unwrap();
         let text = format!(
             "# workers\n{}\n{}{more}",
             sha256_line("worker", WORKER_TOKEN),
             sha256_line("operator", OPERATOR_TOKEN)
         );
-        std::fs::write(tokens.path(), text).unwrap();
-        let mut env = db.env();
-        env.insert("CICADA_TOKENS_FILE".into(), tokens.path().display().to_string());
-        let (node, base) = Running::serve(app, &env, &LOOPBACK_ANY).await;
-        Self { _db: db, _tokens: tokens, node, base, http: reqwest::Client::new() }
+        let (node, base) = Running::serve(app.tokens(text), &db.env(), &LOOPBACK_AUTH).await;
+        Self { _db: db, node, base, http: reqwest::Client::new() }
     }
 
     /// `method path` with `authorization` headers and a JSON body for PUT and POST.
@@ -932,9 +934,9 @@ async fn under_a_prefix_the_scopes_hold_by_method_and_template() {
     g.node.stop().await.unwrap();
 }
 
-/// Scenario: No file.
+/// Scenario: No auth by choice.
 #[tokio::test]
-async fn without_a_tokens_file_every_route_answers_as_before() {
+async fn with_no_auth_every_route_answers_without_a_token() {
     let db = TempDb::new();
     let (node, base) = Running::serve(counter_app(), &db.env(), &LOOPBACK_ANY).await;
     let http = reqwest::Client::new();
@@ -958,19 +960,90 @@ async fn http_with_sees_whether_serve_checks_tokens() {
     guarded.node.stop().await.unwrap();
 }
 
-/// Scenario: A missing file. Scenario: A plain token pasted into the file.
+/// Scenario: A left-over tokens file. Scenario: A plain token pasted into the tokens.
 #[tokio::test]
-async fn a_missing_or_bad_tokens_file_is_a_usage_error_before_the_store_opens() {
+async fn a_bad_line_or_a_left_over_tokens_file_is_a_usage_error_before_the_store_opens() {
     let db = TempDb::new();
     let plain = "0123456789abcdef".repeat(4);
-    let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), format!("# a pasted token\nworker {plain}\n")).unwrap();
-    for (value, needle) in [("/nonexistent/tokens", "CICADA_TOKENS_FILE"), (bad.path().to_str().unwrap(), "line 2")] {
-        let mut env = db.env();
-        env.insert("CICADA_TOKENS_FILE".into(), value.to_owned());
-        let error = run(counter_app(), &env, &LOOPBACK_ANY).await.unwrap_err();
-        assert_eq!(error.exit_code(), 2, "{error}");
-        assert!(error.to_string().contains(needle) && !error.to_string().contains(&plain), "{error}");
-    }
+    let pasted = counter_app().tokens(format!("# a pasted token\nworker {plain}\n"));
+    let error = run(pasted, &db.env(), &LOOPBACK_AUTH).await.unwrap_err();
+    assert_eq!(error.exit_code(), 2, "{error}");
+    let text = error.to_string();
+    assert!(text.starts_with("App::tokens: line 2") && !text.contains(&plain), "{error}");
+    let mut env = db.env();
+    env.insert("CICADA_TOKENS_FILE".into(), "/run/cicada/tokens".to_owned());
+    let left_over = counter_app().tokens(sha256_line("worker", WORKER_TOKEN));
+    let error = run(left_over, &env, &LOOPBACK_AUTH).await.unwrap_err();
+    assert_eq!(error.exit_code(), 2, "{error}");
+    assert!(error.to_string().starts_with("CICADA_TOKENS_FILE: ") && error.to_string().contains("App::tokens"));
+    let error = run(counter_app(), &db.env(), &["myapp", "serve", "--tokens-file", "/run/cicada/tokens"]).await;
+    assert_eq!(error.unwrap_err().exit_code(), 2, "the flag is unknown");
     assert!(!db.path.exists(), "the store was not opened");
+}
+
+/// Scenario: No auth and no opt-out.
+#[tokio::test]
+async fn serve_without_auth_fails_before_the_store_opens() {
+    let db = TempDb::new();
+    let error = run(counter_app(), &db.env(), &LOOPBACK_AUTH).await.unwrap_err();
+    assert_eq!(error.exit_code(), 2, "{error}");
+    let text = error.to_string();
+    assert!(["App::tokens", "App::host_auth", "--no-auth"].iter().all(|name| text.contains(name)), "{text}");
+    assert!(!db.path.exists(), "the store was not opened");
+}
+
+/// Scenario: Conflicting settings.
+#[tokio::test]
+async fn the_opt_out_with_the_host_s_auth_fails_before_the_store_opens() {
+    let db = TempDb::new();
+    let mut variable = db.env();
+    variable.insert("CICADA_NO_AUTH".into(), "true".into());
+    let tokens = || counter_app().tokens(sha256_line("worker", WORKER_TOKEN));
+    let cases = [
+        (tokens(), db.env(), "--no-auth", "App::tokens"),
+        (tokens(), variable.clone(), "CICADA_NO_AUTH", "App::tokens"),
+        (counter_app().host_auth(), db.env(), "--no-auth", "App::host_auth"),
+        (counter_app().host_auth(), variable, "CICADA_NO_AUTH", "App::host_auth"),
+    ];
+    for (app, env, source, other) in cases {
+        let flags: &[&str] = if source == "--no-auth" { &LOOPBACK_ANY } else { &LOOPBACK_AUTH };
+        let error = run(app, &env, flags).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{error}");
+        assert!(error.to_string().starts_with(source) && error.to_string().contains(other), "{error}");
+    }
+    let mut yes = db.env();
+    yes.insert("CICADA_NO_AUTH".into(), "yes".into());
+    let error = run(counter_app(), &yes, &LOOPBACK_AUTH).await.unwrap_err();
+    assert!(error.exit_code() == 2 && error.to_string().starts_with("CICADA_NO_AUTH: "), "{error}");
+    assert!(!db.path.exists(), "the store was not opened");
+}
+
+/// Scenario: The host authenticates.
+#[tokio::test]
+async fn host_auth_alone_starts_and_the_host_s_layer_refuses() {
+    let db = TempDb::new();
+    let (app, seen) = recording_app();
+    let app = app.host_auth().http(|api, _| api.layer(middleware::from_fn(require_token)));
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_AUTH).await;
+    assert!(!seen.lock().unwrap().as_ref().unwrap().token_check, "no token check of App::tokens");
+    let http = reqwest::Client::new();
+    assert_eq!(http.get(format!("{base}/actors")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    node.stop().await.unwrap();
+}
+
+/// Scenario: The host authenticates (with tokens, both checks run).
+#[tokio::test]
+async fn host_auth_with_tokens_runs_both_checks() {
+    let refuse = |request: Request, next: Next| async move {
+        if request.headers().contains_key("x-host-pass") {
+            next.run(request).await
+        } else {
+            StatusCode::IM_A_TEAPOT.into_response()
+        }
+    };
+    let g = Guarded::start(counter_app().host_auth().http(move |api, _| api.layer(middleware::from_fn(refuse)))).await;
+    assert_eq!(g.call("GET", "/actors", &[&bearer(OPERATOR_TOKEN)]).await.status(), StatusCode::IM_A_TEAPOT);
+    let passed = g.http.get(format!("{}/actors", g.base)).header("x-host-pass", "1").send().await.unwrap();
+    assert_eq!(passed.status(), StatusCode::UNAUTHORIZED, "then the token check");
+    g.node.stop().await.unwrap();
 }

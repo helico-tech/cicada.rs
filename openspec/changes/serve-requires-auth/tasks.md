@@ -4,12 +4,12 @@ Normal lane, **BREAKING**. Version: 0.30.0 (start the section; 0.29.4 is dated a
 `design.md` and ADR 0090; the specs are `specs/app/spec.md` and `specs/sample-execution/spec.md`. Owner decisions
 A1, F1, host auth kept (2026-12-02); the change loop's decisions on design review 2 (design.md, Review).
 
-- [ ] 1. **Auth in code.** `App::tokens(lines)` and `App::host_auth()` (decisions 2 and 3) with rustdoc; the parser of
+- [x] 1. **Auth in code.** `App::tokens(lines)` and `App::host_auth()` (decisions 2 and 3) with rustdoc; the parser of
   `tokens.rs` reads the lines of the last `App::tokens` call, errors name `App::tokens` and the line number, never
   the text, and lines without a token are an error; `--tokens-file` and `Tokens::load` go (decision 4);
   `HttpContext::token_check` rustdoc (decision 7). Verify: `cargo test -p cicada-app --lib` (the parser tests moved to
   `App::tokens`, repeated hash, bad line, no token).
-- [ ] 2. **The start rule.** Auth or `--no-auth` / `CICADA_NO_AUTH` before the store opens (decisions 1 and 5), a set
+- [x] 2. **The start rule.** Auth or `--no-auth` / `CICADA_NO_AUTH` before the store opens (decisions 1 and 5), a set
   `CICADA_TOKENS_FILE` refused (decision 4), the start log (decision 6), the `--listen` help; regenerate
   `docs/reference/cli.md` (`CICADA_UPDATE_CLI=true`). Verify: `settings.rs` tests of the design; `tests/app.rs` (no
   auth: exit code 2, no database file; the opt-out with the host's auth, by flag and variable; `CICADA_TOKENS_FILE`;

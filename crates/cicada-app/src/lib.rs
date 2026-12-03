@@ -23,9 +23,10 @@
 //! The binary has three kinds of commands:
 //!
 //! - `serve` hosts the types, serves the HTTP API at the root and a public `/ready`, and stops in good order on SIGTERM
-//!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. With
-//!   `--tokens-file` or `CICADA_TOKENS_FILE` it requires bearer tokens with a `worker` or `operator` scope (ADR 0087);
-//!   without one it has no authentication of its own, and a host adds its layer with [`App::http`].
+//!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. It starts only
+//!   with auth (ADR 0090): bearer tokens with a `worker` or `operator` scope from the host's [`App::tokens`] (ADR
+//!   0087), or a layer of the host's own in [`App::http`] that it states with [`App::host_auth`]. `--no-auth` or
+//!   `CICADA_NO_AUTH=true` runs it without, and it then warns at every start.
 //! - `worker` hosts the types and serves nothing: on the store, or through a server's HTTP API with a
 //!   [`cicada::runtime::Worker`] (ADR 0042). `--store` selects the store, `--server` or `--context` HTTP (not both);
 //!   without them a non-blank `CICADA_STORE` wins over `CICADA_SERVER` and `CICADA_CONTEXT`. Over HTTP the server,
@@ -96,6 +97,8 @@ pub struct App {
     http: Vec<HttpFn>,
     on_start: Vec<OnStartFn>,
     tasks: Vec<HostTask>,
+    tokens: Option<String>,
+    host_auth: bool,
     version: Option<String>,
 }
 
@@ -124,6 +127,8 @@ impl fmt::Debug for App {
             .field("http", &self.http.len())
             .field("on_start", &self.on_start.len())
             .field("tasks", &self.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>())
+            .field("tokens", &self.tokens.is_some())
+            .field("host_auth", &self.host_auth)
             .field("version", &self.version)
             .finish()
     }
@@ -145,6 +150,8 @@ impl App {
             http: Vec::new(),
             on_start: Vec::new(),
             tasks: Vec::new(),
+            tokens: None,
+            host_auth: false,
             version: None,
         }
     }
@@ -192,9 +199,9 @@ impl App {
 
     /// Lets the host change the HTTP side of `serve`: `f` gets the router of the API and the node, and returns the
     /// router to serve. A layer put on the router covers the API and what was merged before it; routes merged after it
-    /// are not covered, as in axum. Without a layer of the host or a tokens file the API has no authentication: it can
-    /// change and delete everything. With `serve --tokens-file`, the token check wraps the API before `f` runs, so a
-    /// layer of the host runs first, and a route `f` merges is not checked (ADR 0087). `/ready` is answered by `App`
+    /// are not covered, as in axum. The API can change and delete everything, so `serve` starts only with auth (ADR
+    /// 0090): with [`Self::tokens`], the token check wraps the API before `f` runs, so a layer of the host runs first,
+    /// and a route `f` merges is not checked (ADR 0087); a host whose layer authenticates calls [`Self::host_auth`]. `/ready` is answered by `App`
     /// outside this router and before it: no layer of the host covers it, and a route `/ready` of the host is never
     /// reached. A route that the API has already makes axum panic while the router is built: the panic hook of the
     /// process prints axum's message to standard error, and then the command fails with that message as its error (exit
@@ -207,7 +214,7 @@ impl App {
     }
 
     /// As [`Self::http`], with an [`HttpContext`]: the address `serve` is bound to and whether it checks the tokens of
-    /// a tokens file. A host can merge routes that no token check covers only when `serve` listens on loopback, for
+    /// [`Self::tokens`]. A host can merge routes that no token check covers only when `serve` listens on loopback, for
     /// example. Functions of this method and of [`Self::http`] apply in the order of the calls.
     ///
     /// ```
@@ -219,6 +226,40 @@ impl App {
     /// ```
     pub fn http_with(mut self, f: impl FnOnce(Router, &ActorSystem, &HttpContext) -> Router + Send + 'static) -> Self {
         self.http.push(Box::new(f));
+        self
+    }
+
+    /// The bearer tokens that `serve` requires on the API (ADR 0087, ADR 0090), from the host's own config: one
+    /// `<scope> sha256:<64 hex digits>` per line, the scope `worker` (the routes a worker needs) or `operator` (every
+    /// route), the hex in either case; blank lines and lines starting with `#` are skipped. A line holds the SHA-256 of
+    /// a token, never the token: `printf %s "$TOKEN" | sha256sum` computes it. `GET /health` and `/ready` stay open,
+    /// and routes the host merges with [`Self::http`] are not checked.
+    ///
+    /// `serve` parses the lines before it opens the store: a line that does not parse, a hash given twice, or lines
+    /// without a token fail it with exit code 2 and an error that names `App::tokens` and the line number, never its
+    /// text. `worker` and the operator commands do not read them. The last call wins. With `--no-auth` or
+    /// `CICADA_NO_AUTH=true` it is a usage error; with [`Self::host_auth`] both checks run.
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// // The host keeps the hashes in its own config.
+    /// let lines = std::fs::read_to_string("/etc/myapp/cicada-tokens")?;
+    /// let app = cicada_app::App::new().tokens(lines);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn tokens(mut self, lines: impl Into<String>) -> Self {
+        self.tokens = Some(lines.into());
+        self
+    }
+
+    /// The host's statement that a layer of its own, added with [`Self::http`], authenticates the API, so `serve`
+    /// starts without [`Self::tokens`] (ADR 0090). It changes no request: it only lets `serve` start, and logs at the
+    /// start that the host authenticates. Whether the layer covers the API is the host's to make sure of, and so is a
+    /// check on the routes it merges. With [`Self::tokens`] both checks run; with `--no-auth` or `CICADA_NO_AUTH=true`
+    /// it is a usage error.
+    pub fn host_auth(mut self) -> Self {
+        self.host_auth = true;
         self
     }
 
@@ -368,9 +409,10 @@ impl App {
                     let stop = Stop::watch(shutdown);
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
-                    let tokens = settings::tokens(args.tokens_file, &env).map_err(AppError::usage)?;
+                    let auth = settings::auth(self.tokens.as_deref(), self.host_auth, args.no_auth, &env)
+                        .map_err(AppError::usage)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
-                    node::serve(self.into_parts(), settings, tokens, &mut out, stop).await
+                    node::serve(self.into_parts(), settings, auth, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
                     self.check_task_names()?;

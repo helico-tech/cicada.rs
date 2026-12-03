@@ -1,5 +1,6 @@
-//! The log of the token check of `serve` (ADR 0087), in a test binary of its own: tracing caches whether a log line is
-//! wanted per call site, so another test that logs the same line without a subscriber at the same time could hide it.
+//! The start log of the auth of `serve` (ADR 0087, ADR 0090), in a test binary of its own: tracing caches whether a log
+//! line is wanted per call site, so another test that logs the same line without a subscriber at the same time could
+//! hide it.
 
 mod common;
 
@@ -16,10 +17,11 @@ fn hash(token: &str) -> String {
     sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Scenario: A good file (its start log). Scenario: An unknown token (the log holds no token). Scenario: No file (the
-/// `info` line on loopback). Scenario: Beyond loopback without a file.
+/// Scenario: Good tokens (their start log). Scenario: An unknown token (the log holds no token). Scenario: No auth by
+/// choice (the warning on loopback). Scenario: Beyond loopback without auth. Scenario: The host authenticates (its
+/// start log).
 #[tokio::test]
-async fn the_start_log_counts_the_tokens_and_no_log_line_holds_a_token() {
+async fn the_start_log_says_how_the_api_is_protected_and_no_log_line_holds_a_token() {
     let log = Out::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -30,17 +32,10 @@ async fn the_start_log_counts_the_tokens_and_no_log_line_holds_a_token() {
     let _logging = tracing::subscriber::set_default(subscriber);
 
     let db = TempDb::new();
-    let tokens = tempfile::NamedTempFile::new().unwrap();
     let operator = "operator-0123456789abcdef0123456789abcdef";
-    std::fs::write(
-        tokens.path(),
-        format!("# one of each\nworker sha256:{}\noperator sha256:{}\n", hash(WORKER_TOKEN), hash(operator)),
-    )
-    .unwrap();
-    let mut env = db.env();
-    env.insert("CICADA_TOKENS_FILE".into(), tokens.path().display().to_string());
-    let (node, base) =
-        Running::serve(App::new().host(CounterActor), &env, &["myapp", "serve", "--listen", "127.0.0.1:0"]).await;
+    let lines = format!("# one of each\nworker sha256:{}\noperator sha256:{}\n", hash(WORKER_TOKEN), hash(operator));
+    let app = App::new().host(CounterActor).tokens(lines);
+    let (node, base) = Running::serve(app, &db.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"]).await;
     let http = reqwest::Client::new();
     for (path, token) in [("/actors", WORKER_TOKEN), ("/actors", UNKNOWN_TOKEN), ("/leases", WORKER_TOKEN)] {
         let status = http
@@ -61,19 +56,32 @@ async fn the_start_log_counts_the_tokens_and_no_log_line_holds_a_token() {
     }
 
     let loopback = TempDb::new();
-    let (node, _) =
-        Running::serve(App::new().host(CounterActor), &loopback.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"])
-            .await;
+    let args = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
+    let (node, _) = Running::serve(App::new().host(CounterActor), &loopback.env(), &args).await;
     node.stop().await.unwrap();
     let text = log.text();
     let off: Vec<&str> = text.lines().filter(|l| l.contains("API token check off")).collect();
     assert_eq!(off.len(), 1, "{text}");
-    assert!(off[0].contains("INFO") && off[0].trim_end().ends_with("API token check off"), "on loopback: {}", off[0]);
+    assert!(off[0].contains("WARN") && off[0].contains("(--no-auth): anyone who reaches 127.0.0.1:"), "{}", off[0]);
+    assert!(off[0].contains("a web page in a browser on this machine included"), "{}", off[0]);
 
-    let open = TempDb::new();
-    let (node, _) =
-        Running::serve(App::new().host(CounterActor), &open.env(), &["myapp", "serve", "--listen", "0.0.0.0:0"]).await;
+    let host = TempDb::new();
+    let app = App::new().host(CounterActor).host_auth();
+    let (node, _) = Running::serve(app, &host.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"]).await;
     node.stop().await.unwrap();
     let text = log.text();
-    assert!(text.contains("WARN") && text.contains("API token check off, listening on 0.0.0.0"), "{text}");
+    let line = text.lines().find(|l| l.contains("the host authenticates")).unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        line.contains("INFO") && line.trim_end().ends_with("API token check off: the host authenticates"),
+        "{line}"
+    );
+
+    let open = TempDb::new();
+    let mut env = open.env();
+    env.insert("CICADA_NO_AUTH".into(), "true".into());
+    let (node, _) =
+        Running::serve(App::new().host(CounterActor), &env, &["myapp", "serve", "--listen", "0.0.0.0:0"]).await;
+    node.stop().await.unwrap();
+    let text = log.text();
+    assert!(text.contains("WARN") && text.contains("anyone who reaches 0.0.0.0:"), "{text}");
 }

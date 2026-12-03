@@ -14,7 +14,7 @@ use cicada_app::{App, AppError, Stopping};
 
 use crate::common::{Broken, CounterActor, Out, Registry, RegistryActor, Running, TempDb, eventually, run};
 
-const LOOPBACK_ANY: [&str; 4] = ["myapp", "serve", "--listen", "127.0.0.1:0"];
+const LOOPBACK_ANY: [&str; 5] = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
 
 /// A flag that a task sets.
 #[derive(Clone, Default)]

@@ -46,7 +46,7 @@ pub(crate) fn command(name: &str, node: bool) -> Command {
         return command;
     }
     let serve = ServeArgs::command()
-        .about("Host the types and serve the HTTP API, until SIGTERM or SIGINT; with --tokens-file it checks tokens")
+        .about("Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the host's auth or --no-auth")
         .display_order(0);
     let worker = WorkerArgs::command()
         .about("Host the types and serve nothing, on a store or through a server's HTTP API, until SIGTERM or SIGINT")
@@ -131,7 +131,7 @@ fn refuse_flags(command: &str, flags: &[(&str, &str)], top: &ArgMatches, sub: &A
     if command == "serve" {
         return Err(format!(
             "serve does not take {}: --context, --server, --token and -o are flags of the operator commands; serve \
-             checks the tokens of --tokens-file, or a host protects the API with a layer in App::http",
+             checks the tokens the host gives with App::tokens, or a host protects the API with a layer in App::http",
             given.join(", ")
         ));
     }
@@ -294,7 +294,7 @@ mod tests {
         ] {
             let Err(error) = parse(&args(line), true) else { panic!("{line:?}: an error") };
             assert!(error.starts_with("serve does not take "), "{line:?}: {error}");
-            assert!(error.contains("--tokens-file") && error.contains("App::http"), "{error}");
+            assert!(error.contains("App::tokens") && error.contains("App::http"), "{error}");
             assert!(!error.contains("no authentication"), "{error}");
         }
         for line in [&["myapp", "worker", "-o", "json"][..], &["myapp", "-o", "json", "worker"]] {

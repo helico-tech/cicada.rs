@@ -2016,15 +2016,15 @@ Global options:
 ## `myapp serve`
 
 ```text
-Host the types and serve the HTTP API, until SIGTERM or SIGINT; with --tokens-file it checks tokens
+Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the host's auth or --no-auth
 
 Usage: myapp serve [OPTIONS]
 
 Options:
-      --listen <ADDRESS>    The address to listen on; 0.0.0.0:8080 opens it to every network, so set --tokens-file or add a layer of your own first [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
-      --tokens-file <PATH>  A file of token hashes that the API then requires: one `<scope> sha256:<hex>` per line, scope worker or operator; GET /health and /ready stay open [env: CICADA_TOKENS_FILE]
-  -h, --help                Print help
-  -V, --version             Print version
+      --listen <ADDRESS>  The address to listen on; 0.0.0.0:8080 opens it to every network, so let the host give tokens with App::tokens rather than run with --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+      --no-auth           Run without auth, when the host gives no tokens (App::tokens) and has no layer of its own (App::host_auth): anyone who reaches the address, a web page in a browser on this machine included, can use the API [env: CICADA_NO_AUTH]
+  -h, --help              Print help
+  -V, --version           Print version
 
 Store:
       --store <STORE>          Which store: a postgres:// or postgresql:// address, sqlite:FILE, or the path of a SQLite file. PostgreSQL that does not answer is tried again for about a minute; one try can take seconds, and a wrong password is tried again like an unreachable database [env: CICADA_STORE]

@@ -29,7 +29,8 @@ async fn a_failed_write_of_listening_on_is_logged_as_a_warning() {
         *record.lock().unwrap() = Some(ctx.listen);
         api
     });
-    let node = Running::spawn_writing(app, &db.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"], Broken);
+    let node =
+        Running::spawn_writing(app, &db.env(), &["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"], Broken);
     eventually("serve took requests", || async { log.text().contains("Serving the HTTP API on") }).await;
     node.stop().await.expect("exit code 0");
     let text = log.text();

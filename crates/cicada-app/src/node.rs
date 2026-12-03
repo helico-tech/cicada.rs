@@ -30,7 +30,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::AppError;
 use crate::settings::{HttpSettings, Settings, StoreSpec};
-use crate::tokens::{self, Tokens};
+use crate::tokens::{self, Auth, Tokens};
 
 /// How long `serve` and `worker` wait for a PostgreSQL store that answers "unavailable", and how often they try.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -103,8 +103,8 @@ pub struct HttpContext {
     /// http://…`. `0.0.0.0`, `::` and `::ffff:127.0.0.1` are not loopback by
     /// [`IpAddr::is_loopback`](std::net::IpAddr::is_loopback).
     pub listen: SocketAddr,
-    /// Whether `serve` checks the tokens of `--tokens-file` or `CICADA_TOKENS_FILE` on the API. Routes a host merges
-    /// are never checked by it (ADR 0087); it says nothing about the host's own layers.
+    /// Whether `serve` checks the tokens of [`App::tokens`](crate::App::tokens) on the API. Routes a host merges are
+    /// never checked by it (ADR 0087); it says nothing about the host's own layers.
     pub token_check: bool,
 }
 /// A function of `App::on_start`.
@@ -320,11 +320,15 @@ async fn stop_all(system: &ActorSystem, store: &Store, tasks: Tasks, grace: Dura
 pub(crate) async fn serve(
     parts: Parts,
     settings: Settings,
-    tokens: Option<Tokens>,
+    auth: Auth,
     out: &mut (dyn Write + Send),
     stop: Stop,
 ) -> Result<(), AppError> {
-    tokens::log_start(tokens.as_ref(), settings.listen);
+    tokens::log_start(&auth, settings.listen);
+    let tokens = match auth {
+        Auth::Tokens(tokens) => Some(tokens),
+        Auth::Host | Auth::Off => None,
+    };
     let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
     let listener = match TcpListener::bind(settings.listen).await {
         Ok(listener) => listener,
