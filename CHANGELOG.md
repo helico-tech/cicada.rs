@@ -7,6 +7,51 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.30.0 — unreleased
+
+`serve` no longer runs open by default: a web page in a browser on the same machine could reach an open node on
+`127.0.0.1` and pause, purge, create or send. `serve` now starts only with auth from the host, its tokens
+(`App::tokens`) or its own layer (`App::host_auth`), or with the operator's explicit `--no-auth` (ADR 0090, which
+amends ADR 0087). The tokens file is gone: the host gives its tokens from its own config.
+
+**BREAKING** for every binary that runs `serve`: give `App::tokens` or call `App::host_auth()` in the host, or pass
+`--no-auth` (`CICADA_NO_AUTH=true`) where the API may be open. A deployment with `CICADA_TOKENS_FILE` moves its lines
+into the host's config and passes them to `App::tokens`.
+
+### Changed
+
+- **BREAKING** `cicada-app`: `serve` fails with exit code 2 before it opens the store unless the host gives tokens
+  with `App::tokens`, calls `App::host_auth()`, or the operator passes `--no-auth` or sets `CICADA_NO_AUTH=true`. The
+  error names all three. The opt-out with `App::tokens` or `App::host_auth()` is a usage error, and so is a
+  `CICADA_NO_AUTH` other than `true` or `false`. With `--no-auth`, `serve` logs a warning at every start, on loopback
+  too, that anyone who reaches its address, a web page in a browser on the machine included, can use the API; with
+  `App::host_auth()` alone it logs that the host authenticates. Covered by the tests of
+  `crates/cicada-app/src/settings.rs`, `serve_without_auth_fails_before_the_store_opens`, `the_opt_out_with_the_host_s_auth_fails_before_the_store_opens` and
+  `host_auth_alone_starts_and_the_host_s_layer_refuses` in `crates/cicada-app/tests/app.rs`, and
+  `crates/cicada-app/tests/token_logs.rs`.
+- **BREAKING** `cicada-app`: `serve --tokens-file` is removed, and a set `CICADA_TOKENS_FILE` fails `serve` with exit
+  code 2 and an error that names `App::tokens`, so that no deployment loses its token check without a word. A host
+  that keeps its tokens in a file reads it and passes the text to `App::tokens`. Covered by
+  `a_bad_line_or_a_left_over_tokens_file_is_a_usage_error_before_the_store_opens` in `crates/cicada-app/tests/app.rs`.
+- **BREAKING** sample service: its `serve` needs `API_TOKEN` (its bearer layer, now stated with `App::host_auth()`),
+  `SAMPLE_TOKENS` or `CICADA_NO_AUTH=true`; the image no longer starts open. `API_TOKEN` with `SAMPLE_TOKENS` is
+  refused (exit code 2). The E2E nodes set `CICADA_NO_AUTH=true`.
+
+### Added
+
+- `cicada-app`: `App::tokens(lines)` gives `serve` the bearer tokens it requires, from the host's own config: one
+  `<scope> sha256:<64 hex digits>` per line (ADR 0087), comments and blank lines skipped. The last call wins. A line
+  that does not parse, a hash given twice or lines without a token fail `serve` with exit code 2, naming `App::tokens`
+  and the line number, never the text. `HttpContext::token_check` is true with it. Covered by the tests of
+  `crates/cicada-app/src/tokens.rs` and the token tests of `crates/cicada-app/tests/app.rs`.
+- `cicada-app`: `App::host_auth()` states that a layer of the host's own (`App::http`) authenticates the API, so
+  `serve` starts without tokens. It changes no request; with `App::tokens` both checks run. Covered by
+  `host_auth_alone_starts_and_the_host_s_layer_refuses` and `host_auth_with_tokens_runs_both_checks` in
+  `crates/cicada-app/tests/app.rs`.
+- `cicada-app`: `serve --no-auth` and `CICADA_NO_AUTH=true`, the explicit opt-out.
+- Sample service: `SAMPLE_TOKENS`, the lines of `App::tokens` from the sample's environment. Covered by
+  `with_sample_tokens_serve_checks_scoped_tokens` in `sample-service/tests/sample_service.rs`.
+
 ## 0.29.4 — 2026-12-02
 
 `RUST_LOG=debug` no longer writes the secret environment of a container to the log: the logging of `App::run` keeps

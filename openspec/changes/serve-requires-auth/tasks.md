@@ -22,7 +22,7 @@ A1, F1, host auth kept (2026-12-02); the change loop's decisions on design revie
   auth); `cicada-axum`'s `BEARER` text, `tests/openapi.rs` and `docs/openapi.json` (`CICADA_UPDATE_OPENAPI=true`),
   `cicada-client`'s rustdoc and `examples/tests/skill/evals.json` (decision 9). Verify: `cargo test -p
   cicada-sample-service`; `cargo test -p cicada-app --all-features`; `cargo test -p cicada-axum --test openapi`.
-- [ ] 4. **Changelog and handoff.** A `## 0.30.0 — unreleased` section with a summary and **BREAKING** entries (the
+- [x] 4. **Changelog and handoff.** A `## 0.30.0 — unreleased` section with a summary and **BREAKING** entries (the
   start rule, the tokens file removed, the sample's auth, with what to do) and Added entries (`App::tokens`,
   `App::host_auth`, `--no-auth`, `SAMPLE_TOKENS`); `docs-handoff.md` from the design's "Docs this breaks", including
   `e2e/README.md` and `skills/cicada/SKILL.md`. No edit to `README.md`, `AGENTS.md`, `e2e/README.md`, `SKILL.md` or
