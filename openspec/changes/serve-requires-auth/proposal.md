@@ -13,7 +13,10 @@ instead (A1): auth must be present, it comes from the host, and running without 
   (`App::tokens(lines)`, lines `<scope> sha256:<hex>`), or the host's statement that a layer of its own authenticates
   (`App::host_auth()`). The operator can opt out with `--no-auth` / `CICADA_NO_AUTH=true`, which logs a warning on
   every start.
-- **BREAKING:** `serve --tokens-file` and `CICADA_TOKENS_FILE` are removed (owner, F1): tokens come from the host.
+- **BREAKING:** `serve --tokens-file` is removed and a set `CICADA_TOKENS_FILE` fails `serve` (owner, F1): tokens
+  come from the host.
+- **BREAKING:** the sample service's `serve` needs `API_TOKEN` (`App::host_auth()`), `SAMPLE_TOKENS` (`App::tokens`)
+  or `CICADA_NO_AUTH=true`; both variables together are refused.
 
 ## Out of scope
 
@@ -27,8 +30,9 @@ After `log-filter-caps-bollard`. Before nothing.
 
 ## Impact
 
-Crates: cicada-app, cicada-sample-service, cicada-e2e.
+Crates: cicada-app, cicada-sample-service, cicada-e2e, cicada-axum, cicada-client.
 
 `serve`'s start: `--tokens-file` and its variable go, `--no-auth`, `CICADA_NO_AUTH`, `App::tokens` and
-`App::host_auth` come; the CLI reference; every test, example and E2E node that runs `serve`; ADR 0090, which amends
-ADR 0087; the quick start, guides and upgrade guide through the handoff. Version 0.30.0.
+`App::host_auth` come; the CLI reference; every test, example and E2E node that runs `serve`; the OpenAPI text of the
+bearer scheme (`cicada-axum`, `docs/openapi.json`) and a rustdoc of `cicada-client`; ADR 0090, which amends ADR 0087;
+the quick start, guides, upgrade guide and `skills/cicada/SKILL.md` through the handoff. Version 0.30.0.

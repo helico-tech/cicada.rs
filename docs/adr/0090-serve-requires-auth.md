@@ -25,9 +25,11 @@ from the host, not from a file of its own.
   `App::tokens`, `App::host_auth` and `--no-auth`.
 - `App::tokens` takes lines in the format of ADR 0087 (`<scope> sha256:<hex>`, comments and blank lines skipped) and
   checks them as ADR 0087 checks the file: an error names `App::tokens` and the line number, never its text.
-- `--tokens-file` and `CICADA_TOKENS_FILE` are removed; a host that wants a file reads it and passes its text.
-- `App::host_auth()` with tokens is allowed: both checks run. `--no-auth` with tokens or with `App::host_auth()` is a
-  usage error. With `--no-auth`, `serve` logs a warning at every start that anyone who reaches the address, a web page
+- `--tokens-file` is removed; a set `CICADA_TOKENS_FILE` fails `serve` with exit code 2 and an error that names
+  `App::tokens`, so that no deployment loses its token check without a word. A host that wants a file reads it and
+  passes its text.
+- `App::host_auth()` with tokens is allowed: both checks run. The opt-out, by `--no-auth` or `CICADA_NO_AUTH=true`,
+  with tokens or with `App::host_auth()` is a usage error. With `--no-auth`, `serve` logs a warning at every start that anyone who reaches the address, a web page
   in a browser on the same machine included, can use the API.
 
 ## Consequences
