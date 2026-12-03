@@ -38,7 +38,7 @@ def capture(output):
         raise SystemExit("Build sample-service and cicada-app with tui first; see docs/assets/README.md")
     # No user configuration, credentials or production store enter this capture.
     env = {key: value for key, value in os.environ.items() if not key.startswith(("CICADA_", "OTEL_"))}
-    for key in ("API_TOKEN", "DATABASE_URL", "PORT", "SQLITE_PATH", "NODE_ID"):
+    for key in ("API_TOKEN", "SAMPLE_TOKENS", "DATABASE_URL", "PORT", "SQLITE_PATH", "NODE_ID"):
         env.pop(key, None)
     env.update(TERM="xterm-256color", COLORTERM="truecolor", CICADA_NODE_ID="docs-demo", NO_COLOR="1")
     with tempfile.TemporaryDirectory(prefix="cicada-tui-") as temporary:
@@ -49,7 +49,7 @@ def capture(output):
         with log.open("w") as stream:
             node = subprocess.Popen(
                 [str(sample), "serve", "--store", str(temp / "actors.db"), "--listen", "127.0.0.1:0",
-                 "--types", "sync,reports,cicada.dead-letters"],
+                 "--types", "sync,reports,cicada.dead-letters", "--no-auth"],
                 env=env, stdout=stream, stderr=subprocess.STDOUT,
             )
         child = None
