@@ -5849,7 +5849,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A bearer token, needed when the server checks tokens (`serve --tokens-file`, ADR 0087). An `operator` token reaches every route, a `worker` token the routes whose security names `worker`. A host that mounts the routers itself applies its own check."
+        "description": "A bearer token, needed when the server checks tokens (`App::tokens` of `serve`, ADR 0087). An `operator` token reaches every route, a `worker` token the routes whose security names `worker`. A host that mounts the routers itself applies its own check."
       }
     }
   }

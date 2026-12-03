@@ -17,7 +17,7 @@ use super::{ActorClient, Answer, ClientError, encode, http_path, receipt};
 /// The actor API over HTTP: an [`ActorClient`] with the id and the hosted types of the [`Worker`] it serves, so that
 /// `App::on_start` and `App::task` of `cicada-app` run in a worker over HTTP as on a node on the store.
 ///
-/// Each call is one request on a route of today's API, which the `worker` scope of `serve --tokens-file` covers:
+/// Each call is one request on a route of today's API, which the `worker` scope of `serve`'s `App::tokens` covers:
 /// [`create_actor_with`](ActorApi::create_actor_with) is `PUT /actors/{address}` (`201` created, `200` existed),
 /// [`send_message`](ActorApi::send_message) is `POST /actors/{address}/messages` (`202`, or `200` for a repeated id)
 /// and [`watch`](ActorApi::watch) is `PUT /watches` (`201` new, `200` stored already). [`node_id`](ActorApi::node_id)

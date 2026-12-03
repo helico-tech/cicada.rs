@@ -657,7 +657,7 @@ pub fn openapi_document() -> serde_json::Value {
 }
 
 /// The description of the security scheme `bearer`.
-const BEARER: &str = "A bearer token, needed when the server checks tokens (`serve --tokens-file`, ADR 0087). An \
+const BEARER: &str = "A bearer token, needed when the server checks tokens (`App::tokens` of `serve`, ADR 0087). An \
                       `operator` token reaches every route, a `worker` token the routes whose security names `worker`. \
                       A host that mounts the routers itself applies its own check.";
 

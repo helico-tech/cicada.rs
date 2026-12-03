@@ -15,7 +15,7 @@ A1, F1, host auth kept (2026-12-02); the change loop's decisions on design revie
   auth: exit code 2, no database file; the opt-out with the host's auth, by flag and variable; `CICADA_TOKENS_FILE`;
   `App::tokens` alone: `401` without, pass with, `token_check` true; `App::host_auth()` alone with a refusing layer);
   `tests/token_logs.rs`.
-- [ ] 3. **Callers.** Every `cicada-app` test that runs `serve` passes `--no-auth` or gives `App::tokens`;
+- [x] 3. **Callers.** Every `cicada-app` test that runs `serve` passes `--no-auth` or gives `App::tokens`;
   `sample-service` as decision 8 (`API_TOKEN` → `App::host_auth()`, `SAMPLE_TOKENS` → `App::tokens`, both a usage
   error, neither refuses `serve`), its tests (passing `--no-auth` where they run open) and Dockerfile comments; the E2E
   nodes and `SampleExecutorTest` (from the mounted tokens file to `SAMPLE_TOKENS`, `CICADA_NO_AUTH=true` where no

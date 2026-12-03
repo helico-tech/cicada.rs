@@ -50,25 +50,38 @@ pub fn refuse_old_variables(env: &Env) -> Result<(), ConfigError> {
 ///
 /// | Variable | Meaning | Default |
 /// | --- | --- | --- |
-/// | `API_TOKEN` | when set, the HTTP API requires `Authorization: Bearer <token>` | — |
+/// | `API_TOKEN` | when set, the HTTP API requires `Authorization: Bearer <token>` (`App::host_auth`) | — |
+/// | `SAMPLE_TOKENS` | when set, the scoped tokens of `serve`: lines `<scope> sha256:<hex>` (`App::tokens`, ADR 0087) | — |
 /// | `OTEL_EXPORTER_OTLP_ENDPOINT` | when set, a node exports traces and metrics there over OTLP/HTTP (`ActorTelemetry`); see [`crate::telemetry`] | — |
 ///
-/// `Debug` leaves out the API token.
+/// `serve` needs one of `API_TOKEN` and `SAMPLE_TOKENS`, or the operator's `CICADA_NO_AUTH=true` (ADR 0090); both
+/// together are an error, as two bearer checks on one header cannot both pass. `Debug` leaves out the API token.
 #[derive(Clone, Default, PartialEq)]
 pub struct SampleConfig {
     /// When set, the HTTP API requires `Authorization: Bearer <token>`.
     pub api_token: Option<String>,
+    /// When set, the lines of the scoped tokens that `serve` checks.
+    pub tokens: Option<String>,
     /// Whether a node exports traces and metrics over OTLP.
     pub telemetry: bool,
 }
 
 impl SampleConfig {
-    /// Reads the configuration from `env`. Blank values count as unset.
+    /// Reads the configuration from `env`. Blank values count as unset; `API_TOKEN` with `SAMPLE_TOKENS` is an error.
     pub fn from_vars(env: &Env) -> Result<Self, ConfigError> {
-        Ok(Self {
+        let config = Self {
             api_token: value(env, "API_TOKEN").map(str::to_owned),
+            tokens: value(env, "SAMPLE_TOKENS").map(str::to_owned),
             telemetry: value(env, "OTEL_EXPORTER_OTLP_ENDPOINT").is_some(),
-        })
+        };
+        if config.api_token.is_some() && config.tokens.is_some() {
+            return Err(ConfigError(
+                "API_TOKEN and SAMPLE_TOKENS are both set: set API_TOKEN for one bearer token, or SAMPLE_TOKENS for \
+                 scoped tokens"
+                    .to_owned(),
+            ));
+        }
+        Ok(config)
     }
 }
 
@@ -76,6 +89,7 @@ impl fmt::Debug for SampleConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SampleConfig")
             .field("auth", &self.api_token.is_some())
+            .field("tokens", &self.tokens.is_some())
             .field("telemetry", &self.telemetry)
             .finish()
     }

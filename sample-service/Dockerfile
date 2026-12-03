@@ -31,8 +31,10 @@ RUN apt-get update \
 # HTTP worker. Override the entry point and turn the HTTP health check off, as the worker serves nothing:
 #   docker run --entrypoint /usr/local/bin/cicada-sample-executor --no-healthcheck -e CICADA_TOKEN=<token> \
 #     cicada-rs-sample worker --server http://<server>:8080 --types e2e.counter
-# An explicit --server wins over the CICADA_STORE below; API_TOKEN protects a served API, CICADA_TOKEN is the token the
-# worker sends.
+# An explicit --server wins over the CICADA_STORE below; CICADA_TOKEN is the token the worker sends.
+# `serve` needs auth (ADR 0090), so the image does not start without one of: API_TOKEN, one bearer token that the API
+# requires; SAMPLE_TOKENS, scoped tokens as lines `<scope> sha256:<hex>` (scopes worker and operator); or
+# CICADA_NO_AUTH=true, no auth at all, for a trusted network only. API_TOKEN with SAMPLE_TOKENS is refused.
 COPY --from=build /usr/local/bin/cicada-sample-service /usr/local/bin/cicada-sample-executor /usr/local/bin/
 USER cicada
 WORKDIR /data

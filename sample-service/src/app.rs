@@ -66,8 +66,9 @@ impl Sample {
     }
 }
 
-/// What both definitions share: the old variables refused for a node command, every type of the catalog, and the
-/// routes with the API token.
+/// What both definitions share: the old variables refused for a node command, every type of the catalog, the routes
+/// with the API token, and the auth of `serve`: `App::host_auth` with `API_TOKEN`, `App::tokens` with `SAMPLE_TOKENS`,
+/// and with neither nothing, so `serve` refuses to start unless the operator sets `CICADA_NO_AUTH=true` (ADR 0090).
 fn define(args: &[OsString], env: &Env, version: &'static str) -> Result<(App, Catalog), ConfigError> {
     if node_command(args) {
         refuse_old_variables(env)?;
@@ -78,6 +79,12 @@ fn define(args: &[OsString], env: &Env, version: &'static str) -> Result<(App, C
     let mut app = App::new().version(version);
     for t in catalog.types() {
         app = t.add_to(app);
+    }
+    if config.api_token.is_some() {
+        app = app.host_auth();
+    }
+    if let Some(lines) = config.tokens {
+        app = app.tokens(lines);
     }
     let token = config.api_token;
     Ok((app.http(move |api, system| routes(api, system, effects, token)), catalog))

@@ -6,7 +6,8 @@
 # Ports on the host: node-1 9081, node-2 9082, node-3 9083, send-only node 9084,
 # PostgreSQL 25432. The nodes run `serve` (the entry point of the image) with the variables of cicada-app; the image
 # sets CICADA_LISTEN=0.0.0.0:8080. Fault-test timings are short and can be overridden from the shell: LEASE_TTL
-# (default 5s; heartbeat = TTL/3), POLL_INTERVAL (200ms), SHUTDOWN_GRACE_PERIOD (5s), API_TOKEN (unset = no auth). How
+# (default 5s; heartbeat = TTL/3), POLL_INTERVAL (200ms), SHUTDOWN_GRACE_PERIOD (5s). `serve` needs auth (ADR 0090):
+# the nodes run with CICADA_NO_AUTH (default true); to run them with API_TOKEN, set it and CICADA_NO_AUTH=false. How
 # to drive fault scenarios by hand: e2e/README.md.
 name: cicada-rs-e2e
 
@@ -27,6 +28,7 @@ x-node: &node
     CICADA_POLL_INTERVAL: ${POLL_INTERVAL:-200ms}
     CICADA_SHUTDOWN_GRACE_PERIOD: ${SHUTDOWN_GRACE_PERIOD:-5s}
     API_TOKEN: ${API_TOKEN:-}
+    CICADA_NO_AUTH: ${CICADA_NO_AUTH:-true}
 
 services:
   postgres:

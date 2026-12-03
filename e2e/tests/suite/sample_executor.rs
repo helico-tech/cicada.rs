@@ -1,9 +1,8 @@
-//! `cicada-sample-executor worker --server` from the sample image: a send-only server that checks the scoped tokens of a
-//! read-only mounted tokens file (ADR 0087) and the executor on a docker network of their own, both started with
-//! `docker run`. The executor gets its entry point overridden, no health check, no database volume, an ambient
-//! `CICADA_STORE` it cannot reach and the worker token in `CICADA_TOKEN`; the harness uses the operator token.
+//! `cicada-sample-executor worker --server` from the sample image: a send-only server that checks the scoped tokens of
+//! its `SAMPLE_TOKENS` (`App::tokens`, ADR 0087 and ADR 0090) and the executor on a docker network of their own, both
+//! started with `docker run`. The executor gets its entry point overridden, no health check, no database volume, an
+//! ambient `CICADA_STORE` it cannot reach and the worker token in `CICADA_TOKEN`; the harness uses the operator token.
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -23,8 +22,6 @@ use crate::secs;
 const WORKER_TOKEN: &str = "e2e-worker-token-0123456789abcdef01234567";
 /// The harness's token, of the `operator` scope.
 const OPERATOR_TOKEN: &str = "e2e-operator-token-0123456789abcdef012345";
-/// Where the server reads its tokens file.
-const TOKENS_FILE: &str = "/run/cicada/tokens";
 /// The executor's worker id, given with `--node-id`; its `CICADA_NODE_ID` names another.
 const WORKER_ID: &str = "exec-worker";
 
@@ -47,26 +44,24 @@ pub fn class() -> Class {
     }
 }
 
-/// The tokens file on the host: one worker and one operator hash.
-fn tokens_file() -> PathBuf {
-    cicada_e2e::logs_dir().with_file_name("e2e-tokens").join("executor-tokens")
-}
-
 fn hash_line(scope: &str, token: &str) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(token.as_bytes());
     format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// The send-only server `exec-server` on host port 9095, checking the tokens of its tokens file; the harness's node
-/// uses the operator token.
+/// The send-only server `exec-server` on host port 9095, checking the tokens of its `SAMPLE_TOKENS`, one worker and
+/// one operator hash; the harness's node uses the operator token.
 fn server() -> &'static SingleNode {
     static NODE: OnceLock<SingleNode> = OnceLock::new();
     NODE.get_or_init(|| {
-        let env =
-            [("CICADA_NODE_ID", "exec-server"), ("CICADA_TOKENS_FILE", TOKENS_FILE), ("CICADA_POLL_INTERVAL", "200ms")];
+        let tokens = format!(
+            "# SampleExecutorTest\n{}{}",
+            hash_line("worker", WORKER_TOKEN),
+            hash_line("operator", OPERATOR_TOKEN)
+        );
+        let env = [("CICADA_NODE_ID", "exec-server"), ("SAMPLE_TOKENS", &tokens), ("CICADA_POLL_INTERVAL", "200ms")];
         SingleNode::new(EXECUTOR_CONTAINERS[0], 9095, &env, None, Some(OPERATOR_TOKEN))
-            .with_file(tokens_file(), TOKENS_FILE)
             .on_network(EXECUTOR_NETWORK, &["--types", "none"])
     })
 }
@@ -87,11 +82,6 @@ fn executor() -> &'static str {
 
 async fn start() {
     remove_all().await;
-    let file = tokens_file();
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let text =
-        format!("# SampleExecutorTest\n{}{}", hash_line("worker", WORKER_TOKEN), hash_line("operator", OPERATOR_TOKEN));
-    std::fs::write(&file, text).unwrap();
     docker(&["network", "create", EXECUTOR_NETWORK], secs(60), true).await.unwrap();
     server().start().await.unwrap();
     server().await_healthy().await;

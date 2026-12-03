@@ -81,9 +81,13 @@ impl Node {
         Self::start_as(Sample::new, env, flags).await
     }
 
-    /// `serve --listen 127.0.0.1:0 <flags>` with `env`, of the sample's `definition`.
+    /// `serve --listen 127.0.0.1:0 <flags>` with `env`, of the sample's `definition`; with `--no-auth` when `env` has
+    /// neither `API_TOKEN` nor `SAMPLE_TOKENS`.
     async fn start_as(definition: Definition, env: &Env, flags: &[&str]) -> Self {
         let mut line = vec!["cicada-sample-service", "serve", "--listen", "127.0.0.1:0"];
+        if !env.contains_key("API_TOKEN") && !env.contains_key("SAMPLE_TOKENS") {
+            line.push("--no-auth");
+        }
         line.extend(flags);
         let line = args(&line);
         let Sample { app } = definition(&line, env).expect("the sample's variables");
@@ -172,6 +176,39 @@ fn the_sample_reads_its_own_variables() {
     assert!(config.telemetry);
     assert!(!format!("{config:?}").contains("secret"));
     assert_eq!(SampleConfig::from_vars(&vars(&[])).unwrap(), SampleConfig::default());
+    let lines = format!("worker sha256:{}", "ab".repeat(32));
+    let config = SampleConfig::from_vars(&vars(&[("SAMPLE_TOKENS", &lines)])).unwrap();
+    assert_eq!(config.tokens.as_deref(), Some(lines.as_str()));
+}
+
+/// sample-execution, Scenario: Both variables.
+#[test]
+fn api_token_with_sample_tokens_is_refused() {
+    let both = vars(&[("API_TOKEN", "secret"), ("SAMPLE_TOKENS", "worker sha256:00")]);
+    let error = SampleConfig::from_vars(&both).unwrap_err().0;
+    assert!(error.contains("API_TOKEN") && error.contains("SAMPLE_TOKENS") && !error.contains("secret"), "{error}");
+    for definition in [Sample::new as Definition, Sample::executor] {
+        assert!(definition(&args(&["sample", "serve"]), &both).is_err());
+    }
+}
+
+/// sample-execution, Scenario: No auth variable. The sample never opts out by itself; the binary exits with code 2.
+#[cfg(unix)]
+#[test]
+fn the_sample_without_an_auth_variable_refuses_to_serve() {
+    use std::process::Command;
+
+    let db = temp_db();
+    let output = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env_clear()
+        .env("CICADA_STORE", &db.path)
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("serve needs auth") && stderr.contains("--no-auth"), "{stderr}");
+    assert!(!db.path.exists(), "the store was not opened");
 }
 
 /// An old variable stops the start of a node, and the error names the new one.
@@ -346,6 +383,28 @@ async fn with_api_token_the_api_requires_the_bearer_token() {
     .await;
 }
 
+/// sample-execution, Scenario: Scoped tokens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_sample_tokens_serve_checks_scoped_tokens() {
+    use sha2::Digest;
+    let worker = "worker-0123456789abcdef0123456789abcdef";
+    let hash: String = sha2::Sha256::digest(worker.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let db = temp_db();
+    let mut env = env(&db.path);
+    env.insert("SAMPLE_TOKENS".into(), format!("# the E2E worker\nworker sha256:{hash}\n"));
+    with_node(env, &[], async |node| {
+        let call = |method: reqwest::Method, path: &str| {
+            node.http.request(method, format!("{}{path}", node.base)).bearer_auth(worker).json(&serde_json::json!({}))
+        };
+        let leases = call(reqwest::Method::POST, "/leases").send().await.unwrap().status();
+        assert!(leases != StatusCode::UNAUTHORIZED && leases != StatusCode::FORBIDDEN, "{leases}");
+        let delete = call(reqwest::Method::DELETE, "/actors/e2e.counter/c").send().await.unwrap().status();
+        assert_eq!(delete, StatusCode::FORBIDDEN);
+        assert_eq!(node.get("/actors").await.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_only_node_accepts_sends_for_types_other_nodes_registered() {
     // A node hosting the E2E types registers them first (same SQLite file), then a node hosting nothing serves the API.
@@ -425,7 +484,7 @@ fn the_binary_serves_and_stops_on_sigterm_with_exit_code_0() {
 
     let db = temp_db();
     let mut child = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
-        .args(["serve", "--listen", "127.0.0.1:0"])
+        .args(["serve", "--listen", "127.0.0.1:0", "--no-auth"])
         .env_clear()
         .env("CICADA_STORE", &db.path)
         .env("RUST_LOG", "warn")
@@ -469,7 +528,7 @@ fn the_binary_with_a_closed_stdout_serves_and_stops_on_sigterm_with_exit_code_0(
     // A file, so the subscriber's own error lines cannot fill a pipe and block the child.
     let stderr = tempfile::NamedTempFile::new().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
-        .args(["serve", "--listen", &address])
+        .args(["serve", "--listen", &address, "--no-auth"])
         .env_clear()
         .env("CICADA_STORE", &db.path)
         .env("RUST_LOG", "info")

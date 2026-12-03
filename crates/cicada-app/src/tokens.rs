@@ -1,8 +1,8 @@
 //! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090): the lines of `App::tokens`, parsed once at the start, and
 //! the check that wraps the API. A line is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256
-//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs ([`WORKER_ROUTES`]), an
-//! `operator` token every route, and `GET /health` needs none; the route lists are `cicada-axum`'s, which also give the
-//! OpenAPI document its scopes. A route is matched by its method and its route template, also under a prefix a host
+//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs
+//! ([`WORKER_ROUTES`]), an `operator` token every route, and `GET /health` needs none; the route lists are
+//! `cicada-axum`'s, which also give the OpenAPI document its scopes. A route is matched by its method and its route template, also under a prefix a host
 //! nests the API under; a request that matches no route needs `operator`.
 
 use std::net::SocketAddr;

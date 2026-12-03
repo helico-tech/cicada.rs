@@ -334,7 +334,7 @@ async fn the_documents_name_each_route_s_scope_and_refusals_from_the_route_table
     for document in [&full, &read] {
         let bearer = &document["components"]["securitySchemes"]["bearer"];
         assert_eq!((&bearer["type"], &bearer["scheme"]), (&json!("http"), &json!("bearer")));
-        assert!(bearer["description"].as_str().unwrap().contains("serve --tokens-file"), "{bearer}");
+        assert!(bearer["description"].as_str().unwrap().contains("`App::tokens` of `serve`"), "{bearer}");
         for (method, path) in operations(document) {
             let operation = &document["paths"][&path][&method];
             let scope = scope_of(operation);

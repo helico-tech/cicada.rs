@@ -37,7 +37,8 @@ pub fn class() -> Class {
 fn sqlite() -> &'static SingleNode {
     static NODE: OnceLock<SingleNode> = OnceLock::new();
     NODE.get_or_init(|| {
-        let env: Vec<_> = TIMINGS.into_iter().chain([("CICADA_NODE_ID", "sqlite-1")]).collect();
+        let env: Vec<_> =
+            TIMINGS.into_iter().chain([("CICADA_NODE_ID", "sqlite-1"), ("CICADA_NO_AUTH", "true")]).collect();
         SingleNode::new(SINGLE_CONTAINERS[0], 9090, &env, Some(SQLITE_VOLUME), None)
     })
 }
