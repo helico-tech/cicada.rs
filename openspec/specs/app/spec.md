@@ -340,7 +340,7 @@ refuse an explicit `--token`. Existing operator behavior SHALL remain unchanged.
 
 - **WHEN** the binary runs `serve --token secret`
 - **THEN** the command fails before anything starts, and the error names the two ways to protect `serve`: the token
-  check of `--tokens-file` and a layer of the host in `App::http`
+  check of `App::tokens` and a layer of the host in `App::http`
 
 ### Requirement: A binary without types has only the operator commands
 
@@ -713,33 +713,6 @@ caller's input.
 - **WHEN** start-up code creates an actor that exists with stored state that cannot be read
 - **THEN** the call fails with `Fatal`
 
-### Requirement: `serve` checks scoped bearer tokens from a tokens file
-
-With `--tokens-file` or `CICADA_TOKENS_FILE`, `serve` SHALL read lines `<scope> sha256:<hex>` (scopes `worker` and
-`operator`, hex in either case), SHALL hash each presented bearer token with SHA-256 and compare it with every stored
-hash in constant time. A bad file SHALL fail `serve` with exit code 2 before the store opens, naming the line but not
-its text.
-
-#### Scenario: A good file
-
-- **WHEN** `serve` starts with a tokens file of one worker and one operator hash and a comment line
-- **THEN** it logs that the token check is on with one token of each scope
-
-#### Scenario: Upper-case hex
-
-- **WHEN** a line of the tokens file holds its hash in upper-case hex
-- **THEN** `serve` starts, and the token whose hash it is gets past the check
-
-#### Scenario: A plain token pasted into the file
-
-- **WHEN** a line of the tokens file holds a token without the `sha256:` prefix
-- **THEN** `serve` fails with exit code 2, the error names the line number, and the token does not appear in it
-
-#### Scenario: A missing file
-
-- **WHEN** `CICADA_TOKENS_FILE` names a file that does not exist
-- **THEN** `serve` fails with exit code 2 before it opens the store, and the error names `CICADA_TOKENS_FILE`
-
 ### Requirement: A worker token reaches only what a worker needs
 
 A `worker` token SHALL reach `GET /types`, `GET` and `PUT /types/{name}`, the four `/leases` routes, create, send and
@@ -791,7 +764,7 @@ detail and no log line SHALL hold the header or the token.
 
 #### Scenario: An unknown token
 
-- **WHEN** a request carries a bearer token whose hash is not in the file
+- **WHEN** a request carries a bearer token whose hash is not among the tokens of `App::tokens`
 - **THEN** the answer is `401 unauthorized`, and neither the body nor the log holds the token
 
 #### Scenario: Two Authorization headers
@@ -806,34 +779,8 @@ detail and no log line SHALL hold the header or the token.
 
 #### Scenario: A short token
 
-- **WHEN** a request carries a bearer token of 31 characters, even one whose hash is in the file
+- **WHEN** a request carries a bearer token of 31 characters, even one whose hash is among the tokens
 - **THEN** the answer is `401 unauthorized`
-
-### Requirement: Without a tokens file `serve` stays open and host layers keep working
-
-Without a tokens file `serve` SHALL check no token and SHALL log so at start, as a warning when it listens beyond
-loopback. The token check SHALL wrap the API before the functions of `App::http`, so a host's layers run first and
-routes a host merges are not checked.
-
-#### Scenario: No file
-
-- **WHEN** `serve` runs without a tokens file
-- **THEN** every route answers as without this change, and the start log says the token check is off
-
-#### Scenario: Beyond loopback without a file
-
-- **WHEN** `serve` listens on `0.0.0.0:8080` without a tokens file
-- **THEN** it logs a warning that the token check is off
-
-#### Scenario: A host layer and a host route
-
-- **WHEN** the host adds a refusing layer and, after it, a route `/info` through `App::http`, with a tokens file set
-- **THEN** a request to the API gets the host layer's refusal first, and `GET /info` answers without a token
-
-#### Scenario: A nested API
-
-- **WHEN** the host nests the API under `/api` and a worker token calls `POST /api/leases`
-- **THEN** the token check lets it through, and `DELETE /api/actors/{type}/{key}` is `403`
 
 ### Requirement: A worker over HTTP runs the start hooks and tasks
 
@@ -916,7 +863,7 @@ SHALL reach the Worker. Store configuration and lease policy SHALL remain server
 ### Requirement: The host sees where `serve` listens
 
 `App::http_with` SHALL work as `App::http` and SHALL also give each function an `HttpContext` with the address
-`serve` is bound to and whether `serve` checks tokens from a tokens file. Functions of `App::http` and
+`serve` is bound to and whether `serve` checks the tokens of `App::tokens`. Functions of `App::http` and
 `App::http_with` SHALL apply in the order of the calls.
 
 #### Scenario: Port 0
@@ -926,7 +873,7 @@ SHALL reach the Worker. Store configuration and lease policy SHALL remain server
 
 #### Scenario: The token check
 
-- **WHEN** `serve` starts without a tokens file, and again with one
+- **WHEN** `serve` starts with `--no-auth`, and again with `App::tokens`
 - **THEN** the context's `token_check` is false the first time and true the second
 
 #### Scenario: Both methods
@@ -999,3 +946,98 @@ of the target `bollard` or `bollard::…` more verbose than `info`, whatever the
 
 - **WHEN** `RUST_LOG` is `debug`, or does not parse
 - **THEN** the filter of `App::run`'s logging drops a `debug` event of `bollard`
+
+### Requirement: Without tokens `serve` checks none and host layers keep working
+
+Without tokens `serve` SHALL start only with `App::host_auth()` or `--no-auth` / `CICADA_NO_AUTH=true`, SHALL then
+check no token and SHALL log so at start, as a warning with `--no-auth`. The token check SHALL wrap the API before
+the functions of `App::http`, so a host's layers run first and routes a host merges are not checked.
+
+#### Scenario: No auth by choice
+
+- **WHEN** `serve` runs without tokens and with `--no-auth`
+- **THEN** every route answers without a token, and the start log warns that the token check is off
+
+#### Scenario: Beyond loopback without auth
+
+- **WHEN** `serve` listens on `0.0.0.0:8080` without tokens and with `CICADA_NO_AUTH=true`
+- **THEN** it logs a warning that the token check is off
+
+#### Scenario: A host layer and a host route
+
+- **WHEN** the host adds a refusing layer and, after it, a route `/info` through `App::http`, with `App::tokens` set
+- **THEN** a request to the API gets the host layer's refusal first, and `GET /info` answers without a token
+
+#### Scenario: A nested API
+
+- **WHEN** the host nests the API under `/api` and a worker token calls `POST /api/leases`
+- **THEN** the token check lets it through, and `DELETE /api/actors/{type}/{key}` is `403`
+
+### Requirement: `serve` checks scoped bearer tokens from the host
+
+`serve` SHALL take its tokens from `App::tokens`, lines `<scope> sha256:<hex>` (scopes `worker` and `operator`, hex
+in either case), SHALL hash each presented bearer token with SHA-256 and compare it with every stored hash in constant
+time. The last call of `App::tokens` SHALL win. A bad line, or lines without a token, SHALL fail `serve` with exit
+code 2 before the store opens, naming `App::tokens` and the line but not its text.
+
+#### Scenario: Good tokens
+
+- **WHEN** the host gives `App::tokens` one worker and one operator hash and a comment line
+- **THEN** `serve` logs that the token check is on with one token of each scope
+
+#### Scenario: Upper-case hex
+
+- **WHEN** a line of `App::tokens` holds its hash in upper-case hex
+- **THEN** `serve` starts, and the token whose hash it is gets past the check
+
+#### Scenario: A plain token pasted into the tokens
+
+- **WHEN** a line of `App::tokens` holds a token without the `sha256:` prefix
+- **THEN** `serve` fails with exit code 2, the error names `App::tokens` and the line number, and the token does not
+  appear in it
+
+#### Scenario: No token in the lines
+
+- **WHEN** the host gives `App::tokens` only comments and blank lines
+- **THEN** `serve` fails with exit code 2, and the error names `App::tokens`
+
+### Requirement: `serve` has no tokens file
+
+`serve` SHALL have no `--tokens-file`, and a non-blank `CICADA_TOKENS_FILE` SHALL fail `serve` with exit code 2
+before the store opens, with an error that names `App::tokens`, so that no deployment loses its token check without a
+word.
+
+#### Scenario: A left-over tokens file
+
+- **WHEN** `serve` gets `--tokens-file`, or `CICADA_TOKENS_FILE` is set and not blank
+- **THEN** the flag is refused as unknown (exit code 2), and the variable fails `serve` with exit code 2 before the
+  store opens and an error that names `App::tokens`
+
+### Requirement: `serve` requires auth unless the operator opts out
+
+`serve` SHALL start only with tokens of `App::tokens`, with `App::host_auth()`, or with `--no-auth` /
+`CICADA_NO_AUTH=true`. Without any it SHALL fail with exit code 2 before the store opens. The opt-out with
+`App::tokens` or `App::host_auth()` SHALL fail it the same way. `worker` SHALL have no `--no-auth`.
+
+#### Scenario: No auth and no opt-out
+
+- **WHEN** `serve --store a.db` runs with no `App::tokens`, no `App::host_auth()` and no `--no-auth`
+- **THEN** it fails with exit code 2, the error names `App::tokens`, `App::host_auth` and `--no-auth`, and `a.db` is not
+  created
+
+#### Scenario: The host authenticates
+
+- **WHEN** the host calls `App::host_auth()` and adds a refusing layer, and `serve` runs without tokens
+- **THEN** it starts, a request without the host's credential gets the layer's refusal, and the start log says the
+  host authenticates
+
+#### Scenario: Both checks
+
+- **WHEN** the host calls `App::host_auth()` with a refusing layer and gives `App::tokens`
+- **THEN** a request gets the layer's refusal first, and one that passes the layer still needs a token
+
+#### Scenario: Conflicting settings
+
+- **WHEN** `serve` gets `--no-auth` or `CICADA_NO_AUTH=true` with `App::tokens` or `App::host_auth()`, or
+  `CICADA_NO_AUTH=yes`
+- **THEN** it fails with exit code 2 before the store opens, and the error names the flag or the variable

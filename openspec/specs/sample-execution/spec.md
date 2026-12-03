@@ -39,7 +39,7 @@ SHALL remain unchanged.
 
 #### Scenario: The original sample as a worker over HTTP
 
-- **GIVEN** a server with a tokens file and the original sample as `worker --server` with a worker token, hosting
+- **GIVEN** a server with `SAMPLE_TOKENS` and the original sample as `worker --server` with a worker token, hosting
   `e2e.counter` and `cicada.dead-letters`, with an inaccessible ambient CICADA_STORE
 - **WHEN** it starts
 - **THEN** its start hook creates `cicada.dead-letters/_` and `e2e.counter/started-<worker id>`, sends the step, and
@@ -58,7 +58,7 @@ SHALL remain unchanged.
 - **WHEN** the executor runs help, version, an operator command, serve or a direct-store worker
 - **THEN** the normal App command applies, with the executor's version name
 - **AND** its serve and direct-store worker modes also omit bootstrap
-- **AND** serve retains the same sample routes and API_TOKEN protection as the original sample
+- **AND** serve retains the same sample routes and auth (`API_TOKEN`, `SAMPLE_TOKENS`) as the original sample
 - **AND** cargo run without --bin still selects cicada-sample-service
 
 ### Requirement: Sample records use the actual executor identity
@@ -162,3 +162,30 @@ continue to be verified by the ready-made actor's virtual-time tests.
 - **AND** its handoff builds on the predecessor sample-worker-mode's landed prose
 - **AND** the existing virtual-time waiting/first-Beat and one-alarm-after-silence tests still pass
 - **AND** docs, doctests and consumer skill routes pass
+
+### Requirement: The sample's `serve` takes its auth from its own variables
+
+Both sample binaries SHALL protect a served API with `API_TOKEN` (their bearer layer, stated with `App::host_auth()`)
+or with `SAMPLE_TOKENS` (lines `<scope> sha256:<hex>`, given to `App::tokens`). With neither, their `serve` SHALL
+refuse to start as any host's does, unless the operator sets `CICADA_NO_AUTH=true`; the sample SHALL never opt out by
+itself. `API_TOKEN` with `SAMPLE_TOKENS` SHALL be a usage error (exit code 2).
+
+#### Scenario: No auth variable
+
+- **WHEN** the sample runs `serve` with neither `API_TOKEN` nor `SAMPLE_TOKENS` nor `CICADA_NO_AUTH`
+- **THEN** it fails with exit code 2 before the store opens, and the error names `--no-auth`
+
+#### Scenario: Scoped tokens
+
+- **WHEN** the sample runs `serve` with `SAMPLE_TOKENS` holding one worker hash
+- **THEN** that worker token reaches `POST /leases` and gets `403` on `DELETE /actors/{type}/{key}`
+
+#### Scenario: The API token
+
+- **WHEN** the sample runs `serve` with `API_TOKEN`
+- **THEN** it starts, and a request to the API without that token gets `401`
+
+#### Scenario: Both variables
+
+- **WHEN** the sample runs `serve` with `API_TOKEN` and `SAMPLE_TOKENS`
+- **THEN** it fails with exit code 2, and the error names both variables
