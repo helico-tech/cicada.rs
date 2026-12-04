@@ -14,8 +14,8 @@ Internal cleanups; nothing changes for users.
 ### Changed
 
 - `cicada` (internal): a node's start-up and `TestActorsBuilder::register` register a contract through one private
-  helper, so they report a refused contract, a conflict or a store failure with the same problems and texts. No public
-  item, error or message changes; the start-up tests and `crates/cicada/tests/registration.rs` pass unchanged.
+  helper, so they report a conflict or a store failure with the same problems and texts. No behaviour, public item,
+  error or message changes; the start-up tests and `crates/cicada/tests/registration.rs` pass unchanged.
 
 ## 0.30.1 — 2026-12-04
 

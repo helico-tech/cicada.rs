@@ -6,7 +6,9 @@ use std::time::Duration;
 use crate::actor::{Actor, DefinitionError, contract_of};
 use crate::address::{ActorAddress, ActorRef};
 use crate::contract::Contract;
-use crate::runtime::{ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, register_for_start};
+use crate::runtime::{
+    ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, limits, register_for_start,
+};
 use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, Store};
 use crate::time::{self, Timestamp};
 use crate::{ActorSystem, SendOptions};
@@ -73,7 +75,13 @@ impl TestActorsBuilder {
         let mut problems = Vec::new();
         for (actor, contract) in self.registered {
             match contract {
-                Ok(contract) => problems.extend(register_for_start(&store, actor, &contract).await),
+                // The checks of `ActorSystem::register_contract`, which a hosted type's contract does not need.
+                Ok(contract) => match limits::check_contract(&contract) {
+                    Ok(()) => problems.extend(register_for_start(&store, actor, &contract).await),
+                    Err(why) => {
+                        problems.push(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")))
+                    }
+                },
                 Err(e) => problems.extend(e.reasons().iter().map(|r| StartProblem::Other(format!("{actor}: {r}")))),
             }
         }

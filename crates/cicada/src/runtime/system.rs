@@ -201,13 +201,9 @@ pub enum StartProblem {
     Other(String),
 }
 
-/// Registers `contract` of the Rust type `actor` on `store` for a start, after the checks of
-/// [`ActorSystem::register_contract`]; the problem that stops the start, when there is one. Used by the node's start-up
-/// and by `TestActorsBuilder::register`.
+/// Registers `contract` of the Rust type `actor` on `store` for a start; the problem that stops the start, when there
+/// is one. Used by the node's start-up and by `TestActorsBuilder::register`, which checks the contract first.
 pub(crate) async fn register_for_start(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
-    if let Err(why) = limits::check_contract(contract) {
-        return Some(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")));
-    }
     let def = contract.to_type_def();
     match store.register(def.clone()).await {
         Ok(RegisterResult::Registered(_)) => None,
