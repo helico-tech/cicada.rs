@@ -1,6 +1,7 @@
 //! A host registers a contract without hosting its type (`ActorSystem::register_contract`): on an unstarted system, with
 //! a computed hash, first registration wins, the stored descriptions stay, and invalid or over-deep contracts are refused
-//! before the store, on memory, SQLite and PostgreSQL (when `CICADA_PG_URL` is set). Public API only.
+//! before the store, on memory, SQLite and PostgreSQL (when `CICADA_PG_URL` is set); a test node registers a type it
+//! does not host (`TestActorsBuilder::register`). Public API only.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -9,8 +10,9 @@ use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_SCHEMA_DEPTH;
-use cicada::runtime::{NodeState, RegisterContractResult, RegisteredType};
+use cicada::runtime::{CreateActorResult, NodeState, RegisterContractResult, RegisteredType};
 use cicada::store::{MessageStatus, PostgresOptions, RemoveTypeResult, SqliteOptions, TypeDef};
+use cicada::testing::TestActors;
 use cicada::{ActorChange, SendResult, StartProblem, Store, TypeName};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -271,6 +273,36 @@ async fn a_local_host_started_later_accepts_the_same_contract_and_refuses_anothe
 
     let error = ActorSystem::builder(store).host(OtherCounter).build().initialize().await.unwrap_err();
     assert!(matches!(error.problems[..], [StartProblem::ContractConflict { .. }]), "{error}");
+}
+
+/// Scenario: Create without hosting (spec `test-support`).
+#[tokio::test(start_paused = true)]
+async fn a_test_node_registers_a_type_it_does_not_host_and_runs_no_turn_of_it() {
+    let test = TestActors::builder().register::<CounterActor>().build().await.unwrap();
+    assert!(test.system().hosted_types().is_empty());
+    assert_eq!(test.create(&counter(), &CounterState::default()).await, CreateActorResult::Created);
+    test.send(&counter(), CounterMsg::Add { n: 3 }).await;
+    assert_eq!(test.run_until_idle().await, 0, "no turn of a type the node does not host");
+    assert_eq!(test.pending(&counter()).await.len(), 1);
+    let types = test.system().types().await.unwrap();
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0].definition.contract_hash, generated().hash());
+}
+
+/// Scenario: A conflicting contract (spec `test-support`): with a hosted type, and with another registered type.
+#[tokio::test(start_paused = true)]
+async fn a_registered_type_whose_contract_conflicts_fails_build_with_a_start_error_naming_it() {
+    let hosted = TestActors::builder().with(|n| n.host(OtherCounter)).register::<CounterActor>().build().await;
+    let registered = TestActors::builder().register::<OtherCounter>().register::<CounterActor>().build().await;
+    for result in [hosted, registered] {
+        let Err(error) = result else { panic!("build succeeded") };
+        let [StartProblem::ContractConflict { actor, type_name, .. }] = &error.problems[..] else {
+            panic!("one contract conflict: {error}");
+        };
+        assert_eq!(actor, std::any::type_name::<CounterActor>());
+        assert_eq!(type_name.as_str(), "counter");
+        assert!(error.to_string().contains(std::any::type_name::<CounterActor>()), "{error}");
+    }
 }
 
 /// Scenarios: Basic schema shapes, Message names follow send rules, A schema contains a NUL. Nothing is written.

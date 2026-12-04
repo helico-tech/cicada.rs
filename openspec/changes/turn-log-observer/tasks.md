@@ -9,7 +9,7 @@ for `TurnLog`; it is not in this repository, so `design.md` decisions 1 to 4 are
   cicada --lib observer` with tests on a captured subscriber (`tracing::subscriber::with_default`, no global state)
   for the turn-observer spec's scenarios: done with one send, failed, retried, cancelled, dropped without a commit, a
   handler line inside the span, no payload in any line, `took` on virtual time.
-- [ ] 2. **`TestActorsBuilder::register`.** Decision 5 in `crates/cicada/src/testing/harness.rs`, registered in the
+- [x] 2. **`TestActorsBuilder::register`.** Decision 5 in `crates/cicada/src/testing/harness.rs`, registered in the
   hosted types' step, every failure a `StartError` naming the type. Verify: `cargo test -p cicada --features testing`
   with tests that a registered, unhosted type can be created and runs no turn, and that a conflicting contract of the
   same name fails `build` with a `StartError` naming the type.

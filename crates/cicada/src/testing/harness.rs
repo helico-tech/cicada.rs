@@ -3,9 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::actor::{Actor, DefinitionError, contract_of};
 use crate::address::{ActorAddress, ActorRef};
-use crate::runtime::{ActorSystemBuilder, CreateActorResult, SendResult, StartError};
-use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, Store};
+use crate::contract::Contract;
+use crate::runtime::{ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, limits};
+use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, RegisterResult, Store};
 use crate::time::{self, Timestamp};
 use crate::{ActorSystem, SendOptions};
 use serde::Serialize;
@@ -23,9 +25,21 @@ pub struct TestActorsBuilder {
     start: Timestamp,
     retention: Duration,
     configure: Vec<Configure>,
+    /// The types [`Self::register`] named, in order: the Rust name and the contract, or why it does not build.
+    registered: Vec<(&'static str, Result<Contract, DefinitionError>)>,
 }
 
 impl TestActorsBuilder {
+    /// Registers the contract of `A` on the test node without hosting `A`, so that the test can create, send to and
+    /// watch actors of a type another node hosts; no turn of `A` runs here. `build` registers it after the hosted
+    /// types, in the order of the calls. A contract that does not build, that the store refuses, or that differs from
+    /// another one registered under its type name fails `build` with a [`StartError`] that names `A`, as it does for a
+    /// hosted type.
+    pub fn register<A: Actor>(mut self) -> Self {
+        self.registered.push((std::any::type_name::<A>(), contract_of::<A>()));
+        self
+    }
+
     /// Hosts and configures through the node builder: `.with(|node| node.host(SyncActor).config(..))`.
     pub fn with(mut self, configure: impl FnOnce(ActorSystemBuilder) -> ActorSystemBuilder + 'static) -> Self {
         self.configure.push(Box::new(configure));
@@ -45,7 +59,8 @@ impl TestActorsBuilder {
     }
 
     /// Creates the store and the node, and initializes the node (validating its types and registering their
-    /// contracts). The node is not started: turns run only when the test drives them.
+    /// contracts), then registers the contracts of [`Self::register`]. The node is not started: turns run only when
+    /// the test drives them.
     pub async fn build(self) -> Result<TestActors, StartError> {
         let clock = Arc::new(TokioClock::new(self.start));
         let store = Store::memory_with(clock.clone(), self.retention);
@@ -55,7 +70,37 @@ impl TestActorsBuilder {
         }
         let system = builder.build();
         system.initialize().await?;
+        let mut problems = Vec::new();
+        for (actor, contract) in self.registered {
+            match contract {
+                Ok(contract) => problems.extend(register_unhosted(&store, actor, &contract).await),
+                Err(e) => problems.extend(e.reasons().iter().map(|r| StartProblem::Other(format!("{actor}: {r}")))),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(StartError { problems });
+        }
         Ok(TestActors { system, store, clock })
+    }
+}
+
+/// Registers `contract` of the Rust type `actor` on `store` as a node registers a hosted type's, after the checks of
+/// [`ActorSystem::register_contract`]; the problem that stops it, when there is one.
+async fn register_unhosted(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
+    if let Err(why) = limits::check_contract(contract) {
+        return Some(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")));
+    }
+    let def = contract.to_type_def();
+    match store.register(def.clone()).await {
+        Ok(RegisterResult::Registered(_)) => None,
+        Ok(RegisterResult::Conflict { existing, reason }) => Some(StartProblem::ContractConflict {
+            actor: actor.to_owned(),
+            type_name: existing.name,
+            registered_hash: existing.contract_hash,
+            node_hash: def.contract_hash,
+            reason,
+        }),
+        Err(e) => Some(StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))),
     }
 }
 
@@ -105,7 +150,12 @@ pub struct TestActors {
 impl TestActors {
     /// A builder; see [`TestActorsBuilder`].
     pub fn builder() -> TestActorsBuilder {
-        TestActorsBuilder { start: default_start(), retention: crate::time::DEFAULT_RETENTION, configure: Vec::new() }
+        TestActorsBuilder {
+            start: default_start(),
+            retention: crate::time::DEFAULT_RETENTION,
+            configure: Vec::new(),
+            registered: Vec::new(),
+        }
     }
 
     /// The node under test. It is initialized but not started.
