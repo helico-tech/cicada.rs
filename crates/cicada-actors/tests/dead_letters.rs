@@ -1,5 +1,6 @@
 //! Dead letters, on virtual time with `TestActors` (ADR 0028): told of failed messages by a watch, with no timer; a
-//! capacity; a redrive, once; a discard; and `DeadLetters::ensure`. A payload too deep to keep as a value is kept as its JSON text (ADR 0043).
+//! capacity; a redrive, once; a discard; and `DeadLetters::ensure`. A payload too deep to keep as a value is kept as
+//! its JSON text (ADR 0043).
 
 mod common;
 
