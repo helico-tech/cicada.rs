@@ -16,5 +16,8 @@ None.
 
 ## Status
 
-`cargo test -p cicada --all-features` with PostgreSQL passed; `cargo test -p cicada-examples --test docs` passed. No
-prose is proposed or needed.
+Passed: `cargo fmt --all --check`; `cargo clippy -p cicada -p cicada-actors --all-targets --all-features -- -D
+warnings`; `cargo test -p cicada --all-features` with PostgreSQL (1945 passed); `cargo test -p cicada-actors --test
+dead_letters` (23); `cargo check -p cicada` with no feature and with each feature alone; `cargo test -p cicada-examples
+--test docs` (11) and `--test skill` (18); `openspec validate register-cleanup --strict`. No prose is proposed or
+needed.
