@@ -53,7 +53,8 @@ message and retry policy, then sends `Start`. Safe at every boot; a changed conf
 `Scheduler::ensure` in `crates/cicada-actors/src/scheduler.rs` is the shape.
 **Caveats.** Of an existing scheduler only the configuration changes; its counts stay. A state without `retry` turns
 an old retry policy off (it sends a policy of one attempt). Build the state with `SchedulerState::new`: its
-`next_run`, `armed_tick`, `runs` and `last_run` are ignored for an existing scheduler.
+`next_run`, `armed_tick`, `runs` and `last_run` are ignored for an existing scheduler. `ensure` sends its `Start`
+without a correlation id, so after each boot the scheduler's deliveries carry none (from the code review's note 2).
 
 ## 3. Starting a flow run
 
