@@ -201,6 +201,27 @@ pub enum StartProblem {
     Other(String),
 }
 
+/// Registers `contract` of the Rust type `actor` on `store` for a start, after the checks of
+/// [`ActorSystem::register_contract`]; the problem that stops the start, when there is one. Used by the node's start-up
+/// and by `TestActorsBuilder::register`.
+pub(crate) async fn register_for_start(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
+    if let Err(why) = limits::check_contract(contract) {
+        return Some(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")));
+    }
+    let def = contract.to_type_def();
+    match store.register(def.clone()).await {
+        Ok(RegisterResult::Registered(_)) => None,
+        Ok(RegisterResult::Conflict { existing, reason }) => Some(StartProblem::ContractConflict {
+            actor: actor.to_owned(),
+            type_name: existing.name,
+            registered_hash: existing.contract_hash,
+            node_hash: def.contract_hash,
+            reason,
+        }),
+        Err(e) => Some(StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))),
+    }
+}
+
 /// Life-cycle states of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -565,21 +586,8 @@ impl ActorSystem {
             return Err(StartError { problems });
         }
         for hosted in types.values() {
-            let def = hosted.actor.contract().expect("a valid type has a contract").to_type_def();
-            match inner.store.register(def.clone()).await {
-                Ok(RegisterResult::Registered(_)) => {}
-                Ok(RegisterResult::Conflict { existing, reason }) => problems.push(StartProblem::ContractConflict {
-                    actor: hosted.actor.name().to_owned(),
-                    type_name: existing.name,
-                    registered_hash: existing.contract_hash,
-                    node_hash: def.contract_hash,
-                    reason,
-                }),
-                Err(e) => problems.push(StartProblem::Other(format!(
-                    "{}: registering the contract failed: {e}",
-                    hosted.actor.name()
-                ))),
-            }
+            let contract = hosted.actor.contract().expect("a valid type has a contract");
+            problems.extend(register_for_start(&inner.store, hosted.actor.name(), contract).await);
         }
         if !problems.is_empty() {
             return Err(StartError { problems });

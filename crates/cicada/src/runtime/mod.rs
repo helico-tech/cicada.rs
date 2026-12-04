@@ -19,6 +19,8 @@ pub use results::{
     OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
 };
 pub use source::{SourceError, TurnSource};
+#[cfg(feature = "testing")]
+pub(crate) use system::register_for_start;
 #[cfg(test)]
 pub(crate) use system::take_pool_warnings;
 pub use system::{

@@ -6,8 +6,8 @@ use std::time::Duration;
 use crate::actor::{Actor, DefinitionError, contract_of};
 use crate::address::{ActorAddress, ActorRef};
 use crate::contract::Contract;
-use crate::runtime::{ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, limits};
-use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, RegisterResult, Store};
+use crate::runtime::{ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, register_for_start};
+use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, Store};
 use crate::time::{self, Timestamp};
 use crate::{ActorSystem, SendOptions};
 use serde::Serialize;
@@ -73,7 +73,7 @@ impl TestActorsBuilder {
         let mut problems = Vec::new();
         for (actor, contract) in self.registered {
             match contract {
-                Ok(contract) => problems.extend(register_unhosted(&store, actor, &contract).await),
+                Ok(contract) => problems.extend(register_for_start(&store, actor, &contract).await),
                 Err(e) => problems.extend(e.reasons().iter().map(|r| StartProblem::Other(format!("{actor}: {r}")))),
             }
         }
@@ -81,26 +81,6 @@ impl TestActorsBuilder {
             return Err(StartError { problems });
         }
         Ok(TestActors { system, store, clock })
-    }
-}
-
-/// Registers `contract` of the Rust type `actor` on `store` as a node registers a hosted type's, after the checks of
-/// [`ActorSystem::register_contract`]; the problem that stops it, when there is one.
-async fn register_unhosted(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
-    if let Err(why) = limits::check_contract(contract) {
-        return Some(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")));
-    }
-    let def = contract.to_type_def();
-    match store.register(def.clone()).await {
-        Ok(RegisterResult::Registered(_)) => None,
-        Ok(RegisterResult::Conflict { existing, reason }) => Some(StartProblem::ContractConflict {
-            actor: actor.to_owned(),
-            type_name: existing.name,
-            registered_hash: existing.contract_hash,
-            node_hash: def.contract_hash,
-            reason,
-        }),
-        Err(e) => Some(StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))),
     }
 }
 

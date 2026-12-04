@@ -3,7 +3,7 @@
 Fast lane. Version: the unreleased one `python3 scripts/status.py` names (0.30.2 if 0.30.1 is out). Follow
 `proposal.md`.
 
-- [ ] 1. **One registration helper.** A private helper in `crates/cicada` that checks a contract (as
+- [x] 1. **One registration helper.** A private helper in `crates/cicada` that checks a contract (as
   `register_contract` does), registers it and turns the result into an `Option<StartProblem>`; the node's start-up
   (`crates/cicada/src/runtime/system.rs`) and `register_unhosted` (`crates/cicada/src/testing/harness.rs`) use it, with
   the same errors and texts. Verify: `cargo test -p cicada --all-features` (the conflict tests of start-up and
