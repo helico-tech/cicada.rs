@@ -11,7 +11,8 @@ moves: a correction is a new version.
 
 Small helpers in `cicada-actors` for what hosts worked around or copied: a flow reads its run's address, a run starts
 with one typed call, a cleanup knows why it runs, a run's state gives its outcome, and a scheduler or a dead-letters
-actor is set up with one call. All additive.
+actor is set up with one call. In `cicada`, a ready observer logs every turn, and a test node can register a type it
+does not host. All additive.
 
 ### Added
 
@@ -37,6 +38,20 @@ actor is set up with one call. All additive.
 - `cicada-actors`: `DeadLetters::ensure(api)` creates the dead-letters actor, of any name, and watches every actor
   from it; safe to repeat. Covered by `ensure_twice_keeps_one_actor_and_one_watch_and_records_a_failure` in
   `crates/cicada-actors/tests/dead_letters.rs`.
+- `cicada`: `observer::TurnLog`, an observer that logs every turn under the target `cicada::turns`: `debug` when it
+  starts (`from`, `attempt`), `info` when it is done (`from`, `took` in milliseconds, `sent`), retried (`retry`) or
+  cancelled, `warn` when it failed (`from`, `took`), `debug` for each send after the end line (`to`, `sent_msg`,
+  `sent_id`) and when it ended without a commit. Every line has `actor`, `msg` and `id`; no payload or state is
+  logged. Each handler runs in the span `turn{actor msg}`, an `error_span` under the same target; a host's own span
+  observer added after it wins. Add it with `.observe(TurnLog)`; it is not on by default. Covered by the
+  `the_turn_log_*` tests and `a_span_observer_added_after_the_turn_log_wins` in
+  `crates/cicada/src/tests/runtime/observer.rs`, and the span test in `crates/cicada/src/observer.rs`.
+- `cicada`: `TestActorsBuilder::register::<A>()` registers the contract of `A` on the test node without hosting it,
+  so a test can create, send to and watch actors that another node hosts. `build` registers it after the hosted
+  types; a contract that does not build, is refused or conflicts with another of its name fails `build` with a
+  `StartError` that names `A`. Covered by `a_test_node_registers_a_type_it_does_not_host_and_runs_no_turn_of_it` and
+  `a_registered_type_whose_contract_conflicts_fails_build_with_a_start_error_naming_it` in
+  `crates/cicada/tests/registration.rs`.
 
 ## 0.30.0 — 2026-12-03
 

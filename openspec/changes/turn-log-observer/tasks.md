@@ -13,7 +13,7 @@ for `TurnLog`; it is not in this repository, so `design.md` decisions 1 to 4 are
   hosted types' step, every failure a `StartError` naming the type. Verify: `cargo test -p cicada --features testing`
   with tests that a registered, unhosted type can be created and runs no turn, and that a conflicting contract of the
   same name fails `build` with a `StartError` naming the type.
-- [ ] 3. **Changelog and handoff.** Added lines under `## 0.30.1 — unreleased` in `CHANGELOG.md` (start the section if
+- [x] 3. **Changelog and handoff.** Added lines under `## 0.30.1 — unreleased` in `CHANGELOG.md` (start the section if
   it is not there; see builder.md, Version); `docs-handoff.md` from the design's "Docs this breaks", including the span
   order with a host's own span observer. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
