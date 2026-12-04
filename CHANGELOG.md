@@ -7,6 +7,37 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.30.1 — unreleased
+
+Small helpers in `cicada-actors` for what hosts worked around or copied: a flow reads its run's address, a run starts
+with one typed call, a cleanup knows why it runs, a run's state gives its outcome, and a scheduler or a dead-letters
+actor is set up with one call. All additive.
+
+### Added
+
+- `cicada-actors`: `Step::address()`, the run's address, in main code and, through `Deref`, in a cleanup; a flow no
+  longer parses it out of a step key. Covered by
+  `main_code_and_cleanup_read_the_runs_address_and_the_cleanup_why_it_runs` in `crates/cicada-actors/tests/flow.rs`.
+- `cicada-actors`: `Cleanup::failure()`, the run's failure reason when its main code failed for good, `None` when a
+  `Cancel` stopped it. Covered by the same test.
+- `cicada-actors`: `FlowRun::<F>::initial(input)`, the initial state typed by the flow, so a state of another output
+  type does not compile; `run.start(api, input)`, from start-up code or a client of the node, creates the run with it
+  and sends `Continue`, and returns whether it created the run; `run.start_in(turn, input)` does the same in a turn,
+  as an independent run, and returns the id of the `Continue`. Both are safe to repeat, but a `Continue` to a running
+  run re-arms it and restarts its count of failed attempts. Covered by `initial_builds_the_state_typed_by_the_flow`,
+  `a_run_started_twice_is_created_once_and_ends_once` and `start_in_starts_an_independent_run_from_a_turn` in
+  `crates/cicada-actors/tests/flow.rs`.
+- `cicada-actors`: `FlowState::outcome(run)`, the `FlowOutcome` of an ended run as its reply route gets it, borrowing
+  the output; `None` while running or cancelling. The runner builds its reply from it. Covered by
+  `the_outcome_of_a_runs_state_is_what_its_reply_route_got` in `crates/cicada-actors/tests/flow_request.rs`.
+- `cicada-actors`: `Scheduler::ensure(api, state)` creates the scheduler with `state`, or sends an existing one an
+  `Update` with its schedule, target, message and retry policy (one attempt when `state` has none), then `Start`;
+  safe to repeat. Covered by `ensure_creates_and_starts_a_scheduler_and_a_second_one_updates_it` and
+  `ensure_with_a_state_without_retry_turns_an_old_policy_off` in `crates/cicada-actors/tests/scheduler.rs`.
+- `cicada-actors`: `DeadLetters::ensure(api)` creates the dead-letters actor, of any name, and watches every actor
+  from it; safe to repeat. Covered by `ensure_twice_keeps_one_actor_and_one_watch_and_records_a_failure` in
+  `crates/cicada-actors/tests/dead_letters.rs`.
+
 ## 0.30.0 — 2026-12-03
 
 `serve` no longer runs open by default: a web page in a browser on the same machine could reach an open node on
