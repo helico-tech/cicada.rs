@@ -19,8 +19,9 @@
 //! default hooks that skip the cleanup; and the ends of a run (ADR 0080): saved outputs, a `()` output read back, the
 //! failed end after the last attempt or a permanent error, a lost claim, a `Continue` without a policy, the cleanup of
 //! a failed run, a failing cleanup, the reason's cleaning and cut, refused outputs and ignored messages of a failed
-//! run; and log lines under `!step.replaying()`, written once per point of a run. A probe counts every closure
-//! invocation and notes what each wait and lookup returned.
+//! run; log lines under `!step.replaying()`, written once per point of a run; and the helpers `Step::address`,
+//! `Cleanup::failure`, `FlowRun::initial`, `start` and `start_in`. A probe counts every closure invocation and notes
+//! what each wait and lookup returned.
 
 mod common;
 
@@ -39,7 +40,7 @@ use cicada::contract::Contract;
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, RetryResult, SourceError,
+    ActorApi, CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, RetryResult, SourceError,
     StateReport, TurnFailure, TurnReport, TurnSource,
 };
 use cicada::store::{DeliverNowResult, Message, NodeId, OutcomeStatus, TurnOutcome, TypeDef};
@@ -6156,4 +6157,191 @@ async fn a_mark_under_not_replaying_is_noted_once_per_point_and_again_by_a_retri
         ["start", "before-sleep", "waited", "before-c", "before-c", "end"],
         "once per point; the point before the retried step twice"
     );
+}
+
+// The helpers of a flow and its runs: the run's address, why a cleanup runs, and one typed start.
+
+/// What `test.helpers` does: sleeps a minute first when `sleep`, and fails for good with `boom` after its step when
+/// `fail`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Helped {
+    sleep: bool,
+    fail: bool,
+}
+
+/// `test.helpers`: its step `address` saves `step.address()` and its output is that address; its cleanup's step `seen`
+/// saves the cleanup's `address()` and `failure()`. It counts the calls of the step `address`.
+struct HelperFlow {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Flow for HelperFlow {
+    const TYPE: &'static str = "test.helpers";
+    type Input = Helped;
+    type Output = String;
+
+    async fn run(&self, step: &mut Step, helped: Helped) -> Result<String, HandlerError> {
+        if helped.sleep {
+            step.sleep("nap", MINUTE).await?;
+        }
+        let me = step.address().to_string();
+        let calls = self.calls.clone();
+        let saved: String = step
+            .run("address", move |_key| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(me)
+            })
+            .await?;
+        if helped.fail {
+            return Err(HandlerError::permanent("boom"));
+        }
+        Ok(saved)
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, _helped: Helped) -> HandlerResult {
+        let seen = json!({"address": cleanup.address().to_string(), "failure": cleanup.failure()});
+        let _: Value = cleanup.run("seen", move |_key| async move { Ok(seen) }).await?;
+        Ok(())
+    }
+}
+
+fn helped(key: &str) -> FlowRun<HelperFlow> {
+    FlowRun::named(key)
+}
+
+async fn helped_state(test: &TestActors, key: &str) -> FlowState<Helped, String> {
+    test.state(&helped(key)).await
+}
+
+/// What the cleanup's step `seen` saved.
+fn seen(state: &FlowState<Helped, String>) -> Value {
+    match state.cleanup.as_slice() {
+        [JournalEntry::Step { id, result }] if id == "seen" => result.clone(),
+        other => panic!("not the cleanup's one step: {other:?}"),
+    }
+}
+
+/// `starters/<key>`: starts a `test.helpers` run from its turn with `start_in` and keeps the id of the `Continue`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Starter(String);
+
+impl ActorRef for Starter {
+    const TYPE: &'static str = "starters";
+    type Message = StarterMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum StarterMsg {
+    Start { key: String, helped: Helped },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+struct StarterState {
+    continues: Vec<MessageId>,
+}
+
+struct StarterActor;
+
+impl Actor for StarterActor {
+    type Ref = Starter;
+    type State = StarterState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: StarterMsg) -> HandlerResult {
+        let StarterMsg::Start { key, helped: input } = message;
+        let id = helped(&key).start_in(turn, input)?;
+        turn.state_mut().continues.push(id);
+        Ok(())
+    }
+}
+
+/// A node with the helper flow, counting into `calls`, and the starter.
+async fn helper_node(calls: &Arc<AtomicUsize>) -> TestActors {
+    let calls = calls.clone();
+    TestActors::builder()
+        .with(move |node| node.host(FlowActor::new(HelperFlow { calls })).host(StarterActor))
+        .build()
+        .await
+        .unwrap()
+}
+
+/// Scenarios: The run's address; and Cancelled or failed.
+#[tokio::test(start_paused = true)]
+async fn main_code_and_cleanup_read_the_runs_address_and_the_cleanup_why_it_runs() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let test = helper_node(&calls).await;
+    let api: &dyn ActorApi = test.system();
+
+    helped("done").start(api, Helped::default()).await.unwrap();
+    test.run_until_idle().await;
+    let done = helped_state(&test, "done").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(done.output.as_deref(), Some("test.helpers/done"), "main code reads the run's address");
+
+    helped("cancelled").start(api, Helped { sleep: true, fail: false }).await.unwrap();
+    test.run_until_idle().await;
+    test.send(&helped("cancelled"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let cancelled = helped_state(&test, "cancelled").await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled);
+    assert_eq!(seen(&cancelled), json!({"address": "test.helpers/cancelled", "failure": null}), "a cancel: no reason");
+
+    helped("failed").start(api, Helped { sleep: false, fail: true }).await.unwrap();
+    test.run_until_idle().await;
+    let failed = helped_state(&test, "failed").await;
+    assert_eq!((failed.status, failed.failure.as_deref()), (FlowStatus::Failed, Some("boom")));
+    assert_eq!(seen(&failed), json!({"address": "test.helpers/failed", "failure": "boom"}), "the main code's reason");
+}
+
+/// `initial` is `FlowState::new` with the flow's output type.
+#[test]
+fn initial_builds_the_state_typed_by_the_flow() {
+    let state: FlowState<Helped, String> = FlowRun::<HelperFlow>::initial(Helped { sleep: true, fail: false });
+    assert_eq!(state, FlowState::new(Helped { sleep: true, fail: false }));
+}
+
+/// Scenario: Started twice.
+#[tokio::test(start_paused = true)]
+async fn a_run_started_twice_is_created_once_and_ends_once() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let test = helper_node(&calls).await;
+    let api: &dyn ActorApi = test.system();
+
+    assert!(helped("h").start(api, Helped::default()).await.unwrap(), "the first start creates the run");
+    assert!(!helped("h").start(api, Helped { sleep: true, fail: true }).await.unwrap(), "the second finds it");
+    test.run_until_idle().await;
+    let state = helped_state(&test, "h").await;
+    assert_eq!(state.input, Helped::default(), "the create kept the first input");
+    assert_eq!((state.status, state.journal.len()), (FlowStatus::Done, 1));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the step ran once");
+
+    assert!(!helped("h").start(api, Helped::default()).await.unwrap(), "a start after the end");
+    test.run_until_idle().await;
+    assert_eq!(helped_state(&test, "h").await, state, "the ended run ignores the Continue");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(test.failures().await.is_empty(), "nothing failed");
+}
+
+/// `start_in` creates an independent run and sends its `Continue` in the starting turn's commit.
+#[tokio::test(start_paused = true)]
+async fn start_in_starts_an_independent_run_from_a_turn() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let test = helper_node(&calls).await;
+    let starter = Starter("s".into());
+    test.create(&starter, &StarterState::default()).await;
+    test.send(&starter, StarterMsg::Start { key: "t".into(), helped: Helped { sleep: true, fail: false } }).await;
+    test.system().run_due_turns(1).await.unwrap();
+
+    let continues = test.state::<_, StarterState>(&starter).await.continues;
+    let pending = test.pending(&helped("t")).await;
+    let pending: Vec<_> = pending.iter().map(|m| (m.id.clone(), m.message_type.clone())).collect();
+    assert_eq!(pending, [(continues[0].clone(), "Continue".to_owned())]);
+    let record = test.system().get_actor(&addr(&helped("t"))).await.unwrap().unwrap();
+    assert_eq!(record.parent, None, "not a child of the starter");
+
+    test.system().delete_actor(&addr(&starter)).await.unwrap();
+    test.run_until_idle().await;
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(helped_state(&test, "t").await.status, FlowStatus::Done, "the run outlives its starter");
 }

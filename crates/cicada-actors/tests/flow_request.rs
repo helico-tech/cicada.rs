@@ -1,6 +1,7 @@
 //! A flow run as the target of a request (ADR 0081), on virtual time with `TestActors`: `Start` and its saved route,
 //! one caller per run, the outcome of each end sent in a turn of its own to a flow caller and to an actor caller, late
-//! starts, a deleted caller, a lost outcome sent again, the deepest output, and a run without a route.
+//! starts, a deleted caller, a lost outcome sent again, the deepest output, a run without a route, and the outcome
+//! a run's state gives (`FlowState::outcome`).
 
 use std::time::Duration;
 
@@ -493,4 +494,37 @@ fn the_outcome_variants_decode_as_a_callers_family() {
     let typed: FlowOutcome<u32> =
         serde_json::from_value(json!({"type": "FlowDone", "run": "test.child/k", "output": 7})).unwrap();
     assert_eq!(typed, FlowOutcome::FlowDone { run, output: 7 });
+}
+
+/// Scenario: Each end. A run's state gives the outcome its reply route got, done, failed and cancelled, and none while
+/// the run is running or cancelling.
+#[tokio::test(start_paused = true)]
+async fn the_outcome_of_a_runs_state_is_what_its_reply_route_got() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    let ask = |key: &str, job: Job| CallerMsg::Ask { key: key.into(), job, correlation: None };
+    test.send(&Caller("a".into()), ask("done", returning(json!({"n": 7})))).await;
+    test.send(&Caller("a".into()), ask("failed", Job { fail: true, ..Job::default() })).await;
+    test.send(&Caller("a".into()), ask("cancelled", Job { sleep: 60, ..Job::default() })).await;
+    test.run_until_idle().await;
+
+    let running = child_state(&test, "cancelled").await;
+    assert_eq!((running.status, running.outcome(&addr(&child("cancelled")))), (FlowStatus::Running, None));
+    test.send(&child("cancelled"), FlowMsg::Cancel).await;
+    test.system().run_due_turns(1).await.unwrap();
+    let cancelling = child_state(&test, "cancelled").await;
+    assert_eq!((cancelling.status, cancelling.outcome(&addr(&child("cancelled")))), (FlowStatus::Cancelling, None));
+    test.run_until_idle().await;
+
+    let got = got(&test, "a").await;
+    assert_eq!(got.len(), 3);
+    for key in ["done", "failed", "cancelled"] {
+        let state = child_state(&test, key).await;
+        let outcome = state.outcome(&addr(&child(key))).expect("an ended run has an outcome");
+        let sent = got.iter().find(|g| g.outcome["run"] == format!("test.child/{key}")).expect("an outcome was sent");
+        assert_eq!(serde_json::to_value(&outcome).unwrap(), sent.outcome, "{key}");
+    }
+    let done = child_state(&test, "done").await;
+    let run = addr(&child("done"));
+    assert_eq!(done.outcome(&run), Some(FlowOutcome::FlowDone { run: run.clone(), output: &json!({"n": 7}) }));
 }

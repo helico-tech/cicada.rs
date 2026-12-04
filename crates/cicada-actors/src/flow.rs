@@ -21,6 +21,7 @@ use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use cicada::prelude::*;
+use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
 use serde::de::DeserializeOwned;
@@ -189,6 +190,104 @@ impl<F> FlowRun<F> {
     /// The run keyed `key`.
     pub fn named(key: impl Into<String>) -> Self {
         Self { key: key.into(), flow: PhantomData }
+    }
+}
+
+impl<F: Flow> FlowRun<F> {
+    /// The initial state of a run of `input`, typed by the flow: [`FlowState::new`] with the flow's output type, so a
+    /// state of another output type does not compile. Create the run with it, then send it a `Continue`; or let
+    /// [`Self::start`] or [`Self::start_in`] do both.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, FlowRun, FlowState, Step};
+    ///
+    /// struct Count;
+    ///
+    /// impl Flow for Count {
+    ///     const TYPE: &'static str = "count";
+    ///     type Input = String;
+    ///     type Output = u32;
+    ///
+    ///     async fn run(&self, _step: &mut Step, text: String) -> Result<u32, HandlerError> {
+    ///         Ok(text.len() as u32)
+    ///     }
+    /// }
+    ///
+    /// let state: FlowState<String, u32> = FlowRun::<Count>::initial("abc".to_owned());
+    /// assert_eq!(state, FlowState::new("abc".to_owned()));
+    /// ```
+    pub fn initial(input: F::Input) -> FlowState<F::Input, F::Output> {
+        FlowState::new(input)
+    }
+
+    /// Starts this run of `input` from start-up code or a client of the node: creates it with [`Self::initial`] and
+    /// sends it [`FlowMsg::Continue`]; `true` when this call created it. Safe to repeat: a create keeps an existing run
+    /// and its input, and an ended run ignores the `Continue`. But a `Continue` to a running run re-arms it, and the
+    /// fresh `Continue` counts its failed attempts from zero: a host that calls this at every boot of a crash loop
+    /// restarts that count each time. A refusal is the [`ActorApiError`] of the create or the send; when the create
+    /// succeeds and the send fails, the run exists without a `Continue`, and a later call starts it.
+    ///
+    /// [`FlowMsg::start`] is the other start: it also asks for the run's [`FlowOutcome`] through a reply route.
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada::runtime::ActorApi;
+    /// # use cicada_actors::{Flow, FlowActor, FlowRun, FlowStatus, Step};
+    /// # use cicada_test::TestActors;
+    /// struct Welcome;
+    ///
+    /// impl Flow for Welcome {
+    ///     const TYPE: &'static str = "welcome";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, _user: String) -> HandlerResult {
+    ///         step.run("mail", |_key| async { Ok(()) }).await
+    ///     }
+    /// }
+    ///
+    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let test = TestActors::builder().with(|node| node.host(FlowActor::new(Welcome))).build().await?;
+    /// # let api: &dyn ActorApi = test.system();
+    /// let run = FlowRun::<Welcome>::named("u1");
+    /// assert!(run.start(api, "u1".to_owned()).await?, "created");
+    /// assert!(!run.start(api, "u1".to_owned()).await?, "existed: kept as it was");
+    /// # test.run_until_idle().await;
+    /// # assert_eq!(test.state::<_, cicada_actors::FlowState<String>>(&run).await.status, FlowStatus::Done);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn start(&self, api: &dyn ActorApi, input: F::Input) -> Result<bool, ActorApiError> {
+        let created = api.create(self, &Self::initial(input)).await?;
+        api.send(self, FlowMsg::Continue).await?;
+        Ok(created)
+    }
+
+    /// Starts this run of `input` from an actor's turn: buffers its create with [`Self::initial`] and a
+    /// [`FlowMsg::Continue`], which commit with the turn, and returns the id of the `Continue`. The run is independent
+    /// (a create, not a child create): it outlives the actor that starts it. A turn cannot tell whether the create
+    /// found the run; repeating is safe and re-arms a running run, as [`Self::start`] says.
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada_actors::{Flow, FlowRun, Step};
+    /// # struct Welcome;
+    /// # impl Flow for Welcome {
+    /// #     const TYPE: &'static str = "welcome";
+    /// #     type Input = String;
+    /// #     type Output = ();
+    /// #     async fn run(&self, _step: &mut Step, _user: String) -> HandlerResult { Ok(()) }
+    /// # }
+    /// fn sign_up<A: Actor>(turn: &mut Turn<A>, user: &str) -> HandlerResult {
+    ///     FlowRun::<Welcome>::named(user).start_in(turn, user.to_owned())?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn start_in<A: Actor>(&self, turn: &mut Turn<A>, input: F::Input) -> Result<MessageId, TurnError> {
+        turn.create(self, &Self::initial(input))?;
+        turn.send(self, FlowMsg::Continue)
     }
 }
 
@@ -672,6 +771,34 @@ impl<I, O> FlowState<I, O> {
             JournalEntry::Step { id: saved, result } if saved == id => Some(T::deserialize(result)),
             _ => None,
         })
+    }
+
+    /// The outcome of the ended run at `run`, as the run's reply route gets it (see [`FlowMsg::Start`]): done with
+    /// its output, cancelled, or failed with its reason. `None` while the run is running or cancelling, and for a done
+    /// state without an output, which a checked state never is. It borrows the output, so a client that read the
+    /// state, or the host, learns how a run ended without decoding the reply's JSON.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{FlowOutcome, FlowState, FlowStatus};
+    ///
+    /// let run = ActorAddress::parse("count/c1")?;
+    /// let mut state: FlowState<String, u32> = FlowState::new("abc".to_owned());
+    /// assert_eq!(state.outcome(&run), None, "running");
+    /// (state.status, state.output) = (FlowStatus::Done, Some(3));
+    /// assert_eq!(state.outcome(&run), Some(FlowOutcome::FlowDone { run: run.clone(), output: &3 }));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn outcome(&self, run: &ActorAddress) -> Option<FlowOutcome<&O>> {
+        let run = run.clone();
+        match self.status {
+            FlowStatus::Running | FlowStatus::Cancelling => None,
+            FlowStatus::Done => self.output.as_ref().map(|output| FlowOutcome::FlowDone { run, output }),
+            FlowStatus::Cancelled => Some(FlowOutcome::FlowCancelled { run }),
+            FlowStatus::Failed => {
+                Some(FlowOutcome::FlowFailed { run, reason: self.failure.clone().unwrap_or_default() })
+            }
+        }
     }
 
     /// The typed checks of ADR 0044, beyond what the schema says.
@@ -1242,6 +1369,30 @@ impl Step {
     /// ```
     pub fn replaying(&self) -> bool {
         self.latch.is_some() || self.cursor < self.journal.len()
+    }
+
+    /// The run's address, `<flow type>/<key>`, in main code and, through [`Cleanup`]'s `Deref`, in its cleanup: the
+    /// start of every idempotency key of the run, so a flow need not parse it out of a key.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Report;
+    ///
+    /// impl Flow for Report {
+    ///     const TYPE: &'static str = "report";
+    ///     type Input = ();
+    ///     type Output = String;
+    ///
+    ///     async fn run(&self, step: &mut Step, _input: ()) -> Result<String, HandlerError> {
+    ///         // "report/r1" for the run `FlowRun::<Report>::named("r1")`.
+    ///         Ok(step.address().to_string())
+    ///     }
+    /// }
+    /// ```
+    pub fn address(&self) -> &ActorAddress {
+        &self.address
     }
 
     /// The step `id`. When the journal holds its result, returns it decoded as a `T` without calling `call`.
@@ -2284,6 +2435,8 @@ impl Step {
 /// ```
 pub struct Cleanup {
     step: Step,
+    /// A copy of the run's `failure` when the cleanup started.
+    failure: Option<String>,
 }
 
 impl Deref for Cleanup {
@@ -2326,6 +2479,38 @@ pub enum MainReply<T> {
 }
 
 impl Cleanup {
+    /// Why the cleanup runs: the run's failure reason when its main code failed for good (see [`Flow::run`]), and
+    /// `None` when a `Cancel` stopped it. The runner keeps the reason before the cleanup starts, so it is the same in
+    /// every turn of the cleanup; an error of the cleanup itself ends the run at once and is never seen here.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Cleanup, Flow, Step};
+    ///
+    /// struct Deploy;
+    ///
+    /// impl Flow for Deploy {
+    ///     const TYPE: &'static str = "deploy";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, _app: String) -> HandlerResult {
+    ///         step.run("roll-out", |_key| async { Err(HandlerError::permanent("health check failed")) }).await
+    ///     }
+    ///
+    ///     async fn on_cancel(&self, cleanup: &mut Cleanup, _app: String) -> HandlerResult {
+    ///         let why = cleanup.failure().unwrap_or("cancelled").to_owned();
+    ///         cleanup.run("notify", |_key| async move {
+    ///             tracing::warn!(%why, "deploy rolled back");
+    ///             Ok(())
+    ///         }).await
+    ///     }
+    /// }
+    /// ```
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
     /// The idempotency key the main step `id` had, or would have had: `<run address>/<id>`, also when the main journal
     /// holds no entry of that id, as a step can act and fail before its result is saved. Checks only the id's syntax:
     /// an invalid id fails the turn for good.
@@ -2641,7 +2826,8 @@ impl<F: Flow> Actor for FlowActor<F> {
             }
             Phase::Cleanup => {
                 let step = Step::cleanup(state.cleanup.clone(), state.journal.clone(), turn.self_address(), turn.now());
-                let mut cleanup = Cleanup { step: Step { replies, ..step } };
+                let failure = state.failure.clone();
+                let mut cleanup = Cleanup { step: Step { replies, ..step }, failure };
                 let returned = self.flow.on_cancel(&mut cleanup, state.input.clone()).await.map(|()| None);
                 (cleanup.step, returned)
             }
@@ -2796,17 +2982,18 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     let Some(route) = state.reply.clone().filter(|_| !state.replied) else {
         return Ok(());
     };
-    let run = turn.self_address().clone();
-    let outcome = match state.status {
-        FlowStatus::Done => {
-            let output = state.output.as_ref().map(serde_json::to_value).transpose().map_err(|e| {
+    let outcome = state
+        .outcome(turn.self_address())
+        .ok_or_else(|| HandlerError::permanent(format!("the {} run has no outcome to send", state.status.name())))?;
+    let outcome = match outcome {
+        FlowOutcome::FlowDone { run, output } => {
+            let output = serde_json::to_value(output).map_err(|e| {
                 HandlerError::permanent(format!("the output of the run does not encode for its outcome: {e}"))
             })?;
-            FlowOutcome::FlowDone { run, output: output.unwrap_or(Value::Null) }
+            FlowOutcome::FlowDone { run, output }
         }
-        FlowStatus::Cancelled => FlowOutcome::FlowCancelled { run },
-        FlowStatus::Failed => FlowOutcome::FlowFailed { run, reason: state.failure.clone().unwrap_or_default() },
-        FlowStatus::Running | FlowStatus::Cancelling => unreachable!("only an ended run has an outcome"),
+        FlowOutcome::FlowCancelled { run } => FlowOutcome::FlowCancelled { run },
+        FlowOutcome::FlowFailed { run, reason } => FlowOutcome::FlowFailed { run, reason },
     };
     route.send(turn, &outcome).await.map_err(|e| match e {
         TurnError::Store(_) => HandlerError::new(e),
@@ -5558,7 +5745,7 @@ mod cleanup_tests {
         let address = ActorAddress::parse("test.flow/k").unwrap();
         let mut step = Step::cleanup(cleanup, main(), &address, now);
         step.replies = vec![(id("m2"), json!("early loser")), (id("m1"), json!("one")), (id("m4"), json!("four"))];
-        Cleanup { step }
+        Cleanup { step, failure: None }
     }
 
     fn latched(cleanup: &Cleanup) -> String {
