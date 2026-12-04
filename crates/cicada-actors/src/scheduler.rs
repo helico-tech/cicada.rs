@@ -1,6 +1,9 @@
 //! The scheduler: an actor that sends a stored message to a target on each slot of a [`Schedule`].
 
+use std::time::Duration;
+
 use cicada::prelude::*;
+use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::time::Timestamp;
 use cicada::turn::TurnError;
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,56 @@ impl Scheduler {
     pub fn named(name: impl Into<String>) -> Self {
         Self { name: name.into() }
     }
+
+    /// Sets this scheduler up from start-up code or a client of the node, and starts it: creates it with `state`, or,
+    /// when it exists, sends it an `Update` with the schedule, the target, the message and the retry policy of `state`,
+    /// so a changed configuration takes effect; then sends `Start`. `true` when this call created it. Build `state`
+    /// with [`SchedulerState::new`]: of an existing scheduler only that configuration changes, and its counts stay. A
+    /// state without a retry policy sends a policy of one attempt, which turns an old policy off. Safe to repeat: one
+    /// tick stays armed. A refusal is the [`ActorApiError`] of the create or of a send.
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada::runtime::ActorApi;
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Debug, Clone, Serialize, Deserialize)]
+    /// # struct Reports;
+    /// # impl ActorRef for Reports { const TYPE: &'static str = "reports"; type Message = ReportsMsg; }
+    /// # #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+    /// # #[serde(tag = "type")]
+    /// # enum ReportsMsg { Build { full: bool } }
+    /// use cicada_actors::{Schedule, Scheduler, SchedulerState};
+    ///
+    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    ///     let state = SchedulerState::new(Schedule::daily(2, 0)?, &Reports, ReportsMsg::Build { full: true })?;
+    ///     Scheduler::named("nightly-reports").ensure(api, state).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn ensure(&self, api: &dyn ActorApi, state: SchedulerState) -> Result<bool, ActorApiError> {
+        let created = api.create(self, &state).await?;
+        if !created {
+            let retry = match state.retry {
+                Some(retry) => retry,
+                None => one_attempt(),
+            };
+            let update = SchedulerMsg::Update {
+                schedule: Some(state.schedule),
+                target: Some(state.target),
+                message: Some(state.message),
+                retry: Some(retry),
+            };
+            api.send(self, update).await?;
+        }
+        api.send(self, SchedulerMsg::Start).await?;
+        Ok(created)
+    }
+}
+
+/// A retry policy of one attempt: what `Update` takes to turn retries off.
+fn one_attempt() -> RetryPolicy {
+    let backoff = Backoff::fixed(Duration::from_secs(1)).expect("a fixed backoff of one second is valid");
+    RetryPolicy::new(1, backoff).expect("one attempt is a valid policy")
 }
 
 impl ActorRef for Scheduler {

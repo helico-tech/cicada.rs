@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_DEPTH;
+use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::time::Timestamp;
 use cicada::turn::TurnError;
-use cicada::{Failed, FailureCause, Stopped};
+use cicada::{Failed, FailureCause, Stopped, WatchTarget};
 use schemars::{Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -24,6 +25,28 @@ impl DeadLetters {
     /// The dead-letters actor named `name`.
     pub fn named(name: impl Into<String>) -> Self {
         Self { name: name.into() }
+    }
+
+    /// Sets this dead-letters actor up from start-up code or a client of the node: creates it with an empty
+    /// [`DeadLettersState`] and watches every actor from it (`WatchTarget::Every`), so each failed message becomes a
+    /// letter. `true` when this call created it. Both calls keep what exists, so repeating is safe: one actor and one
+    /// watch stay. A refusal is the [`ActorApiError`] of the create or the watch; the type must be hosted where the
+    /// call runs, or reached over HTTP.
+    ///
+    /// ```
+    /// use cicada::runtime::ActorApi;
+    /// use cicada_actors::DeadLetters;
+    ///
+    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    ///     DeadLetters::default().ensure(api).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn ensure(&self, api: &dyn ActorApi) -> Result<bool, ActorApiError> {
+        let created = api.create(self, &DeadLettersState::default()).await?;
+        let address = self.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        api.watch(&WatchTarget::Every, &address).await?;
+        Ok(created)
     }
 }
 

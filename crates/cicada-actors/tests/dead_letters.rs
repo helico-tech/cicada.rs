@@ -1,11 +1,12 @@
 //! Dead letters, on virtual time with `TestActors` (ADR 0028): told of failed messages by a watch, with no timer; a
-//! capacity; a redrive, once; and a discard. A payload too deep to keep as a value is kept as its JSON text (ADR 0043).
+//! capacity; a redrive, once; a discard; and `DeadLetters::ensure`. A payload too deep to keep as a value is kept as its JSON text (ADR 0043).
 
 mod common;
 
 use std::time::Duration;
 
 use cicada::prelude::*;
+use cicada::runtime::ActorApi;
 use cicada::store::{Message, MessageStatus, OutcomeStatus, SqliteOptions};
 use cicada::{Failed, FailureCause, Store, WatchTarget};
 use cicada_actors::{DeadLetter, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, LetterPayload};
@@ -813,4 +814,28 @@ async fn the_schema_and_the_decoder_agree_on_the_payload_fields_of_a_letter() {
         assert_state_sample::<DeadLettersState>(&state);
         assert_eq!(put_state(&api, &format!("cicada.dead-letters/t{n}"), &state).await, 201, "{fields}");
     }
+}
+
+/// Scenario: Twice. `ensure` twice keeps one dead-letters actor and one watch, and a failure reaches it.
+#[tokio::test(start_paused = true)]
+async fn ensure_twice_keeps_one_actor_and_one_watch_and_records_a_failure() {
+    let test = TestActors::builder()
+        .with(|node| node.host(DeadLettersActor::default()).host(WorkerActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&worker("w"), &WorkerState::default()).await;
+    let api: &dyn ActorApi = test.system();
+    let letters_of_ops = DeadLetters::named("ops");
+    assert!(letters_of_ops.ensure(api).await.unwrap(), "created");
+    assert!(!letters_of_ops.ensure(api).await.unwrap(), "existed");
+
+    assert_eq!(test.list("cicada.dead-letters").await, [addr(&letters_of_ops)]);
+    let watches = test.system().watches(Some(&addr(&letters_of_ops)), None, None, 10).await.unwrap().items;
+    assert_eq!(watches.len(), 1, "{watches:?}");
+    assert_eq!(watches[0].target, WatchTarget::Every);
+
+    let failed = fail_work(&test).await;
+    let letters = test.state::<_, DeadLettersState>(&letters_of_ops).await.letters;
+    assert_eq!(letters.keys().collect::<Vec<_>>(), [&failed.id], "the failure reached it");
 }

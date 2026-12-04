@@ -15,7 +15,7 @@ Normal lane. Version: 0.30.1. Follow `design.md`; the specs are `specs/flows`, `
   `FlowMsg::start` as the start with a reply route). Verify: `cargo test -p cicada-actors --test flow` with tests that
   `start` twice creates once, reports the second call as existing and the run ends once; and that `start_in` from a
   test actor's turn starts an independent run.
-- [ ] 4. **`Scheduler::ensure` and `DeadLetters::ensure`.** Decisions 5 to 7, in `scheduler.rs` and
+- [x] 4. **`Scheduler::ensure` and `DeadLetters::ensure`.** Decisions 5 to 7, in `scheduler.rs` and
   `dead_letters.rs`, with rustdoc (build the state with `SchedulerState::new`). Verify: `cargo test -p cicada-actors`
   with virtual-time tests for the scheduler spec's scenarios (create and start; a second `ensure` with another target
   sends the next `Run` there; a state without retry turns an old policy off) and the dead-letters scenario (twice keeps

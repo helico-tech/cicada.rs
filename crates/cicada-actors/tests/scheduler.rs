@@ -1,6 +1,6 @@
 //! The scheduler, on virtual time with `TestActors`: its state and messages, a delivery on each slot, the slot header,
 //! missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries, a chain that ends, and
-//! the correlation id and copied headers that a chain keeps.
+//! the correlation id and copied headers that a chain keeps; and `Scheduler::ensure`.
 
 mod common;
 
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
-use cicada::runtime::{NodeConfig, RetryResult};
+use cicada::runtime::{ActorApi, NodeConfig, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::Timestamp;
 use cicada::{Failed, FailureCause, OpError, WatchTarget};
@@ -680,4 +680,49 @@ async fn an_update_takes_a_payload_of_62_levels_and_refuses_63() {
         .send(&nightly(), SchedulerMsg::Update { schedule: None, target: None, message: Some(deep(63)), retry: None })
         .await;
     assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
+}
+
+// Ensure: set a scheduler up from start-up code.
+
+/// Scenario: A changed target. The first `ensure` creates and starts the scheduler; a second one with another target
+/// and message updates it, keeps its counts and one armed tick, and the next `Run` goes to the new target.
+#[tokio::test(start_paused = true)]
+async fn ensure_creates_and_starts_a_scheduler_and_a_second_one_updates_it() {
+    let test = node().await;
+    let api: &dyn ActorApi = test.system();
+    assert!(nightly().ensure(api, note(every(60), "tick")).await.unwrap(), "created");
+    test.run_until_idle().await;
+    armed(&test).await;
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(log(&test, "a").await, ["tick"]);
+
+    let moved = SchedulerState::new(every(60), &worker("b"), WorkerMsg::Note { text: "moved".into() }).unwrap();
+    assert!(!nightly().ensure(api, moved).await.unwrap(), "existed");
+    test.run_until_idle().await;
+    armed(&test).await;
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(log(&test, "b").await, ["moved"]);
+    assert_eq!(log(&test, "a").await, ["tick"], "nothing more to the old target");
+    let state = held(&test).await;
+    assert_eq!((state.target, state.runs), (addr(&worker("b")), 2), "the counts stay");
+}
+
+/// Scenario: Retry turned off. A state without a retry policy sends a policy of one attempt, which replaces the old one.
+#[tokio::test(start_paused = true)]
+async fn ensure_with_a_state_without_retry_turns_an_old_policy_off() {
+    let test = node().await;
+    let api: &dyn ActorApi = test.system();
+    let mut state = note(every(60), "tick");
+    state.retry = Some(two_attempts());
+    nightly().ensure(api, state).await.unwrap();
+    test.run_until_idle().await;
+
+    nightly().ensure(api, note(every(60), "tick")).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(held(&test).await.retry.map(|policy| policy.max_attempts()), Some(1));
+    test.system().pause_mailbox(&addr(&worker("a"))).await.unwrap();
+    test.advance_time_by(MINUTE).await;
+    let pending = test.pending(&worker("a")).await;
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].retry.as_ref().map(RetryPolicy::max_attempts), Some(1), "the next Run has one attempt");
 }
