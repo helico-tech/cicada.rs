@@ -23,6 +23,6 @@ Normal lane. Version: 0.30.1. Follow `design.md`; the specs are `specs/flows`, `
 - [x] 5. **Changelog and handoff.** Added lines under `## 0.30.1 — unreleased` in `CHANGELOG.md` (start the section;
   see builder.md, Version); `docs-handoff.md` from the design's "Docs this breaks". No edit to `README.md`,
   `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-actors
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-actors
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-actors --all-features`; `cargo test -p
   cicada-examples --doc`; `openspec validate actor-helpers --strict`; commit.
