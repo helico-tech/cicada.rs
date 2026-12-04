@@ -69,5 +69,5 @@ None.
 
 Checks run on this branch: `cargo test -p cicada --lib observer` (60 passed), `cargo test -p cicada --features testing
 --test registration` (14 passed), `cargo test -p cicada --all-features` with PostgreSQL (all suites pass, 1,700 lib
-tests), `cargo test -p cicada-examples --test docs`; the finishing checks are in the build report. Both sections above
-are proposed text; no prose is written yet.
+tests), `cargo test -p cicada-examples --test docs` (11 passed), `--test skill` (18 passed) and `--doc` (59 passed).
+Both sections above are proposed text; no prose is written yet.
