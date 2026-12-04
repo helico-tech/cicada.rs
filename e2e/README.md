@@ -5,28 +5,29 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
 - `docker-compose.yml` — compose project `cicada-rs-e2e`: PostgreSQL 18 (host port 25432), `node-1`..`node-3` hosting
   every type (9081–9083) and a send-only node (9084, `CICADA_TYPES=none`), all from the image `cicada-rs-sample:e2e`,
   whose entry point runs `serve`. `CICADA_LEASE_TTL=5s`, `CICADA_POLL_INTERVAL=200ms`,
-  `CICADA_SHUTDOWN_GRACE_PERIOD=5s`.
-- `tests/suite/` — the automated suite (fault tests and E2E) against that stack,
-  plus single SQLite nodes started with `docker run` (9090, and 9091 with `API_TOKEN`). One module per test
+  `CICADA_SHUTDOWN_GRACE_PERIOD=5s`. The nodes run with `CICADA_NO_AUTH`, which defaults to `true`; to run the stack
+  with `API_TOKEN`, set it and `CICADA_NO_AUTH=false`.
+- `tests/suite/` — the automated suite (fault tests and E2E) against that stack, plus single SQLite nodes started with
+  `docker run` (9090, `sqlite-1` with `CICADA_NO_AUTH=true`, and 9091, `auth-1` with `API_TOKEN`). One module per test
   class; `src/` is the harness (docker CLI, nodes, polling, ordering checks, the suite runner).
 - `SampleExecutorTest` runs ninth, after the SQLite class: a send-only server (`--types none`, host port 9095) and
   `cicada-sample-executor worker --server` from the same image, on their own network `cicada-rs-e2e-executor`. The
-  server reads a read-only bind-mounted tokens file, written to `<target>/e2e-tokens/executor-tokens`, with one worker
-  and one operator hash. The executor uses the worker token in `CICADA_TOKEN` and hosts `e2e.counter`, `e2e.slow`,
-  `e2e.flow` and `cicada.dead-letters`, so registration lists four types; the harness uses the operator token. The executor has no HTTP health check or
-  database mount; it gets an unreachable `CICADA_STORE` and `--node-id exec-worker` overriding its environment id.
-  The class checks selected-type registration, no sample singleton or watch, a counter recording `exec-worker`, the
-  worker rows in `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM. A token step
-  checks that the worker token creates (201), sends (202), creates `cicada.dead-letters/_` and sets the `*` watch, and
-  gets 403 on `DELETE /actors/…` and `GET /actors`; that no token is 401 and `/ready` 200; and that the operator token
-  reads and deletes. A flow step creates a run of the test flow `e2e.flow` with a child run and sends it `Continue`:
-  as only the executor hosts the type, every flow turn runs in the worker over HTTP. The parent ends `done` with output
-  2 and the child with 1 (the child's outcome reached the parent as its reply), each counter holds one step recorded
-  under `exec-worker`, and the parent took at least two durable sleeps of 2 s. A third container, `cicada-rs-e2e-boot-worker`, runs the original `cicada-sample-service worker
-  --server` with the worker token, `--types e2e.counter,cicada.dead-letters` and `--node-id boot-worker`: its start
-  hook creates `e2e.counter/started-boot-worker` with exactly one step, and SIGTERM exits 0.
-  `target/e2e-logs/executor-<time>.log` holds the logs of both workers. Teardown removes the three containers, their
-  anonymous volumes and the network, also after a failure.
+  server takes one worker and one operator hash from `SAMPLE_TOKENS`; no file is written or mounted. The executor uses
+  the worker token in `CICADA_TOKEN` and hosts `e2e.counter`, `e2e.slow`, `e2e.flow` and `cicada.dead-letters`, so
+  registration lists four types; the harness uses the operator token. The executor has no HTTP health check or database
+  mount; it gets an unreachable `CICADA_STORE` and `--node-id exec-worker` overriding its environment id. The class
+  checks selected-type registration, no sample singleton or watch, a counter recording `exec-worker`, the worker rows in
+  `GET /workers` and `exec-server` alone in `GET /nodes`, and exit code 0 after SIGTERM. A token step checks that the
+  worker token creates (201), sends (202), creates `cicada.dead-letters/_` and sets the `*` watch, and gets 403 on
+  `DELETE /actors/…` and `GET /actors`; that no token is 401 and `/ready` 200; and that the operator token reads and
+  deletes. A flow step creates a run of the test flow `e2e.flow` with a child run and sends it `Continue`: as only the
+  executor hosts the type, every flow turn runs in the worker over HTTP. The parent ends `done` with output 2 and the
+  child with 1 (the child's outcome reached the parent as its reply), each counter holds one step recorded under
+  `exec-worker`, and the parent took at least two durable sleeps of 2 s. A third container, `cicada-rs-e2e-boot-worker`,
+  runs the original `cicada-sample-service worker --server` with the worker token, `--types
+  e2e.counter,cicada.dead-letters` and `--node-id boot-worker`: its start hook creates `e2e.counter/started-boot-worker`
+  with exactly one step, and SIGTERM exits 0. `target/e2e-logs/executor-<time>.log` holds the logs of both workers.
+  Teardown removes the three containers, their anonymous volumes and the network, also after a failure.
 - `ContainerDockerTest` runs tenth: `DockerRuntime` of `cicada-containers` against the daemon `connect()` finds, as
   the `docker` CLI does, so no `DOCKER_HOST` is needed. It uses `postgres:18`, pulls `busybox:1.37.0` (removed first when no container uses it) and runs a
   `registry:2` with basic auth for the private pull, so it needs registry access. Everything it makes is named

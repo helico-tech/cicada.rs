@@ -19,7 +19,8 @@ fn main() -> std::process::ExitCode {
 
 | Command | Behavior |
 | --- | --- |
-| `myapp serve --store actors.db` | Run actors and the HTTP API at `127.0.0.1:8080` |
+| `myapp serve --store actors.db` | Run actors and the HTTP API at `127.0.0.1:8080`, with the host's [auth](#authentication) |
+| `myapp serve --store actors.db --no-auth` | The same with no auth, for a local run |
 | `myapp serve --store actors.db --types none` | Serve the API without running actors |
 | `myapp worker --store actors.db --types reports` | Run selected actors; serve no HTTP |
 | `myapp worker --server https://actors.internal` | Run through the HTTP API, with no database access |
@@ -28,45 +29,8 @@ fn main() -> std::process::ExitCode {
 `--types` accepts `all` (default), comma-separated type names, or `none` for serve only.
 A binary without hosted types, including the standalone `cicada`, has neither serve nor worker.
 
-**Authentication.** Before binding beyond loopback, protect the API: with `serve --tokens-file` (from 0.29.0, [ADR
-0087](../adr/0087-scoped-bearer-tokens-for-serve.md)), or with a layer of your own in `App::http`. Use one of the two,
-not both: a request carries one `Authorization` header, which both would have to accept. `serve --token` is rejected; a
-client token does not protect a server.
-
-`serve --tokens-file PATH`, or a non-blank `CICADA_TOKENS_FILE`, turns on a bearer-token check. The file holds one
-`<scope> sha256:<64 hex digits>` per line, the scope `worker` or `operator`; blank lines and lines starting with `#`
-are skipped. Make a random token of at least 32 characters and add its hash (on macOS, `shasum -a 256` instead of
-`sha256sum`):
-
-```sh
-TOKEN=$(openssl rand -hex 32)                       # give this to the worker (CICADA_TOKEN)
-printf 'worker sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)" >> tokens
-```
-
-| Scope | Routes |
-| --- | --- |
-| none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
-| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches` |
-| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
-
-- **What a worker token can do.** Workers have trusted write authority
-  ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
-  reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
-  included, so on a server that hosts the container actor it starts containers. The scope keeps workers off the admin
-  and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
-- **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
-  (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
-  Neither answer nor any log line holds the token.
-- **The file.** It is read once at the start: a missing or bad file fails `serve` with exit code 2 before the store
-  opens, naming the line, never quoting it. It holds unsalted SHA-256 hashes, which are safe for random tokens only.
-  Mount it read-only, as a secret or config map. The start log says whether the check is on, and warns when it is off
-  on an address beyond loopback.
-- **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
-  old hash and restart again.
-- **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
-  outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
-  `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP
-  composition](http.md#run-it-in-an-axum-service) and the [sample’s middleware](../../sample-service/src/lib.rs).
+`serve` starts only with auth: the host gives tokens with `App::tokens`, or the operator passes `--no-auth` for a
+local run. See [authentication](#authentication).
 
 **Lifecycle.** SIGTERM/SIGINT stops claims, drains turns within the grace period, then cancels them. Serve keeps HTTP
 answering during the node stop, with `/ready` returning 503; afterward it drains HTTP for up to 5 s and closes the
@@ -123,6 +87,109 @@ code 1 and `task <name> ended before the stop`, so the process supervisor restar
 the process. Two tasks with one name refuse `serve` and `worker` with exit code 2; operator commands run no task. A
 task that ignores `Stopping` is aborted at the end of the grace period; one that never yields cannot be aborted.
 
+### Authentication
+
+The API can change and delete everything, so from 0.30.0 `serve` starts only with auth ([ADR
+0090](../adr/0090-serve-requires-auth.md)). Choose one:
+
+| Choice | Set by | Effect |
+| --- | --- | --- |
+| `App::tokens(lines)` | the host | `serve` checks scoped bearer tokens ([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)) |
+| `App::host_auth()` | the host | a layer of the host in `App::http` authenticates; `serve` only starts |
+| `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for local runs and tests on a trusted machine |
+
+Without any of them, `serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
+or `CICADA_NO_AUTH=true` next to `App::tokens` or `App::host_auth()` is refused the same way. `CICADA_NO_AUTH` takes
+`true` or `false` (blank is unset), and the flag wins over the variable. With no auth, `serve` logs a warning at every
+start, on loopback too: anyone who reaches the address, a web page in a browser on this machine included, can use the
+API. `worker` has no `--no-auth`. `serve --token` is refused: a client token does not protect a server.
+
+**Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
+Each line is `<scope> sha256:<64 hex digits>`, the scope `worker` or `operator`; blank lines and lines starting with
+`#` are skipped. Make a random token of at least 32 characters and put the line with its hash in that config (on macOS,
+`shasum -a 256` instead of `sha256sum`):
+
+```sh
+TOKEN=$(openssl rand -hex 32)                       # give this to the worker (CICADA_TOKEN)
+printf 'worker sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"   # a line for App::tokens
+```
+
+A host that keeps the lines in a file mounted as a secret reads it and passes the text:
+
+```rust,no_run
+use cicada_app::App;
+use cicada_examples::sync::ReportsActor;
+
+fn main() -> anyhow::Result<std::process::ExitCode> {
+    let lines = std::fs::read_to_string("/etc/myapp/cicada-tokens")?;
+    Ok(App::new().host(ReportsActor).tokens(lines).run())
+}
+```
+
+| Scope | Routes |
+| --- | --- |
+| none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
+| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches` |
+| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
+
+- **What a worker token can do.** Workers have trusted write authority
+  ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
+  reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
+  included, so on a server that hosts the container actor it starts containers. The scope keeps workers off the admin
+  and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
+- **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
+  (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
+  Neither answer nor any log line holds the token.
+- **The lines.** `serve` parses them once, before it opens the store: a line that does not parse, a hash given twice
+  or lines without a token fail it with exit code 2, naming `App::tokens` and the line number, never quoting the line.
+  The last `App::tokens` call wins. The lines hold unsalted SHA-256 hashes, which are safe for random tokens only. The
+  start log says how the API is protected: the token check with its counts, the host, or the `--no-auth` warning.
+- **No tokens file.** `--tokens-file` is an unknown flag since 0.30.0, and a non-blank `CICADA_TOKENS_FILE` fails
+  `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
+- **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
+  old hash and restart again.
+- **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
+  outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
+  `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP
+  composition](http.md#run-it-in-an-axum-service) and the [sample’s middleware](../../sample-service/src/lib.rs).
+- **The host's own auth.** A host whose layer authenticates calls `App::host_auth()`, so that `serve` starts and logs
+  `API token check off: the host authenticates`. It changes no request: covering the API and the routes it merges is
+  the host's job. With `App::host_auth()` and `App::tokens` both checks run, the host's layer first, so a request must
+  pass both. A request carries one `Authorization` header, so a host layer that also reads it rarely fits next to the
+  token check.
+
+**Routes that only loopback may open.** From 0.29.3 `App::http_with` gives the host's function an `HttpContext` as a
+third argument: `ctx.listen`, the address `serve` is bound to (the real port when `--listen` asks for port 0), and
+`ctx.token_check`, whether `serve` checks the tokens of `App::tokens`. The token check never covers routes the host
+merges, and a browser page load cannot send a bearer token. So a host that merges routes without a check of its own,
+such as a dashboard, merges them only when `serve` listens on loopback:
+
+<!-- doctest
+# use axum::Router;
+# fn dashboard() -> Router { Router::new() }
+@@11
+-->
+```rust,no_run
+use cicada_app::App;
+use cicada_examples::sync::ReportsActor;
+
+fn main() -> std::process::ExitCode {
+    App::new()
+        .host(ReportsActor)
+        .http_with(|router, _system, ctx| {
+            if ctx.listen.ip().is_loopback() { router.merge(dashboard()) } else { router }
+        })
+        .run()
+}
+```
+
+`is_loopback()` is false for `0.0.0.0`, `::` and `::ffff:127.0.0.1`, so a node that listens on every interface, as in a
+container that publishes a port, gets no such routes: the safe default. `listen` says where `serve` is bound, not who
+connects: behind a local proxy every peer is loopback, and the context has no address of the peer. `token_check` says
+nothing about the host's own layers. Functions of `App::http` and `App::http_with` apply in the order of the calls: a
+layer added by one covers the routes the other added before it. Neither runs in a `worker`. `HttpContext` cannot be
+built outside `App`, so test the host's rule as a function of a `SocketAddr`.
+
 ### Settings
 
 Flags override non-blank environment variables. For node settings, variables override the host’s `NodeConfig`, then
@@ -154,7 +221,15 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options.
 On an unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after
 one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`
-(default `info,sqlx=warn`).
+(default `info,sqlx=warn`, also when `RUST_LOG` does not parse). The target `bollard` never logs below `info`, whatever
+`RUST_LOG` says, as its debug lines hold container secrets; `cicada_app::log_filter` is that filter for a host's own
+subscriber (see [containers](containers.md)).
+
+`serve` writes `Listening on http://<address>` to stdout once it takes requests. From 0.29.3 a closed stdout does not
+stop it: with a `| head -1`, a log shipper that restarts or a closed terminal, that line and the log lines written to
+stdout are dropped, a warning `cannot write "Listening on" to the output` is logged, and the node goes on serving. It
+still stops with exit code 0 on SIGTERM. The warning goes through the host's subscriber, so when that writes to the
+same closed stdout, the warning is dropped too. Help and `--version` still fail on a write error.
 
 **Node config from the hosted types.** Use `App::node_config_for` (from 0.25.0) when a node setting depends on the
 types selected by `--types` or `CICADA_TYPES`, such as loading a placement identity only on runs that host the runner.
@@ -228,7 +303,7 @@ then the tasks, with a [`HttpActorApi`](http.md#the-actor-api-over-http) that cr
 server. Turns may already run while the hooks run, as on the store. `store_node()` is `None` there, so a hook that
 needs the store checks it and decides. The server checks state and payload against the registered schema, also for
 types the worker does not host, and a transport failure is `Unavailable`: a hook that retries a send gives it an id.
-A [worker token](#run-it-as-a-binary) covers exactly these routes.
+A [worker token](#authentication) covers exactly these routes.
 
 - A stop during a hook drops it and stops the worker with exit code 0.
 - A hook error stops the worker with exit code 1 and that error.
@@ -335,11 +410,14 @@ The display refreshes every 2 s and the header every 10 s. Sending and bulk acti
 The [sample service](../../sample-service/) hosts the worked examples and E2E actors:
 
 ```sh
-cargo run -p cicada-sample-service -- serve --store actors.db
+cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
 ```
 
 The default binary, `cicada-sample-service`, creates required singletons and the dead-letters watch for hosted
-types. `GET /` and `/ready` are public. Set `API_TOKEN` to require a bearer token on the API.
+types. `GET /` and `/ready` are public. `serve` needs one of three variables: `API_TOKEN` (one bearer token on the
+API, through `App::host_auth()`), `SAMPLE_TOKENS` (scoped tokens, the lines of `App::tokens`) or `CICADA_NO_AUTH=true`.
+`API_TOKEN` with `SAMPLE_TOKENS` is refused. The image no longer starts open: set one of them in `docker run` or
+compose.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or `http/protobuf`.
 The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period.
 Legacy unprefixed variables are rejected; see the [0.13.0 upgrade](../how-to/upgrading.md).
@@ -350,9 +428,9 @@ Use the second binary, `cicada-sample-executor`, to run sample types through an 
 cargo run -p cicada-sample-service --bin cicada-sample-executor -- worker --server http://localhost:8080 --types e2e.counter
 ```
 
-It has the same catalog, routes, API-token protection and full App command line, but no bootstrap in any mode:
-it creates no sample singletons or wildcard dead-letter watch. A store-connected sample node hosting the needed
-types, or an API caller, creates what the workload needs; registering contracts creates no actor. From 0.29.0 the
+It has the same catalog, routes, `API_TOKEN` and `SAMPLE_TOKENS` protection and full App command line, but no bootstrap
+in any mode: it creates no sample singletons or wildcard dead-letter watch. A store-connected sample node hosting the
+needed types, or an API caller, creates what the workload needs; registering contracts creates no actor. From 0.29.0 the
 original binary runs `worker --server` too, with its start hook: the singletons, the dead-letters watch and, over HTTP
 only, the counter `e2e.counter/started-<worker id>` with one step, which exists for E2E.
 
@@ -361,7 +439,8 @@ other type. Hosting it creates no watch and sends no `Beat`: create `cicada.hear
 silence, target and alarm, make sure the target exists, and send `Beat` to start a round. See
 [Heartbeat watch](actors.md#heartbeat-watch) for how it monitors handled Beats.
 
-An HTTP worker sends `CICADA_TOKEN` (or `--token`); `API_TOKEN` protects a served API and is never the client token.
+An HTTP worker sends `CICADA_TOKEN` (or `--token`) and needs none of the three auth variables, as it serves nothing;
+`API_TOKEN` and `SAMPLE_TOKENS` protect a served API and are never the client token.
 It has no listener, so its in-memory `EffectLog` cannot be read through `/e2e/effects`; inspect the actors' durable
 state on the server. This path opens no store, although the sample package still builds both SQL features.
 See [image deployment](../operations.md#deploying) for the entrypoint and health-check settings.

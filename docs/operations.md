@@ -25,8 +25,9 @@ SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for
 
 1. Build a host with the store feature and actor types it needs.
 2. Set the same retention and claim limit on every node sharing the store.
-3. Protect the HTTP API before binding beyond loopback: `serve --tokens-file` checks scoped tokens
-   ([App](guide/app.md#run-it-as-a-binary)); otherwise add a layer of your own.
+3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
+   `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a trusted
+   machine, never beyond loopback.
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 
@@ -37,8 +38,10 @@ myapp worker --store "$DATABASE_URL" --types billing.invoices
 myapp worker --server https://actors.internal --types billing.invoices
 ```
 
-The first command assumes a tokens file or the host's own authentication. App defaults to loopback, and without
-`--tokens-file` it checks no tokens; the start log says whether the check is on. The OpenAPI document
+The first command assumes the host gives `App::tokens` or has its own layer with `App::host_auth()`. Without either,
+`serve` exits with code 2 before it opens the store; with `--no-auth` it runs open and warns in the start log, which
+always says how the API is protected. A deployment that still sets `CICADA_TOKENS_FILE` fails to start until the
+variable is removed and its lines go to `App::tokens` (the tokens file is gone since 0.30.0). The OpenAPI document
 (`GET /openapi.json`, [docs/openapi.json](openapi.json)) names the scope of every route from the same table the check
 uses, so a client or a proxy rule can be derived from it.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.
@@ -55,9 +58,10 @@ docker run --entrypoint /usr/local/bin/cicada-sample-executor --no-healthcheck \
 ```
 
 In Compose, set `entrypoint: ["/usr/local/bin/cicada-sample-executor"]`, supply `worker --server ...` in `command`, and
-use `healthcheck: { disable: true }`. Pass the client token through `CICADA_TOKEN`; `API_TOKEN` protects a served sample
-API. The executor creates no singletons or watches; [bootstrap the workload separately](guide/app.md#sample-service), or
-run the default binary as `worker --server`, which runs its start hook over HTTP (from 0.29.0).
+use `healthcheck: { disable: true }`. Pass the client token through `CICADA_TOKEN`; `API_TOKEN` or `SAMPLE_TOKENS`
+protects a served sample API, and a sample `serve` needs one of them or `CICADA_NO_AUTH=true`. The executor creates no
+singletons or watches; [bootstrap the workload separately](guide/app.md#sample-service), or run the default binary as
+`worker --server`, which runs its start hook over HTTP (from 0.29.0).
 
 Pass an explicit `--server`: it overrides the image's `CICADA_STORE`, while `CICADA_SERVER` alone loses to that
 store default. Supplying both `--store` and `--server` is a usage error. SIGTERM drains the worker and exits 0;
@@ -212,7 +216,9 @@ creates a second one there; the actor cannot tell.
 
 An image pull and the stop grace run inside one turn: set the job's `ContainerJob::MAX_TURN` above both. Once a job sets
 one, the node's `--max-turn` does not change that type's limit. Keep the log target
-`bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. A container actor that
+`bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. From 0.29.4 the logging of
+`App` caps it there, whatever `RUST_LOG` says; an embedded host with its own subscriber puts `cicada_app::log_filter`
+on each layer that writes ([containers](guide/containers.md)). A container actor that
 ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that node. Send `Remove`
 before deleting a container actor; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
 [`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports containers whose actor is gone.
@@ -314,7 +320,10 @@ A proxy’s timeouts/body limit must accommodate those requests and whole comple
 
 ### Logs
 
-Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`. To put a work id or another
+Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`. In an embedded host's
+subscriber, use `cicada_app::log_filter(directives)` as the filter of each layer that writes: it accepts the syntax of
+`RUST_LOG` and keeps `bollard` at `info` or above. For a line per turn, add the observer
+[`TurnLog`](guide/core.md#observers) (target `cicada::turns`; App does not add it). To put a work id or another
 field of the message on every log line of a handler, add an observer that
 [sets the turn's span](guide/core.md#observers). Mind the filter: a span below the `RUST_LOG` level is disabled, and
 its fields are then on no line.

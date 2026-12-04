@@ -11,8 +11,11 @@ If a node dies, an [eligible executor](docs/guide/core.md#pin-an-actor-to-an-exe
 [Build your first actor](docs/guide/core.md#define-an-actor-type), or try the runnable sample from this checkout:
 
 ```sh
-cargo run -p cicada-sample-service -- serve --store actors.db
+cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
 ```
+
+`--no-auth` is for a first run on your own machine. Since 0.30.0 `serve` requires auth, and without it any web page in
+a browser on this machine can use the API.
 
 In another terminal, create a counter and send it a message:
 
@@ -23,8 +26,8 @@ cargo run -p cicada-app -- send e2e.counter/demo --type Step --payload '{"seq":1
 cargo run -p cicada-app -- get actor e2e.counter/demo -o json
 ```
 
-The state’s `count` becomes 1 after the message runs. Keep the API on loopback until you
-[add authentication](docs/guide/http.md#run-it-in-an-axum-service).
+The state’s `count` becomes 1 after the message runs. Before you run a node anywhere else, give it tokens with
+[`App::tokens`](docs/guide/app.md#authentication).
 
 Inspect actors and their mailboxes with the [terminal UI](docs/guide/app.md#command-line-and-terminal-ui):
 

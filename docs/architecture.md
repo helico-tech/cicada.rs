@@ -27,7 +27,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Decision | Choice | Consequence |
 | --- | --- | --- |
 | Topology | Embedded peer nodes, one shared store | No coordinator and no cluster protocol. |
-| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` can check scoped bearer tokens (ADR 0087), otherwise the host supplies authentication. |
+| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` starts only with auth (ADR 0090): scoped bearer tokens from the host's `App::tokens` (ADR 0087), the host's own layer (`App::host_auth`), or an explicit `--no-auth`; there is no tokens file. |
 | Long work | Lease + heartbeat | A handler may run for minutes. A turn whose node dies can run again on an eligible executor, until its message reaches the claim limit. |
 | Retries | Per message, at dispatch | The sender attaches a retry policy; a failed run puts the same message back until the policy is exhausted. |
 | Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a hosting node also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
@@ -548,7 +548,7 @@ that budget meets the core's storage checks (a too deep new state fails the turn
 `epoch`, `version` and `seq` are exact `i64` JSON integers, durations keep nanoseconds. A completion calls the core once:
 no retry, fallback commit, release or observer is added by HTTP. These routes are trusted writes: an epoch is a fence,
 not a secret, so authentication covers `/leases` and its children and `PUT /types/{name}`: the host's, or the
-`worker` scope of `serve --tokens-file` (ADR 0087).
+`worker` scope of the tokens `serve` checks with `App::tokens` (ADR 0087, ADR 0090).
 `ActorClient` is a `TurnSource` over them and the type routes: one request per call (no use of `send_attempts`), each
 of the four bounded by `turn_timeout` (default 10 s) through the response body, and errors classified by the HTTP
 status alone (`400`/`413`/`422` invalid; `408`/`429`/`502`/`503`/`504`, transport and timeout unavailable; anything

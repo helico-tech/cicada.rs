@@ -58,7 +58,7 @@ fn main() -> std::process::ExitCode {
 Start the node, then create and use an instance from another terminal:
 
 ```sh
-cargo run -- serve --store actors.db
+cargo run -- serve --store actors.db --no-auth
 # In another terminal:
 export CICADA_SERVER=http://127.0.0.1:8080
 cargo run -- create actor counter/a --state '{}'
@@ -67,7 +67,8 @@ cargo run -- get actor counter/a -o json
 ```
 
 After the message runs, `state.total` is 5. The create initializes it to 0 through `#[serde(default)]`.
-Keep the API on loopback until the host [adds authentication](http.md#run-it-in-an-axum-service).
+`--no-auth` runs the API open, for a first run on your own machine: since 0.30.0 `serve` requires auth. Before the node
+runs anywhere else, give it tokens with [`App::tokens`](app.md#authentication).
 
 **Addressing.** The ref serializes as one string: a struct with one string field or a string newtype.
 A unit ref is a singleton at `type/_`. Keys are non-empty; reserved characters are percent-encoded, and `:` is literal.
@@ -530,6 +531,18 @@ warnings without `work_id`. Make the span at the level of the lowest line that n
 Spans from `turn_started` have no parent, so two observers' spans do not nest. `cicada-otel` builds its spans with the
 OpenTelemetry SDK, not `tracing`, and is not affected.
 
+**A log line per turn.** Add `.observe(TurnLog)` (`cicada::observer::TurnLog`, from 0.30.1) for one log line per turn
+under the target `cicada::turns`. It logs at `info` when a turn is done (with `took` in milliseconds and `sent`),
+retried (with `retry`) or cancelled, at `warn` when it failed, and at `debug` when it starts, for each send and when it
+ended without a commit. Every line carries `actor`, `msg` and `id`; no payload or state is logged. Set its level alone
+with `RUST_LOG=info,cicada::turns=debug`, or turn it off with `cicada::turns=off`. It is not on by default, in `App`
+neither: the host adds it with `observe`. The `sent` lines come after the end line, and only for a committed turn. A
+turn that ends without a commit is a `debug` line, not a warning: every normal stop drops the turns still running, and
+the node already logs a lost turn with its reason. `TurnLog` also runs each handler in the span `turn{actor msg}`, an
+`error_span`, so the handler's own lines carry the actor and the message type. A turn keeps the last span set, so a
+host with a span observer of its own, such as the work-id span above, adds that observer after `TurnLog`. The rustdoc
+of `TurnLog` lists every line and field.
+
 ### OpenTelemetry
 
 Add `.observe(cicada_otel::ActorTelemetry::global())` and install the host’s SDK providers/exporters.
@@ -567,6 +580,11 @@ assert!(test.failures().await.is_empty());
 `advance_time_by(duration)` processes work along the virtual timeline. `pending`, `outcome`, `version` and `state_json`
 inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too.
 Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
+
+To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:
+`TestActors::builder().register::<OrderActor>()` (from 0.30.1). No turn of that type runs on the test node, so its
+messages stay pending; to run its turns, host it, or a [probe](#probes) of its ref, instead. The type is registered
+after the hosted types, and a conflicting contract of the same name fails `build` with a `StartError` that names it.
 
 ### Probes
 

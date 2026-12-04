@@ -281,6 +281,22 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.30.0
+
+**`serve` requires auth** ([ADR 0090](../adr/0090-serve-requires-auth.md)). A binary that ran `serve` open now exits
+with code 2 before it opens the store. Give the host's tokens with `App::tokens`, call `App::host_auth()` when a layer
+of the host authenticates, or pass `--no-auth` / set `CICADA_NO_AUTH=true` where the API may be open, such as local
+runs and tests. `--no-auth` next to `App::tokens` or `App::host_auth()` is refused, so a deployment cannot keep an
+opt-out next to the host's auth. See [authentication](../guide/app.md#authentication).
+
+**The tokens file is gone.** `--tokens-file` is an unknown flag, and a non-blank `CICADA_TOKENS_FILE` fails `serve`.
+Move the lines into the host's config and pass them to `App::tokens`, or read the file in the host and pass its text.
+The line format is unchanged.
+
+**The sample image** no longer starts open: set `API_TOKEN`, `SAMPLE_TOKENS` or `CICADA_NO_AUTH=true`.
+
+There are no schema, wire format or guarantee changes; nodes and clients can be upgraded in any order.
+
 ## Upgrade to 0.29.0
 
 **Version 0.29.0 changes container contracts.** `ContainerMsg` gains `StartWithReply` and the container actor's state

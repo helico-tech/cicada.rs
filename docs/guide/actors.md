@@ -115,24 +115,27 @@ See [the implementation](../../crates/cicada-actors/src/supervisor.rs) for incid
 
 ## Dead letters
 
-Create the actor and set its watch explicitly. This is the complete setup for a handler-free example host:
+Set it up with `DeadLetters::ensure` (from 0.30.1): it creates the actor and watches every actor from it. Both keep
+what exists, so call it at every start. This is the complete setup for a handler-free example host:
 
 <!-- doctest
 @@2
 # async fn example(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
-@@6
+@@4
 # Ok(()) }
 -->
 ```rust,no_run
-use cicada::{ActorRef, ActorSystem, WatchTarget};
-use cicada_actors::{DeadLetters, DeadLettersActor, DeadLettersState};
+use cicada::ActorSystem;
+use cicada_actors::{DeadLetters, DeadLettersActor};
 
 let system = ActorSystem::builder(store).host(DeadLettersActor::with_capacity(1_000)?).build();
 system.start().await?;
-let letters = DeadLetters::default();
-system.create(&letters, &DeadLettersState::default()).await?;
-system.watch(&WatchTarget::Every, &letters.address()?).await?;
+DeadLetters::default().ensure(&system).await?;
 ```
+
+`ensure` takes any `ActorApi`: an `ActorSystem`, or the `Arc<dyn ActorApi>` of an `App` hook as `&*system`. It always
+watches every actor. For a narrower watch, such as one type with `WatchTarget::parse("billing.*")?`, create the actor
+with `DeadLettersState::default()` and call `watch` yourself.
 
 Only store `Failed` notifications create letters. Capacity defaults to 1000, with the oldest dropped first.
 Letters keep the message, error, cause, attempts, recorded time and notification sequence.
@@ -190,7 +193,13 @@ One turn per subscriber per publication makes large fan-outs expensive.
 
 ## Scheduler
 
-Build `SchedulerState::new(schedule, &target, message)`, create the actor, then send `SchedulerMsg::Start`.
+Build `SchedulerState::new(schedule, &target, message)` and call `Scheduler::named(name).ensure(api, state)` from
+start-up code (from 0.30.1). It creates the scheduler, or sends an existing one an `Update` with the state's schedule,
+target, message and retry policy, then sends `SchedulerMsg::Start`. It is safe at every boot, and a changed
+configuration takes effect. Of an existing scheduler only that configuration changes: its counts stay, and the state's
+`next_run`, `armed_tick`, `runs` and `last_run` are ignored. A state without `retry` turns an old retry policy off.
+`ensure` sends its `Start` without a correlation id, so after each boot the deliveries carry none.
+[The rustdoc of `Scheduler::ensure`](../../crates/cicada-actors/src/scheduler.rs) shows the call.
 A slot takes two turns: `Tick` arms the next tick and queues `Run`; `Run` forwards the currently configured message.
 
 | Message | Use |
@@ -1038,11 +1047,20 @@ See the [wire contract](../reference/contracts/cicada.job-graph.json),
 
 Use a `Flow` for a job whose durable progress is an ordered sequence of results.
 Host it with `FlowActor::new(flow)` under the type name chosen by the flow.
-Create a `FlowRun<F>` with `FlowState::<_>::new(input)`, then send `FlowMsg::Continue`. From 0.27.0 a flow names its
-result type with `type Output`: `run` returns it once every step is done, and the run saves it in `FlowState::output`.
-Use `type Output = ();` for a flow without a result. The `<_>` pins the output type to `()` when nothing else does (or
-write `FlowState::<Input, Output>::new(input)`); [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) returns
-the workspace id it provisions.
+From 0.30.1 start a run with one call: `FlowRun::<F>::named(key).start(api, input).await?` from start-up code or a
+client of the node, or `run.start_in(turn, input)?` in an actor's turn. Both create the run and send
+`FlowMsg::Continue`, and both are safe to repeat: the create keeps an existing run and its first input, and an ended
+run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed attempts from zero
+again, so a host that calls `start` at every boot of a crash loop restarts that count each time. `start_in` creates an
+independent run, not a child: it outlives the actor that starts it, and the turn cannot tell whether the run existed.
+`FlowMsg::start(route)` is the start that also asks for the outcome ([waiting for another
+run](#waiting-for-another-run)).
+
+From 0.27.0 a flow names its result type with `type Output`: `run` returns it once every step is done, and the run
+saves it in `FlowState::output`. Use `type Output = ();` for a flow without a result. Where you create a run yourself,
+build its state with `FlowRun::<F>::initial(input)`: the state is typed by the flow, so a wrong output type does not
+compile. `FlowState::<_>::new(input)` also works, but its `<_>` pins the output type to `()` when nothing else does.
+[flow_onboarding.rs](../../examples/src/flow_onboarding.rs) returns the workspace id it provisions.
 
 The central part of [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) is ordinary async code:
 
@@ -1068,11 +1086,39 @@ step.sleep("cool-off", Duration::from_secs(60)).await?;
 [The flow replay diagram](patterns.md#durable-flows) shows the commit boundaries.
 
 The code runs from the top on each execution. Saved results replay without rerunning their closures; only one new
-step, sleep, send, request or wait runs per turn. **Code outside steps must be deterministic and free of external effects.**
-Put service calls, clocks and randomness inside steps.
+step, sleep, send, request or wait runs per turn. **Code outside steps must be deterministic and free of external
+effects**, except a log line under `!step.replaying()`. Put service calls, clocks and randomness inside steps.
+
+Because `run` replays from the top, a log line between steps repeats on every turn. From 0.29.4 `step.replaying()`
+tells a replay from the first time this point is reached: it is true while saved entries are ahead, or once a helper
+of this execution has suspended it. Guard a log line with it to write the line once per run. In a real flow the line
+is a `tracing` event, as in the rustdoc of `Step::replaying`:
+
+<!-- doctest
+# use cicada::HandlerResult;
+# use cicada_actors::Step;
+# async fn run(step: &mut Step, repo: String) -> HandlerResult {
+@@7
+# Ok(()) }
+-->
+```rust
+if !step.replaying() {
+    eprintln!("run of {repo} started");
+}
+let commit: String = step.run("fetch", |_key| async { Ok("abc123".to_owned()) }).await?;
+if !step.replaying() {
+    eprintln!("{repo} fetched at {commit}");
+}
+```
+
+The line is written at least once, not exactly once: a turn that fails before its commit, such as a step closure's
+retryable error or a crash, writes it again in its retry. Never put an effect that must not repeat under it; use
+`step.run`. Never use it for control flow: calling a `Step` helper only under `!step.replaying()`, or branching on it,
+makes the next replay miss the journal, and the run fails for good. In `on_cancel` it reads the cleanup journal.
 
 Each closure receives `<run address>/<step id>` as an idempotency key. It can run again after an uncommitted turn;
-external effects remain at least once. Never reuse a run key for a different job, even after deletion.
+external effects remain at least once. `step.address()` (from 0.30.1) is the run's address, also in a cleanup: use it
+instead of parsing a key. Never reuse a run key for a different job, even after deletion.
 
 | Concern | Rule |
 | --- | --- |
@@ -1412,6 +1458,11 @@ The turn that ends the main code succeeds, so its message ends done; with the de
 one turn later. So a failed main code still frees what the run holds, through `on_cancel`. A run whose flow code fails
 on every attempt does not notify watchers and leaves no dead letter: read its status and reason.
 
+From 0.30.1 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route would get, borrowing the output:
+`FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. A client that reads a
+run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
+Output>` to get a typed output.
+
 ### Cancelling a run
 
 Send `FlowMsg::Cancel` to end a running flow and keep its progress. Sending only queues it; **read the run's status**
@@ -1487,6 +1538,10 @@ clone of the saved input and replays its own journal. `Cleanup` dereferences to 
 rules apply, one new entry per turn, with a separate 1000-entry limit and ids. Step keys are
 `<run address>/cancel/<id>`; request routes still name the run itself. Only `Ok` after replaying every cleanup entry,
 with no new entry, commits `cancelled` in a separate turn.
+
+From 0.30.1 `cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`.
+It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
+through it.
 
 [flow_resources.rs](../../examples/src/flow_resources.rs) stops its sandbox, waits for confirmed removal, releases
 capacity by the reservation's key, then reports. This is the body of its `on_cancel`:

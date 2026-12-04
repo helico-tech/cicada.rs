@@ -57,9 +57,27 @@ let service = DockerRuntime::connect()?.docker_config("/srv/ci/.docker"); // the
   sets only where pulls find logins, not where `connect()` finds contexts.
 
 **Keep secrets out of logs.** bollard logs request bodies, secret environment included, at `debug` under the target
-`bollard`. Keep that target at `info` or above, for example `RUST_LOG=debug,bollard=info`. The backend itself logs
-nothing, and its error messages never hold a secret value. The Docker socket gives root on the machine: never mount it
-into a container you do not trust.
+`bollard`. From 0.29.4 the logging of `App::run` (`serve`, `worker`) caps that target at `info`, whatever `RUST_LOG`
+says, so `RUST_LOG=debug` is safe; the cap cannot be lifted. A host that installs its own `tracing` subscriber puts
+`cicada_app::log_filter` on each layer that writes. It takes the syntax of `RUST_LOG`:
+
+<!-- doctest
+# fn main() -> Result<(), tracing_subscriber::filter::ParseError> {
+@@5
+# Ok(()) }
+-->
+```rust
+use tracing_subscriber::prelude::*;
+
+tracing_subscriber::registry()
+    .with(tracing_subscriber::fmt::layer().with_filter(cicada_app::log_filter("debug")?))
+    .init();
+```
+
+The cap is per layer: a layer without `log_filter` writes what its own filter lets through, `bollard=debug` included.
+Secrets inside bollard's `info` and higher lines are not redacted; none are known. Before 0.29.4, keep `bollard=info` in
+`RUST_LOG` by hand. The backend itself logs nothing, and its error messages never hold a secret value. The Docker socket
+gives root on the machine: never mount it into a container you do not trust.
 
 ### Private images
 

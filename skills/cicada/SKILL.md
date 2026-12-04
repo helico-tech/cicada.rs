@@ -82,8 +82,9 @@ These hold in current Cicada; check the details for the version in hand.
 - A contract (the schemas of state and messages) must be equal to the registered one for a node to start. Reading old
   state with serde defaults is not enough; pin contracts with snapshots and follow the release's upgrade notes.
 - Test on virtual time: `#[tokio::test(start_paused = true)]` with `TestActors`.
-- The HTTP API has no authentication of its own unless `serve --tokens-file` is set (scoped `worker` and
-  `operator` tokens, ADR 0087); otherwise the host adds it.
+- `serve` requires auth (ADR 0090): the host gives scoped `worker` and `operator` tokens with `App::tokens` (ADR
+  0087), or calls `App::host_auth()` when its own layer authenticates; `--no-auth` runs it open, for a trusted machine
+  only.
 - Add only the crates and features the task needs.
 
 ## 4. Routes
