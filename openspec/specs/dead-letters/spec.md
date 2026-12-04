@@ -217,3 +217,12 @@ It SHALL require verification before resuming and disclose unsupported topology,
 - **WHEN** old code starts against the new registration, or an old remote worker tries to lease the changed type
 - **THEN** the existing contract mismatch rules refuse it
 - **AND** an old typed state reader cannot decode a `payloadJson`-only letter, so readers must upgrade too
+
+### Requirement: Dead letters can be ensured
+
+`DeadLetters::ensure` SHALL create the dead-letters actor and watch every actor, keeping what exists.
+
+#### Scenario: Twice
+
+- **WHEN** `ensure` runs twice and an actor then fails
+- **THEN** one dead-letters actor and one watch exist, and the failure reaches it

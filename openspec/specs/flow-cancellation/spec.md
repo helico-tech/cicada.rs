@@ -154,3 +154,13 @@ retroactively finalized, and this piece SHALL run only application-defined clean
 - **WHEN** a predecessor or host with the default hook handles cancellation for a type intended to have cleanup
 - **THEN** it can record cancelled without that cleanup despite an equal contract hash
 - **AND** docs require every host/worker to run the intended hook before relying on it, or a new flow type name
+
+### Requirement: A cleanup knows why it runs
+
+`Cleanup::failure` SHALL return the run's failure reason when the main code failed for good, and `None` when the run
+was cancelled.
+
+#### Scenario: Cancelled or failed
+
+- **WHEN** a run is cancelled, and another run's main code fails for good with `boom`
+- **THEN** the first cleanup's `failure()` is `None`, and the second's is `Some("boom")`
