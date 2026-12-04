@@ -7,6 +7,16 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.30.2 — unreleased
+
+Internal cleanups; nothing changes for users.
+
+### Changed
+
+- `cicada` (internal): a node's start-up and `TestActorsBuilder::register` register a contract through one private
+  helper, so they report a refused contract, a conflict or a store failure with the same problems and texts. No public
+  item, error or message changes; the start-up tests and `crates/cicada/tests/registration.rs` pass unchanged.
+
 ## 0.30.1 — 2026-12-04
 
 Small helpers in `cicada-actors` for what hosts worked around or copied: a flow reads its run's address, a run starts
