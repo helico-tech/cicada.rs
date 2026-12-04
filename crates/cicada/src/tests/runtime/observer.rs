@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::common::*;
 use crate::address::ActorAddress;
-use crate::observer::{ObservedTurn, Sends, TurnEnd, TurnObserver, TurnStart};
+use crate::observer::{ObservedTurn, Sends, TurnEnd, TurnLog, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::runtime::NodeConfig;
 use crate::store::{
@@ -996,4 +996,232 @@ async fn the_span_ends_when_the_handler_times_out() {
     let all = traced(&events, Duration::from_millis(500), observers).await;
     assert_eq!(all[..3], ["start:Trace:1", "turn{work_id=w-1} before", "closed:turn"], "{all:?}");
     assert!(all[3].starts_with("end:Failed(error=timeout"), "{all:?}");
+}
+
+// ---- the ready turn log ----
+
+/// A `tracing` layer for [`TurnLog`]: `<LEVEL> <message> <field=value …>` for each event of the target
+/// `cicada::turns`, and `<spans> <message>` for each event of the target `handler`, as [`SpanLog`] writes it.
+#[derive(Clone)]
+struct TurnLines(Events);
+
+impl TurnLines {
+    /// Records into `events` on this thread while the guard lives; no global state.
+    fn install(events: &Events) -> tracing::subscriber::DefaultGuard {
+        use tracing_subscriber::layer::SubscriberExt;
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(TurnLines(events.clone())))
+    }
+}
+
+/// The fields of a span or an event, as `name=value`, in their order.
+#[derive(Default)]
+struct Fields(Vec<String>);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push(format!("{}={value}", field.name()));
+    }
+}
+
+/// A span as [`TurnLines`] writes it, kept in the span's extensions.
+struct SpanFields(String);
+
+impl<S> tracing_subscriber::Layer<S> for TurnLines
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = Fields::default();
+        attrs.record(&mut fields);
+        let text = format!("{}{{{}}}", attrs.metadata().name(), fields.0.join(","));
+        ctx.span(id).expect("a new span").extensions_mut().insert(SpanFields(text));
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        let message = fields.0.iter().find_map(|f| f.strip_prefix("message=")).unwrap_or_default().to_owned();
+        match event.metadata().target() {
+            "cicada::turns" => {
+                let rest: Vec<&str> =
+                    fields.0.iter().filter(|f| !f.starts_with("message=")).map(String::as_str).collect();
+                self.0.push(format!("{} {message} {}", event.metadata().level(), rest.join(" ")));
+            }
+            "handler" => {
+                let spans = ctx
+                    .event_scope(event)
+                    .map(|scope| {
+                        scope
+                            .from_root()
+                            .map(|span| span.extensions().get::<SpanFields>().unwrap().0.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let spans = if spans.is_empty() { "-".to_owned() } else { spans.join("/") };
+                self.0.push(format!("{spans} {message}"));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A probe test observed by [`TurnLog`] alone.
+async fn logged() -> TestActors {
+    probe_test(MINUTE, vec![Arc::new(TurnLog)]).await
+}
+
+/// Fails when a line of `lines` holds a part of a payload or a state of the probe.
+fn assert_no_payload(lines: &[String]) {
+    for line in lines {
+        for part in ["from handler", "sleepSeconds", "fail\"", "log\"", "target\"", "\"do\""] {
+            assert!(!line.contains(part), "{part:?} in {line:?}");
+        }
+    }
+}
+
+/// Scenario: A done turn.
+#[tokio::test(start_paused = true)]
+async fn the_turn_log_logs_a_done_turn_its_send_and_its_time_on_virtual_time() {
+    let events = Events::default();
+    let _log = TurnLines::install(&events);
+    let test = logged().await;
+    test.create(&p("p"), &ProbeState::default()).await;
+    let m = test.send(&p("p"), ProbeMsg::Do { fail: false, sleep_seconds: 3, sends: None }).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    let sent = test.pending(&p("p")).await;
+    assert_eq!(sent.len(), 1);
+    let (id, sent_id) = (&m.id, &sent[0].id);
+    let lines = events.all();
+    assert_eq!(
+        lines,
+        vec![
+            format!("DEBUG turn started actor=probe/p msg=Do id={id} from=outside attempt=1"),
+            format!("INFO turn done actor=probe/p msg=Do id={id} from=outside took=3000 sent=1"),
+            format!("DEBUG sent actor=probe/p msg=Do id={id} to=probe/p sent_msg=Log sent_id={sent_id}"),
+        ]
+    );
+    assert_no_payload(&lines);
+}
+
+/// Scenario: A failed turn and a lost turn.
+#[tokio::test(start_paused = true)]
+async fn the_turn_log_warns_of_a_failed_turn_and_notes_a_turn_without_a_commit() {
+    let events = Events::default();
+    let _log = TurnLines::install(&events);
+    let test = logged().await;
+    test.create(&p("p"), &ProbeState::default()).await;
+    let failing = test.send(&p("p"), ProbeMsg::Do { fail: true, sleep_seconds: 1, sends: None }).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    let id = &failing.id;
+    assert_eq!(
+        events.all(),
+        vec![
+            format!("DEBUG turn started actor=probe/p msg=Do id={id} from=outside attempt=1"),
+            format!("WARN turn failed: boom actor=probe/p msg=Do id={id} from=outside took=1000"),
+        ],
+        "a failed turn logs no sends: its effects are discarded"
+    );
+
+    events.clear();
+    test.create(&p("q"), &ProbeState::default()).await;
+    let lost = test.send(&p("q"), ProbeMsg::Do { fail: false, sleep_seconds: 5, sends: None }).await;
+    let system = test.system().clone();
+    let runner = tokio::spawn(async move { system.run_due_turns(1).await.unwrap() });
+    settle().await;
+    test.system().delete_actor(&addr(&p("q"))).await.unwrap();
+    assert_eq!(runner.await.unwrap(), 1);
+    let id = &lost.id;
+    let lines = events.all();
+    assert_eq!(
+        lines,
+        vec![
+            format!("DEBUG turn started actor=probe/q msg=Do id={id} from=outside attempt=1"),
+            format!(
+                "DEBUG turn ended without a commit (lease lost, node stopping, actor deleted or the commit did not get \
+                 through) actor=probe/q msg=Do id={id}"
+            ),
+        ]
+    );
+    assert_no_payload(&lines);
+}
+
+/// Scenario: A retried and a cancelled turn.
+#[tokio::test(start_paused = true)]
+async fn the_turn_log_logs_a_retried_turn_with_its_retry_and_a_cancelled_turn() {
+    let events = Events::default();
+    let _log = TurnLines::install(&events);
+    let test = logged().await;
+    test.create(&p("a"), &ProbeState::default()).await;
+    test.create(&p("b"), &ProbeState::default()).await;
+    test.send(&p("a"), ProbeMsg::Kick { target: "b".into() }).await; // a failing Do with the kick retry, 5 s apart
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    events.clear();
+    let retried = test.pending(&p("b")).await.remove(0);
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    let id = &retried.id;
+    assert_eq!(
+        events.all(),
+        vec![
+            format!("DEBUG turn started actor=probe/b msg=Do id={id} from=probe/a attempt=1"),
+            format!("INFO turn failed, retried: boom actor=probe/b msg=Do id={id} retry=in PT5S"),
+        ]
+    );
+
+    events.clear();
+    test.create(&p("c"), &ProbeState::default()).await;
+    let cancelled = test.send(&p("c"), ProbeMsg::Do { fail: false, sleep_seconds: 50, sends: None }).await;
+    let system = test.system().clone();
+    let runner = tokio::spawn(async move { system.run_due_turns(1).await.unwrap() });
+    settle().await;
+    assert!(test.system().cancel_turn(&addr(&p("c"))).await.unwrap());
+    assert_eq!(runner.await.unwrap(), 1);
+    let id = &cancelled.id;
+    let lines = events.all();
+    assert_eq!(
+        lines,
+        vec![
+            format!("DEBUG turn started actor=probe/c msg=Do id={id} from=outside attempt=1"),
+            format!("INFO turn cancelled actor=probe/c msg=Do id={id}"),
+        ]
+    );
+    assert_no_payload(&lines);
+}
+
+/// Scenario: The span.
+#[tokio::test(start_paused = true)]
+async fn the_turn_log_runs_the_handler_in_the_span_turn_with_the_actor_and_the_message_type() {
+    let events = Events::default();
+    let _log = TurnLines::install(&events);
+    let test = logged().await;
+    test.create(&p("p"), &ProbeState::default()).await;
+    let m = test.send(&p("p"), ProbeMsg::Trace).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    let id = &m.id;
+    assert_eq!(
+        events.all(),
+        vec![
+            format!("DEBUG turn started actor=probe/p msg=Trace id={id} from=outside attempt=1"),
+            "turn{actor=probe/p,msg=Trace} before".to_owned(),
+            "turn{actor=probe/p,msg=Trace} after".to_owned(),
+            format!("INFO turn done actor=probe/p msg=Trace id={id} from=outside took=1000 sent=0"),
+        ]
+    );
+}
+
+/// A span observer added after `TurnLog` sets the span the handler runs in.
+#[tokio::test(start_paused = true)]
+async fn a_span_observer_added_after_the_turn_log_wins() {
+    let events = Events::default();
+    let observers: Vec<Arc<dyn TurnObserver>> = vec![Arc::new(TurnLog), Arc::new(WorkSpan("second"))];
+    let lines = traced(&events, MINUTE, observers).await;
+    assert_eq!(lines, vec!["closed:turn", "second{work_id=w-1} before", "second{work_id=w-1} after", "closed:second"]);
 }

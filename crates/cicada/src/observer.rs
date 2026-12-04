@@ -24,7 +24,7 @@
 //! order they were added, at the start and at the end.
 //!
 //! [`CopyHeaders`] is a ready-made observer: it carries chosen headers of a turn's message, such as a business work id,
-//! on to every send of the turn.
+//! on to every send of the turn. [`TurnLog`] is another: it logs every turn under the target `cicada::turns`.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -33,8 +33,8 @@ use std::sync::Arc;
 use crate::actor::panic_message;
 use crate::address::{ActorAddress, TypeName};
 use crate::runtime::limits;
-use crate::store::{Message, TurnOutcome};
-use crate::time::Timestamp;
+use crate::store::{Delivery, Message, TurnOutcome};
+use crate::time::{self, Timestamp};
 
 /// Watches the turns of a node. It has no say in them. Add one with
 /// [`ActorSystemBuilder::observe`](crate::runtime::ActorSystemBuilder::observe); an `Arc` of an observer is an
@@ -306,6 +306,122 @@ impl TurnObserver for CopyHeaders {
     }
 }
 
+/// The target of the lines of [`TurnLog`].
+const TURNS: &str = "cicada::turns";
+
+/// An observer that logs every turn under the `tracing` target `cicada::turns`, and runs each handler in the span
+/// `turn{actor msg}`. Add it with `.observe(TurnLog)`; it is not on by default. Set its level alone with
+/// `RUST_LOG=info,cicada::turns=debug`, or drop it with `cicada::turns=off`.
+///
+/// Every line has `actor`, `msg` (the message type) and `id` (the message id):
+///
+/// | Level | Line | More fields |
+/// | --- | --- | --- |
+/// | `debug` | `turn started` | `from` (an actor, `store` for a watch notification, `outside`), `attempt` |
+/// | `info` | `turn done` | `from`, `took` (milliseconds), `sent` (how many messages the turn sent) |
+/// | `info` | `turn failed, retried: <error>` | `retry`: when the retry is due, as `in PT5S` after the commit or an instant |
+/// | `info` | `turn cancelled` | |
+/// | `warn` | `turn failed: <error>` | `from`, `took` |
+/// | `debug` | `turn ended without a commit (…)` | |
+/// | `debug` | `sent`, one per send of the turn | `to`, `sent_msg`, `sent_id` |
+///
+/// The `sent` lines come after the line of the turn's end, as an observer sees the sends only once the commit
+/// succeeded; a turn without a commit logs none. A turn that ends without a commit is a `debug` line: every normal
+/// stop drops the turns still running, and the node logs a lost turn with its reason. No payload or state is logged;
+/// an error is logged as the turn committed it. `took` is measured on tokio's clock, so a test on paused time sees
+/// virtual time.
+///
+/// The span is an `error_span`, so that a filter at `warn` keeps its fields on warnings. A turn has one span, the last
+/// one an observer set ([`TurnStart::set_span`]): a host with a span observer of its own adds it after `TurnLog` to
+/// have its own span win.
+///
+/// ```
+/// use cicada::ActorSystem;
+/// use cicada::observer::TurnLog;
+/// # fn node(store: cicada::store::Store) -> ActorSystem {
+/// let node = ActorSystem::builder(store).observe(TurnLog).build();
+/// # node }
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TurnLog;
+
+impl TurnObserver for TurnLog {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        let message = turn.message();
+        let attempt = message.attempt;
+        let logged = LoggedTurn {
+            actor: turn.actor().to_string(),
+            msg: message.message_type.clone(),
+            id: message.id.to_string(),
+            from: if message.notification {
+                "store".to_owned()
+            } else {
+                message.from.as_ref().map_or_else(|| "outside".to_owned(), ToString::to_string)
+            },
+            started: tokio::time::Instant::now(),
+            ended: false,
+        };
+        let LoggedTurn { actor, msg, id, from, .. } = &logged;
+        tracing::debug!(target: TURNS, actor, msg, id, from, attempt, "turn started");
+        turn.set_span(tracing::error_span!(target: TURNS, "turn", actor, msg));
+        Box::new(logged)
+    }
+}
+
+/// One turn as [`TurnLog`] holds it: what its lines name, and when it started.
+struct LoggedTurn {
+    actor: String,
+    msg: String,
+    id: String,
+    from: String,
+    started: tokio::time::Instant,
+    ended: bool,
+}
+
+impl ObservedTurn for LoggedTurn {
+    fn turn_ended(mut self: Box<Self>, end: &TurnEnd<'_>) {
+        self.ended = true;
+        let took = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let LoggedTurn { actor, msg, id, from, .. } = &*self;
+        match end.outcome() {
+            TurnOutcome::Done => {
+                tracing::info!(target: TURNS, actor, msg, id, from, took, sent = end.sent().len(), "turn done")
+            }
+            TurnOutcome::Failed(error) => {
+                tracing::warn!(target: TURNS, actor, msg, id, from, took, "turn failed: {error}")
+            }
+            TurnOutcome::Rescheduled { delivery, error } => {
+                let retry = match delivery {
+                    Delivery::Now => "now".to_owned(),
+                    Delivery::At(instant) => time::format_instant(*instant),
+                    Delivery::After(delay) => format!("in {}", time::format_duration(*delay)),
+                };
+                tracing::info!(target: TURNS, actor, msg, id, retry, "turn failed, retried: {error}")
+            }
+            TurnOutcome::Cancelled => tracing::info!(target: TURNS, actor, msg, id, "turn cancelled"),
+        }
+        for sent in end.sent() {
+            let (to, sent_msg, sent_id) = (sent.to.to_string(), &sent.message_type, sent.id.to_string());
+            tracing::debug!(target: TURNS, actor, msg, id, to, sent_msg, sent_id, "sent");
+        }
+    }
+}
+
+impl Drop for LoggedTurn {
+    fn drop(&mut self) {
+        if !self.ended {
+            let LoggedTurn { actor, msg, id, .. } = &*self;
+            tracing::debug!(
+                target: TURNS,
+                actor,
+                msg,
+                id,
+                "turn ended without a commit (lease lost, node stopping, actor deleted or the commit did not get through)"
+            );
+        }
+    }
+}
+
 /// How a turn ended, as [`ObservedTurn::turn_ended`] sees it: what its commit wrote.
 #[derive(Debug)]
 pub struct TurnEnd<'a> {
@@ -505,6 +621,23 @@ mod tests {
             span_of(&[sets("first"), Spans { name: Some("second"), panics: true }, sets("third")]),
             Some("third")
         );
+    }
+
+    #[test]
+    fn the_span_of_the_turn_log_is_an_error_span_under_its_target_with_the_actor_and_the_message_type() {
+        let subscriber = tracing_subscriber::registry();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut all = Observers::default();
+            all.push(Arc::new(TurnLog));
+            let message = message();
+            let span = all.start(&message.to, &message, message.deliver_at).take_span().expect("TurnLog sets a span");
+            let metadata = span.metadata().expect("a span of a macro has its metadata");
+            assert_eq!(*metadata.level(), tracing::Level::ERROR, "a filter at warn keeps its fields");
+            assert_eq!(metadata.target(), "cicada::turns", "turning the target off drops it");
+            assert_eq!(metadata.name(), "turn");
+            let fields: Vec<&str> = metadata.fields().iter().map(|f| f.name()).collect();
+            assert_eq!(fields, ["actor", "msg"]);
+        });
     }
 
     #[test]

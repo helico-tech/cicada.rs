@@ -4,7 +4,7 @@ Normal lane. Version: 0.30.1. Follow `design.md`; the specs are `specs/turn-obse
 From the Factory investigation of 2026-12-04 (owner: H3, H4). Factory's `crates/factory/src/turns.rs` is the model
 for `TurnLog`; it is not in this repository, so `design.md` decisions 1 to 4 are the full description.
 
-- [ ] 1. **`TurnLog`.** Decisions 1 to 3 in `crates/cicada/src/observer.rs`: the observer, its lines, levels, fields
+- [x] 1. **`TurnLog`.** Decisions 1 to 3 in `crates/cicada/src/observer.rs`: the observer, its lines, levels, fields
   and span, `tokio::time::Instant` for `took`, with rustdoc listing the lines and the target. Verify: `cargo test -p
   cicada --lib observer` with tests on a captured subscriber (`tracing::subscriber::with_default`, no global state)
   for the turn-observer spec's scenarios: done with one send, failed, retried, cancelled, dropped without a commit, a
