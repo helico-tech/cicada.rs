@@ -7,9 +7,10 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.30.2 — unreleased
+## 0.30.2 — 2026-12-04
 
-Internal cleanups; nothing changes for users.
+The skill archive and the guides document `serve`'s auth of 0.30.0 (`App::tokens`, `App::host_auth()`, `--no-auth`);
+the 0.30.1 skill still named the removed `--tokens-file`. No code change for users; one internal cleanup.
 
 ### Changed
 
