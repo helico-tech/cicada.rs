@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.31.0 — unreleased
+## 0.31.0 — 2026-12-07
 
 A flow holds a permit and a place with one request and one wait each, and pins the actor it creates to a node, so a
 run placed on a node runs its children there. The contracts of `cicada.permits` and `cicada.placement` change: nodes
@@ -19,10 +19,10 @@ upgrade in one maintenance window.
   `PermitsMsg::AcquireWithReply { request, reply }` and `PlacementMsg::AskWithReply { holder, needs, reply }` act as
   `Acquire` and `Ask` with the run as the target. The checked helpers `PermitsMsg::acquire_with(request)` and
   `PlacementMsg::ask_with(holder, needs)` return the builder `Step::request` takes, so bad input fails in the flow
-  before anything is sent: `step.request("permit", &pool, PermitsMsg::acquire_with(&id).map_err(HandlerError::permanent)?)`,
-  then `step.wait`. A route
-  gets exactly one answer, as the run's `Reply` with the request's headers and correlation id and the pool's retry
-  policy: `granted` (in the request's commit, or later from the line), `refused`, `cancelled`, or from the placement
+  before anything is sent:
+  `step.request("permit", &pool, PermitsMsg::acquire_with(&id).map_err(HandlerError::permanent)?)`, then `step.wait`.
+  A route gets exactly one answer, as the run's `Reply` with the request's headers and correlation id and the pool's
+  retry policy: `granted` (in the request's commit, or later from the line), `refused`, `cancelled`, or from the placement
   pool `gone` when its node is declared gone before the run was told of its grant. It never gets `queued`, an audit's
   `check`, or `gone` after `granted`; its wait takes no deadline. A `Cancel` that takes a route's waiting request out
   of the line answers it `cancelled` in that commit, so a cleanup sends `Cancel` and waits on the main request with no
