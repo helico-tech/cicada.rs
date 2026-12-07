@@ -7,6 +7,25 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.31.0 — unreleased
+
+A flow pins the actor it creates to a node, so a run placed on a node runs its children there.
+
+### Added
+
+- `cicada-actors`: `Target::pinned_to(node)`, chained after `Target::create` or `Target::child`, creates the target of
+  `step.send`, `step.request` or `step.request_flow` pinned to that claim owner (ADR 0052), in the commit that saves the
+  entry. The pin is not saved in the journal: replay creates nothing and does not check it, and the flow state's
+  contract is unchanged. An actor that exists keeps its own pin, or none. A pin on a target the send does not create
+  (`Target::existing`) is a misuse, and a pin over 200 characters or with a NUL is refused at the commit, also when the
+  target exists; both fail the turn permanently without effects or progress. Covered by
+  `a_pinned_send_creates_its_target_pinned_and_replay_creates_nothing`,
+  `a_pinned_create_of_an_existing_actor_keeps_its_pin` and
+  `a_pin_without_a_create_or_out_of_bounds_fails_for_good_without_effects` in `crates/cicada-actors/tests/flow.rs`,
+  `a_flow_request_pins_the_child_run_it_creates` in `crates/cicada-actors/tests/flow_request.rs`, and
+  `a_pin_goes_in_the_outbox_and_needs_a_create` and the doctest of `Target::pinned_to` in
+  `crates/cicada-actors/src/flow.rs`.
+
 ## 0.30.2 — 2026-12-04
 
 The skill archive and the guides document `serve`'s auth of 0.30.0 (`App::tokens`, `App::host_auth()`, `--no-auth`);

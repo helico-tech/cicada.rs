@@ -1054,6 +1054,50 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// does not create, such as [`Target::existing`], fails the turn permanently. A pin over 200 characters or with a
     /// NUL fails the turn permanently at the commit, also when the target exists. The pin is not saved in the journal,
     /// as the initial state is not: replay creates nothing and does not check it.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada::store::NodeId;
+    /// use cicada_actors::{Flow, Step, Target};
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// #[derive(Clone, Serialize, Deserialize)]
+    /// struct Job(String);
+    ///
+    /// impl ActorRef for Job {
+    ///     const TYPE: &'static str = "jobs";
+    ///     type Message = JobMsg;
+    /// }
+    ///
+    /// #[derive(Serialize, Deserialize, JsonSchema)]
+    /// #[serde(tag = "type")]
+    /// enum JobMsg {
+    ///     Start,
+    /// }
+    ///
+    /// /// A job to run on the node a placement pool granted.
+    /// #[derive(Clone, Serialize, Deserialize, JsonSchema)]
+    /// struct Placed {
+    ///     job: String,
+    ///     node: String,
+    /// }
+    ///
+    /// struct RunOnNode;
+    ///
+    /// impl Flow for RunOnNode {
+    ///     const TYPE: &'static str = "run-on-node";
+    ///     type Input = Placed;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, placed: Placed) -> HandlerResult {
+    ///         let node = NodeId::new(placed.node).map_err(HandlerError::permanent)?;
+    ///         let job = Job(placed.job);
+    ///         // Creates the job as a child of the run, pinned to `node`, and starts it there.
+    ///         step.send("start", Target::child(&job, &NoState {}).pinned_to(node), JobMsg::Start).await?;
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
     pub fn pinned_to(mut self, node: NodeId) -> Self {
         self.pin = Some(node);
         self
