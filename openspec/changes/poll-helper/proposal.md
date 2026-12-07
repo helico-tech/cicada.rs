@@ -1,0 +1,34 @@
+# Proposal
+
+## Why
+
+The container actor keeps a container in line with one armed poll: it arms it, re-arms it, backs off on errors and
+gives up after a limit (ADR 0057). Factory copies that bookkeeping to keep a GitLab note and a Jira comment in line
+the same way (its design `subject-actors.md`). Three copies of retry logic drift apart. The owner chose to look at a
+shared piece after v0.31.0 (G2 A, 2026-12-07).
+
+## What Changes
+
+To decide in the change loop: a small public piece in `cicada-actors` for one armed poll (arm, re-arm, back-off, give
+up), used by the container actor, if one fits without bending it.
+
+## To decide
+
+- Whether it fits: the container actor's poll is tied to its goal and its Docker calls; the shared part may be only
+  the timer and the error count.
+- Its shape: a state struct with methods a host calls from its `handle`, or a helper over `Turn`.
+- Its place: `cicada-actors`, which `cicada-containers` depends on already.
+
+## Out of scope
+
+- A topic that creates its subscribers by a key from the message (declined, G1 A, 2026-12-07: Factory's inbox actor
+  is a few lines and holds Factory's own rules).
+- Changing the container actor's behaviour.
+
+## Order
+
+After `actor-last-turn`. Before nothing.
+
+## Impact
+
+Crates: cicada-actors, cicada-containers.
