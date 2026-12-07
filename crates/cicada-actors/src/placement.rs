@@ -398,7 +398,9 @@ impl PlacementMsg {
     /// the old run's deletion, is never answered. Draw the id once in a step, such as a UUID, so the journal keeps it
     /// across replays. An operator's `Release` of a grant whose run was not told yet leaves the run's wait open:
     /// cancel the run instead. The deletion of the run frees its place, also when work it started on the node still
-    /// runs.
+    /// runs. Rarely, a run deleted and created again at the same address loses its entries to the old run's
+    /// `Stopped`, even with a fresh holder id, when that `Stopped` turn is retried after the new run's ask; this holds
+    /// for every target of the pool.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -406,7 +408,8 @@ impl PlacementMsg {
     ///
     /// async fn place(step: &mut Step, id: &str) -> Result<Option<String>, HandlerError> {
     ///     let pool = Placement::named("docker");
-    ///     let place = step.request("place", &pool, PlacementMsg::ask_with(id, ["docker"])?).await?;
+    ///     let build = PlacementMsg::ask_with(id, ["docker"]).map_err(HandlerError::permanent)?;
+    ///     let place = step.request("place", &pool, build).await?;
     ///     let answer: PlacementAnswer = step.wait("placed", &place).await?;
     ///     Ok(answer.node.filter(|_| answer.kind == PlacementAnswerKind::Granted))
     /// }

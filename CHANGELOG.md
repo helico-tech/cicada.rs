@@ -19,7 +19,8 @@ upgrade in one maintenance window.
   `PermitsMsg::AcquireWithReply { request, reply }` and `PlacementMsg::AskWithReply { holder, needs, reply }` act as
   `Acquire` and `Ask` with the run as the target. The checked helpers `PermitsMsg::acquire_with(request)` and
   `PlacementMsg::ask_with(holder, needs)` return the builder `Step::request` takes, so bad input fails in the flow
-  before anything is sent: `step.request("permit", &pool, PermitsMsg::acquire_with(&id)?)`, then `step.wait`. A route
+  before anything is sent: `step.request("permit", &pool, PermitsMsg::acquire_with(&id).map_err(HandlerError::permanent)?)`,
+  then `step.wait`. A route
   gets exactly one answer, as the run's `Reply` with the request's headers and correlation id and the pool's retry
   policy: `granted` (in the request's commit, or later from the line), `refused`, `cancelled`, or from the placement
   pool `gone` when its node is declared gone before the run was told of its grant. It never gets `queued`, an audit's

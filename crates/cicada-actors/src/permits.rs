@@ -177,7 +177,9 @@ impl PermitsMsg {
     ///
     /// The deletion of the run frees its permit, also when work it started still runs, such as a container a run
     /// deleted before its cleanup leaves behind (ADR 0085): the pool may then grant past that work until it ends.
-    /// Delete a run only after its cleanup, or remove its container too.
+    /// Delete a run only after its cleanup, or remove its container too. Rarely, a run deleted and created again at
+    /// the same address loses its entries to the old run's `Stopped`, even with a fresh request ID, when that
+    /// `Stopped` turn is retried after the new run's request.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -185,7 +187,8 @@ impl PermitsMsg {
     ///
     /// async fn hold(step: &mut Step, id: &str) -> Result<Option<u64>, HandlerError> {
     ///     let pool = Permits::named("agent-runs");
-    ///     let permit = step.request("permit", &pool, PermitsMsg::acquire_with(id)?).await?;
+    ///     let build = PermitsMsg::acquire_with(id).map_err(HandlerError::permanent)?;
+    ///     let permit = step.request("permit", &pool, build).await?;
     ///     let notice: PermitNotice = step.wait("permitted", &permit).await?;
     ///     Ok(notice.grant.filter(|_| notice.kind == PermitNoticeKind::Granted))
     /// }
@@ -506,7 +509,9 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPermits> {
 /// queue. It never gets `queued` nor a `check`. The pool watches the run of each such request with
 /// [`Turn::watch_existing`](cicada::Turn::watch_existing) from the commit that first records it, and unwatches it at
 /// the end of the turn after which the run holds and waits for nothing. Its deletion frees the run's permits and takes its
-/// requests out of the queue, also when work the run started still runs; an actor's request stays unwatched.
+/// requests out of the queue, also when work the run started still runs; an actor's request stays unwatched. Rarely,
+/// a run deleted and created again at the same address loses its entries to the old run's `Stopped`, even with a
+/// fresh request ID, when that `Stopped` turn is retried after the new run's request.
 ///
 /// Bad input is refused for good with the state unchanged: a capacity above 1,000, a request ID or message type out of
 /// bounds, a reply route to the pool itself, and a target or message type the send refuses (no registered type, or a

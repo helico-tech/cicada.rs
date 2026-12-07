@@ -62,7 +62,8 @@ when the queue is full, or `cancelled`. It never gets `queued` or an audit's `ch
 
 ```rust
 let pool = Permits::named("agent-runs");
-let permit = step.request("permit", &pool, PermitsMsg::acquire_with(id)?).await?;
+let build = PermitsMsg::acquire_with(id).map_err(HandlerError::permanent)?;
+let permit = step.request("permit", &pool, build).await?;
 let notice: PermitNotice = step.wait("permitted", &permit).await?;
 ```
 
@@ -85,7 +86,8 @@ if let (PermitNoticeKind::Granted, Some(grant)) = (notice.kind, notice.grant) {
 
 Both blocks come from the doctest of `PermitsMsg::acquire_with` in `crates/cicada-actors/src/permits.rs` (the
 functions `hold` and `give_back`); the tested flow is `Agent` in `crates/cicada-actors/tests/permits.rs`. A guide
-doctest needs the hidden `use` lines and a function around each block, as in that doctest.
+doctest needs the hidden `use` lines and a function around each block, as in that doctest. Keep
+`.map_err(HandlerError::permanent)`: a plain `?` makes a bad request ID a retried error rather than a failed run.
 
 The `Cancel` answers a waiting request `cancelled` in its own commit, so the cleanup's wait ends with `cancelled`, or
 with `granted` when the grant crossed the cancel; then it releases. Answers carry the headers and the correlation id
@@ -108,7 +110,9 @@ of the request.
 run that acquired with `acquire_with`: the pool watches the run, and its deletion frees its permit, or takes its
 request out of the queue, and grants the next waiter. That happens also when work the run started still runs, such as
 a container a run deleted before its cleanup leaves behind (ADR 0085): the pool may then grant past that work until it
-ends. Delete a run only after its cleanup, or remove its container too.
+ends. Delete a run only after its cleanup, or remove its container too. Rarely, a run deleted and created again at the
+same address loses its permit or its queued request to the old run's `Stopped`, even with a fresh request ID, when
+that `Stopped` turn is retried after the new run's request.
 
 Also, in the paragraph before it, "`Audit` sends a `check` to every request in the books" becomes "to every request of
 an actor in the books (a flow run gets none)".
@@ -122,7 +126,8 @@ described.
 
 ```rust
 let pool = Placement::named("docker");
-let place = step.request("place", &pool, PlacementMsg::ask_with(id, ["docker"])?).await?;
+let build = PlacementMsg::ask_with(id, ["docker"]).map_err(HandlerError::permanent)?;
+let place = step.request("place", &pool, build).await?;
 let answer: PlacementAnswer = step.wait("placed", &place).await?;
 ```
 
@@ -135,6 +140,8 @@ The run gets exactly one answer: `granted` with the grant and the node, `refused
 `gone` when its node is declared gone before the run was told of its grant. It never gets `queued`. A run that was
 told of its grant hears nothing when its node is declared gone later: the pool frees the place, and the run learns
 nothing. The pool watches the run as any target, so its deletion frees its place or takes its ask out of the line.
+As for every target, a run deleted and created again at the same address can, rarely, lose its entries to the old
+run's `Stopped`, even with a fresh holder id, when that `Stopped` turn is retried after the new run's ask.
 
 **Caveats.** The same as part 1: no deadline on the wait, `Cancel` then wait in the cleanup, one holder id per run
 instance and attempt drawn once in a step, and cancel the run rather than `Release` a grant it was not told of.
@@ -168,8 +175,10 @@ are fixed, so a cluster cannot host both versions: upgrade every host of these t
 - Add a `Cancelled` arm to exhaustive matches on `PermitNoticeKind` and `PlacementAnswerKind`. Actors are never sent
   it.
 
-**Caveats.** Do not roll back to 0.30 while a flow holds a permit or a place: a 0.30 node refuses the types, as their
-contract hashes differ. The store schema, the HTTP API and the guarantees do not change.
+**Caveats.** Rolling back to 0.30 is a maintenance window too: once a 0.31 node has registered these types, a 0.30
+node refuses them, as their contract hashes differ, whether or not a flow holds anything. A pool whose state holds a
+flow run's entry (one without `messageType`) does not load on 0.30 at all: let flows release or cancel first. The
+store schema, the HTTP API and the guarantees do not change.
 
 ## Blocking
 
@@ -183,5 +192,5 @@ Checks run on this branch: `cargo fmt --all --check`; `cargo clippy --workspace 
 --all-features` (880 passed); `cargo test -p cicada-examples --doc` (63 passed), `--test docs` (11 passed) and
 `--test skill` (18 passed); `cargo test --workspace` with `CICADA_PG_URL` (4161 passed, 0 failed); `openspec validate
 permits-reply-route --strict` and `openspec validate placement-reply-route --strict`, valid. All prose above is
-proposed text; none is written yet. Verify the two hashes against the final head before writing them: any later change
-to a doc comment of the pools' messages or state changes them.
+proposed text; none is written yet. The two hashes leave out the schemas' descriptions, so a later doc-comment change
+does not alter them; a change to a field or a variant does.
