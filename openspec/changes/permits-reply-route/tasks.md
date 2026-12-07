@@ -26,7 +26,7 @@ Normal lane. Version: 0.31.0. Grouped (ADR 0083): these tasks build `permits-rep
 - [x] 4. **Contracts.** Regenerate `docs/reference/contracts` with `CICADA_UPDATE_CONTRACTS=true` and commit what it
   writes; extend `tests/wire_formats.rs` for the new variants, kinds, fields and `TellGone`. Verify:
   `cargo test -p cicada-actors --test wire_formats` and `cargo test --workspace` without the variable.
-- [ ] 5. **Changelog and handoff.** Lines under the `0.31.0` section of `CHANGELOG.md`, marked breaking (see
+- [x] 5. **Changelog and handoff.** Lines under the `0.31.0` section of `CHANGELOG.md`, marked breaking (see
   builder.md, Version); `docs-handoff.md` in `openspec/changes/permits-reply-route/` from the design's Docs section,
   for both changes. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.

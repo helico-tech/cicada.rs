@@ -9,10 +9,31 @@ moves: a correction is a new version.
 
 ## 0.31.0 — unreleased
 
-A flow pins the actor it creates to a node, so a run placed on a node runs its children there.
+A flow holds a permit and a place with one request and one wait each, and pins the actor it creates to a node, so a
+run placed on a node runs its children there. The contracts of `cicada.permits` and `cicada.placement` change: nodes
+upgrade in one maintenance window.
 
 ### Added
 
+- `cicada-actors`: a flow run as the caller of the permit pool and the placement pool (ADR 0091).
+  `PermitsMsg::AcquireWithReply { request, reply }` and `PlacementMsg::AskWithReply { holder, needs, reply }` act as
+  `Acquire` and `Ask` with the run as the target. The checked helpers `PermitsMsg::acquire_with(request)` and
+  `PlacementMsg::ask_with(holder, needs)` return the builder `Step::request` takes, so bad input fails in the flow
+  before anything is sent: `step.request("permit", &pool, PermitsMsg::acquire_with(&id)?)`, then `step.wait`. A route
+  gets exactly one answer, as the run's `Reply` with the request's headers and correlation id and the pool's retry
+  policy: `granted` (in the request's commit, or later from the line), `refused`, `cancelled`, or from the placement
+  pool `gone` when its node is declared gone before the run was told of its grant. It never gets `queued`, an audit's
+  `check`, or `gone` after `granted`; its wait takes no deadline. A `Cancel` that takes a route's waiting request out
+  of the line answers it `cancelled` in that commit, so a cleanup sends `Cancel` and waits on the main request with no
+  race. A route whose run is the pool itself is refused for good. Covered by the flow tests of
+  `crates/cicada-actors/tests/permits.rs` and `placement.rs` (from `a_flow_with_room_is_granted_in_one_wait` and
+  `a_flow_is_granted_a_free_place_in_one_wait` on), the unit tests and doctests of `acquire_with` and `ask_with`, and
+  `crates/cicada-actors/tests/wire_formats.rs`.
+- `cicada-actors`: the permit pool watches the run of each route request and, on its deletion, frees its permits and
+  takes its requests out of the queue, also when work the run started still runs (for routes only, this reverses ADR
+  0058); actor requests stay unwatched. The placement pool already frees on a target's deletion. Covered by
+  `a_deleted_run_frees_its_permit_and_the_next_waiter_is_granted`, `a_deleted_run_leaves_the_queue`,
+  `a_run_that_releases_its_only_permit_is_unwatched` and `a_stopped_sent_by_a_client_frees_nothing`.
 - `cicada-actors`: `Target::pinned_to(node)`, chained after `Target::create` or `Target::child`, creates the target of
   `step.send`, `step.request` or `step.request_flow` pinned to that claim owner (ADR 0052), in the commit that saves the
   entry. The pin is not saved in the journal: replay creates nothing and does not check it, and the flow state's
@@ -25,6 +46,18 @@ A flow pins the actor it creates to a node, so a run placed on a node runs its c
   `a_flow_request_pins_the_child_run_it_creates` in `crates/cicada-actors/tests/flow_request.rs`, and
   `a_pin_goes_in_the_outbox_and_needs_a_create` and the doctest of `Target::pinned_to` in
   `crates/cicada-actors/src/flow.rs`.
+
+### Changed
+
+- **BREAKING** `cicada-actors`: `PermitHolder`, `WaitingRequest`, `PlacementHolder`, `PlacementAsk` and the
+  `PlacementMsg::TellGone` message gain `reply_request: Option<MessageId>`, and their `message_type` becomes
+  `Option<String>`: an entry has exactly one of the two, and a state with both or neither does not decode. Stored
+  states and messages with `messageType` only decode as before. `PermitNoticeKind` and `PlacementAnswerKind` gain
+  `Cancelled`, so an exhaustive match needs the arm. The contracts of `cicada.permits` (now
+  `sha256:fe4129f0f45e3180c09a213fc756b3b99236bf1b34495620aa63efc9963a5d46`) and `cicada.placement` (now
+  `sha256:98521051861bc8f54686784f09fdae832f490aff7b5020c85362c3e67a387f83`) change, regenerated in
+  `docs/reference/contracts`: a node with the old code meets a `ContractConflict`, so nodes upgrade in one maintenance
+  window.
 
 ## 0.30.2 — 2026-12-04
 
