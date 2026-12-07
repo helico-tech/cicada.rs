@@ -4,7 +4,7 @@ Normal lane. Version: 0.31.0. Grouped (ADR 0083): these tasks build `permits-rep
 `placement-reply-route`. Follow `design.md` and ADR 0091; the specs are `specs/permit-pool` here and
 `../placement-reply-route/specs/placement-pool`. From Factory's agent-run ask of 2026-12-07 (owner: F1, F2 A).
 
-- [ ] 1. **Permits: a route request and its one answer.** Decisions 1, 2, 5 and 7 in
+- [x] 1. **Permits: a route request and its one answer.** Decisions 1, 2, 5 and 7 in
   `crates/cicada-actors/src/permits.rs`: `AcquireWithReply`, the checked `acquire_with` that returns the builder,
   `replyRequest` and the optional `messageType` on holders and waiting requests (exactly one; an old state decodes),
   `granted`/`refused` in the request's commit, the grant from the line through `Notify`, no `queued`, no audit `check`,
@@ -12,7 +12,7 @@ Normal lane. Version: 0.31.0. Grouped (ADR 0083): these tasks build `permits-rep
   with `Cleanup::main_reply`, one request ID per run and attempt, an operator's early `Release`. Verify:
   `cargo test -p cicada-actors --lib permits` and virtual-time tests in `tests/permits.rs` with a test flow for the
   scenarios of "A flow acquires a permit with a reply route", "A route request is checked" and the repeat scenario.
-- [ ] 2. **Permits: `cancelled` and a deleted run.** Decisions 3 and 6: `PermitNoticeKind::Cancelled` in the Cancel's
+- [x] 2. **Permits: `cancelled` and a deleted run.** Decisions 3 and 6: `PermitNoticeKind::Cancelled` in the Cancel's
   commit with the request's stored headers and correlation id; the watch of each route request's run (the placement
   pool's `follow`, over route requests), freeing on a `Stopped` notification the store wrote, and the unwatch. Rustdoc:
   the risk of a container outliving its deleted run. Verify: tests in `tests/permits.rs` for "A cancelled route request

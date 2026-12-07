@@ -30,16 +30,60 @@
       "title": "Acquire",
       "type": "object"
     },
+    "AcquireWithReply": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Asks one permit for `request` for a flow run (ADR 0091), which acts as `Acquire` with the run of `reply` as the\ntarget, except as said here. Build it with [`PermitsMsg::acquire_with`]. The run gets exactly one answer, as\nthe `Reply` to its request: `granted` with the grant number, in this commit or later from the queue; `refused`,\nin this commit; or `cancelled`, when a `Cancel` takes the waiting request out of the queue. It never gets\n`queued` nor a `check`. A request whose run is the pool itself is refused for good; so is one out of bounds,\nbuilt by hand: its run then never hears. The pool watches the run, and its deletion frees its permit or takes\nits request out of the queue. A repeat keeps the first target: a holder is answered `granted` again through it,\na waiting route gets nothing.",
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The run and the request message the answer goes to."
+        },
+        "request": {
+          "description": "The request: names this attempt.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "reply"
+      ],
+      "title": "AcquireWithReply",
+      "type": "object"
+    },
     "Audit": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Sends a `check` notice to every request in the books, holders with their grant number and waiting requests\nwithout, each in a turn of its own. A holder whose `granted` notice has not committed yet gets none: its grant\nis on its way, and the next audit checks it; so a grant number reaches a holder only through `granted`. It frees\nnothing: a holder whose work is confirmed stopped answers with `Release`, a waiting request that gave up with\n`Cancel`.",
+      "description": "Sends a `check` notice to every request of an actor in the books, holders with their grant number and waiting\nrequests without, each in a turn of its own; a request of a flow run gets none. A holder whose `granted` notice\nhas not committed yet gets none: its grant is on its way, and the next audit checks it; so a grant number\nreaches a holder only through `granted`. It frees nothing: a holder whose work is confirmed stopped answers with\n`Release`, a waiting request that gave up with `Cancel`.",
       "properties": {},
       "title": "Audit",
       "type": "object"
     },
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead.",
+      "description": "Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead.\nA waiting request of a flow run is answered `cancelled` in this commit, with the headers and the correlation id\nof its request; if the run is gone, this commit is rejected and the run's deletion frees the request.",
       "properties": {
         "request": {
           "description": "The request.",
@@ -294,14 +338,25 @@
             "type": "object"
           },
           "messageType": {
-            "description": "The message type of its notices; not empty, at most 200 characters, without NUL.",
+            "description": "The message type of its notices, for a request of an actor; not empty, at most 200 characters, without NUL.\nAbsent for a request of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
             "maxLength": 200,
             "minLength": 1,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "notified": {
             "description": "True once a `granted` notice to it committed; while false, a failed grant `Notify` frees the permit.",
             "type": "boolean"
+          },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AcquireWithReply`: its notices go to the run as the\n`Reply` to it. Absent for a request of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "request": {
             "description": "The request; not empty, at most 200 characters, without NUL.",
@@ -310,7 +365,7 @@
             "type": "string"
           },
           "to": {
-            "description": "The target of its notices.",
+            "description": "The target of its notices: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
             "type": "string"
           }
@@ -318,7 +373,6 @@
         "required": [
           "request",
           "to",
-          "messageType",
           "grant",
           "notified"
         ],
@@ -342,10 +396,21 @@
             "type": "object"
           },
           "messageType": {
-            "description": "The message type of its notices; not empty, at most 200 characters, without NUL.",
+            "description": "The message type of its notices, for a request of an actor; not empty, at most 200 characters, without NUL.\nAbsent for a request of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
             "maxLength": 200,
             "minLength": 1,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AcquireWithReply`: its notices go to the run as the\n`Reply` to it. Absent for a request of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "request": {
             "description": "The request; not empty, at most 200 characters, without NUL.",
@@ -354,15 +419,14 @@
             "type": "string"
           },
           "to": {
-            "description": "The target of its notices.",
+            "description": "The target of its notices: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
             "type": "string"
           }
         },
         "required": [
           "request",
-          "to",
-          "messageType"
+          "to"
         ],
         "type": "object"
       }

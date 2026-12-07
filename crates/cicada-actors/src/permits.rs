@@ -9,6 +9,7 @@ use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
 use serde::{Deserialize, Serialize};
 
+use crate::ReplyTo;
 use crate::headers;
 use crate::supervisor::retry_policy;
 
@@ -58,6 +59,21 @@ pub enum PermitsMsg {
         #[schemars(length(min = 1, max = 200))]
         message_type: String,
     },
+    /// Asks one permit for `request` for a flow run (ADR 0091), which acts as `Acquire` with the run of `reply` as the
+    /// target, except as said here. Build it with [`PermitsMsg::acquire_with`]. The run gets exactly one answer, as
+    /// the `Reply` to its request: `granted` with the grant number, in this commit or later from the queue; `refused`,
+    /// in this commit; or `cancelled`, when a `Cancel` takes the waiting request out of the queue. It never gets
+    /// `queued` nor a `check`. A request whose run is the pool itself is refused for good; so is one out of bounds,
+    /// built by hand: its run then never hears. The pool watches the run, and its deletion frees its permit or takes
+    /// its request out of the queue. A repeat keeps the first target: a holder is answered `granted` again through it,
+    /// a waiting route gets nothing.
+    AcquireWithReply {
+        /// The request: names this attempt.
+        #[schemars(length(min = 1, max = 200))]
+        request: String,
+        /// The run and the request message the answer goes to.
+        reply: ReplyTo<PermitNotice>,
+    },
     /// Frees the permit of `request` when it holds `grant`; ignored otherwise, so a late release of an earlier grant
     /// frees nothing.
     Release {
@@ -68,6 +84,8 @@ pub enum PermitsMsg {
         grant: u64,
     },
     /// Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead.
+    /// A waiting request of a flow run is answered `cancelled` in this commit, with the headers and the correlation id
+    /// of its request; if the run is gone, this commit is rejected and the run's deletion frees the request.
     Cancel {
         /// The request.
         #[schemars(length(min = 1, max = 200))]
@@ -80,11 +98,11 @@ pub enum PermitsMsg {
         #[schemars(range(max = 1000))]
         capacity: u32,
     },
-    /// Sends a `check` notice to every request in the books, holders with their grant number and waiting requests
-    /// without, each in a turn of its own. A holder whose `granted` notice has not committed yet gets none: its grant
-    /// is on its way, and the next audit checks it; so a grant number reaches a holder only through `granted`. It frees
-    /// nothing: a holder whose work is confirmed stopped answers with `Release`, a waiting request that gave up with
-    /// `Cancel`.
+    /// Sends a `check` notice to every request of an actor in the books, holders with their grant number and waiting
+    /// requests without, each in a turn of its own; a request of a flow run gets none. A holder whose `granted` notice
+    /// has not committed yet gets none: its grant is on its way, and the next audit checks it; so a grant number
+    /// reaches a holder only through `granted`. It frees nothing: a holder whose work is confirmed stopped answers with
+    /// `Release`, a waiting request that gave up with `Cancel`.
     Audit,
     /// Sends `request` what is true when it runs: its `granted` notice, or with `check` a `check` notice; nothing for a
     /// request no longer in the books, and no `check` to a holder not yet told of its grant. Sent by the pool to itself,
@@ -100,7 +118,8 @@ pub enum PermitsMsg {
     /// `granted` notice frees that permit, as the holder never learned its number. Only a notification that the store
     /// wrote counts.
     Failed(Failed),
-    /// Ignored.
+    /// A watched flow run was deleted: its permits are freed and its waiting requests leave the queue. Nothing for any
+    /// other actor. Only a notification that the store wrote counts.
     Stopped(Stopped),
 }
 
@@ -138,6 +157,65 @@ impl PermitsMsg {
         check_message_type(&message_type)?;
         Ok(PermitsMsg::Acquire { request, to, message_type })
     }
+
+    /// The builder of an `AcquireWithReply` of one permit for `request`, which [`Step::request`](crate::Step::request)
+    /// takes, so that a flow run holds a permit with one request and one wait (ADR 0091). Fails for a request ID that
+    /// is empty, longer than 200 characters or holds a NUL, before anything is sent.
+    ///
+    /// The run gets exactly one answer: `granted`, `refused` or `cancelled`. Wait for it without a deadline: a wait
+    /// closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run then holds that
+    /// permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request. In the cleanup, ask
+    /// [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Cancel`, then wait, which ends with
+    /// `cancelled`, or with `granted` when the grant crossed the cancel; `granted` means `Release`; `refused` and
+    /// `cancelled` leave nothing to do.
+    ///
+    /// Use one request ID per run instance and attempt: a request that repeats an ID in the books keeps the first
+    /// target, so a second run, or a run created again at the same address whose request reaches the pool before the
+    /// pool handled the old run's deletion, is never answered. Draw the ID once in a step, such as a UUID, so the
+    /// journal keeps it across replays. An operator's `Release` of a grant whose run was not told yet leaves the run's
+    /// wait open: cancel the run instead.
+    ///
+    /// The deletion of the run frees its permit, also when work it started still runs, such as a container a run
+    /// deleted before its cleanup leaves behind (ADR 0085): the pool may then grant past that work until it ends.
+    /// Delete a run only after its cleanup, or remove its container too.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Cleanup, MainReply, PermitNotice, PermitNoticeKind, Permits, PermitsMsg, Step};
+    ///
+    /// async fn hold(step: &mut Step, id: &str) -> Result<Option<u64>, HandlerError> {
+    ///     let pool = Permits::named("agent-runs");
+    ///     let permit = step.request("permit", &pool, PermitsMsg::acquire_with(id)?).await?;
+    ///     let notice: PermitNotice = step.wait("permitted", &permit).await?;
+    ///     Ok(notice.grant.filter(|_| notice.kind == PermitNoticeKind::Granted))
+    /// }
+    ///
+    /// async fn give_back(cleanup: &mut Cleanup, id: &str) -> HandlerResult {
+    ///     let pool = Permits::named("agent-runs");
+    ///     let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
+    ///     let notice = match cleanup.main_reply(&permit)? {
+    ///         MainReply::Open => {
+    ///             cleanup.send("withdraw", &pool, PermitsMsg::Cancel { request: id.into() }).await?;
+    ///             cleanup.wait("withdrawn", &permit).await?
+    ///         }
+    ///         MainReply::Replied(notice) => notice,
+    ///         MainReply::Closed => return Ok(()),
+    ///     };
+    ///     if let (PermitNoticeKind::Granted, Some(grant)) = (notice.kind, notice.grant) {
+    ///         cleanup.send("release", &pool, PermitsMsg::Release { request: id.into(), grant }).await?;
+    ///     }
+    ///     Ok(())
+    /// }
+    ///
+    /// assert!(PermitsMsg::acquire_with("").is_err());
+    /// ```
+    pub fn acquire_with(
+        request: impl Into<String>,
+    ) -> Result<impl FnOnce(ReplyTo<PermitNotice>) -> PermitsMsg + Send, InvalidPermits> {
+        let request = request.into();
+        check_request(&request)?;
+        Ok(move |reply| PermitsMsg::AcquireWithReply { request, reply })
+    }
 }
 
 /// What a notice of a pool says.
@@ -153,10 +231,13 @@ pub enum PermitNoticeKind {
     /// An audit asks the request to check in: a holder whose work is confirmed stopped releases, a waiting request
     /// that gave up cancels, one still working ignores it.
     Check,
+    /// A `Cancel` took the waiting request of a flow run out of the queue: it is never granted. Only a flow run gets
+    /// it.
+    Cancelled,
 }
 
-/// A notice of a pool to the target of a request, sent as the message type of its `Acquire`. A host's family takes it
-/// as a variant such as `Permit(PermitNotice)`.
+/// A notice of a pool to the target of a request, sent as the message type of its `Acquire`, or to a flow run as the
+/// `Reply` to its `AcquireWithReply`. A host's family takes it as a variant such as `Permit(PermitNotice)`.
 ///
 /// On the wire: `{"pool":"builds","request":"b1-attempt-1","kind":"granted","grant":4}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -180,11 +261,17 @@ pub struct PermitHolder {
     /// The request; not empty, at most 200 characters, without NUL.
     #[schemars(length(min = 1, max = 200))]
     pub request: String,
-    /// The target of its notices.
+    /// The target of its notices: an actor, or the flow run of `replyRequest`.
     pub to: ActorAddress,
-    /// The message type of its notices; not empty, at most 200 characters, without NUL.
+    /// The message type of its notices, for a request of an actor; not empty, at most 200 characters, without NUL.
+    /// Absent for a request of a flow run. An entry has exactly one of `messageType` and `replyRequest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 200))]
-    pub message_type: String,
+    pub message_type: Option<String>,
+    /// The id of the request message of the flow run `to`, for an `AcquireWithReply`: its notices go to the run as the
+    /// `Reply` to it. Absent for a request of an actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_request: Option<MessageId>,
     /// Its grant number: at least 1, below the pool's `nextGrant`.
     #[schemars(range(min = 1))]
     pub grant: u64,
@@ -206,11 +293,17 @@ pub struct WaitingRequest {
     /// The request; not empty, at most 200 characters, without NUL.
     #[schemars(length(min = 1, max = 200))]
     pub request: String,
-    /// The target of its notices.
+    /// The target of its notices: an actor, or the flow run of `replyRequest`.
     pub to: ActorAddress,
-    /// The message type of its notices; not empty, at most 200 characters, without NUL.
+    /// The message type of its notices, for a request of an actor; not empty, at most 200 characters, without NUL.
+    /// Absent for a request of a flow run. An entry has exactly one of `messageType` and `replyRequest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 200))]
-    pub message_type: String,
+    pub message_type: Option<String>,
+    /// The id of the request message of the flow run `to`, for an `AcquireWithReply`: its notices go to the run as the
+    /// `Reply` to it. Absent for a request of an actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_request: Option<MessageId>,
     /// The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets
     /// them on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -325,11 +418,26 @@ impl PermitsState {
             )));
         }
         let mut seen = HashSet::new();
-        let held = self.holders.iter().map(|h| (&h.request, &h.message_type, &h.headers, &h.correlation_id));
-        let waiting = self.waiting.iter().map(|w| (&w.request, &w.message_type, &w.headers, &w.correlation_id));
-        for (request, message_type, kept, correlation_id) in held.chain(waiting) {
+        let held =
+            self.holders.iter().map(|h| (&h.request, &h.message_type, &h.reply_request, &h.headers, &h.correlation_id));
+        let waiting =
+            self.waiting.iter().map(|w| (&w.request, &w.message_type, &w.reply_request, &w.headers, &w.correlation_id));
+        for (request, message_type, reply_request, kept, correlation_id) in held.chain(waiting) {
             check_request(request)?;
-            check_message_type(message_type)?;
+            match (message_type, reply_request) {
+                (Some(message_type), None) => check_message_type(message_type)?,
+                (None, Some(_)) => {}
+                (Some(_), Some(_)) => {
+                    return Err(InvalidPermits(format!(
+                        "the request '{request}' has both a messageType and a replyRequest"
+                    )));
+                }
+                (None, None) => {
+                    return Err(InvalidPermits(format!(
+                        "the request '{request}' has neither a messageType nor a replyRequest"
+                    )));
+                }
+            }
             headers::check(kept, correlation_id.as_deref()).map_err(InvalidPermits)?;
             if !seen.insert(request.as_str()) {
                 return Err(InvalidPermits(format!("the request '{request}' is in the books twice")));
@@ -390,8 +498,18 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPermits> {
 /// A delivered permit comes back only by a `Release` that names its grant number, from the holder or an operator; no
 /// timeout and no audit frees one. A holder that is gone before its `granted` notice ever committed costs nothing: the
 /// pool watches itself, and the `Failed` of its own grant `Notify` frees that permit and grants the next waiter. A
-/// failed `check` frees nothing, and no `check` goes to a holder before its `granted` committed. Bad input is refused for good with the state unchanged: a capacity above 1,000, a
-/// request ID or message type out of bounds, and a target or message type the send refuses (no registered type, or a
+/// failed `check` frees nothing, and no `check` goes to a holder before its `granted` committed.
+///
+/// A flow run acquires with `AcquireWithReply` (ADR 0091): its request acts as an actor's, with the run as the target,
+/// and gets exactly one answer as the run's `Reply`, with the request's headers and correlation id: `granted`, in its
+/// commit or later through a `Notify`; `refused`; or `cancelled` in the commit of the `Cancel` that takes it out of the
+/// queue. It never gets `queued` nor a `check`. The pool watches the run of each such request with
+/// [`Turn::watch_existing`](cicada::Turn::watch_existing) from the commit that first records it, and unwatches it at
+/// the end of the turn after which the run holds and waits for nothing. Its deletion frees the run's permits and takes its
+/// requests out of the queue, also when work the run started still runs; an actor's request stays unwatched.
+///
+/// Bad input is refused for good with the state unchanged: a capacity above 1,000, a request ID or message type out of
+/// bounds, a reply route to the pool itself, and a target or message type the send refuses (no registered type, or a
 /// type that does not take the message); a read of the store that fails is tried again.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PermitsActor;
@@ -401,11 +519,19 @@ impl Actor for PermitsActor {
     type State = PermitsState;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: PermitsMsg) -> HandlerResult {
+        let before = runs(turn.state());
         match message {
             PermitsMsg::Acquire { request, to, message_type } => {
                 check_request(&request).map_err(HandlerError::permanent)?;
                 check_message_type(&message_type).map_err(HandlerError::permanent)?;
-                acquire(turn, request, to, message_type).await?;
+                acquire(turn, request, to, Some(message_type), None).await?;
+            }
+            PermitsMsg::AcquireWithReply { request, reply } => {
+                check_request(&request).map_err(HandlerError::permanent)?;
+                if &reply.run == turn.self_address() {
+                    return Err(HandlerError::permanent("a reply route's run cannot be the pool itself"));
+                }
+                acquire(turn, request, reply.run, None, Some(reply.request)).await?;
             }
             PermitsMsg::Release { request, grant } => {
                 check_request(&request).map_err(HandlerError::permanent)?;
@@ -416,7 +542,11 @@ impl Actor for PermitsActor {
             PermitsMsg::Cancel { request } => {
                 check_request(&request).map_err(HandlerError::permanent)?;
                 if let Some(i) = turn.state().waiting.iter().position(|w| w.request == request) {
-                    turn.state_mut().waiting.remove(i);
+                    let waiting = turn.state_mut().waiting.remove(i);
+                    let answer = waiting.answer();
+                    if answer.is_route() {
+                        tell(turn, &answer, &request, PermitNoticeKind::Cancelled, None).await?;
+                    }
                 }
             }
             PermitsMsg::Resize { capacity } => {
@@ -427,10 +557,10 @@ impl Actor for PermitsActor {
             }
             PermitsMsg::Audit => {
                 let state = turn.state();
-                let held = state.holders.iter().filter(|h| h.notified);
+                let held = state.holders.iter().filter(|h| h.notified && h.reply_request.is_none());
                 let held = held.map(|h| (h.request.clone(), h.headers.clone(), h.correlation_id.clone()));
-                let waiting =
-                    state.waiting.iter().map(|w| (w.request.clone(), w.headers.clone(), w.correlation_id.clone()));
+                let waiting = state.waiting.iter().filter(|w| w.reply_request.is_none());
+                let waiting = waiting.map(|w| (w.request.clone(), w.headers.clone(), w.correlation_id.clone()));
                 let requests: Vec<Notice> = held.chain(waiting).collect();
                 notify_later(turn, requests, true)?;
             }
@@ -441,51 +571,142 @@ impl Actor for PermitsActor {
                 }
             }
             PermitsMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed),
+            PermitsMsg::Stopped(stopped) if turn.message().notification => went_away(turn, &stopped.actor),
             PermitsMsg::Failed(_) | PermitsMsg::Stopped(_) => {}
         }
-        grant_waiting(turn)
+        grant_waiting(turn)?;
+        follow(turn, before)
     }
 }
 
-/// Answers an `Acquire` in this commit: again for a request in the books, otherwise by a grant, a place in the queue,
-/// or a refusal that records nothing.
+/// Where the notices of a request go, with what they carry: an actor in a message type, or a flow run as the `Reply`
+/// to its request message, with the request's kept headers and correlation id.
+struct Answer {
+    to: ActorAddress,
+    message_type: Option<String>,
+    reply_request: Option<MessageId>,
+    headers: BTreeMap<String, String>,
+    correlation_id: Option<String>,
+}
+
+impl Answer {
+    /// True for a flow run's reply route.
+    fn is_route(&self) -> bool {
+        self.reply_request.is_some()
+    }
+}
+
+impl PermitHolder {
+    fn answer(&self) -> Answer {
+        Answer {
+            to: self.to.clone(),
+            message_type: self.message_type.clone(),
+            reply_request: self.reply_request.clone(),
+            headers: self.headers.clone(),
+            correlation_id: self.correlation_id.clone(),
+        }
+    }
+}
+
+impl WaitingRequest {
+    fn answer(&self) -> Answer {
+        Answer {
+            to: self.to.clone(),
+            message_type: self.message_type.clone(),
+            reply_request: self.reply_request.clone(),
+            headers: self.headers.clone(),
+            correlation_id: self.correlation_id.clone(),
+        }
+    }
+}
+
+/// The flow runs of the requests in the books.
+fn runs(state: &PermitsState) -> HashSet<ActorAddress> {
+    let held = state.holders.iter().filter(|h| h.reply_request.is_some()).map(|h| &h.to);
+    let waiting = state.waiting.iter().filter(|w| w.reply_request.is_some()).map(|w| &w.to);
+    held.chain(waiting).cloned().collect()
+}
+
+/// Watches the runs new since `before` with `watch_existing`, so one deleted before this commit is told of too, and
+/// unwatches those that hold and wait for nothing now.
+fn follow(turn: &mut Turn<PermitsActor>, before: HashSet<ActorAddress>) -> HandlerResult {
+    let after = runs(turn.state());
+    let mut new: Vec<&ActorAddress> = after.difference(&before).collect();
+    let mut left: Vec<&ActorAddress> = before.difference(&after).collect();
+    new.sort();
+    left.sort();
+    for run in new {
+        turn.watch_existing(run)?;
+    }
+    for run in left {
+        turn.unwatch(run)?;
+    }
+    Ok(())
+}
+
+/// Frees the permits of the flow run `actor`, which was deleted, and takes its requests out of the queue.
+fn went_away(turn: &mut Turn<PermitsActor>, actor: &ActorAddress) {
+    let gone = |to: &ActorAddress, reply_request: &Option<MessageId>| reply_request.is_some() && to == actor;
+    let state = turn.state();
+    if !state.holders.iter().any(|h| gone(&h.to, &h.reply_request))
+        && !state.waiting.iter().any(|w| gone(&w.to, &w.reply_request))
+    {
+        return;
+    }
+    let state = turn.state_mut();
+    state.holders.retain(|h| !gone(&h.to, &h.reply_request));
+    state.waiting.retain(|w| !gone(&w.to, &w.reply_request));
+}
+
+/// Answers an `Acquire` or `AcquireWithReply` in this commit: again for a request in the books, through its first
+/// target, otherwise by a grant, a place in the queue, or a refusal that records nothing. A flow run gets no `queued`.
 async fn acquire(
     turn: &mut Turn<PermitsActor>,
     request: String,
     to: ActorAddress,
-    message_type: String,
+    message_type: Option<String>,
+    reply_request: Option<MessageId>,
 ) -> HandlerResult {
     let state = turn.state();
     if let Some(i) = state.holders.iter().position(|h| h.request == request) {
         let holder = &state.holders[i];
-        let (to, message_type, grant, notified) =
-            (holder.to.clone(), holder.message_type.clone(), holder.grant, holder.notified);
-        tell(turn, &to, &message_type, &request, PermitNoticeKind::Granted, Some(grant)).await?;
+        let (answer, grant, notified) = (holder.answer(), holder.grant, holder.notified);
+        tell(turn, &answer, &request, PermitNoticeKind::Granted, Some(grant)).await?;
         if !notified {
             turn.state_mut().holders[i].notified = true;
         }
         return Ok(());
     }
     if let Some(waiting) = state.waiting.iter().find(|w| w.request == request) {
-        let (to, message_type) = (waiting.to.clone(), waiting.message_type.clone());
-        return tell(turn, &to, &message_type, &request, PermitNoticeKind::Queued, None).await;
+        let answer = waiting.answer();
+        if answer.is_route() {
+            return Ok(());
+        }
+        return tell(turn, &answer, &request, PermitNoticeKind::Queued, None).await;
     }
     let kept = headers::kept(&turn.message().headers, turn.self_address());
     let correlation_id = turn.message().correlation_id.clone();
+    let asked = WaitingRequest { request, to, message_type, reply_request, headers: kept, correlation_id };
+    let answer = asked.answer();
     let state = turn.state();
     if state.holders.len() < state.capacity as usize && state.waiting.is_empty() {
         let grant = state.next_grant;
         let next_grant = next_grant(grant)?;
-        tell(turn, &to, &message_type, &request, PermitNoticeKind::Granted, Some(grant)).await?;
+        tell(turn, &answer, &asked.request, PermitNoticeKind::Granted, Some(grant)).await?;
         let state = turn.state_mut();
         state.next_grant = next_grant;
-        let holder = PermitHolder { request, to, message_type, grant, notified: true, headers: kept, correlation_id };
+        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id } = asked;
+        let notified = true;
+        let holder =
+            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id };
         state.holders.push(holder);
     } else if state.waiting.len() < state.max_waiting as usize {
-        tell(turn, &to, &message_type, &request, PermitNoticeKind::Queued, None).await?;
-        turn.state_mut().waiting.push(WaitingRequest { request, to, message_type, headers: kept, correlation_id });
+        if !answer.is_route() {
+            tell(turn, &answer, &asked.request, PermitNoticeKind::Queued, None).await?;
+        }
+        turn.state_mut().waiting.push(asked);
     } else {
-        tell(turn, &to, &message_type, &request, PermitNoticeKind::Refused, None).await?;
+        tell(turn, &answer, &asked.request, PermitNoticeKind::Refused, None).await?;
     }
     Ok(())
 }
@@ -507,10 +728,14 @@ fn grant_waiting(turn: &mut Turn<PermitsActor>) -> HandlerResult {
         let grant = state.next_grant;
         let next_grant = next_grant(grant)?;
         let state = turn.state_mut();
-        let WaitingRequest { request, to, message_type, headers, correlation_id } = state.waiting.remove(0);
+        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id } =
+            state.waiting.remove(0);
         state.next_grant = next_grant;
         granted.push((request.clone(), headers.clone(), correlation_id.clone()));
-        state.holders.push(PermitHolder { request, to, message_type, grant, notified: false, headers, correlation_id });
+        let notified = false;
+        let holder =
+            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id };
+        state.holders.push(holder);
     }
     notify_later(turn, granted, false)
 }
@@ -535,44 +760,58 @@ fn notify_later(turn: &mut Turn<PermitsActor>, requests: Vec<Notice>, check: boo
 
 /// Sends `request` what is true now: a holder its `granted` notice, marked as notified, or its `check` with the grant
 /// number once it was told of its grant; a waiting request its `check`; nothing otherwise. A waiter checked by an audit
-/// may be granted before its `check` runs: it gets no `check` until its `granted` committed.
+/// may be granted before its `check` runs: it gets no `check` until its `granted` committed. A flow run gets no
+/// `check`.
 async fn notify(turn: &mut Turn<PermitsActor>, request: &str, check: bool) -> HandlerResult {
     let state = turn.state();
     if let Some(i) = state.holders.iter().position(|h| h.request == request) {
         let holder = &state.holders[i];
-        let (to, message_type, grant, notified) =
-            (holder.to.clone(), holder.message_type.clone(), holder.grant, holder.notified);
-        if check && !notified {
+        let (answer, grant, notified) = (holder.answer(), holder.grant, holder.notified);
+        if check && (!notified || answer.is_route()) {
             return Ok(());
         }
         let kind = if check { PermitNoticeKind::Check } else { PermitNoticeKind::Granted };
-        tell(turn, &to, &message_type, request, kind, Some(grant)).await?;
+        tell(turn, &answer, request, kind, Some(grant)).await?;
         if !check && !notified {
             turn.state_mut().holders[i].notified = true;
         }
     } else if let Some(waiting) = state.waiting.iter().find(|w| w.request == request)
         && check
+        && waiting.reply_request.is_none()
     {
-        let (to, message_type) = (waiting.to.clone(), waiting.message_type.clone());
-        tell(turn, &to, &message_type, request, PermitNoticeKind::Check, None).await?;
+        let answer = waiting.answer();
+        tell(turn, &answer, request, PermitNoticeKind::Check, None).await?;
     }
     Ok(())
 }
 
-/// Sends a notice to the target of a request, with the shared retry policy and this message's correlation id. A send
+/// Sends a notice to where a request's notices go, with the shared retry policy: to an actor with this message's
+/// correlation id, or to a flow run as the `Reply` to its request with the request's headers and correlation id. A send
 /// the registry refuses is refused for good; a failed read of the store is tried again.
 async fn tell(
     turn: &mut Turn<PermitsActor>,
-    to: &ActorAddress,
-    message_type: &str,
+    answer: &Answer,
     request: &str,
     kind: PermitNoticeKind,
     grant: Option<u64>,
 ) -> HandlerResult {
     let notice = PermitNotice { pool: turn.self_ref().pool.clone(), request: request.to_owned(), kind, grant };
-    let mut options = SendOptions::new().retry(retry_policy());
-    options.correlation_id = turn.message().correlation_id.clone();
-    match turn.send_raw(to, message_type, serde_json::to_value(notice)?, options).await {
+    let sent = match &answer.reply_request {
+        Some(id) => match ReplyTo::<PermitNotice>::new(answer.to.clone(), id.clone()).encode(&notice) {
+            Ok((run, encoded)) => {
+                let options = headers::step_options(&answer.headers, answer.correlation_id.as_deref());
+                turn.send_raw(&run, &encoded.message_type, encoded.payload, options).await
+            }
+            Err(e) => Err(e),
+        },
+        None => {
+            let mut options = SendOptions::new().retry(retry_policy());
+            options.correlation_id = turn.message().correlation_id.clone();
+            let message_type = answer.message_type.as_deref().unwrap_or_default();
+            turn.send_raw(&answer.to, message_type, serde_json::to_value(notice)?, options).await
+        }
+    };
+    match sent {
         Ok(_) => Ok(()),
         // Tried again by the retry policy of the incoming message.
         Err(e @ TurnError::Store(_)) => Err(e.into()),
@@ -692,6 +931,44 @@ mod tests {
             ("a".to_owned(), "T".repeat(MAX_TYPE_LENGTH + 1)),
         ] {
             assert!(PermitsMsg::acquire(&request, &Build, &message_type).is_err(), "{request:?} {message_type:?}");
+        }
+    }
+
+    /// Scenario: A state with both targets; State from before the change.
+    #[test]
+    fn an_entry_has_exactly_one_of_a_message_type_and_a_reply_request() {
+        let route = |request: &str| serde_json::json!({"request": request, "to": "agent/r1", "replyRequest": "m1"});
+        let mut held = route("a");
+        held.as_object_mut().unwrap().extend([("grant".into(), 1.into()), ("notified".into(), true.into())]);
+        let ok = state(serde_json::json!({"nextGrant": 2, "holders": [held], "waiting": [route("b"), waiting("c")]}));
+        let decoded: PermitsState = serde_json::from_value(ok.clone()).unwrap();
+        assert_eq!(decoded.holders[0].reply_request.as_ref().map(MessageId::as_str), Some("m1"));
+        assert_eq!(decoded.holders[0].message_type, None);
+        assert_eq!(decoded.waiting[1].message_type.as_deref(), Some("Permit"), "an old entry decodes");
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["waiting"][0], route("b"), "absent fields are not written");
+        let mut both = route("a");
+        both.as_object_mut().unwrap().insert("messageType".into(), "Permit".into());
+        let mut neither = route("a");
+        neither.as_object_mut().unwrap().remove("replyRequest");
+        for (entry, why) in [(both, "has both"), (neither, "has neither")] {
+            let decoded = serde_json::from_value::<PermitsState>(state(serde_json::json!({"waiting": [entry]})));
+            assert!(decoded.as_ref().is_err_and(|e| e.to_string().contains(why)), "{decoded:?} for {why}");
+        }
+    }
+
+    /// Scenario: A bad request ID in a flow.
+    #[test]
+    fn the_acquire_with_helper_checks_the_request_and_builds_the_route_message() {
+        let route: ReplyTo<PermitNotice> =
+            serde_json::from_value(serde_json::json!({"run": "agent/r1", "request": "m1"})).unwrap();
+        let build = PermitsMsg::acquire_with("r1-attempt-1").unwrap();
+        assert_eq!(
+            serde_json::to_value(build(route)).unwrap(),
+            serde_json::json!({"type": "AcquireWithReply", "request": "r1-attempt-1",
+                "reply": {"run": "agent/r1", "request": "m1"}})
+        );
+        for request in ["".to_owned(), "r".repeat(MAX_REQUEST_LENGTH + 1), "a\0".to_owned()] {
+            assert!(PermitsMsg::acquire_with(&request).is_err(), "{request:?}");
         }
     }
 

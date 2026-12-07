@@ -1,6 +1,8 @@
 //! The permit pool, on virtual time with `TestActors` (ADR 0058): grants in FIFO order with fenced numbers, answers in
 //! the commit of each `Acquire`, a full queue, releases and cancels, resizes, audits, the undelivered grant that comes
-//! back, and the refusals for good.
+//! back, and the refusals for good. And a flow run as the caller (ADR 0091): one answer per route, no `queued` and no
+//! `check`, `cancelled` in the commit of a `Cancel`, a grant that crossed the cancel, and a deleted run that frees what
+//! it holds.
 
 mod common;
 
@@ -8,7 +10,11 @@ use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
 use cicada::{FailureCause, WatchTarget};
-use cicada_actors::{PermitNotice, PermitNoticeKind, Permits, PermitsActor, PermitsMsg, PermitsState};
+use cicada::{StopCause, Stopped};
+use cicada_actors::{
+    Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, PermitNotice,
+    PermitNoticeKind, Permits, PermitsActor, PermitsMsg, PermitsState, ReplyTo, Step,
+};
 use cicada_test::TestActors;
 use common::*;
 use serde::{Deserialize, Serialize};
@@ -67,7 +73,12 @@ async fn node(capacity: u32, max_waiting: u32) -> TestActors {
 async fn node_observed(capacity: u32, max_waiting: u32, copy: Option<CopyHeaders>) -> TestActors {
     let test = TestActors::builder()
         .with(|node| {
-            let node = node.host(PermitsActor).host(HolderActor).host(WorkerActor).host(WitnessActor);
+            let node = node
+                .host(PermitsActor)
+                .host(HolderActor)
+                .host(WorkerActor)
+                .host(WitnessActor)
+                .host(FlowActor::new(Agent));
             match copy {
                 Some(copy) => node.observe(copy),
                 None => node,
@@ -665,4 +676,332 @@ async fn a_pool_watches_itself_once_it_sends_a_notify() {
     assert_eq!(targets, ["cicada.permits/builds"]);
     let of_holder = test.system().watches(None, Some(&WatchTarget::from(addr(&holder("a")))), None, 10).await;
     assert!(of_holder.unwrap().items.is_empty());
+}
+
+// A flow run as the caller (ADR 0091).
+
+/// What the test flow asks: its request ID, and whether it keeps its permit after the answer, sleeping a day.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+struct Need {
+    request: String,
+    #[serde(default)]
+    hold: bool,
+}
+
+/// `agent/{run}`: a flow that acquires a permit with a reply route and returns the answer. Its cleanup withdraws an
+/// open request with `Cancel` and waits on it, and releases a grant.
+struct Agent;
+
+impl Flow for Agent {
+    const TYPE: &'static str = "agent";
+    type Input = Need;
+    type Output = PermitNotice;
+
+    async fn run(&self, step: &mut Step, need: Need) -> Result<PermitNotice, HandlerError> {
+        let acquire = PermitsMsg::acquire_with(&need.request).map_err(HandlerError::permanent)?;
+        let permit = step.request("permit", &pool(), acquire).await?;
+        let notice: PermitNotice = step.wait("permitted", &permit).await?;
+        if need.hold {
+            step.sleep("hold", std::time::Duration::from_secs(86_400)).await?;
+        }
+        Ok(notice)
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, need: Need) -> HandlerResult {
+        let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
+        let notice = match cleanup.main_reply(&permit)? {
+            MainReply::Open => {
+                cleanup.send("withdraw", &pool(), PermitsMsg::Cancel { request: need.request.clone() }).await?;
+                cleanup.wait("withdrawn", &permit).await?
+            }
+            MainReply::Replied(notice) => notice,
+            MainReply::Closed => return Ok(()),
+        };
+        if let (Granted, Some(grant)) = (notice.kind, notice.grant) {
+            cleanup.send("release", &pool(), PermitsMsg::Release { request: need.request, grant }).await?;
+        }
+        Ok(())
+    }
+}
+
+fn agent(run: &str) -> FlowRun<Agent> {
+    FlowRun::named(run)
+}
+
+/// Starts the run `agent/{run}` for the request `run`, holding its permit when `hold`, and runs what is due.
+async fn start(test: &TestActors, run: &str, hold: bool) {
+    let need = Need { request: run.into(), hold };
+    test.create(&agent(run), &FlowRun::<Agent>::initial(need)).await;
+    test.send(&agent(run), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn run_state(test: &TestActors, run: &str) -> FlowState<Need, PermitNotice> {
+    test.state(&agent(run)).await
+}
+
+/// The kinds of every notice sent to `agent/{run}` as a `Reply`, handled or pending.
+async fn replies(test: &TestActors, run: &str) -> Vec<PermitNoticeKind> {
+    let handled = test.system().outcomes(None, &format!("agent/{run}"), None, None, 500).await.unwrap().items;
+    let mut messages: Vec<cicada::store::Message> = handled.into_iter().map(|o| o.envelope).collect();
+    messages.extend(test.pending(&agent(run)).await);
+    messages
+        .into_iter()
+        .filter(|m| m.message_type == "Reply")
+        .map(|m| serde_json::from_value::<PermitNotice>(m.payload["value"].clone()).unwrap().kind)
+        .collect()
+}
+
+/// The runs the pool watches.
+async fn watched_runs(test: &TestActors) -> Vec<String> {
+    let watches = pool_watches(test).await.into_iter().map(|w| w.target.to_string());
+    let mut runs: Vec<String> = watches.filter(|t| t.starts_with("agent/")).collect();
+    runs.sort();
+    runs
+}
+
+/// A run of the test flow that never runs: created, its mailbox paused, so every reply it is sent stays pending.
+async fn parked(test: &TestActors, run: &str) {
+    test.create(&agent(run), &FlowRun::<Agent>::initial(Need { request: run.into(), hold: false })).await;
+    test.system().pause_mailbox(&addr(&agent(run))).await.unwrap();
+}
+
+/// The route of request `request` of the run `agent/{run}`.
+fn route(run: &str, request: &str) -> ReplyTo<PermitNotice> {
+    serde_json::from_value(serde_json::json!({"run": format!("agent/{run}"), "request": request})).unwrap()
+}
+
+/// Scenario: Granted at once.
+#[tokio::test(start_paused = true)]
+async fn a_flow_with_room_is_granted_in_one_wait() {
+    let test = node(2, 10).await;
+    start(&test, "r1", false).await;
+    let done = run_state(&test, "r1").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    let notice = PermitNotice { pool: "builds".into(), request: "r1".into(), kind: Granted, grant: Some(1) };
+    assert_eq!(done.output, Some(notice));
+    let held = &state(&test).await.holders[0];
+    assert_eq!((held.to.as_str(), held.message_type.as_deref(), held.notified), ("agent/r1", None, true));
+    assert!(held.reply_request.is_some());
+    assert_eq!(replies(&test, "r1").await, [Granted]);
+    assert_eq!(watched_runs(&test).await, ["agent/r1"]);
+}
+
+/// Scenario: Granted from the line.
+#[tokio::test(start_paused = true)]
+async fn a_flow_from_the_queue_gets_no_reply_while_it_waits_and_then_one_grant() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    assert_eq!(run_state(&test, "r2").await.status, FlowStatus::Running);
+    assert!(replies(&test, "r2").await.is_empty(), "no queued");
+    assert_eq!(waiting(&test).await, ["r2"]);
+    assert_eq!(watched_runs(&test).await, ["agent/r2"], "watched while it waits");
+    release(&test, "a", 1).await;
+    let done = run_state(&test, "r2").await;
+    assert_eq!((done.status, done.output.and_then(|n| n.grant)), (FlowStatus::Done, Some(2)));
+    assert_eq!(replies(&test, "r2").await, [Granted]);
+    assert_eq!(holders(&test).await, [("r2".to_owned(), 2)]);
+}
+
+/// Scenario: The line is full.
+#[tokio::test(start_paused = true)]
+async fn a_full_queue_refuses_a_flow_and_records_nothing() {
+    let test = node(1, 0).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    let done = run_state(&test, "r2").await;
+    assert_eq!((done.status, done.output.map(|n| n.kind)), (FlowStatus::Done, Some(Refused)));
+    assert_eq!((holders(&test).await, waiting(&test).await), (vec![("a".to_owned(), 1)], vec![]));
+    assert!(watched_runs(&test).await.is_empty());
+}
+
+/// Scenario: An audit. A route that holds and one that waits get no `check`; an actor's waiting request does.
+#[tokio::test(start_paused = true)]
+async fn an_audit_sends_no_check_to_a_flow() {
+    let test = node(1, 10).await;
+    start(&test, "r1", true).await;
+    start(&test, "r2", false).await;
+    ask(&test, "b").await;
+    test.send(&pool(), PermitsMsg::Audit).await;
+    test.run_until_idle().await;
+    assert_eq!(notices(&test, "b").await, [(Queued, None), (Check, None)]);
+    assert_eq!(replies(&test, "r1").await, [Granted]);
+    assert!(replies(&test, "r2").await.is_empty());
+    assert_eq!(run_state(&test, "r2").await.status, FlowStatus::Running);
+}
+
+/// Scenario: A bad request ID in a flow. The builder fails in the flow, and the pool gets nothing.
+#[tokio::test(start_paused = true)]
+async fn a_flow_with_a_bad_request_id_sends_the_pool_nothing() {
+    let test = node(1, 10).await;
+    let version = test.version(&pool()).await;
+    test.create(&agent("r1"), &FlowRun::<Agent>::initial(Need { request: String::new(), hold: false })).await;
+    test.send(&agent("r1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let failed = run_state(&test, "r1").await;
+    assert_eq!(failed.status, FlowStatus::Failed);
+    assert!(failed.failure.unwrap().contains("a request ID must be"));
+    assert_eq!(test.version(&pool()).await, version);
+    let handled = test.system().outcomes(None, "cicada.permits/", None, None, 10).await.unwrap().items;
+    assert!(handled.is_empty() && test.pending(&pool()).await.is_empty());
+}
+
+/// Scenario: A repeated acquire of a waiting route. Neither an `Acquire` nor an `AcquireWithReply` with its request ID
+/// sends anything; the request keeps its place and its route, and is granted through it.
+#[tokio::test(start_paused = true)]
+async fn a_repeat_of_a_waiting_route_sends_nothing_and_keeps_its_place_and_route() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    parked(&test, "r3").await;
+    test.send(&pool(), PermitsMsg::acquire("r2", &holder("b"), "Permit").unwrap()).await;
+    test.send(&pool(), PermitsMsg::acquire_with("r2").unwrap()(route("r3", "m1"))).await;
+    test.run_until_idle().await;
+    assert!(notices(&test, "b").await.is_empty());
+    assert!(replies(&test, "r3").await.is_empty());
+    let waiter = &state(&test).await.waiting[0];
+    assert_eq!((waiter.request.as_str(), waiter.to.as_str()), ("r2", "agent/r2"));
+    release(&test, "a", 1).await;
+    assert_eq!(replies(&test, "r2").await, [Granted]);
+}
+
+/// A route whose run is the pool itself is refused for good and records nothing.
+#[tokio::test(start_paused = true)]
+async fn a_route_to_the_pool_itself_is_refused() {
+    let test = node(1, 10).await;
+    let (before, version) = (state(&test).await, test.version(&pool()).await);
+    let itself = serde_json::from_value(serde_json::json!({"run": "cicada.permits/builds", "request": "m1"})).unwrap();
+    let m = test.send(&pool(), PermitsMsg::AcquireWithReply { request: "p".into(), reply: itself }).await;
+    test.run_until_idle().await;
+    assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Failed));
+    assert_eq!(told(&test).await.last().map(|f| f.cause), Some(FailureCause::Refused));
+    assert_eq!((state(&test).await, test.version(&pool()).await), (before, version));
+}
+
+/// Scenario: A cleanup withdraws. The run's `Cancel` takes its waiting request out; the cleanup's wait ends with
+/// `cancelled`, and a later release grants it nothing.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_withdraws_a_waiting_request_and_its_wait_ends_cancelled() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    test.send(&agent("r2"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(run_state(&test, "r2").await.status, FlowStatus::Cancelled);
+    assert_eq!(replies(&test, "r2").await, [PermitNoticeKind::Cancelled]);
+    assert!(waiting(&test).await.is_empty());
+    assert!(watched_runs(&test).await.is_empty());
+    release(&test, "a", 1).await;
+    assert!(holders(&test).await.is_empty(), "never granted");
+}
+
+/// Scenario: The grant crossed the cancel. The run's `Cancel` is ahead of its grant in its mailbox: the cleanup finds
+/// the request open, its `Cancel` finds a holder, and its wait ends with `granted`, which it releases.
+#[tokio::test(start_paused = true)]
+async fn a_grant_that_crossed_the_cancel_reaches_the_cleanup_and_its_release_frees_it() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    test.system().pause_mailbox(&addr(&agent("r2"))).await.unwrap();
+    test.send(&agent("r2"), FlowMsg::Cancel).await;
+    release(&test, "a", 1).await;
+    assert_eq!(holders(&test).await, [("r2".to_owned(), 2)]);
+    test.system().resume_mailbox(&addr(&agent("r2"))).await.unwrap();
+    test.run_until_idle().await;
+    let cancelled = run_state(&test, "r2").await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled);
+    let closed = |e: &JournalEntry| matches!(e, JournalEntry::Wait { outcome: Some(_), .. });
+    assert!(!cancelled.journal.iter().any(closed), "the main wait never closed");
+    assert!(cancelled.cleanup.iter().any(closed), "the cleanup's wait took the grant");
+    assert_eq!(replies(&test, "r2").await, [Granted]);
+    assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
+    assert!(watched_runs(&test).await.is_empty());
+}
+
+/// Scenario: A cancelled route. The answer carries the request's headers and correlation id, not the `Cancel`'s.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_route_carries_the_headers_and_correlation_id_of_its_request() {
+    let test = node_observed(1, 10, Some(CopyHeaders::new(["work-id"]).unwrap())).await;
+    ask(&test, "a").await;
+    parked(&test, "r3").await;
+    let options = SendOptions::new().correlation_id("c-b").header("work-id", "b");
+    test.send_with(&pool(), PermitsMsg::acquire_with("b").unwrap()(route("r3", "m1")), options).await;
+    test.run_until_idle().await;
+    let options = SendOptions::new().correlation_id("c-x").header("work-id", "x");
+    test.send_with(&pool(), PermitsMsg::Cancel { request: "b".into() }, options).await;
+    test.run_until_idle().await;
+    let pending = test.pending(&agent("r3")).await;
+    let [answer] = pending.as_slice() else { panic!("one answer: {pending:?}") };
+    assert_eq!(answer.message_type, "Reply");
+    assert_eq!(answer.payload["request"], "m1");
+    assert_eq!(answer.payload["value"]["kind"], "cancelled");
+    assert_eq!(answer.headers.get("work-id").map(String::as_str), Some("b"));
+    assert_eq!(answer.correlation_id.as_deref(), Some("c-b"));
+    assert!(answer.retry.is_some(), "with the shared retry policy");
+}
+
+/// A `Cancel` of an actor's waiting request, of a route that holds or of an unknown request sends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_of_an_actor_request_or_a_holder_sends_nothing() {
+    let test = node(1, 10).await;
+    start(&test, "r1", true).await;
+    ask(&test, "b").await;
+    for request in ["r1", "b", "unknown"] {
+        test.send(&pool(), PermitsMsg::Cancel { request: request.into() }).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(replies(&test, "r1").await, [Granted]);
+    assert_eq!(notices(&test, "b").await, [(Queued, None)]);
+    assert_eq!((holders(&test).await, waiting(&test).await), (vec![("r1".to_owned(), 1)], vec![]));
+}
+
+/// Scenario: A run deleted while it holds a permit.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_run_frees_its_permit_and_the_next_waiter_is_granted() {
+    let test = node(1, 10).await;
+    start(&test, "r1", true).await;
+    start(&test, "r2", false).await;
+    assert_eq!(watched_runs(&test).await, ["agent/r1", "agent/r2"]);
+    test.system().delete_actor(&addr(&agent("r1"))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(holders(&test).await, [("r2".to_owned(), 2)]);
+    assert_eq!(run_state(&test, "r2").await.output.and_then(|n| n.grant), Some(2));
+    assert_eq!(watched_runs(&test).await, ["agent/r2"]);
+}
+
+/// Scenario: A run deleted while it waits.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_run_leaves_the_queue() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    start(&test, "r2", false).await;
+    ask(&test, "c").await;
+    test.system().delete_actor(&addr(&agent("r2"))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(waiting(&test).await, ["c"]);
+    assert!(watched_runs(&test).await.is_empty());
+}
+
+/// Scenario: A run that holds nothing.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_releases_its_only_permit_is_unwatched() {
+    let test = node(2, 10).await;
+    start(&test, "r1", false).await;
+    assert_eq!(watched_runs(&test).await, ["agent/r1"]);
+    release(&test, "r1", 1).await;
+    assert!(watched_runs(&test).await.is_empty());
+}
+
+/// Scenario: A forged Stopped. Only a notification the store wrote frees a run's permit.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_sent_by_a_client_frees_nothing() {
+    let test = node(1, 10).await;
+    start(&test, "r1", true).await;
+    let before = state(&test).await;
+    let stopped = Stopped { actor: addr(&agent("r1")), cause: StopCause::Deleted, by: None };
+    let m = test.send(&pool(), PermitsMsg::Stopped(stopped)).await;
+    test.run_until_idle().await;
+    assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Done));
+    assert_eq!(state(&test).await, before);
 }
