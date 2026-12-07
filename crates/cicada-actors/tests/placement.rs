@@ -21,6 +21,8 @@
 //! has and serve only under them, a higher holder limit that grants at once, a new silence that re-arms the check, and
 //! its `cicada send` recipe.
 //! And answers sent in later turns carry the headers and correlation id of the ask they answer, with `CopyHeaders`.
+//! And a flow run as the caller (ADR 0091): one answer per route, no `queued`, `cancelled` in the commit of a `Cancel`,
+//! a grant that crossed the cancel, and `gone` only to a run not yet told of its grant.
 
 mod common;
 
@@ -33,8 +35,9 @@ use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, Timestamp};
 use cicada::{Failed, FailureCause, StopCause, Stopped};
 use cicada_actors::{
-    Placement, PlacementActor, PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg,
-    PlacementNodeStatus, PlacementNotice, PlacementNoticeKind, PlacementRefusal, PlacementState,
+    Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, MainReply, Placement, PlacementActor,
+    PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg, PlacementNodeStatus, PlacementNotice,
+    PlacementNoticeKind, PlacementRefusal, PlacementState, Step,
 };
 use cicada_test::TestActors;
 use common::*;
@@ -167,7 +170,14 @@ impl Actor for RunActor {
 async fn node_limits(silence: u64, max_nodes: u32, max_waiting: u32, max_holders: u32) -> TestActors {
     let test = TestActors::builder()
         .start_at("2026-01-01T00:00:00Z".parse().unwrap())
-        .with(|node| node.host(PlacementActor).host(OpsActor).host(ForgerActor).host(WitnessActor).host(RunActor))
+        .with(|node| {
+            node.host(PlacementActor)
+                .host(OpsActor)
+                .host(ForgerActor)
+                .host(WitnessActor)
+                .host(RunActor)
+                .host(FlowActor::new(Seeker))
+        })
         .build()
         .await
         .unwrap();
@@ -1219,7 +1229,8 @@ async fn a_tell_gone_from_another_sender_is_refused() {
         grant: 1,
         node: "mac-1".into(),
         to: addr(&run("r1")),
-        message_type: "Placed".into(),
+        message_type: Some("Placed".into()),
+        reply_request: None,
     };
     let m = send(&test, tell.clone()).await;
     assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Failed));
@@ -2043,6 +2054,7 @@ async fn copying_node(places: u32) -> TestActors {
                 .host(ForgerActor)
                 .host(WitnessActor)
                 .host(RunActor)
+                .host(FlowActor::new(Seeker))
                 .observe(CopyHeaders::new(["work-id"]).unwrap())
         })
         .build()
@@ -2148,4 +2160,319 @@ fn a_state_with_a_stored_header_past_the_bound_is_refused() {
         json!([{"holder": "r2", "needs": [], "to": "run/r2", "messageType": "Placed", "headers": {"work-id": big}}]);
     let decoded = serde_json::from_value::<PlacementState>(json);
     assert!(decoded.is_err_and(|e| e.to_string().contains("1024 bytes")));
+}
+
+// A flow run as the caller (ADR 0091).
+
+/// What the test flow asks: its holder id and needs, and whether it keeps its place after the answer, sleeping a day.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+struct Want {
+    holder: String,
+    needs: Vec<String>,
+    #[serde(default)]
+    hold: bool,
+}
+
+/// `seeker/{run}`: a flow that asks the pool for a place with a reply route and returns the answer. Its cleanup
+/// withdraws an open ask with `Cancel` and waits on it, and releases a grant.
+struct Seeker;
+
+impl Flow for Seeker {
+    const TYPE: &'static str = "seeker";
+    type Input = Want;
+    type Output = PlacementAnswer;
+
+    async fn run(&self, step: &mut Step, want: Want) -> Result<PlacementAnswer, HandlerError> {
+        let ask = PlacementMsg::ask_with(&want.holder, want.needs).map_err(HandlerError::permanent)?;
+        let place = step.request("place", &pool(), ask).await?;
+        let answer: PlacementAnswer = step.wait("placed", &place).await?;
+        if want.hold {
+            step.sleep("hold", Duration::from_secs(86_400)).await?;
+        }
+        Ok(answer)
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, want: Want) -> HandlerResult {
+        let Some(place) = cleanup.main_request::<PlacementAnswer>("place")? else { return Ok(()) };
+        let answer = match cleanup.main_reply(&place)? {
+            MainReply::Open => {
+                cleanup.send("withdraw", &pool(), PlacementMsg::cancel(&want.holder)?).await?;
+                cleanup.wait("withdrawn", &place).await?
+            }
+            MainReply::Replied(answer) => answer,
+            MainReply::Closed => return Ok(()),
+        };
+        if let (PlacementAnswerKind::Granted, Some(grant)) = (answer.kind, answer.grant) {
+            cleanup.send("release", &pool(), PlacementMsg::release(&want.holder, grant)?).await?;
+        }
+        Ok(())
+    }
+}
+
+fn seeker(run: &str) -> FlowRun<Seeker> {
+    FlowRun::named(run)
+}
+
+fn want(run: &str, needs: &[&str], hold: bool) -> Want {
+    Want { holder: run.into(), needs: needs.iter().map(|n| (*n).to_owned()).collect(), hold }
+}
+
+/// Starts the run `seeker/{run}` asking for `needs` as the holder `run`, holding its place when `hold`, and runs what
+/// is due.
+async fn seek(test: &TestActors, run: &str, needs: &[&str], hold: bool) {
+    test.create(&seeker(run), &FlowRun::<Seeker>::initial(want(run, needs, hold))).await;
+    test.send(&seeker(run), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn seeker_state(test: &TestActors, run: &str) -> FlowState<Want, PlacementAnswer> {
+    test.state(&seeker(run)).await
+}
+
+/// The answers sent to `seeker/{run}` as a `Reply`, handled or pending: kind, grant and node.
+async fn route_answers(test: &TestActors, run: &str) -> Vec<(PlacementAnswerKind, Option<u64>, Option<String>)> {
+    let handled = test.system().outcomes(None, &format!("seeker/{run}"), None, None, 500).await.unwrap().items;
+    let mut messages: Vec<Message> = handled.into_iter().map(|o| o.envelope).collect();
+    messages.extend(test.pending(&seeker(run)).await);
+    let replies = messages.into_iter().filter(|m| m.message_type == "Reply");
+    let answers = replies.map(|m| serde_json::from_value::<PlacementAnswer>(m.payload["value"].clone()).unwrap());
+    answers.map(|a| (a.kind, a.grant, a.node)).collect()
+}
+
+/// A run of the test flow that never runs: created, its mailbox paused, so every reply it is sent stays pending.
+async fn parked_seeker(test: &TestActors, run: &str) {
+    test.create(&seeker(run), &FlowRun::<Seeker>::initial(want(run, &[], false))).await;
+    test.system().pause_mailbox(&addr(&seeker(run))).await.unwrap();
+}
+
+/// The route of request `request` of the run `seeker/{run}`.
+fn seeker_route(run: &str, request: &str) -> cicada_actors::ReplyTo<PlacementAnswer> {
+    serde_json::from_value(json!({"run": format!("seeker/{run}"), "request": request})).unwrap()
+}
+
+const CANCELLED: (PlacementAnswerKind, Option<u64>, Option<String>) = (PlacementAnswerKind::Cancelled, None, None);
+
+/// Scenario: Granted at once (a flow).
+#[tokio::test(start_paused = true)]
+async fn a_flow_is_granted_a_free_place_in_one_wait() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    seek(&test, "s1", &["arm64"], false).await;
+    let done = seeker_state(&test, "s1").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    let answer = done.output.unwrap();
+    assert_eq!(
+        (answer.kind, answer.grant, answer.node.as_deref()),
+        (PlacementAnswerKind::Granted, Some(1), Some("mac-1"))
+    );
+    let held = &held(&test).await.holders[0];
+    assert_eq!((held.to.as_str(), held.message_type.as_deref(), held.notified), ("seeker/s1", None, true));
+    assert!(held.reply_request.is_some());
+    assert_eq!(route_answers(&test, "s1").await, [granted(1, "mac-1")]);
+    assert_eq!(watched(&test).await, ["seeker/s1"]);
+}
+
+/// Scenario: Granted from the line (a flow).
+#[tokio::test(start_paused = true)]
+async fn a_flow_in_the_line_gets_no_reply_while_it_waits_and_then_one_grant() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "r1", &["arm64"]).await;
+    seek(&test, "s2", &["arm64"], false).await;
+    assert_eq!(seeker_state(&test, "s2").await.status, FlowStatus::Running);
+    assert!(route_answers(&test, "s2").await.is_empty(), "no queued");
+    assert_eq!(line(&test).await, ["s2"]);
+    release(&test, "r1", 1).await;
+    assert_eq!(seeker_state(&test, "s2").await.status, FlowStatus::Done);
+    assert_eq!(route_answers(&test, "s2").await, [granted(2, "mac-1")]);
+}
+
+/// Scenario: Refused (a flow).
+#[tokio::test(start_paused = true)]
+async fn a_flow_no_node_could_meet_is_refused_with_no_node() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    seek(&test, "s1", &["gpu"], false).await;
+    let answer = seeker_state(&test, "s1").await.output.unwrap();
+    assert_eq!((answer.kind, answer.reason), (PlacementAnswerKind::Refused, Some(PlacementRefusal::NoNode)));
+    let state = held(&test).await;
+    assert!(state.holders.is_empty() && state.waiting.is_empty());
+    assert!(watched(&test).await.is_empty());
+}
+
+/// Scenario: Bad needs in a flow. The builder fails in the flow, and the pool gets nothing.
+#[tokio::test(start_paused = true)]
+async fn a_flow_with_too_many_needs_sends_the_pool_nothing() {
+    let test = node().await;
+    let version = test.version(&pool()).await;
+    let needs: Vec<String> = (0..33).map(|n| format!("l{n}")).collect();
+    let too_many = Want { holder: "s1".into(), needs, hold: false };
+    test.create(&seeker("s1"), &FlowRun::<Seeker>::initial(too_many)).await;
+    test.send(&seeker("s1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let failed = seeker_state(&test, "s1").await;
+    assert_eq!(failed.status, FlowStatus::Failed);
+    assert!(failed.failure.unwrap().contains("at most 32 needs"));
+    assert_eq!(test.version(&pool()).await, version);
+}
+
+/// A repeat of a waiting route ask, by `Ask` or `AskWithReply`, sends nothing; the ask keeps its place and its route.
+#[tokio::test(start_paused = true)]
+async fn a_repeat_of_a_waiting_route_ask_sends_nothing() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "r1", &["arm64"]).await;
+    seek(&test, "s2", &["arm64"], false).await;
+    parked_seeker(&test, "s3").await;
+    test.create(&run("r9"), &Answers::default()).await;
+    send(&test, PlacementMsg::ask("s2", ["arm64"], &run("r9"), "Placed").unwrap()).await;
+    send(&test, PlacementMsg::ask_with("s2", ["arm64"]).unwrap()(seeker_route("s3", "m1"))).await;
+    assert!(answers(&test, "r9").await.is_empty());
+    assert!(route_answers(&test, "s3").await.is_empty());
+    assert_eq!(held(&test).await.waiting[0].to.as_str(), "seeker/s2");
+    release(&test, "r1", 1).await;
+    assert_eq!(route_answers(&test, "s2").await, [granted(2, "mac-1")]);
+}
+
+/// A route whose run is the pool itself is refused for good and records nothing.
+#[tokio::test(start_paused = true)]
+async fn a_route_ask_to_the_pool_itself_is_refused() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    let (before, version) = (held(&test).await, test.version(&pool()).await);
+    let itself = serde_json::from_value(json!({"run": "cicada.placement/runners", "request": "m1"})).unwrap();
+    let m = send(&test, PlacementMsg::AskWithReply { holder: "p".into(), needs: vec![], reply: itself }).await;
+    assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Failed));
+    assert_eq!(failed(&test).await.last(), Some(&("AskWithReply".to_owned(), FailureCause::Refused)));
+    assert_eq!((held(&test).await, test.version(&pool()).await), (before, version));
+}
+
+/// Scenario: A cleanup withdraws (a place).
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_withdraws_a_waiting_ask_and_its_wait_ends_cancelled() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "r1", &["arm64"]).await;
+    seek(&test, "s2", &["arm64"], false).await;
+    test.send(&seeker("s2"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(seeker_state(&test, "s2").await.status, FlowStatus::Cancelled);
+    assert_eq!(route_answers(&test, "s2").await, [CANCELLED]);
+    assert!(line(&test).await.is_empty());
+    release(&test, "r1", 1).await;
+    assert!(holders(&test).await.is_empty(), "never granted");
+}
+
+/// Scenario: The grant crossed the cancel (a place).
+#[tokio::test(start_paused = true)]
+async fn a_place_granted_across_the_cancel_reaches_the_cleanup_and_its_release_frees_it() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "r1", &["arm64"]).await;
+    seek(&test, "s2", &["arm64"], false).await;
+    test.system().pause_mailbox(&addr(&seeker("s2"))).await.unwrap();
+    test.send(&seeker("s2"), FlowMsg::Cancel).await;
+    release(&test, "r1", 1).await;
+    assert_eq!(holders(&test).await, [holder("s2", 2, "mac-1")]);
+    test.system().resume_mailbox(&addr(&seeker("s2"))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(seeker_state(&test, "s2").await.status, FlowStatus::Cancelled);
+    assert_eq!(route_answers(&test, "s2").await, [granted(2, "mac-1")]);
+    assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
+}
+
+/// Scenario: A cancelled route (a place). The answer carries the ask's headers and correlation id, not the `Cancel`'s.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_route_ask_carries_the_headers_and_correlation_id_of_its_ask() {
+    let test = copying_node(1).await;
+    ask_as(&test, "r1", "a").await;
+    parked_seeker(&test, "s3").await;
+    let ask = PlacementMsg::ask_with("b", ["arm64"]).unwrap()(seeker_route("s3", "m1"));
+    test.send_with(&pool(), ask, SendOptions::new().correlation_id("c-b").header("work-id", "b")).await;
+    test.run_until_idle().await;
+    let cancel = PlacementMsg::cancel("b").unwrap();
+    test.send_with(&pool(), cancel, SendOptions::new().correlation_id("c-x").header("work-id", "x")).await;
+    test.run_until_idle().await;
+    let pending = test.pending(&seeker("s3")).await;
+    let [answer] = pending.as_slice() else { panic!("one answer: {pending:?}") };
+    assert_eq!((answer.message_type.as_str(), &answer.payload["request"]), ("Reply", &json!("m1")));
+    assert_eq!(answer.payload["value"]["kind"], "cancelled");
+    assert_eq!(answer.headers.get("work-id").map(String::as_str), Some("b"));
+    assert_eq!(answer.correlation_id.as_deref(), Some("c-b"));
+}
+
+/// Scenario: A gone node with a route holder. Both places are freed, the actor holder gets `gone`, the run that was
+/// told of its grant gets nothing more.
+#[tokio::test(start_paused = true)]
+async fn gone_frees_a_told_route_holder_without_an_answer() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 2).await;
+    ask(&test, "r1", &["arm64"]).await;
+    seek(&test, "s2", &["arm64"], true).await;
+    test.advance_time_by(secs(60)).await;
+    assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Silent);
+    send(&test, PlacementMsg::gone("mac-1").unwrap()).await;
+    assert_eq!(answers(&test, "r1").await, [granted(1, "mac-1"), gone(1, "mac-1")]);
+    assert_eq!(route_answers(&test, "s2").await, [granted(2, "mac-1")]);
+    assert!(holders(&test).await.is_empty());
+    assert_eq!(done(&test, "TellGone").await, 1);
+}
+
+/// Scenario: Gone before the route was told. A route holder granted from the line whose `granted` has not committed,
+/// stored so, gets `gone` as its one answer, with the headers and correlation id of its ask.
+#[tokio::test(start_paused = true)]
+async fn gone_tells_a_route_holder_not_yet_told() {
+    let test = copying_node(1).await;
+    parked_seeker(&test, "s1").await;
+    let mut stored = test.state_json(&pool()).await.unwrap();
+    stored["nextGrant"] = json!(5);
+    stored["holders"] = json!([{"holder": "s1", "needs": ["arm64"], "to": "seeker/s1", "replyRequest": "m1",
+        "grant": 4, "node": "mac-1", "notified": false, "headers": {"work-id": "s"}, "correlationId": "s-ask"}]);
+    stored["nodes"]["mac-1"]["status"] = json!("silent");
+    (stored["armed"], stored["armedId"]) = (Value::Null, Value::Null);
+    test.system().delete_actor(&addr(&pool())).await.unwrap();
+    test.create(&pool(), &stored).await;
+    assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Silent);
+    let gone_message = PlacementMsg::gone("mac-1").unwrap();
+    test.send_with(&pool(), gone_message, SendOptions::new().correlation_id("op").header("work-id", "operator")).await;
+    test.run_until_idle().await;
+    assert!(holders(&test).await.is_empty());
+    assert_eq!(route_answers(&test, "s1").await, [gone(4, "mac-1")]);
+    let pending = test.pending(&seeker("s1")).await;
+    assert_eq!(pending[0].payload["request"], "m1");
+    assert_eq!(pending[0].headers.get("work-id").map(String::as_str), Some("s"));
+    assert_eq!(pending[0].correlation_id.as_deref(), Some("s-ask"));
+}
+
+/// A `TellGone` with both or neither of `messageType` and `replyRequest` is refused for good.
+#[tokio::test(start_paused = true)]
+async fn a_tell_gone_with_both_or_neither_target_is_refused() {
+    let test = node().await;
+    let tell = |message_type: Option<&str>, reply_request: Option<&str>| PlacementMsg::TellGone {
+        holder: "r1".into(),
+        grant: 1,
+        node: "mac-1".into(),
+        to: addr(&run("r1")),
+        message_type: message_type.map(str::to_owned),
+        reply_request: reply_request.map(|r| MessageId::new(r).unwrap()),
+    };
+    for message in [tell(Some("Placed"), Some("m1")), tell(None, None)] {
+        let m = send(&test, message).await;
+        assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Failed));
+    }
+    let refused = test.failures().await.into_iter().filter_map(|f| f.error).collect::<Vec<_>>();
+    assert!(refused.iter().any(|e| e.contains("has both")) && refused.iter().any(|e| e.contains("has neither")));
+}
+
+/// Scenario: A run deleted after its grant (a flow). The place goes to the waiting ask.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_route_holder_frees_its_place_for_the_line() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    seek(&test, "s1", &["arm64"], true).await;
+    ask(&test, "r2", &["arm64"]).await;
+    test.system().delete_actor(&addr(&seeker("s1"))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(holders(&test).await, [holder("r2", 2, "mac-1")]);
+    assert_eq!(watched(&test).await, ["cicada.placement/runners", "run/r2"]);
 }

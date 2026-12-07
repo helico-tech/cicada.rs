@@ -223,6 +223,11 @@ fn stopped() -> Stopped {
     Stopped { actor: addr(&worker("a")), cause: StopCause::Deleted, by: Some(addr(&Supervisor::named("s"))) }
 }
 
+/// The route of request `request` of the run `run`.
+fn route<T>(run: &str, request: &str) -> ReplyTo<T> {
+    serde_json::from_value(json!({"run": run, "request": request})).unwrap()
+}
+
 fn json_of(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
@@ -479,6 +484,10 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
             PermitsMsg::Notify { request: "b1-1".into(), check: true },
             json!({"type": "Notify", "request": "b1-1", "check": true}),
         ),
+        (
+            PermitsMsg::acquire_with("r1-1").unwrap()(route("agent/r1", "m1")),
+            json!({"type": "AcquireWithReply", "request": "r1-1", "reply": {"run": "agent/r1", "request": "m1"}}),
+        ),
     ];
     for (message, written) in permits {
         assert_eq!(json_of(&message), written);
@@ -495,6 +504,9 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
         ("Cancel", json!({})),
         ("Resize", json!({})),
         ("Notify", json!({"request": "b1-1"})),
+        ("AcquireWithReply", json!({"request": "r1-1"})),
+        ("AcquireWithReply", json!({"request": "r1-1", "reply": {"run": "agent/r1"}})),
+        ("AcquireWithReply", json!({"reply": {"run": "agent/r1", "request": "m1"}})),
     ] {
         assert!(cicada::message::decode::<PermitsMsg>(message_type, &invalid).is_err(), "{message_type} {invalid}");
     }
@@ -505,6 +517,7 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
         (PermitNoticeKind::Refused, None, "refused"),
         (PermitNoticeKind::Check, Some(4), "check"),
         (PermitNoticeKind::Check, None, "check"),
+        (PermitNoticeKind::Cancelled, None, "cancelled"),
     ];
     for (kind, grant, name) in kinds {
         let notice = PermitNotice { pool: "builds".into(), request: "b1-1".into(), kind, grant };
@@ -518,7 +531,7 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
         &json!({"type": "Permit", "pool": "builds", "request": "b1-1", "kind": "queued"}),
     );
     let unknown = json!({"type": "Permit", "pool": "builds", "request": "b1-1", "kind": "revoked"});
-    assert!(serde_json::from_value::<BuildMsg>(unknown).is_err(), "four kinds");
+    assert!(serde_json::from_value::<BuildMsg>(unknown).is_err(), "five kinds");
 }
 
 #[test]
@@ -539,6 +552,11 @@ fn a_permits_state_is_written_in_camel_case_passes_its_samples_and_refuses_inval
         "waiting": [waiter("c"), waiter("d")]}));
     assert_state_sample::<PermitsState>(&books);
     assert_eq!(json_of(serde_json::from_value::<PermitsState>(books.clone()).unwrap()), books);
+    let routed = with(json!({"nextGrant": 2,
+        "holders": [{"request": "a", "to": "agent/r1", "replyRequest": "m1", "grant": 1, "notified": true}],
+        "waiting": [{"request": "b", "to": "agent/r2", "replyRequest": "m2"}, waiter("c")]}));
+    assert_state_sample::<PermitsState>(&routed);
+    assert_eq!(json_of(serde_json::from_value::<PermitsState>(routed.clone()).unwrap()), routed);
     for invalid in [
         with(json!({"capacity": 1001})),
         with(json!({"capacity": -1})),
@@ -554,6 +572,9 @@ fn a_permits_state_is_written_in_camel_case_passes_its_samples_and_refuses_inval
         with(json!({"waiting": [waiter(&"r".repeat(201))]})),
         with(json!({"waiting": [{"request": "c", "to": "not an address", "messageType": "Permit"}]})),
         with(json!({"waiting": [{"request": "c", "to": "build/b2", "messageType": ""}]})),
+        with(json!({"waiting": [{"request": "c", "to": "build/b2", "messageType": "Permit", "replyRequest": "m1"}]})),
+        with(json!({"waiting": [{"request": "c", "to": "build/b2"}]})),
+        with(json!({"waiting": [{"request": "c", "to": "agent/r2", "replyRequest": ""}]})),
         json!({"capacity": 1, "maxWaiting": 1, "waiting": [waiter("c"), waiter("d")]}),
         json!({"capacity": 4}),
     ] {
@@ -683,10 +704,28 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
                 grant: 4,
                 node: "mac-1".into(),
                 to: pager.address().unwrap(),
-                message_type: "Placed".into(),
+                message_type: Some("Placed".into()),
+                reply_request: None,
             },
             json!({"type": "TellGone", "holder": "run-17", "grant": 4, "node": "mac-1", "to": "pager/ops",
                 "messageType": "Placed"}),
+        ),
+        (
+            PlacementMsg::TellGone {
+                holder: "run-17".into(),
+                grant: 4,
+                node: "mac-1".into(),
+                to: ActorAddress::parse("seeker/r1").unwrap(),
+                message_type: None,
+                reply_request: Some(MessageId::new("m1").unwrap()),
+            },
+            json!({"type": "TellGone", "holder": "run-17", "grant": 4, "node": "mac-1", "to": "seeker/r1",
+                "replyRequest": "m1"}),
+        ),
+        (
+            PlacementMsg::ask_with("run-17", ["docker", "arm64"]).unwrap()(route("seeker/r1", "m1")),
+            json!({"type": "AskWithReply", "holder": "run-17", "needs": ["arm64", "docker"],
+                "reply": {"run": "seeker/r1", "request": "m1"}}),
         ),
     ];
     for (message, written) in placement {
@@ -728,6 +767,9 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
         ("Gone", json!({})),
         ("TellGone", json!({"holder": "run-17", "node": "mac-1", "to": "pager/ops", "messageType": "Placed"})),
         ("TellGone", json!({"holder": "run-17", "grant": 4, "to": "pager/ops", "messageType": "Placed"})),
+        ("AskWithReply", json!({"holder": "run-17", "needs": []})),
+        ("AskWithReply", json!({"holder": "run-17", "needs": [], "reply": {"request": "m1"}})),
+        ("AskWithReply", json!({"needs": [], "reply": {"run": "seeker/r1", "request": "m1"}})),
     ] {
         assert!(cicada::message::decode::<PlacementMsg>(message_type, &invalid).is_err(), "{message_type} {invalid}");
     }
@@ -768,6 +810,7 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
             with(json!({"kind": "granted", "grant": 4, "node": "mac-1"})),
         ),
         (answer(PlacementAnswerKind::Queued, None, None, None), with(json!({"kind": "queued"}))),
+        (answer(PlacementAnswerKind::Cancelled, None, None, None), with(json!({"kind": "cancelled"}))),
         (
             answer(PlacementAnswerKind::Gone, Some(4), Some("mac-1"), None),
             with(json!({"kind": "gone", "grant": 4, "node": "mac-1"})),
@@ -832,6 +875,13 @@ fn a_placement_state_is_written_in_camel_case_passes_its_samples_and_refuses_inv
         "armed": "2026-01-01T00:01:00Z", "armedId": "c1"}));
     assert_state_sample::<PlacementState>(&books);
     assert_eq!(json_of(serde_json::from_value::<PlacementState>(books.clone()).unwrap()), books);
+    let routed = with(json!({"nodes": {"mac-1": node("silent")}, "nextGrant": 2,
+        "holders": [{"holder": "r1", "needs": ["arm64"], "to": "seeker/r1", "replyRequest": "m1", "grant": 1,
+            "node": "mac-1", "notified": false}],
+        "waiting": [{"holder": "r2", "needs": [], "to": "seeker/r2", "replyRequest": "m2"}, waiter("r3")]}));
+    assert_state_sample::<PlacementState>(&routed);
+    let read = json_of(serde_json::from_value::<PlacementState>(routed.clone()).unwrap());
+    assert_eq!((&read["holders"], &read["waiting"]), (&routed["holders"], &routed["waiting"]));
     let mut reported = node("live");
     reported["conflict"] = json!({"instance": "3f9c", "at": "2026-01-01T00:00:10Z", "host": "mac-b"});
     let reported = with(json!({"nodes": {"mac-1": reported}, "armed": "2026-01-01T00:01:00Z", "armedId": "c1"}));
@@ -880,6 +930,9 @@ fn a_placement_state_is_written_in_camel_case_passes_its_samples_and_refuses_inv
         with(json!({"nodes": {"mac-1": node("live")}, "armed": "2026-01-01T00:01:00Z"})),
         with(json!({"nodes": {"mac-1": node("live")}, "armedId": "c1"})),
         with(json!({"alerts": {"to": "pager/ops", "messageType": ""}})),
+        with(json!({"waiting": [{"holder": "r2", "needs": [], "to": "seeker/r2"}]})),
+        with(json!({"waiting": [{"holder": "r2", "needs": [], "to": "seeker/r2", "messageType": "Placed",
+            "replyRequest": "m2"}]})),
         with(json!({"maxWaiting": 1001})),
         with(json!({"maxHolders": 0})),
         with(json!({"nextGrant": 0})),

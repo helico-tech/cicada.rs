@@ -18,12 +18,12 @@ Normal lane. Version: 0.31.0. Grouped (ADR 0083): these tasks build `permits-rep
   the risk of a container outliving its deleted run. Verify: tests in `tests/permits.rs` for "A cancelled route request
   is told so", "A deleted run frees its route requests" (a forged `Stopped` included) and the `cancelled` header
   scenario.
-- [ ] 3. **Placement.** The same in `crates/cicada-actors/src/placement.rs`: `AskWithReply`, the checked `ask_with`,
+- [x] 3. **Placement.** The same in `crates/cicada-actors/src/placement.rs`: `AskWithReply`, the checked `ask_with`,
   the state fields, one answer, no `queued`, `PlacementAnswerKind::Cancelled` in the Cancel's commit, `TellGone` with
   the route (decision 4): `gone` to a route holder not yet told, nothing to one that was told. Verify: tests in
   `tests/placement.rs` for every scenario of `../placement-reply-route/specs/placement-pool`; the existing actor tests
   pass unchanged.
-- [ ] 4. **Contracts.** Regenerate `docs/reference/contracts` with `CICADA_UPDATE_CONTRACTS=true` and commit what it
+- [x] 4. **Contracts.** Regenerate `docs/reference/contracts` with `CICADA_UPDATE_CONTRACTS=true` and commit what it
   writes; extend `tests/wire_formats.rs` for the new variants, kinds, fields and `TellGone`. Verify:
   `cargo test -p cicada-actors --test wire_formats` and `cargo test --workspace` without the variable.
 - [ ] 5. **Changelog and handoff.** Lines under the `0.31.0` section of `CHANGELOG.md`, marked breaking (see

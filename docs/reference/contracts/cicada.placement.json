@@ -113,9 +113,64 @@
       "title": "Ask",
       "type": "object"
     },
+    "AskWithReply": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,\nexcept as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`\nto its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`\nwith its reason, in this commit; `cancelled`, when a `Cancel` takes the waiting ask out of the line; or `gone`,\nwhen its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its\n`granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:\nits run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of\nthe line. A repeat keeps the first target: a holder is answered `granted` again through it, a waiting route\ngets nothing.",
+      "properties": {
+        "holder": {
+          "description": "The holder: names this attempt, unique among the holders and waiting asks of the pool.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "needs": {
+          "description": "The labels a node must have: at most 32, each 1 through 100 characters without NUL.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The run and the request message the answer goes to."
+        }
+      },
+      "required": [
+        "holder",
+        "needs",
+        "reply"
+      ],
+      "title": "AskWithReply",
+      "type": "object"
+    },
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead.",
+      "description": "Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead. A\nwaiting ask of a flow run is answered `cancelled` in this commit, with the headers and the correlation id of its\nask; if the run is gone, this commit is rejected and the run's deletion frees the ask.",
       "properties": {
         "holder": {
           "description": "The holder of the waiting ask.",
@@ -329,7 +384,7 @@
     },
     "Gone": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Declares a silent node gone: removes it, frees all its places and tells each of its holders with a `gone`\nanswer, each in a turn of its own. Refused for good for a live node (it is heard from) and an unknown one. A\nlater `Release` of those grants frees nothing; the node offering again is a new node.",
+      "description": "Declares a silent node gone: removes it, frees all its places and tells each of its holders with a `gone`\nanswer, each in a turn of its own; a flow run only when it was not told of its grant yet. Refused for good for a\nlive node (it is heard from) and an unknown one. A later `Release` of those grants frees nothing; the node\noffering again is a new node.",
       "properties": {
         "node": {
           "description": "The node; its status is `silent`.",
@@ -491,7 +546,7 @@
     },
     "TellGone": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Sends `holder` its `gone` answer for `grant` on `node`, to `to` as `messageType`: sent by the pool to itself for\neach holder of a node declared gone, with a retry policy, so a failing target fails only its own answer.",
+      "description": "Sends `holder` its `gone` answer for `grant` on `node`, to `to` as `messageType`, or to the flow run `to` as the\n`Reply` to `replyRequest`: sent by the pool to itself for each holder of a node declared gone that is told, with\na retry policy, so a failing target fails only its own answer. It has exactly one of `messageType` and\n`replyRequest`.",
       "properties": {
         "grant": {
           "description": "The grant number it held.",
@@ -506,10 +561,13 @@
           "type": "string"
         },
         "messageType": {
-          "description": "The message type of its answers; not empty, at most 200 characters, without NUL.",
+          "description": "The message type of its answers, for an actor; not empty, at most 200 characters, without NUL. Absent for a\nflow run.",
           "maxLength": 200,
           "minLength": 1,
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "node": {
           "description": "The node that is gone.",
@@ -517,8 +575,16 @@
           "minLength": 1,
           "type": "string"
         },
+        "replyRequest": {
+          "description": "The id of the request message of the flow run `to`. Absent for an actor.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "to": {
-          "description": "The target of its answers.",
+          "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
           "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
           "type": "string"
         }
@@ -527,8 +593,7 @@
         "holder",
         "grant",
         "node",
-        "to",
-        "messageType"
+        "to"
       ],
       "title": "TellGone",
       "type": "object"
@@ -598,10 +663,13 @@
             "type": "string"
           },
           "messageType": {
-            "description": "The message type of its answers; not empty, at most 200 characters, without NUL.",
+            "description": "The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent\nfor an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
             "maxLength": 200,
             "minLength": 1,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "needs": {
             "description": "The labels a node must have, sorted, each once; at most 32, each 1 through 100 characters without NUL.",
@@ -614,8 +682,16 @@
             "type": "array",
             "uniqueItems": true
           },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the\n`Reply` to it. Absent for an ask of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "to": {
-            "description": "The target of its answers.",
+            "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
             "type": "string"
           }
@@ -623,8 +699,7 @@
         "required": [
           "holder",
           "needs",
-          "to",
-          "messageType"
+          "to"
         ],
         "type": "object"
       },
@@ -737,10 +812,13 @@
             "type": "string"
           },
           "messageType": {
-            "description": "The message type of its answers; not empty, at most 200 characters, without NUL.",
+            "description": "The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent\nfor an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
             "maxLength": 200,
             "minLength": 1,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "needs": {
             "description": "The needs of its ask, sorted, each once; at most 32, each 1 through 100 characters without NUL.",
@@ -763,8 +841,16 @@
             "description": "True once a `granted` answer to it committed; while false, a failed `Notify` frees the place.",
             "type": "boolean"
           },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the\n`Reply` to it. Absent for an ask of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "to": {
-            "description": "The target of its answers.",
+            "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
             "type": "string"
           }
@@ -773,7 +859,6 @@
           "holder",
           "needs",
           "to",
-          "messageType",
           "grant",
           "node",
           "notified"

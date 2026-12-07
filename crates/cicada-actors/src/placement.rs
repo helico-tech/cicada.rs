@@ -17,6 +17,7 @@ use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
 use serde::{Deserialize, Serialize};
 
+use crate::ReplyTo;
 use crate::headers;
 use crate::supervisor::retry_policy;
 
@@ -197,6 +198,25 @@ pub enum PlacementMsg {
         #[schemars(length(min = 1, max = 200))]
         message_type: String,
     },
+    /// Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,
+    /// except as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`
+    /// to its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`
+    /// with its reason, in this commit; `cancelled`, when a `Cancel` takes the waiting ask out of the line; or `gone`,
+    /// when its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its
+    /// `granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:
+    /// its run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of
+    /// the line. A repeat keeps the first target: a holder is answered `granted` again through it, a waiting route
+    /// gets nothing.
+    AskWithReply {
+        /// The holder: names this attempt, unique among the holders and waiting asks of the pool.
+        #[schemars(length(min = 1, max = 200))]
+        holder: String,
+        /// The labels a node must have: at most 32, each 1 through 100 characters without NUL.
+        #[schemars(length(max = 32), inner(length(min = 1, max = 100)))]
+        needs: Vec<String>,
+        /// The run and the request message the answer goes to.
+        reply: ReplyTo<PlacementAnswer>,
+    },
     /// Frees the place of `holder` when it holds `grant`; ignored otherwise, so a late release of an older grant frees
     /// nothing.
     Release {
@@ -206,7 +226,9 @@ pub enum PlacementMsg {
         /// The grant number it releases.
         grant: u64,
     },
-    /// Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead.
+    /// Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead. A
+    /// waiting ask of a flow run is answered `cancelled` in this commit, with the headers and the correlation id of its
+    /// ask; if the run is gone, this commit is rejected and the run's deletion frees the ask.
     Cancel {
         /// The holder of the waiting ask.
         #[schemars(length(min = 1, max = 200))]
@@ -234,15 +256,18 @@ pub enum PlacementMsg {
         node: String,
     },
     /// Declares a silent node gone: removes it, frees all its places and tells each of its holders with a `gone`
-    /// answer, each in a turn of its own. Refused for good for a live node (it is heard from) and an unknown one. A
-    /// later `Release` of those grants frees nothing; the node offering again is a new node.
+    /// answer, each in a turn of its own; a flow run only when it was not told of its grant yet. Refused for good for a
+    /// live node (it is heard from) and an unknown one. A later `Release` of those grants frees nothing; the node
+    /// offering again is a new node.
     Gone {
         /// The node; its status is `silent`.
         #[schemars(length(min = 1, max = 200))]
         node: String,
     },
-    /// Sends `holder` its `gone` answer for `grant` on `node`, to `to` as `messageType`: sent by the pool to itself for
-    /// each holder of a node declared gone, with a retry policy, so a failing target fails only its own answer.
+    /// Sends `holder` its `gone` answer for `grant` on `node`, to `to` as `messageType`, or to the flow run `to` as the
+    /// `Reply` to `replyRequest`: sent by the pool to itself for each holder of a node declared gone that is told, with
+    /// a retry policy, so a failing target fails only its own answer. It has exactly one of `messageType` and
+    /// `replyRequest`.
     TellGone {
         /// The holder.
         #[schemars(length(min = 1, max = 200))]
@@ -252,11 +277,16 @@ pub enum PlacementMsg {
         /// The node that is gone.
         #[schemars(length(min = 1, max = 200))]
         node: String,
-        /// The target of its answers.
+        /// The target of its answers: an actor, or the flow run of `replyRequest`.
         to: ActorAddress,
-        /// The message type of its answers; not empty, at most 200 characters, without NUL.
+        /// The message type of its answers, for an actor; not empty, at most 200 characters, without NUL. Absent for a
+        /// flow run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(min = 1, max = 200))]
-        message_type: String,
+        message_type: Option<String>,
+        /// The id of the request message of the flow run `to`. Absent for an actor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_request: Option<MessageId>,
     },
     /// A message of the pool itself ended `failed`: a `Notify` that failed for a holder never told of its grant frees
     /// that place, as the holder never learned it. A failure of a watched target's message changes nothing. Only a
@@ -344,8 +374,52 @@ impl PlacementMsg {
     ) -> Result<Self, InvalidPlacement> {
         let to = target.address().map_err(|e| InvalidPlacement(e.to_string()))?;
         let (holder, message_type) = (holder.into(), message_type.into());
-        let needs = check_ask(&holder, needs.into_iter().map(Into::into).collect(), &message_type)?;
+        let needs = check_ask(&holder, needs.into_iter().map(Into::into).collect(), Some(&message_type))?;
         Ok(PlacementMsg::Ask { holder, needs, to, message_type })
+    }
+
+    /// The builder of an `AskWithReply` of a place for `holder` on a node with every one of `needs`, which
+    /// [`Step::request`](crate::Step::request) takes, so that a flow run holds a place with one request and one wait
+    /// (ADR 0091); the needs are sorted and duplicates removed. Fails for a holder id that is empty, longer than 200
+    /// characters or holds a NUL, more than 32 needs, and a need that is empty, longer than 100 characters or holds a
+    /// NUL, before anything is sent.
+    ///
+    /// The run gets exactly one answer: `granted` with the node to pin its work to, `refused` with the reason,
+    /// `cancelled`, or `gone` when the node is declared gone before the run was told of its grant. Wait for it without
+    /// a deadline: a wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run
+    /// then holds that place until it is deleted. To stop waiting, send `Cancel` and wait on the same request. In the
+    /// cleanup, ask [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Cancel`, then wait, which
+    /// ends with `cancelled`, or with `granted` when the grant crossed the cancel; `granted` means `Release`; the other
+    /// kinds leave nothing to do. A run told of its grant hears nothing when its node is declared gone later: the pool
+    /// frees the place.
+    ///
+    /// Use one holder id per run instance and attempt: an ask that repeats an id in the books keeps the first target,
+    /// so a second run, or a run created again at the same address whose ask reaches the pool before the pool handled
+    /// the old run's deletion, is never answered. Draw the id once in a step, such as a UUID, so the journal keeps it
+    /// across replays. An operator's `Release` of a grant whose run was not told yet leaves the run's wait open:
+    /// cancel the run instead. The deletion of the run frees its place, also when work it started on the node still
+    /// runs.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Placement, PlacementAnswer, PlacementAnswerKind, PlacementMsg, Step};
+    ///
+    /// async fn place(step: &mut Step, id: &str) -> Result<Option<String>, HandlerError> {
+    ///     let pool = Placement::named("docker");
+    ///     let place = step.request("place", &pool, PlacementMsg::ask_with(id, ["docker"])?).await?;
+    ///     let answer: PlacementAnswer = step.wait("placed", &place).await?;
+    ///     Ok(answer.node.filter(|_| answer.kind == PlacementAnswerKind::Granted))
+    /// }
+    ///
+    /// assert!(PlacementMsg::ask_with("run-17", (0..33).map(|i| format!("need-{i}"))).is_err());
+    /// ```
+    pub fn ask_with<L: Into<String>>(
+        holder: impl Into<String>,
+        needs: impl IntoIterator<Item = L>,
+    ) -> Result<impl FnOnce(ReplyTo<PlacementAnswer>) -> PlacementMsg + Send, InvalidPlacement> {
+        let holder = holder.into();
+        let needs = check_ask(&holder, needs.into_iter().map(Into::into).collect(), None)?;
+        Ok(move |reply| PlacementMsg::AskWithReply { holder, needs, reply })
     }
 
     /// A `Release` of the place `holder` holds under `grant`. Fails for a holder id out of bounds.
@@ -406,6 +480,8 @@ pub enum PlacementAnswerKind {
     /// The node of the holder's place was declared gone, with the grant number and the node: the place is no longer
     /// counted, and what ran there may still run.
     Gone,
+    /// A `Cancel` took the waiting ask of a flow run out of the line: it is never granted. Only a flow run gets it.
+    Cancelled,
 }
 
 /// Why a pool refused an ask.
@@ -420,8 +496,8 @@ pub enum PlacementRefusal {
     PoolFull,
 }
 
-/// An answer of a pool to an ask, sent to its target as the message type of its `Ask`. A host's family takes it as a
-/// variant such as `Placed(PlacementAnswer)`.
+/// An answer of a pool to an ask, sent to its target as the message type of its `Ask`, or to a flow run as the `Reply`
+/// to its `AskWithReply`. A host's family takes it as a variant such as `Placed(PlacementAnswer)`.
 ///
 /// On the wire: `{"pool":"runners","holder":"run-17","kind":"granted","grant":4,"node":"factory-mac-1"}`; `grant` and
 /// `node` are written only for `granted` and `gone`, `reason` only for `refused`.
@@ -455,11 +531,17 @@ pub struct PlacementHolder {
     /// The needs of its ask, sorted, each once; at most 32, each 1 through 100 characters without NUL.
     #[schemars(length(max = 32), inner(length(min = 1, max = 100)), extend("uniqueItems" = true))]
     pub needs: Vec<String>,
-    /// The target of its answers.
+    /// The target of its answers: an actor, or the flow run of `replyRequest`.
     pub to: ActorAddress,
-    /// The message type of its answers; not empty, at most 200 characters, without NUL.
+    /// The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent
+    /// for an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 200))]
-    pub message_type: String,
+    pub message_type: Option<String>,
+    /// The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the
+    /// `Reply` to it. Absent for an ask of an actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_request: Option<MessageId>,
     /// Its grant number: at least 1, below the pool's `nextGrant`.
     #[schemars(range(min = 1))]
     pub grant: u64,
@@ -487,11 +569,17 @@ pub struct PlacementAsk {
     /// The labels a node must have, sorted, each once; at most 32, each 1 through 100 characters without NUL.
     #[schemars(length(max = 32), inner(length(min = 1, max = 100)), extend("uniqueItems" = true))]
     pub needs: Vec<String>,
-    /// The target of its answers.
+    /// The target of its answers: an actor, or the flow run of `replyRequest`.
     pub to: ActorAddress,
-    /// The message type of its answers; not empty, at most 200 characters, without NUL.
+    /// The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent
+    /// for an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 200))]
-    pub message_type: String,
+    pub message_type: Option<String>,
+    /// The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the
+    /// `Reply` to it. Absent for an ask of an actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_request: Option<MessageId>,
     /// The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them
     /// on its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -956,11 +1044,13 @@ impl PlacementState {
             return Err(InvalidPlacement(format!("at most {MAX_BOOKS} asks wait, had {}", self.waiting.len())));
         }
         let mut seen = HashSet::new();
-        let held = self.holders.iter().map(|h| (&h.holder, &h.needs, &h.message_type, &h.headers, &h.correlation_id));
-        let waiting =
-            self.waiting.iter().map(|w| (&w.holder, &w.needs, &w.message_type, &w.headers, &w.correlation_id));
-        for (holder, needs, message_type, kept, correlation_id) in held.chain(waiting) {
-            check_ask_fields(holder, needs, message_type)?;
+        let held = self.holders.iter().map(|h| (&h.holder, &h.needs, &h.message_type, &h.reply_request, &h.headers));
+        let held = held.zip(self.holders.iter().map(|h| &h.correlation_id));
+        let waiting = self.waiting.iter().map(|w| (&w.holder, &w.needs, &w.message_type, &w.reply_request, &w.headers));
+        let waiting = waiting.zip(self.waiting.iter().map(|w| &w.correlation_id));
+        for ((holder, needs, message_type, reply_request, kept), correlation_id) in held.chain(waiting) {
+            check_target(holder, message_type.as_deref(), reply_request.as_ref())?;
+            check_ask_fields(holder, needs, message_type.as_deref())?;
             headers::check(kept, correlation_id.as_deref()).map_err(InvalidPlacement)?;
             if !sorted_once(needs) {
                 return Err(InvalidPlacement(format!("the needs of '{holder}' must be sorted, each once")));
@@ -1024,18 +1114,39 @@ fn check_offer(
     Ok(labels)
 }
 
-/// Checks the fields of an ask and gives its needs sorted, each once.
-fn check_ask(holder: &str, mut needs: Vec<String>, message_type: &str) -> Result<Vec<String>, InvalidPlacement> {
+/// Checks the fields of an ask, with the message type of an actor's, and gives its needs sorted, each once.
+fn check_ask(
+    holder: &str,
+    mut needs: Vec<String>,
+    message_type: Option<&str>,
+) -> Result<Vec<String>, InvalidPlacement> {
     check_ask_fields(holder, &needs, message_type)?;
     needs.sort();
     needs.dedup();
     Ok(needs)
 }
 
-fn check_ask_fields(holder: &str, needs: &[String], message_type: &str) -> Result<(), InvalidPlacement> {
+fn check_ask_fields(holder: &str, needs: &[String], message_type: Option<&str>) -> Result<(), InvalidPlacement> {
     check_holder(holder)?;
     check_labels(needs, "needs", "need")?;
-    check_message_type(message_type)
+    message_type.map_or(Ok(()), check_message_type)
+}
+
+/// Checks that the entry of `holder` has exactly one of a message type and a reply request.
+fn check_target(
+    holder: &str,
+    message_type: Option<&str>,
+    reply_request: Option<&MessageId>,
+) -> Result<(), InvalidPlacement> {
+    match (message_type, reply_request) {
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (Some(_), Some(_)) => {
+            Err(InvalidPlacement(format!("the holder '{holder}' has both a messageType and a replyRequest")))
+        }
+        (None, None) => {
+            Err(InvalidPlacement(format!("the holder '{holder}' has neither a messageType nor a replyRequest")))
+        }
+    }
 }
 
 fn check_holder(holder: &str) -> Result<(), InvalidPlacement> {
@@ -1196,12 +1307,19 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPlacement> {
 /// such as a grant after another holder's `Release` or a `gone` in an operator's turn, carries the asker's work id. An
 /// ask without a header stores none, and its answers then take that header of the turn that sends them.
 ///
+/// A flow run asks with `AskWithReply` (ADR 0091): its ask acts as an actor's, with the run as the target, and gets
+/// exactly one answer as the run's `Reply`, with the ask's headers and correlation id: `granted`, in its commit or
+/// later through a `Notify`; `refused` with its reason; `cancelled` in the commit of the `Cancel` that takes it out of
+/// the line; or `gone` through a `TellGone` when its node is declared gone before its `granted` committed. It never
+/// gets `queued`; a run told of its grant gets no `gone`, and its place is freed all the same. The pool watches the run
+/// as any target, so its deletion frees its places and takes its ask out of the line.
+///
 /// Silence is counted from the store time an offer was handled; due times are not run times, so a paused or slow pool
 /// marks a node late, never before its silence ended. A pool hosted only on its member nodes runs no check once they
 /// all go quiet. Bad input is refused for good with the state unchanged: a message out of bounds, a new contest past
 /// `maxNodes`, a `Configure` without a setting, a `Drain`, `Undrain` or `Gone` of an unknown node, a `Gone` of a live
-/// node, a `Check`, `Alert`, `Notify` or `TellGone` from another sender, and a notice or answer the send refuses; a
-/// read of the store that fails is tried again.
+/// node, a `Check`, `Alert`, `Notify` or `TellGone` from another sender, an ask whose target or run is the pool
+/// itself, and a notice or answer the send refuses; a read of the store that fails is tried again.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlacementActor;
 
@@ -1249,13 +1367,18 @@ impl Actor for PlacementActor {
                 configure(turn, configured)?;
             }
             PlacementMsg::Ask { holder, needs, to, message_type } => {
-                let needs = check_ask(&holder, needs, &message_type).map_err(HandlerError::permanent)?;
+                let needs = check_ask(&holder, needs, Some(&message_type)).map_err(HandlerError::permanent)?;
                 if &to == turn.self_address() {
                     return Err(HandlerError::permanent("an ask's target cannot be the pool itself"));
                 }
-                let kept = headers::kept(&turn.message().headers, turn.self_address());
-                let correlation_id = turn.message().correlation_id.clone();
-                ask(turn, PlacementAsk { holder, needs, to, message_type, headers: kept, correlation_id }).await?;
+                ask(turn, holder, needs, to, Some(message_type), None).await?;
+            }
+            PlacementMsg::AskWithReply { holder, needs, reply } => {
+                let needs = check_ask(&holder, needs, None).map_err(HandlerError::permanent)?;
+                if &reply.run == turn.self_address() {
+                    return Err(HandlerError::permanent("a reply route's run cannot be the pool itself"));
+                }
+                ask(turn, holder, needs, reply.run, None, Some(reply.request)).await?;
             }
             PlacementMsg::Release { holder, grant } => {
                 check_holder(&holder).map_err(HandlerError::permanent)?;
@@ -1266,7 +1389,12 @@ impl Actor for PlacementActor {
             PlacementMsg::Cancel { holder } => {
                 check_holder(&holder).map_err(HandlerError::permanent)?;
                 if let Some(i) = turn.state().waiting.iter().position(|w| w.holder == holder) {
-                    turn.state_mut().waiting.remove(i);
+                    let waiting = turn.state_mut().waiting.remove(i);
+                    let target = waiting.target();
+                    if target.is_route() {
+                        let cancelled = answer(turn, &holder, PlacementAnswerKind::Cancelled);
+                        tell(turn, &target, cancelled).await?;
+                    }
                 }
             }
             PlacementMsg::Notify { holder } => {
@@ -1280,17 +1408,25 @@ impl Actor for PlacementActor {
                 check_id("a node", &node).map_err(HandlerError::permanent)?;
                 declare_gone(turn, &node)?;
             }
-            PlacementMsg::TellGone { holder, grant, node, to, message_type } => {
+            PlacementMsg::TellGone { holder, grant, node, to, message_type, reply_request } => {
                 check_holder(&holder).map_err(HandlerError::permanent)?;
                 check_id("a node", &node).map_err(HandlerError::permanent)?;
-                check_message_type(&message_type).map_err(HandlerError::permanent)?;
+                check_target(&holder, message_type.as_deref(), reply_request.as_ref())
+                    .map_err(HandlerError::permanent)?;
+                if let Some(message_type) = &message_type {
+                    check_message_type(message_type).map_err(HandlerError::permanent)?;
+                }
                 refuse_foreign(turn, "TellGone")?;
                 let answer = PlacementAnswer {
                     grant: Some(grant),
                     node: Some(node),
                     ..answer(turn, &holder, PlacementAnswerKind::Gone)
                 };
-                tell(turn, &to, &message_type, answer).await?;
+                // The pool sent this message with the headers and the correlation id of the holder's ask.
+                let headers = headers::kept(&turn.message().headers, turn.self_address());
+                let correlation_id = turn.message().correlation_id.clone();
+                let target = AnswerTarget { to, message_type, reply_request, headers, correlation_id };
+                tell(turn, &target, answer).await?;
             }
             PlacementMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed),
             PlacementMsg::Stopped(stopped) if turn.message().notification => went_away(turn, &stopped.actor),
@@ -1361,7 +1497,8 @@ fn drain(turn: &mut Turn<PlacementActor>, node: &str, draining: bool) -> Handler
 }
 
 /// Removes a silent `node` with its holders and sends the pool a `TellGone` for each, with the shared retry policy and
-/// the headers and correlation id of the holder's ask; refused for good for a live or unknown node.
+/// the headers and correlation id of the holder's ask, except for a flow run told of its grant, which took its one
+/// answer; refused for good for a live or unknown node.
 fn declare_gone(turn: &mut Turn<PlacementActor>, node: &str) -> HandlerResult {
     match turn.state().nodes.get(node).map(|n| n.status) {
         None => return Err(HandlerError::permanent(format!("the pool does not know the node '{node}'"))),
@@ -1374,9 +1511,25 @@ fn declare_gone(turn: &mut Turn<PlacementActor>, node: &str) -> HandlerResult {
     state.nodes.remove(node);
     let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.holders).into_iter().partition(|h| h.node == node);
     state.holders = kept;
-    for PlacementHolder { holder, to, message_type, grant, node, headers: kept, correlation_id, .. } in gone {
+    for gone in gone {
+        let PlacementHolder {
+            holder,
+            to,
+            message_type,
+            reply_request,
+            grant,
+            node,
+            notified,
+            headers: kept,
+            correlation_id,
+            ..
+        } = gone;
+        if reply_request.is_some() && notified {
+            continue;
+        }
         let options = headers::step_options(&kept, correlation_id.as_deref());
-        turn.send_self_with(PlacementMsg::TellGone { holder, grant, node, to, message_type }, options)?;
+        let tell = PlacementMsg::TellGone { holder, grant, node, to, message_type, reply_request };
+        turn.send_self_with(tell, options)?;
     }
     Ok(())
 }
@@ -1416,23 +1569,78 @@ fn place<'a>(state: &PlacementState, free: &BTreeMap<&'a str, u32>, needs: &[Str
     best.map(|(node, _)| node)
 }
 
-/// Answers an `Ask` in this commit: again for a holder id in the books, otherwise by a grant, a place in the line, or a
-/// refusal that records nothing.
-async fn ask(turn: &mut Turn<PlacementActor>, ask: PlacementAsk) -> HandlerResult {
+/// Where the answers of an ask go, with what they carry: an actor in a message type, or a flow run as the `Reply` to
+/// its request message, with the ask's kept headers and correlation id.
+struct AnswerTarget {
+    to: ActorAddress,
+    message_type: Option<String>,
+    reply_request: Option<MessageId>,
+    headers: BTreeMap<String, String>,
+    correlation_id: Option<String>,
+}
+
+impl AnswerTarget {
+    /// True for a flow run's reply route.
+    fn is_route(&self) -> bool {
+        self.reply_request.is_some()
+    }
+}
+
+impl PlacementHolder {
+    fn target(&self) -> AnswerTarget {
+        AnswerTarget {
+            to: self.to.clone(),
+            message_type: self.message_type.clone(),
+            reply_request: self.reply_request.clone(),
+            headers: self.headers.clone(),
+            correlation_id: self.correlation_id.clone(),
+        }
+    }
+}
+
+impl PlacementAsk {
+    fn target(&self) -> AnswerTarget {
+        AnswerTarget {
+            to: self.to.clone(),
+            message_type: self.message_type.clone(),
+            reply_request: self.reply_request.clone(),
+            headers: self.headers.clone(),
+            correlation_id: self.correlation_id.clone(),
+        }
+    }
+}
+
+/// Answers an `Ask` or `AskWithReply` in this commit: again for a holder id in the books, through its first target,
+/// otherwise by a grant, a place in the line, or a refusal that records nothing. A flow run gets no `queued`.
+async fn ask(
+    turn: &mut Turn<PlacementActor>,
+    holder: String,
+    needs: Vec<String>,
+    to: ActorAddress,
+    message_type: Option<String>,
+    reply_request: Option<MessageId>,
+) -> HandlerResult {
     let state = turn.state();
-    if let Some(i) = state.holders.iter().position(|h| h.holder == ask.holder) {
+    if let Some(i) = state.holders.iter().position(|h| h.holder == holder) {
         let h = &state.holders[i];
-        let (to, message_type) = (h.to.clone(), h.message_type.clone());
-        let answer = granted(turn, &ask.holder, h.grant, h.node.clone());
-        tell(turn, &to, &message_type, answer).await?;
+        let (target, answer) = (h.target(), granted(turn, &holder, h.grant, h.node.clone()));
+        tell(turn, &target, answer).await?;
         turn.state_mut().holders[i].notified = true;
         return Ok(());
     }
-    if let Some(w) = state.waiting.iter().find(|w| w.holder == ask.holder) {
-        let (to, message_type) = (w.to.clone(), w.message_type.clone());
-        let answer = answer(turn, &ask.holder, PlacementAnswerKind::Queued);
-        return tell(turn, &to, &message_type, answer).await;
+    if let Some(w) = state.waiting.iter().find(|w| w.holder == holder) {
+        let target = w.target();
+        if target.is_route() {
+            return Ok(());
+        }
+        let answer = answer(turn, &holder, PlacementAnswerKind::Queued);
+        return tell(turn, &target, answer).await;
     }
+    let kept = headers::kept(&turn.message().headers, turn.self_address());
+    let correlation_id = turn.message().correlation_id.clone();
+    let ask = PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id };
+    let target = ask.target();
+    let state = turn.state();
     if !state.nodes.values().any(|n| has_needs(&n.labels, &ask.needs)) {
         return refuse(turn, &ask, PlacementRefusal::NoNode).await;
     }
@@ -1444,18 +1652,30 @@ async fn ask(turn: &mut Turn<PlacementActor>, ask: PlacementAsk) -> HandlerResul
             let grant = state.next_grant;
             let next_grant = next_grant(grant)?;
             let answer = granted(turn, &ask.holder, grant, node.clone());
-            tell(turn, &ask.to, &ask.message_type, answer).await?;
+            tell(turn, &target, answer).await?;
             let state = turn.state_mut();
             state.next_grant = next_grant;
-            let PlacementAsk { holder, needs, to, message_type, headers, correlation_id } = ask;
+            let PlacementAsk { holder, needs, to, message_type, reply_request, headers, correlation_id } = ask;
             let notified = true;
-            let record =
-                PlacementHolder { holder, needs, to, message_type, grant, node, notified, headers, correlation_id };
+            let record = PlacementHolder {
+                holder,
+                needs,
+                to,
+                message_type,
+                reply_request,
+                grant,
+                node,
+                notified,
+                headers,
+                correlation_id,
+            };
             state.holders.push(record);
         }
         _ if state.waiting.len() < state.max_waiting as usize => {
-            let answer = answer(turn, &ask.holder, PlacementAnswerKind::Queued);
-            tell(turn, &ask.to, &ask.message_type, answer).await?;
+            if !target.is_route() {
+                let answer = answer(turn, &ask.holder, PlacementAnswerKind::Queued);
+                tell(turn, &target, answer).await?;
+            }
             turn.state_mut().waiting.push(ask);
         }
         Some(_) => refuse(turn, &ask, PlacementRefusal::PoolFull).await?,
@@ -1501,13 +1721,23 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
             turn.state_mut().waiting.push(waiting);
             continue;
         };
-        let PlacementAsk { holder, needs, to, message_type, headers: kept, correlation_id } = waiting;
+        let PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id } = waiting;
         let grant = turn.state().next_grant;
         let next_grant = next_grant(grant)?;
         let options = headers::step_options(&kept, correlation_id.as_deref());
         let (name, notified) = (holder.clone(), false);
-        let record =
-            PlacementHolder { holder, needs, to, message_type, grant, node, notified, headers: kept, correlation_id };
+        let record = PlacementHolder {
+            holder,
+            needs,
+            to,
+            message_type,
+            reply_request,
+            grant,
+            node,
+            notified,
+            headers: kept,
+            correlation_id,
+        };
         let state = turn.state_mut();
         state.next_grant = next_grant;
         state.holders.push(record);
@@ -1522,9 +1752,8 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
 async fn notify(turn: &mut Turn<PlacementActor>, holder: &str) -> HandlerResult {
     let Some(i) = turn.state().holders.iter().position(|h| h.holder == holder) else { return Ok(()) };
     let h = &turn.state().holders[i];
-    let (to, message_type, grant, node) = (h.to.clone(), h.message_type.clone(), h.grant, h.node.clone());
-    let answer = granted(turn, holder, grant, node);
-    tell(turn, &to, &message_type, answer).await?;
+    let (target, answer) = (h.target(), granted(turn, holder, h.grant, h.node.clone()));
+    tell(turn, &target, answer).await?;
     turn.state_mut().holders[i].notified = true;
     Ok(())
 }
@@ -1560,20 +1789,29 @@ fn granted(turn: &Turn<PlacementActor>, holder: &str, grant: u64, node: String) 
 /// Answers `ask` with `refused` and `reason`, recording nothing.
 async fn refuse(turn: &mut Turn<PlacementActor>, ask: &PlacementAsk, reason: PlacementRefusal) -> HandlerResult {
     let answer = PlacementAnswer { reason: Some(reason), ..answer(turn, &ask.holder, PlacementAnswerKind::Refused) };
-    tell(turn, &ask.to, &ask.message_type, answer).await
+    tell(turn, &ask.target(), answer).await
 }
 
-/// Sends an answer to the target of an ask, with the shared retry policy and this message's correlation id. A send the
+/// Sends an answer to where an ask's answers go, with the shared retry policy: to an actor with this message's
+/// correlation id, or to a flow run as the `Reply` to its request with the ask's headers and correlation id. A send the
 /// registry refuses is refused for good; a failed read of the store is tried again.
-async fn tell(
-    turn: &mut Turn<PlacementActor>,
-    to: &ActorAddress,
-    message_type: &str,
-    answer: PlacementAnswer,
-) -> HandlerResult {
-    let mut options = SendOptions::new().retry(retry_policy());
-    options.correlation_id = turn.message().correlation_id.clone();
-    match turn.send_raw(to, message_type, serde_json::to_value(answer)?, options).await {
+async fn tell(turn: &mut Turn<PlacementActor>, target: &AnswerTarget, answer: PlacementAnswer) -> HandlerResult {
+    let sent = match &target.reply_request {
+        Some(id) => match ReplyTo::<PlacementAnswer>::new(target.to.clone(), id.clone()).encode(&answer) {
+            Ok((run, encoded)) => {
+                let options = headers::step_options(&target.headers, target.correlation_id.as_deref());
+                turn.send_raw(&run, &encoded.message_type, encoded.payload, options).await
+            }
+            Err(e) => Err(e),
+        },
+        None => {
+            let mut options = SendOptions::new().retry(retry_policy());
+            options.correlation_id = turn.message().correlation_id.clone();
+            let message_type = target.message_type.as_deref().unwrap_or_default();
+            turn.send_raw(&target.to, message_type, serde_json::to_value(answer)?, options).await
+        }
+    };
+    match sent {
         Ok(_) => Ok(()),
         // Tried again by the retry policy of the incoming message.
         Err(e @ TurnError::Store(_)) => Err(e.into()),
@@ -2132,6 +2370,60 @@ mod tests {
         assert_eq!(PlacementMsg::release("h", 4).unwrap(), PlacementMsg::Release { holder: "h".into(), grant: 4 });
         assert_eq!(PlacementMsg::cancel("h").unwrap(), PlacementMsg::Cancel { holder: "h".into() });
         assert!(PlacementMsg::release("", 4).is_err() && PlacementMsg::cancel("h".repeat(201)).is_err());
+    }
+
+    /// Scenario: Bad needs in a flow.
+    #[test]
+    fn the_ask_with_helper_checks_its_fields_sorts_the_needs_and_builds_the_route_message() {
+        let route: ReplyTo<PlacementAnswer> =
+            serde_json::from_value(serde_json::json!({"run": "agent/r1", "request": "m1"})).unwrap();
+        let build = PlacementMsg::ask_with("r1", ["docker", "arm64", "docker"]).unwrap();
+        assert_eq!(
+            serde_json::to_value(build(route)).unwrap(),
+            serde_json::json!({"type": "AskWithReply", "holder": "r1", "needs": ["arm64", "docker"],
+                "reply": {"run": "agent/r1", "request": "m1"}})
+        );
+        let too_many: Vec<String> = (0..=MAX_LABELS).map(|n| format!("l{n}")).collect();
+        for (holder, needs, why) in [
+            ("".to_owned(), vec![], "a holder id"),
+            ("h".repeat(201), vec![], "a holder id"),
+            ("h".to_owned(), too_many, "at most 32 needs"),
+            ("h".to_owned(), vec!["".to_owned()], "a need"),
+        ] {
+            let built = PlacementMsg::ask_with(&holder, needs).map(|_| ());
+            assert!(built.as_ref().is_err_and(|e| e.to_string().contains(why)), "{built:?} for {why}");
+        }
+    }
+
+    /// Scenario: A state with both targets; State from before the change.
+    #[test]
+    fn a_holder_or_waiting_ask_has_exactly_one_of_a_message_type_and_a_reply_request() {
+        let nodes = serde_json::json!({"a": node("silent")});
+        let books = |extra: serde_json::Value| {
+            let mut json = state(serde_json::json!({"nodes": nodes, "nextGrant": 2}));
+            json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            json
+        };
+        let route = |mut entry: serde_json::Value| {
+            let object = entry.as_object_mut().unwrap();
+            object.remove("messageType");
+            object.insert("replyRequest".into(), "m1".into());
+            entry
+        };
+        let ok = books(serde_json::json!({"holders": [route(holder("h1", 1, "a"))],
+            "waiting": [route(waiting("w1")), waiting("w2")]}));
+        let decoded = decode(ok).unwrap();
+        assert_eq!(decoded.holders[0].reply_request.as_ref().map(MessageId::as_str), Some("m1"));
+        assert_eq!(decoded.waiting[1].message_type.as_deref(), Some("Placed"), "an old entry decodes");
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["waiting"][0], route(waiting("w1")));
+        let mut both = route(waiting("w1"));
+        both["messageType"] = "Placed".into();
+        let mut neither = route(waiting("w1"));
+        neither.as_object_mut().unwrap().remove("replyRequest");
+        for (entry, why) in [(both, "has both"), (neither, "has neither")] {
+            let decoded = decode(books(serde_json::json!({"waiting": [entry]})));
+            assert!(decoded.as_ref().is_err_and(|e| e.to_string().contains(why)), "{decoded:?} for {why}");
+        }
     }
 
     #[test]
