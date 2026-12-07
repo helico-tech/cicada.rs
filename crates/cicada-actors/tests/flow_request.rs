@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::store::{Message, OutcomeStatus};
+use cicada::store::{Message, NodeId, OutcomeStatus};
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, ReplyRoute, ReplyTo, Step, Target,
 };
@@ -61,11 +61,13 @@ async fn child_state(test: &TestActors, key: &str) -> FlowState<Job, Value> {
     test.state(&child(key)).await
 }
 
-/// What `test.parent` starts: the child run `key` doing `job`.
+/// What `test.parent` starts: the child run `key` doing `job`, pinned to `pin` when given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 struct Call {
     key: String,
     job: Job,
+    #[serde(default)]
+    pin: Option<NodeId>,
 }
 
 /// `test.parent`: starts its child run with `request_flow`, waits for it and returns the outcome, with a done output
@@ -80,7 +82,11 @@ impl Flow for Parent {
     async fn run(&self, step: &mut Step, call: Call) -> Result<FlowOutcome<Value>, HandlerError> {
         let run = child(&call.key);
         let initial = FlowState::new(call.job);
-        let request = step.request_flow::<Child>("start", Target::child(&run, &initial)).await?;
+        let target = match call.pin {
+            Some(node) => Target::child(&run, &initial).pinned_to(node),
+            None => Target::child(&run, &initial),
+        };
+        let request = step.request_flow::<Child>("start", target).await?;
         Ok(match step.wait("outcome", &request).await? {
             FlowOutcome::FlowDone { run, output } if depth(&output) > 3 => {
                 FlowOutcome::FlowDone { run, output: json!({"depth": depth(&output)}) }
@@ -209,7 +215,8 @@ async fn start_with(test: &TestActors, key: &str, route: ReplyRoute<FlowOutcome<
 #[tokio::test(start_paused = true)]
 async fn a_flow_starts_and_awaits_a_child_run_and_gets_its_output() {
     let test = node().await;
-    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: returning(json!(7)) })).await;
+    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: returning(json!(7)), pin: None }))
+        .await;
     test.send(&parent("p"), FlowMsg::Continue).await;
     test.run_until_idle().await;
 
@@ -228,6 +235,23 @@ async fn a_flow_starts_and_awaits_a_child_run_and_gets_its_output() {
     assert!(test.failures().await.is_empty(), "nothing failed");
 }
 
+/// Scenario: A pinned child, of a flow request: the child run is created pinned, and runs on that node.
+#[tokio::test(start_paused = true)]
+async fn a_flow_request_pins_the_child_run_it_creates() {
+    let test = node().await;
+    let here = test.system().node_id().clone();
+    let call = Call { key: "c".into(), job: returning(json!(7)), pin: Some(here.clone()) };
+    test.create(&parent("p"), &FlowState::<_>::new(call)).await;
+    test.send(&parent("p"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+
+    let record = test.system().get_actor(&addr(&child("c"))).await.unwrap().unwrap();
+    assert_eq!((record.pinned_to, record.parent), (Some(here), Some(addr(&parent("p")))));
+    let parent = parent_state(&test, "p").await;
+    assert_eq!(parent.output, Some(FlowOutcome::FlowDone { run: addr(&child("c")), output: json!(7) }));
+    request_of(&parent);
+}
+
 /// The message id of the parent's request `start`.
 fn request_of(state: &FlowState<Call, FlowOutcome<Value>>) -> String {
     match &state.journal[0] {
@@ -244,7 +268,7 @@ fn request_of(state: &FlowState<Call, FlowOutcome<Value>>) -> String {
 async fn a_flow_caller_gets_the_failed_and_the_cancelled_ends() {
     let test = node().await;
     let failing = Job { fail: true, ..Job::default() };
-    test.create(&parent("f"), &FlowState::<_>::new(Call { key: "cf".into(), job: failing })).await;
+    test.create(&parent("f"), &FlowState::<_>::new(Call { key: "cf".into(), job: failing, pin: None })).await;
     test.send(&parent("f"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     let reason = "the job failed".to_owned();
@@ -255,7 +279,7 @@ async fn a_flow_caller_gets_the_failed_and_the_cancelled_ends() {
     assert_eq!(child_state(&test, "cf").await.cleanup.len(), 1, "the cleanup ran first");
 
     let sleeping = Job { sleep: 60, ..Job::default() };
-    test.create(&parent("x"), &FlowState::<_>::new(Call { key: "cx".into(), job: sleeping })).await;
+    test.create(&parent("x"), &FlowState::<_>::new(Call { key: "cx".into(), job: sleeping, pin: None })).await;
     test.send(&parent("x"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(child_state(&test, "cx").await.status, FlowStatus::Running, "the child sleeps");
@@ -450,7 +474,7 @@ async fn a_purged_outcome_continue_is_sent_again_by_a_public_continue() {
 async fn an_output_sixty_levels_deep_is_replied() {
     let test = node().await;
     let deep = Job { depth: 60, ..returning(json!(1)) };
-    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: deep })).await;
+    test.create(&parent("p"), &FlowState::<_>::new(Call { key: "c".into(), job: deep, pin: None })).await;
     test.send(&parent("p"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert!(test.failures().await.is_empty(), "nothing failed");

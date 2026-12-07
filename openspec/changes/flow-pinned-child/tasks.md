@@ -3,12 +3,12 @@
 Normal lane. Version: 0.31.0. Follow `design.md`; the spec is `specs/flow-sends`. From Factory's agent-run ask of
 2026-12-07 (owner: F1).
 
-- [ ] 1. **`Target::pinned_to`.** Decisions 1 and 2 in `crates/cicada-actors/src/flow.rs`: the method on every
+- [x] 1. **`Target::pinned_to`.** Decisions 1 and 2 in `crates/cicada-actors/src/flow.rs`: the method on every
   `Target`, with rustdoc (chain it after `create` or `child`; a pin is fixed at the create; replay does not check it),
   and the misuse refusal in `prepare` for a pin without a create. Verify: `cargo test -p cicada-actors --lib flow` and
   a test in `tests/flow.rs` that `Target::existing(&a).pinned_to(node)` fails the turn permanently with the misuse
   message, without new actor effects or progress, and the run stays in its phase.
-- [ ] 2. **The pinned create.** Decisions 3 and 4: the pin in the `Outbox`, and `apply` creating with
+- [x] 2. **The pinned create.** Decisions 3 and 4: the pin in the `Outbox`, and `apply` creating with
   `create_raw_with` or `create_child_raw_with` and `CreateOptions::new().pinned_to(node)`. The journal entry stays as it
   is. Verify: `cargo test -p cicada-actors --test flow` with virtual-time tests that a pinned child, a pinned
   independent actor and a pinned child run of `request_flow` have `pinned_to == Some(node)` in their snapshots; that a

@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::store::NodeId;
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
 use serde::de::DeserializeOwned;
@@ -1016,16 +1017,18 @@ fn check_id(id: &str) -> Result<(), String> {
 /// that only for a new entry, never on replay.
 ///
 /// A plain `&ref` converts into a target that exists already; [`Target::create`] and [`Target::child`] create it in the
-/// same commit, before the message, by the rules of [`Turn::create_raw`] and [`Turn::create_child_raw`].
+/// same commit, before the message, by the rules of [`Turn::create_raw`] and [`Turn::create_child_raw`], pinned to a
+/// node with [`Target::pinned_to`].
 pub struct Target<'a, R, S: ?Sized = ()> {
     actor: &'a R,
     create: Option<(&'a S, CreateKind)>,
+    pin: Option<NodeId>,
 }
 
 impl<'a, R> Target<'a, R> {
     /// The actor `actor`, which must exist when the send commits; the same as `&actor`.
     pub fn existing(actor: &'a R) -> Self {
-        Self { actor, create: None }
+        Self { actor, create: None, pin: None }
     }
 }
 
@@ -1033,14 +1036,27 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// The actor `actor`, created as an independent actor with `state` in the same commit; an actor that exists already
     /// keeps its state. The state is still checked for `null`, a NUL character and its depth.
     pub fn create(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Independent)) }
+        Self { actor, create: Some((state, CreateKind::Independent)), pin: None }
     }
 
     /// The actor `actor`, created as a child of the run with `state` in the same commit: deleting the run removes it. A
     /// child of the run that exists already keeps its state; an actor that exists with another parent, or with none,
     /// rejects the commit.
     pub fn child(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Child)) }
+        Self { actor, create: Some((state, CreateKind::Child)), pin: None }
+    }
+
+    /// This target, created pinned to the claim owner `node` (ADR 0052): chain it after [`Target::create`] or
+    /// [`Target::child`], as `Target::child(&job, &initial).pinned_to(node)`. Only the owner with that id runs the new
+    /// actor's turns, as with [`CreateOptions::pinned_to`].
+    ///
+    /// A pin is fixed at the create: an actor that exists already keeps its own pin, or none, and a target the send
+    /// does not create, such as [`Target::existing`], fails the turn permanently. A pin over 200 characters or with a
+    /// NUL fails the turn permanently at the commit, also when the target exists. The pin is not saved in the journal,
+    /// as the initial state is not: replay creates nothing and does not check it.
+    pub fn pinned_to(mut self, node: NodeId) -> Self {
+        self.pin = Some(node);
+        self
     }
 }
 
@@ -1052,7 +1068,10 @@ impl<'a, R> From<&'a R> for Target<'a, R> {
 
 impl<R, S: ?Sized> fmt::Debug for Target<'_, R, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Target").field("create", &self.create.map(|(_, kind)| kind)).finish_non_exhaustive()
+        f.debug_struct("Target")
+            .field("create", &self.create.map(|(_, kind)| kind))
+            .field("pin", &self.pin)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1237,6 +1256,8 @@ struct Outbox {
     payload: Value,
     /// The initial state of a create; the entry says which kind.
     state: Option<Value>,
+    /// The pin of a create; not saved, as the state is not.
+    pin: Option<NodeId>,
 }
 
 /// What the first new entry, the first sleep not yet due, the first open wait, or the first misuse, of an execution
@@ -2310,6 +2331,9 @@ impl Step {
         if address == self.address {
             return Err(format!("{kind} `{id}` names the run itself, {address}; a flow sends nothing to itself"));
         }
+        if target.pin.is_some() && target.create.is_none() {
+            return Err(format!("{kind} `{id}` pins a target it does not create"));
+        }
         let message = MessageId::random();
         let encoded = cicada::message::encode(&make(&message))
             .map_err(|e| format!("the message of {kind} `{id}` does not encode: {e}"))?;
@@ -2327,7 +2351,8 @@ impl Step {
             create: target.create.map(|(_, kind)| kind),
             reply: kind == "request",
         };
-        Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state }))
+        let pin = target.pin;
+        Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state, pin }))
     }
 
     /// Checks that the journal has room for the new entry `id`.
@@ -3153,9 +3178,14 @@ async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, out
         TurnError::Store(_) => HandlerError::new(SendFailed { kind, id: id.clone(), to: to.clone(), source: e }),
         e => HandlerError::permanent(format!("{kind} `{id}` to {to} is refused: {e}")),
     };
+    let options = outbox.pin.map_or_else(CreateOptions::new, |node| CreateOptions::new().pinned_to(node));
     match (create, outbox.state) {
-        (Some(CreateKind::Independent), Some(state)) => turn.create_raw(to, state).await.map_err(failed)?,
-        (Some(CreateKind::Child), Some(state)) => turn.create_child_raw(to, state).await.map_err(failed)?,
+        (Some(CreateKind::Independent), Some(state)) => {
+            turn.create_raw_with(to, state, options).await.map_err(failed)?
+        }
+        (Some(CreateKind::Child), Some(state)) => {
+            turn.create_child_raw_with(to, state, options).await.map_err(failed)?
+        }
         (None, None) => {}
         _ => unreachable!("a send creates exactly when it has an initial state"),
     }
@@ -3999,6 +4029,32 @@ mod send_tests {
         let other = FlowRun::<Myself>::named("other");
         assert!(block_on(step.send("sibling", &other, FlowMsg::Continue)).is_err());
         assert_eq!(latched(&step), "new sibling", "another run of the same type is no self target");
+    }
+
+    /// Scenario: A pin without a create, as far as the step goes; and a pin goes in the outbox, not the entry.
+    #[test]
+    fn a_pin_goes_in_the_outbox_and_needs_a_create() {
+        let node = NodeId::new("host-a").unwrap();
+        let counters = Arc::new(Counters::default());
+        let (target, initial) = (job(&counters), Initial(counters.clone()));
+        let mut step = execution(vec![]);
+        let to = Target::child(&target, &initial).pinned_to(node.clone());
+        assert!(block_on(step.send("start", to, Start(counters.clone()))).is_err());
+        let Some(Latch::New(JournalEntry::Send { create, .. }, Some(outbox))) = &step.latch else {
+            panic!("{}", latched(&step));
+        };
+        assert_eq!((*create, outbox.pin.as_ref()), (Some(CreateKind::Child), Some(&node)));
+
+        let counters = Arc::new(Counters::default());
+        let target = job(&counters);
+        let mut step = execution(vec![]);
+        assert!(block_on(step.send("go", Target::existing(&target).pinned_to(node), Start(counters.clone()))).is_err());
+        assert!(
+            latched(&step).starts_with("permanent send `go` pins a target it does not create"),
+            "{}",
+            latched(&step)
+        );
+        assert_eq!(counters.hits(), ["address"], "refused before the message is built");
     }
 
     /// Scenario: Replay misuse.

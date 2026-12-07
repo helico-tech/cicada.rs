@@ -208,7 +208,8 @@ enum Op {
     SwallowSleep { id: String },
     /// An error of the flow code itself, outside any step, when the probe plans one for `id`.
     Glitch { id: String },
-    /// A send of `message` to `worker/<to>`, with a create of `create` and the initial state `state` first.
+    /// A send of `message` to `worker/<to>`, with a create of `create` and the initial state `state` first, pinned
+    /// to `pin` when given.
     Send {
         id: String,
         to: String,
@@ -217,6 +218,8 @@ enum Op {
         create: Option<CreateKind>,
         #[serde(default)]
         state: Option<Shape>,
+        #[serde(default)]
+        pin: Option<String>,
     },
     /// A send to `ghost/_`, a type no node registers.
     SendGhost { id: String },
@@ -780,15 +783,17 @@ impl ScriptFlow {
                     return Err(HandlerError::msg("the flow glitched"));
                 }
             }
-            Op::Send { id, to, message, create, state } => {
+            Op::Send { id, to, message, create, state, pin } => {
                 let target = worker(&to);
                 let state = state.map(Shape::make);
                 match (create, &state) {
-                    (None, _) => step.send(&id, &target, message).await?,
+                    (None, _) => step.send(&id, pinned(Target::existing(&target), pin), message).await?,
                     (Some(CreateKind::Independent), Some(s)) => {
-                        step.send(&id, Target::create(&target, s), message).await?
+                        step.send(&id, pinned(Target::create(&target, s), pin), message).await?
                     }
-                    (Some(CreateKind::Child), Some(s)) => step.send(&id, Target::child(&target, s), message).await?,
+                    (Some(CreateKind::Child), Some(s)) => {
+                        step.send(&id, pinned(Target::child(&target, s), pin), message).await?
+                    }
                     (Some(_), None) => unreachable!("a create has a state"),
                 }
             }
@@ -1970,12 +1975,26 @@ async fn an_invalid_new_sleep_fails_for_good_and_keeps_earlier_progress() {
 
 /// A send of `message` to `worker/<to>`, with no create.
 fn send_op(id: &str, to: &str, message: WorkerMsg) -> Op {
-    Op::Send { id: id.into(), to: to.into(), message, create: None, state: None }
+    Op::Send { id: id.into(), to: to.into(), message, create: None, state: None, pin: None }
 }
 
 /// A send of `message` to `worker/<to>` that creates it first, of `kind`, with the initial state `shape`.
 fn create_op(id: &str, to: &str, kind: CreateKind, shape: Shape, message: WorkerMsg) -> Op {
-    Op::Send { id: id.into(), to: to.into(), message, create: Some(kind), state: Some(shape) }
+    Op::Send { id: id.into(), to: to.into(), message, create: Some(kind), state: Some(shape), pin: None }
+}
+
+/// The send `send`, pinned to `node`.
+fn pin_op(send: Op, node: &str) -> Op {
+    let Op::Send { id, to, message, create, state, .. } = send else { panic!("not a send: {send:?}") };
+    Op::Send { id, to, message, create, state, pin: Some(node.into()) }
+}
+
+/// `target`, pinned to `pin` when given; `<NUL>` in a pin stands for the NUL character that the input cannot hold.
+fn pinned<'a, R, S: ?Sized>(target: Target<'a, R, S>, pin: Option<String>) -> Target<'a, R, S> {
+    match pin {
+        Some(node) => target.pinned_to(NodeId::new(node.replace("<NUL>", "\0")).unwrap()),
+        None => target,
+    }
 }
 
 fn initial(n: u32) -> Shape {
@@ -2137,6 +2156,103 @@ async fn refused_targets_messages_and_initial_states_fail_for_good_without_effec
     start(&test, "deepest", script(vec![invalid(Shape::Deep { depth: 64 })])).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "deepest").await.status, FlowStatus::Done, "64 levels is the core's limit");
+}
+
+/// Scenarios: A pinned child; and Replay. The pin is in the snapshot, not in the journal entry, and a replay creates
+/// nothing again; an independent create is pinned the same way, and an unpinned one is unchanged.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_send_creates_its_target_pinned_and_replay_creates_nothing() {
+    let probe = Probe::default();
+    probe.plan("after", &[Act::Fail]);
+    let test = node(&probe).await;
+    let here = test.system().node_id().clone();
+    let ops = vec![
+        pin_op(create_op("away", "w1", CreateKind::Child, initial(5), WorkerMsg::Work), "elsewhere"),
+        pin_op(create_op("here", "w2", CreateKind::Independent, initial(1), WorkerMsg::Work), here.as_str()),
+        create_op("plain", "w3", CreateKind::Child, initial(0), WorkerMsg::Work),
+        op(|id| Op::Step { id }, "after"),
+    ];
+    start(&test, "k", script(ops)).await;
+    test.run_until_idle().await;
+    assert_eq!(journal(&test, "k").await, ["away", "here", "plain"], "`after` failed once");
+    let away = snapshot(&test, "w1").await.unwrap();
+    assert_eq!((away.pinned_to, away.parent), (Some(NodeId::new("elsewhere").unwrap()), Some(addr(&run("k")))));
+    assert_eq!(worker_state(&test, "w1").await.n, 5, "its message waits for the owner `elsewhere`");
+    assert_eq!(test.pending(&worker("w1")).await.len(), 1);
+    let free = snapshot(&test, "w2").await.unwrap();
+    assert_eq!((free.pinned_to, free.parent), (Some(here), None));
+    assert_eq!(worker_state(&test, "w2").await.n, 2, "pinned to this node, so it ran here");
+    let plain = snapshot(&test, "w3").await.unwrap();
+    assert_eq!((plain.pinned_to, plain.parent), (None, Some(addr(&run("k")))));
+    assert_eq!(worker_state(&test, "w3").await.n, 1);
+    let entries = serde_json::to_value(state(&test, "k").await.journal).unwrap();
+    let keys = |i: usize| entries[i].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!((keys(0), keys(1)), (keys(2), keys(2)), "no pin in the entry: {entries}");
+
+    for id in ["w1", "w2"] {
+        test.system().delete_actor(&addr(&worker(id))).await.unwrap();
+    }
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.ids(), ["after", "after"]);
+    for id in ["w1", "w2"] {
+        assert!(snapshot(&test, id).await.is_none(), "{id}: the replay created nothing again");
+    }
+}
+
+async fn snapshot(test: &TestActors, id: &str) -> Option<cicada::runtime::ActorSnapshot> {
+    test.system().get_actor(&addr(&worker(id))).await.unwrap()
+}
+
+/// A pinned create of an actor that exists, unpinned, keeps it unpinned.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_create_of_an_existing_actor_keeps_its_pin() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    test.create(&worker("kept"), &WorkerState::default()).await;
+    let send = create_op("go", "kept", CreateKind::Independent, initial(9), WorkerMsg::Work);
+    start(&test, "k", script(vec![pin_op(send, "elsewhere")])).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(snapshot(&test, "kept").await.unwrap().pinned_to, None, "still unpinned");
+    assert_eq!(worker_state(&test, "kept").await.n, 1, "its own state, then the message, here");
+}
+
+/// Scenarios: A pin without a create; and A pin out of bounds, at the commit, also when the target exists. Each fails
+/// the turn for good without actor effects or progress, and the run stays in its phase.
+#[tokio::test(start_paused = true)]
+async fn a_pin_without_a_create_or_out_of_bounds_fails_for_good_without_effects() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    test.create(&worker("w1"), &WorkerState::default()).await;
+    let x = || op(|id| Op::Step { id }, "x");
+    let long = "n".repeat(201);
+    let too_long = "pinnedTo is too long: 201 characters";
+    let create = |to: &str| create_op("go", to, CreateKind::Independent, initial(3), WorkerMsg::Work);
+    let child = |to: &str| create_op("go", to, CreateKind::Child, initial(3), WorkerMsg::Work);
+    let existing = pin_op(send_op("go", "w1", WorkerMsg::Work), "elsewhere");
+    let cases = [
+        ("existing", existing, "send `go` pins a target it does not create"),
+        ("long-new", pin_op(create("w2"), &long), too_long),
+        ("long-existing", pin_op(create("w1"), &long), too_long),
+        ("long-child", pin_op(child("w3"), &long), too_long),
+        ("nul", pin_op(create("w1"), "a<NUL>b"), "pinnedTo contains a NUL"),
+    ];
+    for (key, send, why) in cases {
+        let before = vec![saved("x", json!("r-x"))];
+        start_with(&test, key, restored(script(vec![x(), send]), before.clone())).await;
+        test.run_until_idle().await;
+        refused(&test, key, why).await;
+        refused(&test, key, "send `go`").await;
+        let after = state(&test, key).await;
+        assert_eq!((after.status, after.journal), (FlowStatus::Running, before), "{key}: no new progress");
+    }
+    assert_eq!(worker_state(&test, "w1").await, WorkerState::default(), "untouched");
+    assert!(test.pending(&worker("w1")).await.is_empty(), "nothing sent");
+    for id in ["w2", "w3"] {
+        assert!(snapshot(&test, id).await.is_none(), "{id}: not created");
+    }
+    assert!(probe.keys().is_empty());
 }
 
 /// Observer headers go on a flow's sends as on any send.
