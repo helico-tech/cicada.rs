@@ -281,6 +281,31 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.31.0
+
+**Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`.** So that a flow run can hold a
+permit and a place ([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md),
+[permit pool](../guide/actors.md#permit-pool), [placement pool](../guide/actors.md#placement-pool)), each gains a
+message (`AcquireWithReply`, `AskWithReply`), an answer kind (`cancelled`) and a state field (`replyRequest`), and
+`messageType` becomes optional; the placement pool's `TellGone` changes the same way. The contract hashes become
+`sha256:fe4129f0f45e3180c09a213fc756b3b99236bf1b34495620aa63efc9963a5d46` for `cicada.permits` and
+`sha256:98521051861bc8f54686784f09fdae832f490aff7b5020c85362c3e67a387f83` for `cicada.placement`. Their type names
+are fixed, so a cluster cannot host both versions: upgrade every host of these types in one maintenance window, as for
+[0.28.1](#upgrade-to-0281). States saved by 0.30 decode unchanged.
+
+- Where Rust builds a `PermitHolder`, `WaitingRequest`, `PlacementHolder`, `PlacementAsk` or
+  `PlacementMsg::TellGone` by its fields, `message_type: "…".into()` becomes `message_type: Some("…".into())`, with
+  `reply_request: None`. Code that reads `message_type` reads an `Option<String>`.
+- Add a `Cancelled` arm to exhaustive matches on `PermitNoticeKind` and `PlacementAnswerKind`. Actors are never sent
+  it.
+
+Rolling back to 0.30 needs a maintenance window too: once a 0.31 node has registered these types, a 0.30 node refuses
+them, as their contract hashes differ, whether or not a flow holds anything. A pool whose state holds a flow run's entry
+(one without `messageType`) does not load on 0.30 at all, so let flows release or cancel first.
+
+`Target::pinned_to` (a flow's pinned child, [sending to actors](../guide/actors.md#sending-to-actors)) is additive: the
+flow state's contract does not change. The store schema, the HTTP API and the guarantees do not change either.
+
 ## Upgrade to 0.30.0
 
 **`serve` requires auth** ([ADR 0090](../adr/0090-serve-requires-auth.md)). A binary that ran `serve` open now exits

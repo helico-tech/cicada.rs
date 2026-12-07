@@ -325,7 +325,7 @@ coordinate several independently committed decisions. Each extra conversation ad
 | Host follows state | A live handle can be held by any host | Periodic reads and reconnect logic | [Websocket session](../../examples/src/websocket_session.rs) |
 | Reconciled resource | An outside resource has a stable name | A poll turn per interval; one step per poll | [Containers](containers.md#the-container-actor) |
 | Job graph | Steps and dependencies arrive as data | One run actor; workers report per attempt | [Job graph](actors.md#job-graph) |
-| Permit pool | Jobs share a capacity across actors | A release per grant; nothing expires | [Permit pool](actors.md#permit-pool) |
+| Permit pool | Jobs share a capacity across actors and flow runs | A release per grant; nothing expires | [Permit pool](actors.md#permit-pool) |
 | Ready-made actor | A limiter, debouncer, batcher, scheduler or topic fits | Its particular contract and bounds | [Actors](actors.md) |
 
 ## Recognize design mistakes

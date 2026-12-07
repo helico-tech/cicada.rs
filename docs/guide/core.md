@@ -334,8 +334,9 @@ or `TurnError::Invalid` at a turn call. Repeated creates leave an existing actor
 `Exists` holds its snapshot. Creates of one address in one turn must agree on pin and child status. A child never
 inherits a pin. To move an actor, [delete and recreate](#control-effects) it as a new life; deletion removes its
 mailbox and descendants. The raw variants are `create_actor_with` / `create_actor_checked_with` outside a turn and
-`create_raw_with` / `create_child_raw_with` inside. Ready-made supervisor, flow and event create protocols have no
-placement option for the actors they create.
+`create_raw_with` / `create_child_raw_with` inside. The ready-made supervisor and event create protocols have no
+placement option for the actors they create; from 0.31.0 a flow pins the actor a send creates with
+[`Target::pinned_to`](actors.md#sending-to-actors).
 
 ### List actors with their state
 

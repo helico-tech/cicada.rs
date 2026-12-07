@@ -137,6 +137,8 @@ Version 0.21.0 changes the contract of every container job type and of every typ
 follow the [0.21.0 procedure](how-to/upgrading.md#upgrade-to-0210).
 Version 0.25.0 changes the contract of `cicada.placement`, whose fixed type name needs a maintenance window; follow
 the [0.25.0 procedure](how-to/upgrading.md#upgrade-to-0250).
+Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`, whose fixed type names need one
+maintenance window; follow the [0.31.0 procedure](how-to/upgrading.md#upgrade-to-0310).
 
 ## Releasing
 

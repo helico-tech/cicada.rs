@@ -487,20 +487,94 @@ async fn handle(&self, turn: &mut Turn<Self>, message: BuildMsg) -> HandlerResul
 | `queued` | Wait for `granted`; a repeated `Acquire` keeps the place in the queue |
 | `refused` | The queue was full and nothing was recorded: try later or give up |
 | `check` | An `Audit` asks. Release if the work is confirmed stopped, cancel if you gave up waiting, ignore it while working. Never start work on a `check` |
+| `cancelled` | From 0.31.0, only a flow run gets it, when a `Cancel` took its waiting request out of the queue; see **From a flow** |
 
 3. When the work ends, send `PermitsMsg::Release { request, grant }`. A release with another grant number is ignored,
    so a late release of an earlier grant frees nothing.
 
 Other messages: `Cancel { request }` takes a waiting request out of the queue and is ignored for a holder.
 `Resize { capacity }` grants to the queue on a growth and revokes nothing on a shrink; new grants then wait until fewer
-hold than the capacity. `Audit` sends a `check` to every request in the books and frees nothing; it skips a holder
-that has not been told of its grant yet.
+hold than the capacity. `Audit` sends a `check` to every request of an actor in the books (a flow run gets none) and
+frees nothing; it skips a holder that has not been told of its grant yet.
+
+**From a flow.** From 0.31.0 a [flow](#flows) run acquires a permit itself, without an actor that relays the notices
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)). Request it with `PermitsMsg::acquire_with` and wait
+once. The run gets exactly one answer: `granted` with the grant number, `refused` when the queue is full, or
+`cancelled`. It never gets `queued` or an audit's `check`. Here `fresh_id` stands for your source of unique IDs, such
+as a UUID:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{PermitNotice, Permits, PermitsMsg, Step};
+# fn fresh_id() -> String { "agent-run-1".into() }
+# async fn hold(step: &mut Step) -> HandlerResult {
+@@7
+# let _ = notice;
+# Ok(()) }
+-->
+```rust
+// One ID per run instance and attempt, drawn once in a step so that replay keeps it.
+let id: String = step.run("permit-id", |_key| async { Ok(fresh_id()) }).await?;
+let pool = Permits::named("agent-runs");
+let build = PermitsMsg::acquire_with(&id).map_err(HandlerError::permanent)?;
+let permit = step.request("permit", &pool, build).await?;
+// No deadline: a wait that times out drops a later `granted`.
+let notice: PermitNotice = step.wait("permitted", &permit).await?;
+```
+
+Keep `.map_err(HandlerError::permanent)`: with a plain `?` a bad request ID is a retried error, so it is retried
+before the run fails. In the [cleanup](#cleaning-up-after-a-cancel), ask what the main code got and give the permit
+back:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{Cleanup, MainReply, PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
+# async fn give_back(cleanup: &mut Cleanup) -> HandlerResult {
+@@14
+# Ok(()) }
+-->
+```rust
+let pool = Permits::named("agent-runs");
+let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
+let Some(id) = cleanup.main_result::<String>("permit-id")? else { return Ok(()) };
+let notice = match cleanup.main_reply(&permit)? {
+    MainReply::Open => {
+        cleanup.send("withdraw", &pool, PermitsMsg::Cancel { request: id.clone() }).await?;
+        cleanup.wait("withdrawn", &permit).await?
+    }
+    MainReply::Replied(notice) => notice,
+    MainReply::Closed => return Ok(()),
+};
+if let (PermitNoticeKind::Granted, Some(grant)) = (notice.kind, notice.grant) {
+    cleanup.send("release", &pool, PermitsMsg::Release { request: id, grant }).await?;
+}
+```
+
+A `Cancel` answers a waiting request `cancelled` in its own commit, so the cleanup's wait ends with `cancelled`, or
+with `granted` when the grant crossed the cancel; then it releases. Answers carry the headers and the correlation id
+of the request. The rustdoc of `PermitsMsg::acquire_with` has both parts, and the flow `Agent` in
+[permits.rs](../../crates/cicada-actors/tests/permits.rs) tests them.
+
+- Wait without a deadline. A wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and
+  the run then holds that permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request.
+- Use one request ID per run instance and attempt. A request that repeats an ID in the books keeps the first target,
+  so a second run never hears; so does a run created again at the same address whose request reaches the pool before
+  the pool handled the old run's deletion.
+- An operator's `Release` of a grant whose run was not told yet leaves the run's wait open: cancel the run instead.
 
 **What frees a permit.** Only a `Release` with the current grant number, or a grant notice that failed before it ever
 reached its holder. No timeout frees a permit. A holder deleted after it got its number keeps the permit: release
 before you delete a holder, or have an operator send `Release` with the number read from the pool's state. A `Cancel`
 that loses the race to its grant does nothing; the holder then gets `granted` for a request it cancelled, and must
 release it.
+
+This does not hold for a flow run that acquired with `acquire_with`: the pool watches the run, and its deletion frees
+its permit, or takes its request out of the queue, and grants the next waiter. That happens also when work the run
+started still runs, such as a container a run deleted before its cleanup leaves behind
+([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)): the pool may then grant past that work until
+it ends. Delete a run only after its cleanup, or remove its container too. Rarely, a run deleted and created again at
+the same address loses its permit or its queued request to the old run's `Stopped`, even with a fresh request ID, when
+that `Stopped` turn is retried after the new run's request.
 
 Every `Acquire` is answered in its own commit, so an `Acquire` whose target is gone records nothing. A repeated
 `Acquire` answers the first `Acquire`'s target with the same grant. A request ID is forgotten at its release: reusing
@@ -534,7 +608,8 @@ actors to; it releases the place with its grant number when done.
    `PlacementMsg::offer(node, instance, labels, places)` every 15 s while its probe answers; keep the interval well
    below the silence.
 4. From the work, send `PlacementMsg::ask(holder, needs, &target, message_type)`, and when it is done
-   `PlacementMsg::release(holder, grant)`.
+   `PlacementMsg::release(holder, grant)`. A flow run asks with `PlacementMsg::ask_with(holder, needs)` instead (see
+   **From a flow**).
 
 This example hosts a pool and an operator actor on virtual time: one offer, an ask that is granted and released, then
 silence:
@@ -742,6 +817,7 @@ ask whose target is gone fails and records nothing. A node fits when it is live,
 | `queued` | The ask waits in the line |
 | `refused` | With `reason`: `noNode` (no node of the pool, live or silent, has every need), `lineFull` (it must wait and the line is full) or `poolFull` (a place fits, but the pool holds `maxHolders` and the line is full) |
 | `gone` | Later, with `grant` and `node`: an operator declared the holder's node gone; see below. Match it too if you match the kinds exhaustively |
+| `cancelled` | From 0.31.0, only a flow run gets it, when a `Cancel` took its waiting ask out of the line; see **From a flow** |
 
 A repeated ask of a holder answers `granted` again with the same grant and node, one of a waiting ask `queued`; both
 keep the first ask's needs and target.
@@ -765,7 +841,39 @@ releases: only the target's delete frees its places. Places are freed per target
 one actor are both freed when it goes. The watch also tells the pool of every failed message of a target, each one an
 ignored turn, so a target with many failing messages adds load. An ask whose target is the pool itself is refused for
 good. The pool keeps at most one watch per distinct target, and only a `Stopped` the store wrote counts: one a client
-sends changes nothing.
+sends changes nothing. Rarely, a target deleted and created again at the same address loses its entries to the old
+actor's `Stopped`, even with a fresh holder id, when that `Stopped` turn is retried after the new actor's ask.
+
+**From a flow.** From 0.31.0 a [flow](#flows) run asks for a place itself
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)): request it with `PlacementMsg::ask_with(holder, needs)`
+and wait once. Draw the holder id once in a step, as for [a permit](#permit-pool), and keep
+`.map_err(HandlerError::permanent)`, so bad input fails the run rather than being retried:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{Placement, PlacementAnswer, PlacementMsg, Step};
+# async fn place(step: &mut Step, id: String) -> HandlerResult {
+@@4
+# let _ = answer;
+# Ok(()) }
+-->
+```rust
+let pool = Placement::named("docker");
+let build = PlacementMsg::ask_with(&id, ["docker"]).map_err(HandlerError::permanent)?;
+let place = step.request("place", &pool, build).await?;
+let answer: PlacementAnswer = step.wait("placed", &place).await?;
+```
+
+The run gets exactly one answer: `granted` with the grant and the node, `refused` with the reason, `cancelled`, or
+`gone` when its node is declared gone before the run was told of its grant. It never gets `queued`, and a repeat of a
+waiting ask gets nothing. Pin the work's actors to `answer.node` with [`Target::pinned_to`](#sending-to-actors). A run
+that was told of its grant hears nothing when its node is declared gone later: the pool frees the place, and the run
+learns nothing. The pool watches the run as any target, so its deletion frees its place or takes its ask out of the
+line. The cleanup is the one of the permit pool with `PlacementMsg::cancel(holder)` and
+`PlacementMsg::release(holder, grant)`; see the flow `Seeker` in
+[placement.rs](../../crates/cicada-actors/tests/placement.rs). The same cautions hold: no deadline on the wait,
+`Cancel` and then wait on the same request in the cleanup, one holder id per run instance and attempt, and cancel the
+run rather than `Release` a grant it was not told of.
 
 **Taking a node out of service.** Send `PlacementMsg::drain("factory-mac-1")?` to stop new places on a node while its
 running work finishes. A draining node keeps its holders and its offers, and its own offers do not clear the drain, so
@@ -775,10 +883,11 @@ it outlives a restart of the member. Asks that only that node could meet wait in
 When a node's machine will not come back, declare it gone once its status is `silent`:
 `PlacementMsg::gone("factory-mac-2")?`. The pool removes the node, frees its places and tells each of its holders a
 `gone` answer with its `grant` and `node`, each in a turn of its own, so a holder whose target is gone fails only its
-own answer. The holder decides: start the work again elsewhere with a fresh holder id, or fail it. A later `Release` of
-that grant frees nothing, and waiting asks stay in the line. `Gone` of a live node is refused, also one past its silence
-whose check has not run yet: drain it instead. The node offering again is a new node, not draining and without holders.
-Drain, undrain or gone of an unknown node is refused for good.
+own answer; a flow run already told of its grant hears nothing (see **From a flow**). The holder decides: start the work
+again elsewhere with a fresh holder id, or fail it. A later `Release` of that grant frees nothing, and waiting asks stay
+in the line. `Gone` of a live node is refused, also one past its silence whose check has not run yet: drain it instead.
+The node offering again is a new node, not draining and without holders. Drain, undrain or gone of an unknown node is
+refused for good.
 
 - `gone` means "your place is no longer counted": what ran there may still run, for example when the machine was only
   cut off. A holder that starts again elsewhere must cope with two copies of the work.
@@ -1181,13 +1290,47 @@ The entry saves the destination, generated message id and create kind, not the p
 matches only entry id and kind; it converts/serializes none of the proposed arguments, even if the target changed.
 Argument construction still runs, so keep it deterministic and free of effects.
 
+From 0.31.0, chain `.pinned_to(node)` after `Target::create` or `Target::child` to create the target
+[pinned](core.md#pin-an-actor-to-an-executor) to a node: only the node or worker with that id runs its turns. The same
+works for `step.request` and `step.request_flow`. A run that got a node from a [placement pool](#placement-pool) pins
+its children there, as in the rustdoc of `Target::pinned_to`:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada::store::NodeId;
+# use cicada_actors::{Step, Target};
+# use serde::{Deserialize, Serialize};
+# #[derive(Clone, Serialize, Deserialize)]
+# struct Job(String);
+# impl ActorRef for Job { const TYPE: &'static str = "jobs"; type Message = JobMsg; }
+# #[derive(Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# enum JobMsg { Start }
+# struct Placed { job: String, node: String }
+# async fn start(step: &mut Step, placed: Placed) -> HandlerResult {
+@@3
+# Ok(()) }
+-->
+```rust
+let node = NodeId::new(placed.node).map_err(HandlerError::permanent)?;
+let job = Job(placed.job);
+step.send("start", Target::child(&job, &NoState {}).pinned_to(node), JobMsg::Start).await?;
+```
+
+- The pin is fixed at the create: an actor that exists keeps its own pin, or none. A pin on a target the send does not
+  create, such as `Target::existing(&actor).pinned_to(node)`, fails the turn permanently.
+- Like the initial state, the pin is not saved in the journal: replay creates nothing and does not check it, so a pin
+  added later to a saved send is neither used nor refused.
+- A pin over 200 characters or with a NUL fails the turn permanently, also when the target exists.
+- A pin has no failover: if its node never polls, the actor's messages wait.
+
 Enqueueing is not target success. The message is due now, uses the executing Continue's correlation id and has **no
 retry policy**. Target failure leaves flow progress intact; design business-failure reporting and recovery explicitly.
 
 | Problem | Outcome |
 | --- | --- |
-| Self-target, conversion/encoding error, or a caught conversion panic | Permanently refused |
-| Unregistered type, unsupported message, or initial state that is null, contains NUL or exceeds depth limits—even for an existing target | Permanently refused by raw-operation checks |
+| Self-target, conversion/encoding error, a caught conversion panic, or a pin on a target the send does not create | Permanently refused |
+| Unregistered type, unsupported message, initial state that is null, contains NUL or exceeds depth limits, or a pin over 200 characters or with a NUL—even for an existing target | Permanently refused by raw-operation checks |
 | Registry read fails | Cause `node`; retried by the flow's policy |
 | Missing target, or child create collides with an actor having another parent or none | Commit rejected, cause `commit`; fix the target and send a public Continue |
 
