@@ -30,6 +30,6 @@ Normal lane. Version: 0.31.0. Grouped (ADR 0083): these tasks build `permits-rep
   builder.md, Version); `docs-handoff.md` in `openspec/changes/permits-reply-route/` from the design's Docs section,
   for both changes. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `openspec validate permits-reply-route --strict`; `openspec validate placement-reply-route --strict`; commit.

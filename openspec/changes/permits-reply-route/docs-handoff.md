@@ -178,8 +178,10 @@ so `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill` pass 
 
 ## Status
 
-Checks run on this branch, listed in the change loop's report: `cargo fmt --all --check`, `cargo clippy` of
-`cicada-actors` and the workspace, `cargo test -p cicada-actors --all-features`, `cargo test -p cicada-examples
---doc` and `--test docs`, `cargo test --workspace`, and `openspec validate` of both changes. All prose above is
+Checks run on this branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo clippy -p cicada-actors --all-targets --all-features -- -D warnings`, clean; `cargo test -p cicada-actors
+--all-features` (880 passed); `cargo test -p cicada-examples --doc` (63 passed), `--test docs` (11 passed) and
+`--test skill` (18 passed); `cargo test --workspace` with `CICADA_PG_URL` (4161 passed, 0 failed); `openspec validate
+permits-reply-route --strict` and `openspec validate placement-reply-route --strict`, valid. All prose above is
 proposed text; none is written yet. Verify the two hashes against the final head before writing them: any later change
 to a doc comment of the pools' messages or state changes them.
