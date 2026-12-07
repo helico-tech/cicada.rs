@@ -18,6 +18,6 @@ Normal lane. Version: 0.31.0. Follow `design.md`; the spec is `specs/flow-sends`
 - [x] 3. **Changelog and handoff.** Lines under the `0.31.0` section of `CHANGELOG.md` (see builder.md, Version);
   `docs-handoff.md` from the design's Docs section, including the "Known limitations" line of `docs/architecture.md`.
   No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `openspec validate flow-pinned-child --strict`; commit.

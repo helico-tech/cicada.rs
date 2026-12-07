@@ -74,5 +74,6 @@ None.
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` (see the report for counts). The text above is proposed; no protected
-prose is written yet.
+Ran `cargo test -p cicada-examples --test docs` (11 passed) and `--doc` (63 passed); `cargo test --workspace` with
+PostgreSQL (4127 passed, 0 failed) includes the skill tests. No doctest, link, guarantee row or skill route breaks. The
+text above is proposed; no protected prose is written yet.
