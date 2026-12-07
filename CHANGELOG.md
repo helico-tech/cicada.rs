@@ -60,6 +60,13 @@ upgrade in one maintenance window.
   `docs/reference/contracts`: a node with the old code meets a `ContractConflict`, so nodes upgrade in one maintenance
   window.
 
+### Security
+
+- All crates require `serde_json` 1.0.157 or later, and `Cargo.lock` takes it: 1.0.154 had RUSTSEC-2026-0650 (a
+  crafted JSON input could bypass the nesting limit and overflow the stack, and `serve` parses JSON bodies from the
+  network) and RUSTSEC-2026-0649 (a `RawValue` read from a `Map` skipped validation). A project that uses Cicada takes
+  the fixed version at its next resolve.
+
 ## 0.30.2 — 2026-12-04
 
 The skill archive and the guides document `serve`'s auth of 0.30.0 (`App::tokens`, `App::host_auth()`, `--no-auth`);
