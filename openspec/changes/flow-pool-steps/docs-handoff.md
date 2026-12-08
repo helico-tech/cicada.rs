@@ -152,6 +152,9 @@ the actors guide keep compiling but are stale.
 
 ## Status
 
-Checks run on the branch, see the report of the change loop for the numbers: `cargo test -p cicada-actors --test
-permits`, `--test placement`, `--test flow_request`, `--lib flow`, the doctests of the new items, and the finishing
-checks of task 6. All the text above is proposed; no prose is written yet.
+Checks run on the branch, all passing: `cargo test -p cicada-actors --test permits` (61), `--test placement` (92),
+`--test flow_request` (22), `--lib flow` (77) and the doctests of the new items; the finishing checks of task 6:
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p cicada-actors
+--all-features` (942 passed), `cargo test -p cicada-examples --doc` (67), `cargo test -p cicada-examples --test docs`
+(11), `cargo test --workspace` with PostgreSQL (4270 passed, 0 failed), and `openspec validate --strict` of both
+changes. All the text above is proposed; no prose is written yet.

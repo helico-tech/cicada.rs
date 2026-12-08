@@ -49,6 +49,6 @@ changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-
   block; and the line that points to the rustdoc of `PermitsMsg::acquire_with` and the flow `Agent`. The
   `flow-child-helpers` one names `Flows` (the start paragraph), `Waiting for another run` and `Cleaning up after a
   cancel`. No edit to `README.md`, `AGENTS.md` or the guides. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `openspec validate flow-pool-steps --strict`; `openspec validate flow-child-helpers --strict`; commit.
