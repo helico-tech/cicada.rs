@@ -20,10 +20,10 @@ is a task, not an actor):
   restart forgets it, so the first timeout after a restart warns again.
 
 Proved by, in `crates/cicada-actors/tests/placement_member.rs`: `a_zero_probe_timeout_is_refused`,
-`a_probe_that_hangs_is_dropped_after_the_timeout_and_the_node_goes_silent`,
-`timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again` and
-`without_a_timeout_a_slow_probe_is_waited_for_and_offers`; and the doctest of `MemberSettings`
-(`crates/cicada-actors/src/placement/member.rs`).
+`a_probe_that_hangs_is_dropped_after_the_timeout_and_the_node_goes_silent` and
+`without_a_timeout_a_slow_probe_is_waited_for_and_offers`; in `crates/cicada-actors/tests/placement_duplicate.rs`, the
+binary that reads what the member logs: `probe_timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again`;
+and the doctest of `MemberSettings` (`crates/cicada-actors/src/placement/member.rs`).
 
 ## 1. The member, a probe that hangs
 
@@ -48,6 +48,6 @@ None. No doctest, link, guarantee row or skill route changes: the change only ad
 
 ## Status
 
-Ran `cargo test -p cicada-actors --test placement_member` (all pass, five times in a row) and the crate's doctests
-(all pass); the finishing checks are in `openspec/changes/pool-ensure/tasks.md`, task 6. All text above is proposed; no
+Ran `cargo test -p cicada-actors --test placement_member --test placement_duplicate` (all pass, eight times in a row)
+and the crate's doctests (all pass); the finishing checks are in `openspec/changes/pool-ensure/tasks.md`, task 6. All text above is proposed; no
 protected prose was written.

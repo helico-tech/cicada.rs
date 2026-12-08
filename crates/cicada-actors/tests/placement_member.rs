@@ -2,10 +2,10 @@
 //! an unreadable or invalid file refused and left as it is), and the member's rounds on virtual time with `TestActors`
 //! (offers while the probe answers, none when it does not, the node's own id, a failed send tried again, the stop also
 //! while the probe hangs, and a zero interval refused). And the probe timeout: a probe that hangs is dropped after it
-//! with no offer, logged once each way, a zero timeout is refused, and without one a slow probe still offers.
+//! with no offer, a zero timeout is refused, and without one a slow probe still offers; its log lines are tested in
+//! `placement_duplicate.rs`, the binary that reads what the member logs.
 
 use std::fs;
-use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -388,66 +388,6 @@ async fn a_probe_that_hangs_is_dropped_after_the_timeout_and_the_node_goes_silen
     assert_eq!((entry.heard_at, entry.status), (start, PlacementNodeStatus::Silent), "one offer, then silent");
     stop.send(()).unwrap();
     run.await.unwrap();
-}
-
-/// What the subscriber wrote.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Scenario: Logged once each way. The probe times out in three rounds and then answers in time: one warning, then
-/// one info line, and the answer is offered.
-#[tokio::test(start_paused = true)]
-async fn timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
-
-    let test = node(true).await;
-    let start = test.now();
-    let temp = TempDir::new().unwrap();
-    let calls = Arc::new(AtomicU32::new(0));
-    let counted = calls.clone();
-    let probe = move || {
-        let call = counted.fetch_add(1, Ordering::SeqCst);
-        async move {
-            if call < 3 {
-                std::future::pending::<()>().await;
-            }
-            Some(Capacity::new(["arm64"], 4))
-        }
-    };
-    let settings = MemberSettings::new().with_probe_timeout(secs(5)).unwrap();
-    let (stop, run) = spawn(&test, PlacementMember::new(pool(), identity(&temp), settings, probe));
-    for _ in 0..4 {
-        test.advance_time_by(secs(15)).await;
-    }
-    test.run_until_idle().await;
-    assert_eq!(calls.load(Ordering::SeqCst), 5, "rounds at 0 through 60 s");
-    let entry = &test.state::<_, PlacementState>(&pool()).await.nodes["from-flag"];
-    assert_eq!((time::between(start, entry.heard_at), entry.places), (secs(60), 4), "the rounds at 45 and 60 s offer");
-    stop.send(()).unwrap();
-    run.await.unwrap();
-
-    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let lines = |text: &str| written.lines().filter(|line| line.contains(text)).collect::<Vec<_>>();
-    let warned = lines("the probe did not answer within PT5S");
-    assert_eq!(warned.len(), 1, "{written}");
-    assert!(warned[0].contains("WARN") && warned[0].contains("pool=\"runners\""), "{}", warned[0]);
-    let back = lines("the probe answers in time again");
-    assert_eq!(back.len(), 1, "{written}");
-    assert!(back[0].contains("INFO"), "{}", back[0]);
-    assert!(written.find("did not answer").unwrap() < written.find("answers in time again").unwrap());
 }
 
 /// Scenario: No timeout. A probe that answers after one minute is waited for, and its answer is offered.

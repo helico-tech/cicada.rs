@@ -2,16 +2,19 @@
 //! own as it reads what the member logs: two started nodes under one node id and instance (a copied identity folder)
 //! with different host names on one store, where the member that finds the other host in the node row skips its offers,
 //! logs one error and reports `Duplicate`, and the pool alerts once; a redeploy under a new host name, whose old node
-//! removed its row, trips nothing.
+//! removed its row, trips nothing. And the probe timeout's lines: one warning when probes start to time out, one info
+//! line when one answers in time again.
 
 use std::fs;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::NodeConfig;
 use cicada::store::NodeId;
+use cicada::time;
 use cicada_actors::{
     Capacity, MemberSettings, NodeIdentity, Placement, PlacementActor, PlacementMember, PlacementMsg, PlacementNotice,
     PlacementNoticeKind, PlacementState,
@@ -258,4 +261,56 @@ async fn a_redeploy_under_a_new_host_name_reports_nothing() {
     stop.send(()).unwrap();
     run.await.unwrap();
     new.stop().await;
+}
+
+/// Scenario: Logged once each way. The probe times out in three rounds and then answers in time: one warning, then
+/// one info line, and the answer is offered.
+#[tokio::test(start_paused = true)]
+async fn probe_timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let test = pool_node().await;
+    let start = test.now();
+    let temp = TempDir::new().unwrap();
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = calls.clone();
+    let probe = move || {
+        let call = counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if call < 3 {
+                std::future::pending::<()>().await;
+            }
+            Some(Capacity::new(["arm64"], 4))
+        }
+    };
+    let settings = MemberSettings::new().with_probe_timeout(secs(5)).unwrap();
+    let identity = NodeIdentity::load_or_create(temp.path()).unwrap();
+    let member = PlacementMember::new(pool(), identity, settings, probe);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let run = tokio::spawn(member.run(test.system().clone(), async move {
+        let _ = stopped.await;
+    }));
+    for _ in 0..4 {
+        test.advance_time_by(secs(15)).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 5, "rounds at 0 through 60 s");
+    let state: PlacementState = test.state(&pool()).await;
+    let entry = &state.nodes[test.system().node_id().as_str()];
+    assert_eq!((time::between(start, entry.heard_at), entry.places), (secs(60), 4), "the rounds at 45 and 60 s offer");
+    stop.send(()).unwrap();
+    run.await.unwrap();
+
+    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines = |text: &str| written.lines().filter(|line| line.contains(text)).collect::<Vec<_>>();
+    let warned = lines("the probe did not answer within PT5S");
+    assert_eq!(warned.len(), 1, "{written}");
+    assert!(warned[0].contains("WARN") && warned[0].contains("pool=\"runners\""), "{}", warned[0]);
+    let back = lines("the probe answers in time again");
+    assert_eq!(back.len(), 1, "{written}");
+    assert!(back[0].contains("INFO"), "{}", back[0]);
+    assert!(written.find("did not answer").unwrap() < written.find("answers in time again").unwrap());
 }

@@ -119,7 +119,9 @@ its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fie
   the pool by itself; the next round calls the probe again. The member logs one warning when probes start to time out
   and one info line when one answers in time again; a restart forgets this. A probe that blocks its thread without
   awaiting is not stopped. Covered by `a_zero_probe_timeout_is_refused` to
-  `without_a_timeout_a_slow_probe_is_waited_for_and_offers` in `crates/cicada-actors/tests/placement_member.rs`.
+  `without_a_timeout_a_slow_probe_is_waited_for_and_offers` in `crates/cicada-actors/tests/placement_member.rs` and
+  `probe_timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again` in
+  `tests/placement_duplicate.rs`.
 - `cicada-app`: `App::command(name, about, run)` adds a command of the host next to the built-in ones, also in a
   binary without types. A `clap::Args` type parses its arguments; `run` is async and gets them and a `CommandContext`,
   whose `server()` and `client(timeout)` find the server, token and headers as the operator commands do
