@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.33.1 — unreleased
+## 0.33.1 — 2026-12-08
 
 Every token of the command line is trimmed and a blank one counts as none, and a blank `CICADA_SERVER` or
 `CICADA_CONTEXT` counts as unset for every command, as it already did for `worker`; the rustdoc of `get_actor`
