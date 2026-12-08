@@ -7,6 +7,16 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.33.1 — unreleased
+
+Rustdoc only: `get_actor` says what its snapshot holds, the time of the last turn included.
+
+### Changed
+
+- `cicada`, `cicada-actors`: rustdoc only, no behaviour or API change. The rustdoc of `ActorSystem::get_actor` names
+  the fields of the `ActorSnapshot` it returns, `last_turn_at` included, and says that an absent instance is `None`;
+  two doc comments are rewrapped, and two redundant link targets in the rustdoc of `cicada::observer` are dropped.
+
 ## 0.33.0 — 2026-12-08
 
 An actor keeps the time of its last turn: `get_actor`, `list_actors_with_state`, `GET /actors/{type}/{key}` and
