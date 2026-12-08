@@ -138,6 +138,8 @@ None. No doctest, link, guarantee row or skill route depends on these structs' f
 
 ## Status
 
-Checks run on this branch: see the builder's report (conformance, upgrade, runtime, API, HTTP, client and OpenAPI
-tests; `cargo test -p cicada-examples --test docs`). All prose above is proposed text; nothing is written in the
-protected docs yet. `docs/openapi.json`, `CHANGELOG.md` and ADR 0094 are in the change.
+Checks run on this branch, all passing: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+--all-features -- -D warnings`; `cargo test --workspace` with `CICADA_PG_URL` (4335 passed, 0 failed);
+`cargo test -p cicada-examples --doc` (77), `--test docs` (11) and `--test skill` (18); E2E `ClusterApiTest` (11) and
+`SampleExecutorTest` (7); `openspec validate actor-last-turn --strict`. All prose above is proposed text; nothing is
+written in the protected docs yet. `docs/openapi.json`, `CHANGELOG.md` and ADR 0094 are in the change.

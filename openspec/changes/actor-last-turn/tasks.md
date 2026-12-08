@@ -47,7 +47,7 @@ From Factory's ask (owner: F3 A, 2026-12-07).
   instead of outcomes), core's "Follow changes" (the gap), `guide/app.md` (`describe actor` and JSON show it), the
   upgrade guide for 0.33.0 and the schema paragraph of `operations.md`. No edit to `README.md`, `AGENTS.md` or the
   guides. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-examples --doc`; `cargo test --workspace` with `CICADA_PG_URL` set;
   `CICADA_E2E=1 CICADA_E2E_ONLY=ClusterApiTest cargo test -p cicada-e2e -- --nocapture` and the same with
   `CICADA_E2E_ONLY=SampleExecutorTest` (the actor views change); `openspec validate actor-last-turn --strict`; commit.
