@@ -1,10 +1,12 @@
 //! A store for container outputs that the host provides: [`OutputStore`], keyed by container name, holds a container's
 //! log lines with their log cursor and its output files, outside the container. With it, its types, its error
-//! [`OutputError`] and the input rules every store applies, [`check_container_name`] and [`clean_output_path`]. Behind
-//! the feature `testing`, the in-memory `MemoryOutputStore` and the conformance check `check_output_store`.
+//! [`OutputError`] and the input rules every store applies, [`check_container_name`] and [`clean_output_path`]. The
+//! store on files, [`FolderOutputStore`], for production. Behind the feature `testing`, the in-memory
+//! `MemoryOutputStore` and the conformance check `check_output_store`.
 
 #[cfg(any(test, feature = "testing"))]
 mod check;
+mod folder;
 #[cfg(any(test, feature = "testing"))]
 mod memory;
 
@@ -14,6 +16,7 @@ use async_trait::async_trait;
 
 #[cfg(any(test, feature = "testing"))]
 pub use check::check_output_store;
+pub use folder::FolderOutputStore;
 #[cfg(any(test, feature = "testing"))]
 pub use memory::MemoryOutputStore;
 

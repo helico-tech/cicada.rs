@@ -3,7 +3,7 @@
 Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/container-outputs`. From Factory's ask of
 2026-12-08 (owner: J1, J1b A).
 
-- [ ] 1. **The store.** Decisions 1 to 5, 7 and 8 in `crates/cicada-containers/src/outputs/folder.rs`, exported from
+- [x] 1. **The store.** Decisions 1 to 5, 7 and 8 in `crates/cicada-containers/src/outputs/folder.rs`, exported from
   the crate root without a feature: `FolderOutputStore` with `new`, `folder` and the seven `OutputStore` methods on the
   layout (safe name, `logs.ndjson`, `files.json`, `blobs/`, `tmp/`), whole and synced writes, the 64 process-wide
   locks, and the errors. Rustdoc: the layout is stable; one process writes a root (one node, or every writer pinned to
@@ -13,7 +13,7 @@ Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/container-o
   and a 200-character name, `folder("../x")` is `Invalid`, case kept apart, a cut-off append, an equal and a replaced
   `put_file`, a damaged index and the hash `../x`, a missing root, and two `new(root)` values whose parallel appends
   with one `after` give one `Conflict`.
-- [ ] 2. **Retention.** Decisions 6 and 7: `with_retention_days(NonZeroU32)` and `expire()`, with rustdoc (for
+- [x] 2. **Retention.** Decisions 6 and 7: `with_retention_days(NonZeroU32)` and `expire()`, with rustdoc (for
   outputs the actor's `output_retention` never removes; call it from an `App::task` in the writing process; a container
   quiet for `days` loses its outputs). Verify: `cargo test -p cicada-containers --lib outputs::folder` with file times
   set back by `File::set_modified`: 31 days with 30 removes and `expire` gives 1, 29 keeps; a file, a link and a folder

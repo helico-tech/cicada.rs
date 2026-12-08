@@ -3,8 +3,8 @@
 //! behind the feature `docker`. On top of the trait, the container actor, [`ContainerActor`] (ADR 0057): one actor per
 //! container under a type name its [`ContainerJob`] chooses, which reconciles the container toward a goal by one armed
 //! poll at a time and reports its end once. A host keeps a container's log and output files in its own
-//! [`OutputStore`], keyed by container name, with an in-memory one, `MemoryOutputStore`, and the conformance check
-//! `check_output_store` behind `testing`. A [`LogArchiver`] follows the logs of a job's containers into that store in a
+//! [`OutputStore`], keyed by container name: [`FolderOutputStore`] keeps them in files under a folder, and behind
+//! `testing` an in-memory one, `MemoryOutputStore`, and the conformance check `check_output_store` serve tests. A [`LogArchiver`] follows the logs of a job's containers into that store in a
 //! task of its own, and the actor with the store ([`ContainerActor::with_store`]) keeps the rest of each log and the
 //! job's [`Outputs`] there at the end. An [`OrphanWatch`] reports the containers of a job that have no actor, without
 //! removing them.
@@ -74,7 +74,8 @@ pub use fake::{Call, FakeRuntime, Method};
 pub use logs::{LOG_PAGE_MAX, LogCursor, LogLine, LogPage, LogStream};
 pub use orphans::{InvalidOrphanWatch, OrphanSettings, OrphanWatch};
 pub use outputs::{
-    LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
+    FolderOutputStore, LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
+    clean_output_path,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};
