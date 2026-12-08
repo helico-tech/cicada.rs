@@ -8,6 +8,7 @@ mod common;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
+use cicada::runtime::ActorApi;
 use cicada::store::OutcomeStatus;
 use cicada::{FailureCause, WatchTarget};
 use cicada::{StopCause, Stopped};
@@ -71,7 +72,19 @@ async fn node(capacity: u32, max_waiting: u32) -> TestActors {
 
 /// [`node`] with `copy` observing its turns.
 async fn node_observed(capacity: u32, max_waiting: u32, copy: Option<CopyHeaders>) -> TestActors {
-    let test = TestActors::builder()
+    let test = hosts(copy).await;
+    test.create(&pool(), &PermitsState::new(capacity, max_waiting).unwrap()).await;
+    for id in ["a", "b", "c", "d", "e"] {
+        test.create(&holder(id), &Notices::default()).await;
+    }
+    test.create(&worker("a"), &WorkerState::default()).await;
+    witness(&test, "cicada.permits").await;
+    test
+}
+
+/// A node that hosts the pool and its peers, with no actor created yet.
+async fn hosts(copy: Option<CopyHeaders>) -> TestActors {
+    TestActors::builder()
         .with(|node| {
             let node = node
                 .host(PermitsActor)
@@ -87,14 +100,7 @@ async fn node_observed(capacity: u32, max_waiting: u32, copy: Option<CopyHeaders
         })
         .build()
         .await
-        .unwrap();
-    test.create(&pool(), &PermitsState::new(capacity, max_waiting).unwrap()).await;
-    for id in ["a", "b", "c", "d", "e"] {
-        test.create(&holder(id), &Notices::default()).await;
-    }
-    test.create(&worker("a"), &WorkerState::default()).await;
-    witness(&test, "cicada.permits").await;
-    test
+        .unwrap()
 }
 
 /// The `Acquire` of request `id` by `holder/{id}`.
@@ -1317,4 +1323,75 @@ async fn give_back_before_the_take_sends_nothing() {
     assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 0));
     assert_eq!(test.version(&pool()).await, version);
     assert!(pool_handled(&test).await.is_empty());
+}
+
+// Ensure: set a pool up from start-up code.
+
+/// Scenario: A new pool. `ensure` creates it with the state's capacity and queue bound.
+#[tokio::test(start_paused = true)]
+async fn ensure_creates_a_new_pool_with_its_state() {
+    let test = hosts(None).await;
+    let api: &dyn ActorApi = test.system();
+    assert!(pool().ensure(api, PermitsState::new(4, 100).unwrap()).await.unwrap(), "created");
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await, PermitsState::new(4, 100).unwrap());
+}
+
+/// Scenario: A lower capacity. Holders over it keep their permits; the waiting request is granted only once fewer
+/// than 2 hold.
+#[tokio::test(start_paused = true)]
+async fn ensure_of_an_existing_pool_resizes_it_and_revokes_nothing() {
+    let test = node(4, 10).await;
+    for id in ["a", "b", "c", "d", "e"] {
+        ask(&test, id).await;
+    }
+    let api: &dyn ActorApi = test.system();
+    assert!(!pool().ensure(api, PermitsState::new(2, 10).unwrap()).await.unwrap(), "existed");
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await.capacity, 2);
+    assert_eq!(holders(&test).await.len(), 4, "nothing is revoked");
+    release(&test, "a", 1).await;
+    release(&test, "b", 2).await;
+    assert_eq!(waiting(&test).await, ["e"], "not granted while two hold");
+    release(&test, "c", 3).await;
+    assert_eq!(holders(&test).await, [("d".to_owned(), 4), ("e".to_owned(), 5)]);
+}
+
+/// Scenario: A pause by an operator. The next `ensure` sets the capacity of its state again.
+#[tokio::test(start_paused = true)]
+async fn ensure_undoes_an_operators_pause() {
+    let test = node(4, 10).await;
+    test.send(&pool(), PermitsMsg::Resize { capacity: 0 }).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await.capacity, 0);
+    let api: &dyn ActorApi = test.system();
+    pool().ensure(api, PermitsState::new(4, 10).unwrap()).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await.capacity, 4);
+}
+
+/// Scenario: Another queue bound. An existing pool keeps the `maxWaiting` it was created with.
+#[tokio::test(start_paused = true)]
+async fn ensure_keeps_the_queue_bound_of_the_create() {
+    let test = node(4, 100).await;
+    let api: &dyn ActorApi = test.system();
+    assert!(!pool().ensure(api, PermitsState::new(4, 10).unwrap()).await.unwrap());
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await.max_waiting, 100);
+}
+
+/// Scenario: Two nodes at once. Exactly one call creates the pool, and the pool has that state.
+#[tokio::test(start_paused = true)]
+async fn two_ensures_at_once_create_one_pool() {
+    let test = hosts(None).await;
+    let api: &dyn ActorApi = test.system();
+    let (one, other) = (pool(), pool());
+    let (first, second) = tokio::join!(
+        one.ensure(api, PermitsState::new(3, 20).unwrap()),
+        other.ensure(api, PermitsState::new(3, 20).unwrap())
+    );
+    let created = [first.unwrap(), second.unwrap()];
+    assert_eq!(created.iter().filter(|c| **c).count(), 1, "{created:?}");
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await, PermitsState::new(3, 20).unwrap());
 }

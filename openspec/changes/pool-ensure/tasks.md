@@ -5,7 +5,7 @@ Normal lane. Version: 0.32.0. Grouped (ADR 0083): these tasks build `pool-ensure
 `specs/placement-pool` here, `../scheduler-slot/specs/scheduler` and `../member-probe-timeout/specs/placement-pool`.
 From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's notes decided the same day).
 
-- [ ] 1. **`Permits::ensure`.** Decisions 1 to 3 and 5 in `crates/cicada-actors/src/permits.rs`: create, else one
+- [x] 1. **`Permits::ensure`.** Decisions 1 to 3 and 5 in `crates/cicada-actors/src/permits.rs`: create, else one
   `Resize` with the state's capacity; `true` when created. Rustdoc with an example as `Scheduler::ensure` has: any
   `ActorApi`, build the state with `PermitsState::new`, a shrink revokes nothing, the `maxWaiting` the pool was created
   with stays (no advice to delete and create), every node start resets the capacity (a rolling deploy undoes an

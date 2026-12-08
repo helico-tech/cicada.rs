@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
+use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,34 @@ impl Permits {
     /// The pool named `pool`.
     pub fn named(pool: impl Into<String>) -> Self {
         Self { pool: pool.into() }
+    }
+
+    /// Sets this pool up from start-up code or a client of the node: creates it with `state`, or, when it exists,
+    /// sends it a `Resize` with the capacity of `state`. `true` when this call created it. Build `state` with
+    /// [`PermitsState::new`]. The resize follows its rule: a growth grants to the head of the queue; a shrink revokes
+    /// nothing, so holders over the new capacity keep their permits and new grants wait until fewer hold. An existing
+    /// pool keeps the `maxWaiting` it was created with, and its holders, queue and grant numbers.
+    ///
+    /// Every call resets the capacity, also one an operator set: a rolling deploy undoes a `Resize { capacity: 0 }`
+    /// pause. Give every node the same settings: when two calls with different ones meet, the last one the pool
+    /// handles wins. Safe to repeat. A refusal is the [`ActorApiError`] of the create or of the send.
+    ///
+    /// ```
+    /// # use cicada::runtime::ActorApi;
+    /// use cicada_actors::{Permits, PermitsState};
+    ///
+    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    ///     Permits::named("builds").ensure(api, PermitsState::new(4, 100)?).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn ensure(&self, api: &dyn ActorApi, state: PermitsState) -> Result<bool, ActorApiError> {
+        let capacity = state.capacity;
+        let created = api.create(self, &state).await?;
+        if !created {
+            api.send(self, PermitsMsg::Resize { capacity }).await?;
+        }
+        Ok(created)
     }
 }
 
