@@ -419,12 +419,14 @@ impl App {
     /// [`node_command`] answers no for it, so [`Self::run`] sets up no logging and no signal handler: Ctrl-C ends the
     /// process.
     ///
-    /// Before it reads any command line, the binary refuses with exit code 2, naming the command: a name of a built-in
-    /// command (`serve`, `worker`, every operator command, `tui` and `help`, whatever the features and the types), two
-    /// host commands with one name, and an argument of the type with the id, long or short flag of `--context`,
-    /// `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not
-    /// checked. A built-in command that a later version adds breaks a host that uses its name: that binary then exits
-    /// with 2 on every command line.
+    /// Before it reads any command line, the binary refuses with exit code 2, naming the command: a name or alias,
+    /// hidden or visible, that is a name or alias of a built-in command (`serve`, `worker`, every operator command, `tui`
+    /// and `help`, whatever the features and the types); a name or alias that another host command has; a flag of the
+    /// command itself (`short_flag`, `long_flag` or one of their aliases) that is one of the flags below; and an
+    /// argument of the type with the id, long or short flag, or alias of `--context`, `--server`, `--token`,
+    /// `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked. A built-in
+    /// command or a global flag that a later version adds breaks a host that uses its name: that binary then exits with
+    /// 2 on every command line.
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -637,8 +639,8 @@ mod tests {
 }
 
 /// True when `args` (the name of the program first) name `serve` or `worker`, read as the command line reads them:
-/// false for `--context serve get actors`, for `serve --help` and for a command line that cannot be used. A host asks
-/// it before it builds what only a node needs, such as an exporter of telemetry.
+/// false for `--context serve get actors`, for `serve --help`, for a host command of [`App::command`] and for a command
+/// line that cannot be used. A host asks it before it builds what only a node needs, such as an exporter of telemetry.
 pub fn node_command(args: &[OsString]) -> bool {
     matches!(command::parse(args, true, Extras::default()), Ok(Parsed::Serve(_) | Parsed::Worker(_)))
 }

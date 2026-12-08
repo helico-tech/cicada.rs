@@ -434,6 +434,11 @@ async fn a_refusal_by_the_schema_on_a_node_that_does_not_host_the_type_prints_it
 #[tokio::test]
 async fn nodes_types_and_health() {
     let s = server().await;
+    // The node writes its row as it starts; wait for it rather than read the list once.
+    common::eventually("the node row", || async {
+        json(&s, &["get", "nodes"]).await.as_array().is_some_and(|n| !n.is_empty())
+    })
+    .await;
     let nodes = json(&s, &["get", "nodes"]).await;
     let node = nodes[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(nodes[0]["status"], "alive");
@@ -1131,6 +1136,11 @@ struct OwnHelp {
     help: bool,
 }
 
+/// The arguments of a host command with the alias `get`.
+#[derive(Debug, clap::Args)]
+#[command(alias = "get")]
+struct AliasGet {}
+
 /// Builds an app again for each command line.
 type AppOf = Box<dyn Fn() -> App>;
 
@@ -1147,6 +1157,7 @@ async fn a_host_command_that_shadows_a_built_in_one_fails_every_command_line() {
         (Box::new(|| App::new().command("run", "x", |_: OwnServer, _| async { Ok(()) })), &["run", "--server"]),
         (Box::new(|| App::new().command("run", "x", |_: OwnVersion, _| async { Ok(()) })), &["run", "-V"]),
         (Box::new(|| App::new().command("run", "x", |_: OwnHelp, _| async { Ok(()) })), &["run", "--help"]),
+        (Box::new(|| App::new().command("run", "x", |_: AliasGet, _| async { Ok(()) })), &["run", "get"]),
     ];
     for (app, named) in cases {
         for line in

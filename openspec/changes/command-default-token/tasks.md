@@ -26,7 +26,7 @@ by the owner on 2026-12-08 (L1, L2 A, L3, K1). Everything is in `crates/cicada-a
   unit test `the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default` in `src/logging.rs` with
   `Some("")`, `Some("  ")` and blank host directives: every scenario of the MODIFIED "The host sets the default log
   filter".
-- [ ] 4. **Aliases, rustdoc and a test.** Decisions 10–12: `command::check_hosts` refuses host command aliases equal
+- [x] 4. **Aliases, rustdoc and a test.** Decisions 10–12: `command::check_hosts` refuses host command aliases equal
   to a built-in name or alias or to another host command's name or alias, a host command's subcommand flags and their
   aliases equal to a reserved flag, and argument aliases equal to a reserved flag; the built-in list carries the
   tree's aliases. The two rustdoc lines of decision 11. `nodes_types_and_health` in `tests/cli.rs` waits for the node
