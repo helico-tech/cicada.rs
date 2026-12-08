@@ -333,7 +333,11 @@ built-in command or global flag that a release adds is a breaking change for a h
 then exits with code 2 on every command line; the changelog lists it.
 
 The rest of 0.32.0 is additive: `ActorClient::wait_state`, `FolderOutputStore`, `FlowRun::start_child_in`,
-`Cleanup::cancel_flow`, `FlowOutcome::run`, and `App::node_help`, `App::tokens_with` and `App::log_default`.
+`Cleanup::cancel_flow`, `FlowOutcome::run`, `Scheduler::slot` and `SLOT_HEADER`, `MemberSettings::with_probe_timeout`,
+and `App::node_help`, `App::tokens_with` and `App::log_default`. `Permits::ensure` and `Placement::ensure` are additive
+too, but a host that adopts them resets the pool's capacity or settings at every node start, so a rolling deploy
+undoes an operator's `Resize` pause or `Configure` ([permit pool](../guide/actors.md#permit-pool),
+[placement pool](../guide/actors.md#placement-pool)).
 
 ## Upgrade to 0.31.0
 

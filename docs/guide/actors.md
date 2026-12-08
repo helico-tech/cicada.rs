@@ -224,9 +224,16 @@ sequenceDiagram
 
 Here the configured target message is `WorkerMsg::Note`, as in [the scheduler tests](../../crates/cicada-actors/tests/scheduler.rs).
 Set `state.retry` for failures at the target. Scheduled deliveries carry `cicada-slot` in UTC to the second;
-a manual `Run` has no slot. From 0.27.0 each delivery carries the correlation id of the message that last armed the
-chain: `Start`, or an `Update` with a schedule (an `Update` without one does not re-arm); a manual `Run` carries its
-own, and copied headers from a `CopyHeaders` observer follow the same chain. Internal ticks must be self-sent and armed.
+a manual `Run` has no slot. From 0.32.0 a target reads it with `Scheduler::slot(turn.message())`: the slot of a
+scheduled delivery, or `None` for a manual `Run` and for a header in any form but the one the scheduler writes
+(`2026-11-13T02:00:00Z`; an offset, a fraction, an unpadded form or a leap second gives `None`). `SLOT_HEADER` names the
+header for code that reads it by hand. Key work by the slot, so a delivery that runs twice does the work once. It
+reads only the header, not the sender, so a relay or a test may set it, and a `CopyHeaders` observer that names
+`cicada-slot` carries it to the messages the target sends.
+
+From 0.27.0 each delivery carries the correlation id of the message that last armed the chain: `Start`, or an `Update`
+with a schedule (an `Update` without one does not re-arm); a manual `Run` carries its own, and copied headers from a
+`CopyHeaders` observer follow the same chain. Internal ticks must be self-sent and armed.
 
 A late tick delivers once, then skips missed slots. A failed Run does not stop future ticks; pause/delete an orphaned
 schedule to stop repeated failures. Cancelling/purging the armed tick can stall the chain; send Start to repair it.
@@ -435,9 +442,18 @@ for N containers. One `PermitsActor` per pool (`Permits::named("builders")`, typ
 capacity of requests hold a permit; the rest wait in FIFO order. Each grant carries a number that only goes up per
 pool, so the resource you guard can refuse work under an older number ([ADR 0058](../adr/0058-a-ready-made-permit-pool.md)).
 
-1. Host `PermitsActor` (no settings) and create the pool with `PermitsState::new(capacity, max_waiting)`, each 0
-   through 1,000. A capacity of 0 pauses the pool. Creating a pool that exists changes nothing; `maxWaiting` changes
-   only by delete and create.
+1. Host `PermitsActor` (no settings) and set the pool up at every start with
+   `Permits::named("builders").ensure(api, PermitsState::new(capacity, max_waiting)?)` (from 0.32.0), as
+   `Scheduler::ensure` does for a scheduler; capacity and `max_waiting` are each 0 through 1,000, and a capacity of 0
+   pauses the pool. It creates the pool, or sends an existing one a `Resize` with the state's capacity, and returns
+   `true` when it created it. The resize grants to the head of the queue on a growth and revokes nothing on a shrink:
+   holders over the new capacity keep their permits, and new grants wait until fewer hold. An existing pool keeps the
+   `maxWaiting` it was created with, and its holders, queue and grant numbers. **Every start resets the capacity**,
+   also one an operator set: a rolling deploy undoes a `Resize { capacity: 0 }` pause, so to keep a pause, start the
+   nodes with a capacity of 0. Give every node the same settings: with different ones, the last `ensure` the pool
+   handles wins. The [rustdoc of `Permits::ensure`](../../crates/cicada-actors/src/permits.rs) shows the call. A
+   live pool's `maxWaiting` cannot change: a delete and create would drop the holders and restart the grant numbers at
+   1, which then fence nothing.
 2. Ask with a fresh request ID per attempt, such as `<job>-<attempt>`, and name the message type of the notices. The
    holder's family takes that type with a `PermitNotice`:
 
@@ -494,7 +510,8 @@ async fn handle(&self, turn: &mut Turn<Self>, message: BuildMsg) -> HandlerResul
 
 Other messages: `Cancel { request }` takes a waiting request out of the queue and is ignored for a holder.
 `Resize { capacity }` grants to the queue on a growth and revokes nothing on a shrink; new grants then wait until fewer
-hold than the capacity. `Audit` sends a `check` to every request of an actor in the books (a flow run gets none) and
+hold than the capacity; a pool set up with `Permits::ensure` gets the nodes' capacity back at every node start (step
+1). `Audit` sends a `check` to every request of an actor in the books (a flow run gets none) and
 frees nothing; it skips a holder that has not been told of its grant yet.
 
 **From a flow.** From 0.31.0 a [flow](#flows) run takes a permit itself, without an actor that relays the notices
@@ -603,19 +620,24 @@ offering is marked silent and gets no new places, and the pool's alert target he
 a place with its needs, labels a node must have, and gets the node to [pin](core.md#pin-an-actor-to-an-executor) its
 actors to; it releases the place with its grant number when done.
 
-1. Host `PlacementActor` (no settings) and create each pool with
-   `PlacementState::new(silence, max_nodes, max_waiting, max_holders)`: silence 1 second through 1 day, 1 through
-   1,000 nodes; the line holds 0 through 1,000 waiting asks, the pool 1 through 1,000 holders. The settings are given
-   at the create, and `Configure` changes them on a live pool (see **Changing the settings**); creating a pool that
-   exists changes nothing.
+1. Host `PlacementActor` (no settings) and set each pool up at every start with
+   `Placement::named("runners").ensure(api, PlacementState::new(silence, max_nodes, max_waiting, max_holders)?)`
+   (from 0.32.0): silence 1 second through 1 day, 1 through 1,000 nodes; the line holds 0 through 1,000 waiting asks,
+   the pool 1 through 1,000 holders. It creates the pool, or sends an existing one a `Configure` with the state's four
+   settings, and then always sends `Rearm`; it returns `true` when it created the pool. The `Configure` follows its
+   rule (see **Changing the settings**). An existing pool keeps its alert target, nodes, holders and line; a state's
+   `alerts` counts only when `ensure` creates the pool, so change the target with step 2. **Every start resets the
+   four settings**, also ones an operator set with `Configure`: a rolling deploy undoes them, so change them in the
+   configuration the nodes start with. Give every node the same settings: with different ones, the last `ensure` the
+   pool handles wins. The [rustdoc of `Placement::ensure`](../../crates/cicada-actors/src/placement.rs) shows the call.
 2. Send `PlacementMsg::alerts(&target, message_type)` to say where notices go; the last one stands, and without one no
    notices are sent.
 3. On each member node, run a `PlacementMember` (see **The member** below) as an app task. It sends
    `PlacementMsg::offer(node, instance, labels, places)` every 15 s while its probe answers; keep the interval well
    below the silence.
 4. From the work, send `PlacementMsg::ask(holder, needs, &target, message_type)`, and when it is done
-   `PlacementMsg::release(holder, grant)`. A flow run asks with `PlacementMsg::ask_with(holder, needs)` instead (see
-   **From a flow**).
+   `PlacementMsg::release(holder, grant)`. A flow run takes a place with `step.take_place(id, &pool, needs)` instead
+   (see **From a flow**).
 
 This example hosts a pool and an operator actor on virtual time: one offer, an ask that is granted and released, then
 silence:
@@ -793,8 +815,15 @@ yet, are logged and tried at the next round; only `stop` ends `run`, also while 
   and warns each round. Each node on a shared daemon still needs its own identity folder.
 - A corrupt or unreadable identity file stops the start with `InvalidIdentity` (`IdentityErrorKind::Invalid`), which
   names the path; delete the file to take a new identity on purpose (a conflict until the old entry goes silent).
-- The member cannot read the pool's silence: keep the interval below it. Bound a probe that may hang with a timeout of
-  your own, as it holds back the rounds.
+- The member cannot read the pool's silence: keep the interval below it.
+- For a probe that may hang, set `MemberSettings::with_probe_timeout(timeout)` (from 0.32.0; zero is refused), below
+  the interval. A probe that has not answered in time is dropped and the round sends no offer, not the last answer, so
+  a runtime that hangs makes the node go silent at the pool, as one that does not answer; the next round asks again.
+  The member logs one warning when probes start to time out and one info line when one answers in time again; a
+  restart forgets this, so the first timeout after it warns again. Dropping the probe stops only what it awaits: a
+  probe that blocks its thread without awaiting cannot be stopped, so await the runtime, or move blocking work to
+  `spawn_blocking`, which then runs on. Without a timeout, the default, the member waits for its probe as long as it
+  takes, and the rounds wait with it.
 
 **Silence.** The pool arms one `Check` to itself at the earliest end of a live node's silence (`heardAt` plus the
 silence), keeping its time in `armed` and its id in `armedId`. At the check each node past it becomes `silent`. Only
@@ -947,6 +976,8 @@ full mark end one new silence time after their last offer or report.
 - Keep the silence above the members' offer interval (15 s by default), or nodes flip between silent and back.
 - A `Configure` that also raises `maxHolders` may grant a place on a node that the next turn marks silent.
 - Unknown fields are ignored, so a misspelled field next to a valid one changes nothing: read the state afterwards.
+- A pool set up with `Placement::ensure` gets the nodes' settings back at every node start, so a rolling deploy undoes
+  a `Configure`: change the settings in the configuration the nodes start with.
 
 **A full pool.** When the pool knows `maxNodes` nodes or more, an offer from a node it does not know is ignored (from
 0.25.0, [ADR 0075](../adr/0075-a-full-pool-says-so-once.md)): the turn succeeds, the node is not added and no node entry
@@ -961,9 +992,10 @@ node: the notice names only the first ignored node of the period, the state the 
 many nodes were turned away.
 
 **A lost check.** A purged, cancelled or failed `Check` leaves the pool without a timer. Anyone may send `Rearm`, which
-replaces the armed check at the old time, at once when that passed, so repeated `Rearm`s leave one check. A `Check` or
-`Alert` from anyone but the pool is refused for good, an operator's retry or redrive of a `Check` included, and so
-are a `Notify` and a `TellGone`.
+replaces the armed check at the old time, at once when that passed, so repeated `Rearm`s leave one check.
+`Placement::ensure` sends `Rearm` at every start, so a node start repairs a lost check too; on a pool with no live
+node, no contest and no `full` mark it does nothing. A `Check` or `Alert` from anyone but the pool is refused for good,
+an operator's retry or redrive of a `Check` included, and so are a `Notify` and a `TellGone`.
 
 The pool answers no query: read its state like any actor's, with `ActorSystem::get_actor`, the operator commands or
 the terminal UI. A message out of bounds is refused for good with the state unchanged; an offer from a new node to a
