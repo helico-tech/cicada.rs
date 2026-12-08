@@ -10,7 +10,7 @@ use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
-/// The directives when `RUST_LOG` is missing or does not parse.
+/// The directives when `RUST_LOG` is missing, blank or does not parse.
 const DEFAULT_DIRECTIVES: &str = "info,sqlx=warn";
 
 /// The logging of `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`] with the host's
@@ -24,8 +24,9 @@ pub(crate) fn init(host: Option<&str>) {
         .try_init();
 }
 
-/// [`log_filter`] of `rust_log`; when it is missing or does not parse, of the `host`'s directives, and when those are
-/// missing or do not parse, of the default directives.
+/// [`log_filter`] of `rust_log`; when it is missing, blank or does not parse, of the `host`'s directives, and when those
+/// are missing, blank or do not parse, of the default directives. Blank directives parse into a filter that lets nothing
+/// through, so they count as missing.
 fn run_filter<'d, S>(rust_log: Option<&'d str>, host: Option<&'d str>) -> impl Filter<S> + Send + Sync + 'static
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -33,6 +34,7 @@ where
     [rust_log, host]
         .into_iter()
         .flatten()
+        .filter(|directives| !directives.trim().is_empty())
         .find_map(|directives| log_filter(directives).ok())
         .unwrap_or_else(|| log_filter(DEFAULT_DIRECTIVES).expect("the default directives parse"))
 }
@@ -217,7 +219,8 @@ mod tests {
         assert_eq!(missing, [event("bollard", Level::INFO)]);
     }
 
-    /// app, Scenarios: The host's default. RUST_LOG wins. A RUST_LOG that does not parse.
+    /// app, Scenarios: The host's default. RUST_LOG wins. A RUST_LOG that does not parse. A blank RUST_LOG. A blank
+    /// RUST_LOG without the host's directives. Blank directives of the host.
     #[test]
     fn the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default() {
         let emit = || {
@@ -234,6 +237,17 @@ mod tests {
         assert_eq!(unparsed, own, "a RUST_LOG that does not parse leaves the host's");
         let bad_host = reaching_through(run_filter(None, Some("myapp=loud")), emit);
         assert_eq!(bad_host, [event("myapp", Level::INFO)], "then the default");
+        for blank in ["", "  "] {
+            assert_eq!(
+                reaching_through(run_filter(Some(blank), host), emit),
+                own,
+                "a blank RUST_LOG leaves the host's"
+            );
+            let default = reaching_through(run_filter(Some(blank), None), emit);
+            assert_eq!(default, [event("myapp", Level::INFO)], "without the host's, the default");
+            let blank_host = reaching_through(run_filter(None, Some(blank)), emit);
+            assert_eq!(blank_host, [event("myapp", Level::INFO)], "blank directives of the host count as none");
+        }
         assert!(check_host_directives("info,myapp=debug").is_ok());
         let error = check_host_directives("myapp=loud").unwrap_err();
         assert!(error.starts_with("App::log_default: ") && error.contains("\"myapp=loud\""), "{error}");

@@ -21,7 +21,7 @@ by the owner on 2026-12-08 (L1, L2 A, L3, K1). Everything is in `crates/cicada-a
   `anyhow::Error::msg` or a box; `.context()` makes it ordinary) and on `App::command`. Verify: `run_with` tests in
   `tests/cli.rs` and a unit test of the printing in `src/lib.rs` (a pure helper) for every scenario of "A host command
   chooses its exit code" and the MODIFIED "A host adds a command of its own".
-- [ ] 3. **Blank `RUST_LOG` and blank host directives.** Decision 9: in `logging::run_filter`, a `RUST_LOG` or host
+- [x] 3. **Blank `RUST_LOG` and blank host directives.** Decision 9: in `logging::run_filter`, a `RUST_LOG` or host
   directives that are empty after trimming count as unset. Rustdoc on `App::log_default` and `App::run`. Verify: the
   unit test `the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default` in `src/logging.rs` with
   `Some("")`, `Some("  ")` and blank host directives: every scenario of the MODIFIED "The host sets the default log

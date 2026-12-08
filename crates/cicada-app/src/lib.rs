@@ -384,10 +384,11 @@ impl App {
         self
     }
 
-    /// The directives of the log filter (the syntax of `RUST_LOG`, such as `info,myapp=debug`) when `RUST_LOG` is unset
-    /// or does not parse, in place of `info,sqlx=warn`, for the logging that [`Self::run`] sets up for `serve` and
-    /// `worker`. A `RUST_LOG` that parses wins, also a blank one; the cap of [`log_filter`] on `bollard` stays. The last
-    /// call wins.
+    /// The directives of the log filter (the syntax of `RUST_LOG`, such as `info,myapp=debug`) when `RUST_LOG` is unset,
+    /// blank or does not parse, in place of `info,sqlx=warn`, for the logging that [`Self::run`] sets up for `serve` and
+    /// `worker`. A `RUST_LOG` that parses and is not blank wins; one that is empty or only spaces counts as unset, so a
+    /// node that should log nothing sets `RUST_LOG=off`. Blank directives count as none: `info,sqlx=warn` applies. The
+    /// cap of [`log_filter`] on `bollard` stays. The last call wins.
     ///
     /// Directives that do not parse fail `serve` and `worker` with exit code 2 before anything starts, also in
     /// [`Self::run_with`] and whatever `RUST_LOG` says; the error names `App::log_default` and quotes them. The other
@@ -465,12 +466,12 @@ impl App {
     }
 
     /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `serve` and
-    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`; when it is unset or does not
-    /// parse, by the directives of [`Self::log_default`] when they parse, else by `info,sqlx=warn`; with the cap of
-    /// [`log_filter`] on `bollard`, unless the process has logging already) and stops the node on SIGTERM or SIGINT;
-    /// for an operator command or a host command it installs nothing. Returns the exit code: 0 for
-    /// success, the help, the version and a node that was stopped, 2 for a command line that cannot be used, 1 for a
-    /// command that failed, the code of a host command's [`Exit`]; an error is printed to standard error as
+    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`; when it is unset, blank or does
+    /// not parse, by the directives of [`Self::log_default`] when they parse and are not blank, else by
+    /// `info,sqlx=warn`; with the cap of [`log_filter`] on `bollard`, unless the process has logging already) and stops
+    /// the node on SIGTERM or SIGINT; for an operator command or a host command it installs nothing. Returns the exit
+    /// code: 0 for success, the help, the version and a node that was stopped, 2 for a command line that cannot be used,
+    /// 1 for a command that failed, and the code of a host command's [`Exit`]; an error is printed to standard error as
     /// `error: …`, except that `Exit`. It must not be called inside a runtime.
     pub fn run(self) -> ExitCode {
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
