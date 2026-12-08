@@ -114,5 +114,8 @@ None. The change is additive: no doctest, link, guarantee row or skill route bre
 
 ## Status
 
-Checks run in the branch: see the builder's report. All prose above is proposed text; nothing in protected files was
-written.
+Run in the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
+`cargo clippy -p cicada-containers --all-targets --all-features -- -D warnings`; `cargo check -p cicada-containers`;
+`cargo test -p cicada-containers --all-features` (387 passed); `cargo test --workspace` with PostgreSQL (4177 passed,
+0 failed), which includes `cicada-examples --test docs`, `--test skill` and the doctests; `openspec validate
+folder-output-store --strict`. All prose above is proposed text; nothing in protected files was written.
