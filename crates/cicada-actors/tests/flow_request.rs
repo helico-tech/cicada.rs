@@ -606,10 +606,36 @@ async fn a_child_run_started_by_an_actor_is_deleted_with_it() {
     assert_eq!(test.state_json(&child("k")).await, None, "the run went with its parent");
 }
 
+/// A repeated `start_child_in` for one key with another input: the run keeps its first input, journal and route, and
+/// the actor gets the first input's `FlowDone`, once.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_start_child_in_keeps_the_runs_first_input_journal_and_route() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    let job = Job { sleep: 60, ..returning(json!(4)) };
+    test.send(&Caller("a".into()), CallerMsg::Adopt { key: "k".into(), job: job.clone() }).await;
+    test.run_until_idle().await;
+    let first = child_state(&test, "k").await;
+    assert_eq!(first.status, FlowStatus::Running);
+
+    test.send(&Caller("a".into()), CallerMsg::Adopt { key: "k".into(), job: returning(json!(5)) }).await;
+    test.run_until_idle().await;
+    let again = child_state(&test, "k").await;
+    assert_eq!((&again.input, &again.journal, &again.reply), (&job, &first.journal, &first.reply));
+    assert_eq!(again.reply, Some(actor_route("a", None)));
+
+    test.advance_time_by(Duration::from_secs(60)).await;
+    test.run_until_idle().await;
+    let outcomes = got(&test, "a").await;
+    let [Got { outcome, correlation: None }] = outcomes.as_slice() else { panic!("one outcome: {outcomes:?}") };
+    assert_eq!(outcome, &json!({"type": "FlowDone", "run": "test.child/k", "output": 4}));
+}
+
 // A cleanup that cancels a child run: `Cleanup::cancel_flow`.
 
 /// What `test.overseer` does: sleeps `before` seconds, asks the child run `key` doing `job` under `id` (`verify` when
-/// empty), created with `Target::create` when `independent`, and waits for it, with a deadline of `timeout` seconds
+/// empty), created with `Target::create` when `independent`, or found with `Target::existing` and started with
+/// `FlowMsg::start` when `existing`, and waits for it, with a deadline of `timeout` seconds
 /// when not zero; with `rival`, it also asks the child run `rival.0` doing `rival.1` under `rival`, sleeps `nap`
 /// seconds, and waits for the first of the two. Then it holds for an hour. Its cleanup saves what `cancel_flow` with a
 /// timeout of 60 seconds returned as the step `result`.
@@ -621,6 +647,7 @@ struct Oversee {
     job: Job,
     before: u64,
     independent: bool,
+    existing: bool,
     timeout: u64,
     rival: Option<(String, Job)>,
     nap: u64,
@@ -645,8 +672,13 @@ impl Flow for Overseer {
         }
         let run = child(&plan.key);
         let initial = FlowState::new(plan.job.clone());
-        let target = if plan.independent { Target::create(&run, &initial) } else { Target::child(&run, &initial) };
-        let first = step.request_flow::<Child>(plan.id(), target).await?;
+        let first = if plan.existing {
+            let start = |reply: ReplyTo<FlowOutcome<Value>>| FlowMsg::start(reply);
+            step.request(plan.id(), Target::existing(&run), start).await?
+        } else {
+            let target = if plan.independent { Target::create(&run, &initial) } else { Target::child(&run, &initial) };
+            step.request_flow::<Child>(plan.id(), target).await?
+        };
         match &plan.rival {
             Some((key, job)) => {
                 let (run, initial) = (child(key), FlowState::new(job.clone()));
@@ -841,4 +873,22 @@ async fn cancel_flow_of_a_run_that_is_no_child_or_of_a_long_id_fails_for_good() 
         assert_eq!(cancels_to(&test, "c").await, 0);
         assert_eq!(child_state(&test, "c").await.status, FlowStatus::Running);
     }
+}
+
+/// Scenario: Not a child. A request that named an existing run (`Target::existing`) fails the turn for good with
+/// nothing sent.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_of_a_run_found_existing_fails_for_good() {
+    let test = node().await;
+    test.create(&child("c"), &FlowState::<_>::new(sleeping(3600))).await;
+    oversee_and_cancel(&test, Oversee { key: "c".into(), existing: true, ..Oversee::default() }).await;
+    let state = overseer_state(&test, "o").await;
+    assert_eq!(state.journal.first().map(|e| e.id()), Some("verify"), "the main request was sent");
+    assert_eq!((state.status, state.cleanup.len()), (FlowStatus::Cancelling, 0));
+    let failures = test.failures().await;
+    let failure = failures.iter().rfind(|f| f.envelope.to == addr(&overseer("o"))).expect("the cleanup failed");
+    assert!(failure.error.as_deref().unwrap().contains("may have another caller"), "{failure:?}");
+    assert_eq!(failure.envelope.failures, 0, "for good");
+    assert_eq!(cancels_to(&test, "c").await, 0);
+    assert_eq!(child_state(&test, "c").await.status, FlowStatus::Running);
 }

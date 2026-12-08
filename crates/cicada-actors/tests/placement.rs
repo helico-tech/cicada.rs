@@ -2672,6 +2672,48 @@ async fn give_back_after_a_gone_place_sends_nothing() {
     assert_eq!(pool_handled(&test).await, handled);
 }
 
+/// The state of a `placer` run whose take `place` was answered with `grant` on `mac-1` for `holder`, an ID that is
+/// not the request's message id, as a run given its progress at the create; it holds for 30 seconds, less than the
+/// pool's silence, and releases after when `release`.
+fn placed_as(holder: &str, grant: u64, release: bool) -> Value {
+    json!({
+        "input": {"needs": ["arm64"], "hold": 30, "release": release},
+        "journal": [
+            {"kind": "send", "id": "place", "to": "cicada.placement/runners", "message": "m1", "reply": true},
+            {"kind": "wait", "id": "place:wait", "requests": ["m1"], "mode": "all", "outcome": "received",
+             "received": ["m1"]}],
+        "replies": [{"request": "m1", "value":
+            {"pool": "runners", "holder": holder, "kind": "granted", "grant": grant, "node": "mac-1"}}]
+    })
+}
+
+/// `release` and `give_back` name the holder of the answer in the `Release`, not the request's message id.
+#[tokio::test(start_paused = true)]
+async fn release_and_give_back_name_the_holder_of_the_answer() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "other", &["arm64"]).await;
+    assert_eq!(holders(&test).await, [holder("other", 1, "mac-1")]);
+    test.create(&placer("p1"), &placed_as("other", 1, true)).await;
+    test.send(&placer("p1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.advance_time_by(secs(30)).await;
+    test.run_until_idle().await;
+    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Done);
+    assert!(holders(&test).await.is_empty(), "the release named `other`");
+
+    ask(&test, "another", &["arm64"]).await;
+    assert_eq!(holders(&test).await, [holder("another", 2, "mac-1")]);
+    test.create(&placer("p2"), &placed_as("another", 2, false)).await;
+    test.send(&placer("p2"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.send(&placer("p2"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let cancelled = placer_state(&test, "p2").await;
+    assert_eq!((cancelled.status, entry_ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["place:release"]));
+    assert!(holders(&test).await.is_empty(), "the give back named `another`");
+}
+
 // Ensure: set a pool up from start-up code.
 
 /// Scenario: A new pool. `ensure` creates it with the state, its alert target included, and arms no check.

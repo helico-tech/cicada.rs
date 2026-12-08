@@ -4,7 +4,7 @@ Normal lane. Version: 0.33.0 (the batch's version: `actor-last-turn`, built at t
 it is not in `CHANGELOG.md` when you rebase, add your lines under an `unreleased` `0.33.0` section and say so). Follow
 `design.md`; the spec is `specs/flows`. No ADR. From the code reviews of 2026-12-08; renamed from `poll-helper`.
 
-- [ ] 1. **The `give_back` fix.** Decision 2: in `crates/cicada-actors/src/flow/pools.rs` the look for a main
+- [x] 1. **The `give_back` fix.** Decision 2: in `crates/cicada-actors/src/flow/pools.rs` the look for a main
   `{id}:release` moves below the check that the main entry `id` is a request to a permit or placement pool; the
   rustdoc of `give_back` keeps saying what it says, checked against the new order. Verify: in
   `crates/cicada-actors/tests/permits.rs`, the two-case test of the design's Tests section (a `taker` run created with
@@ -12,7 +12,7 @@ it is not in `CHANGELOG.md` when you rebase, add your lines under an `unreleased
   `Continue`; the turn fails for good, the pool handles nothing, the run stays `cancelling`), on virtual time
   (`#[tokio::test(start_paused = true)]`, `TestActors`); every scenario of `specs/flows`; the existing `give_back`
   tests of `permits.rs` and `placement.rs` unchanged. Run `cargo test -p cicada-actors --test permits --test placement`.
-- [ ] 2. **Tests for the gaps.** Decision 3, tests only, on virtual time: in `flow_request.rs`, `cancel_flow` of a main
+- [x] 2. **Tests for the gaps.** Decision 3, tests only, on virtual time: in `flow_request.rs`, `cancel_flow` of a main
   request that named an existing run (`Target::existing`) fails for good and sends nothing, and `start_child_in` twice
   for one key with another input keeps the run's first input, journal and route, and the actor gets the first input's
   `FlowDone`; in `placement.rs`, `release` and `give_back` name the holder of the answer, not the request's message
