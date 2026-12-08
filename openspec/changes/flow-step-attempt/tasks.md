@@ -30,7 +30,7 @@ of 2026-12-08 (owner: J9).
   commit what it writes. Verify: `cargo test -p cicada-actors --test wire_formats`, `cargo test -p
   cicada-sample-service --test contract_snapshots`, and `cargo test -p cicada-examples --test flow_onboarding` (the
   0.17 state fixture still reads).
-- [ ] 4. **Changelog and handoff.** Lines under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version):
+- [x] 4. **Changelog and handoff.** Lines under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version):
   `Step::may_have_run` under Added, and a **BREAKING** line for every flow's contract hash and `rerun: false` in
   `FlowState` literals, naming ADR 0092. `docs-handoff.md` from the design's Docs section: the find-or-create recipe
   (wait the outside call's request timeout plus the list delay), the flows table row, the architecture line, and the

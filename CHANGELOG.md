@@ -9,10 +9,40 @@ moves: a correction is a new version.
 
 ## 0.32.0 — unreleased
 
-The HTTP client waits for an actor's state with one call, and container outputs get a store on files under a
-folder, ready for production.
+A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder;
+the HTTP client waits for an actor's state with one call; and container outputs get a store on files under a folder,
+ready for production. Every flow's contract changes: the nodes and workers of a flow type upgrade in one maintenance
+window.
+
+**BREAKING** for hosts of flows: every flow type's contract hash changes, and Rust code that builds a `FlowState` by
+all its fields adds `rerun: false`.
+
+### Changed
+
+- **BREAKING** `cicada-actors`: `FlowState` gains `rerun: bool` (ADR 0092), written only when true; a state saved
+  without it reads false, so stored runs decode as before. The field is in the state schema, so the contract hash of
+  every flow type changes (the test flow's is now
+  `sha256:2295ccd230cd3bde7c260c91ec15e4110e86dfb4188944caee17a4d64e331b94`). The hash is checked when a node starts
+  and on each lease request of a worker, not on each claim: stop every old node and worker of a flow type before the
+  new contract is registered (the maintenance window of "Changing a contract" in `docs/operations.md`), or move new
+  runs to a new type name; only then does `Step::may_have_run` keep its promise. A `FlowState` literal with all its
+  fields adds `rerun: false`. Covered by `rerun_reads_false_when_absent_and_is_written_only_when_true` in
+  `crates/cicada-actors/src/flow.rs`, `the_contract_of_a_test_flow_matches_its_fixture` in
+  `crates/cicada-actors/tests/wire_formats.rs`, and the sample service's contract snapshots.
 
 ### Added
+
+- `cicada-actors`: `Step::may_have_run()`, also on a `Cleanup` through its `Deref`, tells a step whether the delivery
+  running it may have run its new step before without a commit (ADR 0092): true when the armed `Continue` was claimed
+  before (`attempt > 1`: a retried error, a lost claim, a lease given back) or the run holds the `rerun` mark. A turn
+  that re-arms the run in place of an armed `Continue` (a public `Continue` or `Start`, an operator retry, a redrive)
+  sets the mark; a replayed sleep or deadline not yet due passes it on; a turn that saves an entry, closes a wait,
+  parks, cancels, fails the main code for good or ends the run clears it. Within one life of a run it is never false
+  when an earlier execution reached the same new step and did not commit; it cannot see a new life (a run deleted and
+  created again, as a supervisor restart does). Read it before `step.run`, move it into the closure, and never branch
+  flow code on it. Covered by the tests of `crates/cicada-actors/tests/flow.rs` from
+  `a_run_without_failures_sees_false_at_every_step` to
+  `a_run_created_marked_with_progress_sees_true_at_its_first_new_step`, and the doctest of `Step::may_have_run`.
 
 - `cicada-client`: `ActorClient::wait_state(&r, every, until)` reads the state of `r` at once and then every `every`
   until `until(state)` returns `Some(t)`, and returns `Ok(Some(t))`. It returns `Ok(None)` when the actor does not
