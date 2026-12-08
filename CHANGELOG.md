@@ -15,27 +15,27 @@ names what its snapshot holds.
 
 ### Changed
 
-- `cicada`, `cicada-actors`: rustdoc only, no behaviour or API change. The rustdoc of `ActorSystem::get_actor` names
-  the fields of the `ActorSnapshot` it returns, `last_turn_at` included, and says that an absent instance is `None`;
-  two doc comments are rewrapped, and two redundant link targets in the rustdoc of `cicada::observer` are dropped.
+- `cicada`, `cicada-actors`: rustdoc only, no behaviour or API change. The rustdoc of `ActorSystem::get_actor` says what
+  the `ActorSnapshot` it returns holds, `last_turn_at` included, and that an absent instance is `None`; two doc comments
+  are rewrapped, and two redundant link targets in the rustdoc of `Sends` are dropped.
 
 ### Fixed
 
 - `cicada-app`: a token from `--token`, `CICADA_TOKEN`, the chosen context or a host command's `default_token` is
-  trimmed, and one that is blank after trimming counts as none, so the next source applies: the flag, then the
-  variable, then the context, then the host's `default_token`. This holds for the operator commands, host commands and
-  the worker over HTTP. Before, `CICADA_TOKEN="  "` sent `Authorization: Bearer   ` and hid the context's token and the
-  host's default token, and a token with a space or newline at an end (`" ab\n"`, read with `$(cat file)`, or
-  `default_token(fs::read_to_string(file)?)`) failed with "invalid token". A bearer token never holds whitespace, so no
-  valid token changes. `config set-context` stores the token of `--token` trimmed, and none when it is blank. A blank
-  `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for the operator and host commands too; a non-blank one, and the
-  flags `--server` and `--context`, are used as given. The worker's check of its mode is unchanged: `worker --store
-  --token ""` is still refused. Upgrade: a script that set `CICADA_TOKEN="  "` while a context or the host gives a
-  token now sends that token. Covered by `a_token_is_trimmed_and_a_blank_one_counts_as_none`,
+  trimmed, and one that is blank after trimming counts as none, so the next source applies: the flag, then the variable,
+  then the context, then the host's `default_token`. This holds for the operator commands, host commands and the worker
+  over HTTP. Before, `CICADA_TOKEN="  "` sent `Authorization: Bearer   ` and hid the context's token and the host's
+  default token, and a token with whitespace at an end (the `\r` that `$(cat file)` keeps from a file with CRLF line
+  ends, or the newline of `default_token(fs::read_to_string(file)?)`) failed with "invalid token". A bearer token never
+  holds whitespace, so no valid token changes. `config set-context` stores the token of `--token` trimmed, and none when
+  it is blank. A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for the operator and host commands too; a
+  non-blank one, and the flags `--server` and `--context`, are used as given. The worker's check of its mode is
+  unchanged: `worker --store --token ""` is still refused. Upgrade: a script that set `CICADA_TOKEN="  "` while a
+  context or the host gives a token now sends that token. Covered by
+  `a_token_is_trimmed_and_a_blank_one_counts_as_none`,
   `a_blank_server_or_context_variable_counts_as_unset_but_a_flag_is_used_as_given` and
-  `the_host_s_default_token_comes_after_the_flag_the_variable_and_the_context` in `crates/cicada-app/src/config.rs`,
-  and `a_blank_token_is_stored_as_none_and_a_blank_variable_gives_way_to_the_context` in
-  `crates/cicada-app/tests/cli.rs`.
+  `the_host_s_default_token_comes_after_the_flag_the_variable_and_the_context` in `crates/cicada-app/src/config.rs`, and
+  `a_blank_token_is_stored_as_none_and_a_blank_variable_gives_way_to_the_context` in `crates/cicada-app/tests/cli.rs`.
 
 ## 0.33.0 — 2026-12-08
 
