@@ -31,7 +31,7 @@ From Factory's ask (owner: F3 A, 2026-12-07).
   `crates/cicada/src/tests/runtime/operations.rs`: `get_actor` and `list_actors_with_state` carry a local turn's time, a
   `complete_turn` sets it and a `release_turn` does not. Run `cargo test -p cicada --all-features` and
   `cargo test -p cicada-app --features tui`.
-- [ ] 3. **HTTP and client.** Every scenario of `specs/management-api`: in `crates/cicada-axum/tests/api.rs`,
+- [x] 3. **HTTP and client.** Every scenario of `specs/management-api`: in `crates/cicada-axum/tests/api.rs`,
   `GET /actors/{type}/{key}` and `GET /actors/states` write `lastTurnAt`, `null` before the first turn; a turn
   completed through `POST /leases/complete` sets it, one given back through `POST /leases/release` leaves it; both
   routers' documents have it as optional and nullable. In `crates/cicada-client/tests/client.rs`, `get_actor` and

@@ -157,7 +157,10 @@ async fn get_returns_address_type_state_and_version_and_no_params() {
     assert_eq!(body["version"], 0);
     instant(&body["createdAt"]);
     let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo"]);
+    assert_eq!(
+        keys,
+        ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo", "lastTurnAt"]
+    );
     assert_eq!(body["parent"], Value::Null, "an actor created over HTTP is independent");
     assert_eq!(body["pinnedTo"], Value::Null, "and unpinned unless it asks");
     put(&app, "/actors/counter/pinned", r#"{"state": {}, "pinnedTo": "host-a"}"#).await;
@@ -308,7 +311,10 @@ async fn states_are_listed_with_the_view_of_each_actor_in_the_pages_of_the_addre
     assert_eq!(addresses, ["counter/a", "counter/b1", "counter/b2", "counter/b3", "counter/c"]);
     for row in rows {
         let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo"]);
+        assert_eq!(
+            keys,
+            ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo", "lastTurnAt"]
+        );
         assert_eq!(row, &get_json(&app, &format!("/actors/{}", row["address"].as_str().unwrap())).await);
     }
     assert_eq!((&rows[0]["type"], &rows[0]["parent"]), (&json!("counter"), &Value::Null));
@@ -395,6 +401,65 @@ async fn the_state_listing_of_a_closed_store_is_a_503() {
     let reply = get(&app, "/actors/states").await;
     assert_problem(&reply, 503, pt::STORE_UNAVAILABLE);
     assert_eq!(reply.content_type(), cicada_axum::PROBLEM_JSON);
+}
+
+// ---- lastTurnAt (ADR 0094) ----
+
+/// The `finishedAt` of the outcome of the message `id`.
+async fn finished_at(app: &Router, id: &str) -> Value {
+    let status = get_json(app, &format!("/messages/{id}")).await;
+    assert_eq!(status["status"], "done", "{status}");
+    status["finishedAt"].clone()
+}
+
+/// Scenario: Before and after the first turn. The view and the state row write `lastTurnAt`: `null` before the first
+/// turn, then the time of its commit, the `finishedAt` of its outcome.
+#[tokio::test(start_paused = true)]
+async fn the_view_and_the_state_row_write_the_time_of_the_last_turn_null_before_the_first() {
+    let app = app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    assert_eq!(get_json(&app, "/actors/counter/a").await["lastTurnAt"], Value::Null);
+    assert_eq!(items(&get_json(&app, "/actors/states?prefix=counter/a").await)[0]["lastTurnAt"], Value::Null);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = post(&app, "/actors/counter/a/messages", r#"{"type": "Add", "payload": {"n": 1}}"#).await.json();
+    let id = sent["id"].as_str().unwrap().to_owned();
+    eventually(async || get_json(&app, &format!("/messages/{id}")).await["status"] == "done").await;
+    let finished = finished_at(&app, &id).await;
+    let view = get_json(&app, "/actors/counter/a").await;
+    assert_eq!(view["lastTurnAt"], finished, "{view}");
+    assert!(instant(&view["lastTurnAt"]) > instant(&view["createdAt"]));
+    assert_eq!(items(&get_json(&app, "/actors/states?prefix=counter/a").await)[0]["lastTurnAt"], finished);
+}
+
+/// Scenario: A turn of a worker over HTTP. A turn given back through `POST /leases/release` leaves `lastTurnAt`; one
+/// completed through `POST /leases/complete` sets it to the time of its commit.
+#[tokio::test(start_paused = true)]
+async fn a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_it() {
+    let system = ActorSystem::builder(memory_store()).build();
+    system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let app = actor_api(system.clone());
+    put(&app, "/actors/counter/w", r#"{"state": {}}"#).await;
+    let sent = post(&app, "/actors/counter/w/messages", r#"{"type": "Add", "payload": {"n": 1}}"#).await.json();
+    let hash = cicada::actor::contract_of::<CounterActor>().unwrap().hash().to_owned();
+    let lease_body = json!({"owner": "worker-1", "types": {"counter": hash}, "limit": 1}).to_string();
+    let lease = async || {
+        let reply = post(&app, "/leases", &lease_body).await.json();
+        assert_eq!(reply["leases"].as_array().map(Vec::len), Some(1), "{reply}");
+        reply["leases"][0].clone()
+    };
+    let given_back = lease().await;
+    let identity = json!({"actor": given_back["actor"], "epoch": given_back["epoch"]}).to_string();
+    assert_eq!(post(&app, "/leases/release", &identity).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(get_json(&app, "/actors/counter/w").await["lastTurnAt"], Value::Null, "a release is no turn");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let leased = lease().await;
+    let complete = json!({"actor": leased["actor"], "epoch": leased["epoch"], "messageId": leased["message"]["id"],
+        "report": {"kind": "returned", "state": {"kind": "unchanged"}, "effects": {}}});
+    let reply = post(&app, "/leases/complete", &complete.to_string()).await;
+    assert_eq!(reply.json()["result"], "completed", "{}", reply.text);
+    let finished = finished_at(&app, sent["id"].as_str().unwrap()).await;
+    assert_eq!(get_json(&app, "/actors/counter/w").await["lastTurnAt"], finished);
+    assert_eq!(items(&get_json(&app, "/actors/states?prefix=counter/w").await)[0]["lastTurnAt"], finished);
 }
 
 // ---- POST /actors/{path}/messages ----

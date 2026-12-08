@@ -531,6 +531,26 @@ async fn actors_are_listed_with_their_state_in_the_pages_of_the_address_listing(
     assert_eq!(e.status(), Some(400));
 }
 
+/// management-api, Scenario: Before and after the first turn. `get_actor` and `list_actors_with_state` return the time
+/// of the last turn: none before the first, then the time of its commit, the `finished_at` of its outcome.
+#[tokio::test]
+async fn get_actor_and_the_state_listing_return_the_time_of_the_last_turn() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let address = acme().address().unwrap();
+    assert_eq!(actors.get_actor(&address).await.unwrap().expect("there").last_turn_at, None, "no turn yet");
+    let listed = actors.list_actors_with_state("account/", None, None).await.unwrap();
+    assert_eq!(listed.items[0].last_turn_at, None);
+
+    let receipt = actors.send(&acme(), AccountMsg::Deposit { amount: 5 }).await.unwrap();
+    eventually(async || actors.status(&receipt.id).await.unwrap().map(|s| s.status) == Some(MessageState::Done)).await;
+    let finished = actors.status(&receipt.id).await.unwrap().expect("known").finished_at;
+    assert!(finished.is_some());
+    assert_eq!(actors.get_actor(&address).await.unwrap().expect("there").last_turn_at, finished);
+    let listed = actors.list_actors_with_state("account/", None, None).await.unwrap();
+    assert_eq!(listed.items[0].last_turn_at, finished);
+}
+
 /// Scenario: The generated contract and client describe the new route. Against a server without `GET /actors/states`
 /// (one before 0.16.9), the method returns that server's error after one request and reads no actor one by one.
 #[tokio::test]

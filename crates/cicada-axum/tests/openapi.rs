@@ -185,6 +185,21 @@ async fn both_routers_describe_the_state_listing_and_leave_the_address_listing_a
     }
 }
 
+/// management-api, Scenario: The OpenAPI document. The `ActorView` of either router's document has the optional,
+/// nullable `lastTurnAt`, an instant.
+#[tokio::test(start_paused = true)]
+async fn both_routers_describe_the_last_turn_of_an_actor_view_as_optional_and_nullable() {
+    let system = node_with(memory_store(), |b| b.host(CounterActor)).await;
+    for app in [actor_api(system.clone()), actor_api_read(system.clone())] {
+        let document = get_json(&app, "/openapi.json").await;
+        let view = &document["components"]["schemas"]["ActorView"];
+        let last = &view["properties"]["lastTurnAt"];
+        assert_eq!(last["type"], json!(["string", "null"]), "{last}");
+        assert_eq!(last["format"], "date-time");
+        assert!(!view["required"].as_array().unwrap().iter().any(|field| field == "lastTurnAt"), "optional");
+    }
+}
+
 /// Scenario: Generated documents.
 #[tokio::test(start_paused = true)]
 async fn both_routers_describe_the_change_stream_as_server_sent_events_with_only_a_prefix() {
