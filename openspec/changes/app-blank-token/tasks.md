@@ -20,7 +20,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 
   `crates/cicada-app/src/operator.rs`). Test in `crates/cicada-app/tests/cli.rs`: `set-context dev --server
   http://dev --token "  "` writes a context without a token; one over HTTP: `CICADA_TOKEN="  "` with a context token
   `t1` reaches a server that requires `t1`. Verify: `cargo test -p cicada-app --test cli`.
-- [ ] 5. **Changelog and handoff.** A Fixed entry under the unreleased version in `CHANGELOG.md` (see builder.md,
+- [x] 5. **Changelog and handoff.** A Fixed entry under the unreleased version in `CHANGELOG.md` (see builder.md,
   Version), naming the tests. `docs-handoff.md` for the docs session: `docs/guide/app.md` and the upgrade guide say
   that every token is trimmed and a blank one counts as none, and that a blank `CICADA_SERVER` or `CICADA_CONTEXT`
   counts as unset for every command. No help text changes, so `docs/reference/cli.md` stays. Verify: `cargo test -p
