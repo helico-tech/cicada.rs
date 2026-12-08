@@ -79,7 +79,7 @@ pub use placement::{
 pub use rate_limiter::{InvalidRate, RateLimiter, RateLimiterActor, RateLimiterMsg, RateLimiterState};
 pub use reply::ReplyRoute;
 pub use schedule::{Schedule, ScheduleError};
-pub use scheduler::{Scheduler, SchedulerActor, SchedulerMsg, SchedulerState};
+pub use scheduler::{SLOT_HEADER, Scheduler, SchedulerActor, SchedulerMsg, SchedulerState};
 pub use stored::StoredMessage;
 pub use supervisor::{Child, ChildEntry, Supervisor, SupervisorActor, SupervisorMsg, SupervisorState};
 pub use topic::{SubscriberRetry, Topic, TopicActor, TopicMsg, TopicState};

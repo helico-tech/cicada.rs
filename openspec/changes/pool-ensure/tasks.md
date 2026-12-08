@@ -19,7 +19,7 @@ From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's note
   lost check, safe to repeat. Verify: virtual-time tests with `TestActors` in `tests/placement.rs` for every scenario
   of `specs/placement-pool` (a purged check armed again at its old time); `cargo test -p cicada-actors --test
   placement` and `--doc placement`.
-- [ ] 3. **`SLOT_HEADER` and `Scheduler::slot`.** Decisions 6 to 8 in `crates/cicada-actors/src/scheduler.rs`: make the
+- [x] 3. **`SLOT_HEADER` and `Scheduler::slot`.** Decisions 6 to 8 in `crates/cicada-actors/src/scheduler.rs`: make the
   const public and re-export it in `lib.rs` next to `Scheduler`; `slot` parses with `cicada::time::parse_instant` and
   accepts only when formatting back with the scheduler's format gives the header exactly and the sub-second part is
   zero. Rustdoc: "the slot a message carries", whoever set it, and `CopyHeaders` that names `cicada-slot` carries it

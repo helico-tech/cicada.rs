@@ -1,6 +1,6 @@
-//! The scheduler, on virtual time with `TestActors`: its state and messages, a delivery on each slot, the slot header,
-//! missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries, a chain that ends, and
-//! the correlation id and copied headers that a chain keeps; and `Scheduler::ensure`.
+//! The scheduler, on virtual time with `TestActors`: its state and messages, a delivery on each slot, the slot header
+//! and `Scheduler::slot`, missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries, a
+//! chain that ends, and the correlation id and copied headers that a chain keeps; and `Scheduler::ensure`.
 
 mod common;
 
@@ -13,8 +13,8 @@ use cicada::store::{Message, OutcomeStatus};
 use cicada::time::Timestamp;
 use cicada::{Failed, FailureCause, OpError, WatchTarget};
 use cicada_actors::{
-    DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Schedule, Scheduler, SchedulerActor, SchedulerMsg,
-    SchedulerState, StoredMessage,
+    DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, SLOT_HEADER, Schedule, Scheduler, SchedulerActor,
+    SchedulerMsg, SchedulerState, StoredMessage,
 };
 use cicada_test::{TestActors, claim_and_abandon};
 use common::*;
@@ -270,6 +270,58 @@ async fn a_run_without_a_slot_has_no_slot_header() {
     let pending = test.pending(&worker("a")).await;
     assert_eq!(pending.len(), 1);
     assert!(!pending[0].headers.contains_key("cicada-slot"), "{:?}", pending[0].headers);
+}
+
+/// `slots/_`: keeps `Scheduler::slot` of each message it handles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Slots;
+
+impl ActorRef for Slots {
+    const TYPE: &'static str = "slots";
+    type Message = SlotsMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum SlotsMsg {
+    Note,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct SlotLog {
+    slots: Vec<Option<Timestamp>>,
+}
+
+struct SlotsActor;
+
+impl Actor for SlotsActor {
+    type Ref = Slots;
+    type State = SlotLog;
+
+    async fn handle(&self, turn: &mut Turn<Self>, _message: SlotsMsg) -> HandlerResult {
+        let slot = Scheduler::slot(turn.message());
+        turn.state_mut().slots.push(slot);
+        Ok(())
+    }
+}
+
+/// Scenarios: A scheduled delivery, and a run sent by an operator. The target reads the slot of a tick's delivery with
+/// `Scheduler::slot`, and none for a `Run` without a slot.
+#[tokio::test(start_paused = true)]
+async fn a_target_reads_the_slot_of_a_delivery_and_none_for_a_run_now() {
+    let test = TestActors::builder()
+        .start_at(ts("2026-01-01T00:00:00Z"))
+        .with(|node| node.host(SchedulerActor).host(SlotsActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Slots, &SlotLog::default()).await;
+    started(&test, SchedulerState::new(daily(2, 0), &Slots, SlotsMsg::Note).unwrap()).await;
+    test.advance_time_by(Duration::from_secs(2 * 3600)).await;
+    send(&test, SchedulerMsg::Run { slot: None }).await;
+    let slots = test.state::<_, SlotLog>(&Slots).await.slots;
+    assert_eq!(slots, [Some(ts("2026-01-01T02:00:00Z")), None]);
+    assert_eq!(SLOT_HEADER, "cicada-slot");
 }
 
 // A scheduler skips the slots it missed.

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::store::Message;
 use cicada::time::Timestamp;
 use cicada::turn::TurnError;
 use serde::{Deserialize, Serialize};
@@ -12,8 +13,10 @@ use crate::supervisor::retry_policy;
 use crate::{EncodeError, Schedule, StoredMessage};
 
 /// The header of a delivery for a slot: the slot in UTC to the second, as `2026-11-13T02:00:00Z`. Stable: a target keys
-/// its work by it.
-const SLOT_HEADER: &str = "cicada-slot";
+/// its work by it. Read it with [`Scheduler::slot`].
+pub const SLOT_HEADER: &str = "cicada-slot";
+/// The form of a slot in [`SLOT_HEADER`].
+const SLOT_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 /// A scheduler, `cicada.scheduler/<name>`: one for each schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -71,6 +74,33 @@ impl Scheduler {
         api.send(self, SchedulerMsg::Start).await?;
         Ok(created)
     }
+
+    /// The slot a message carries in [`SLOT_HEADER`]: the slot of a scheduler's tick, in a delivery that a `Run` with
+    /// that slot sent. None when the header is absent or not exactly in the form the scheduler writes, UTC to the
+    /// second as `2026-11-13T02:00:00Z`; so none for a `Run` that a client sent without a slot. It reads only the
+    /// header, not the sender: whoever set it, a relay or a test, gives the slot, and a node whose
+    /// [`CopyHeaders`](cicada::observer::CopyHeaders) names `cicada-slot` carries it onward to the messages a target
+    /// sends. In a turn: `Scheduler::slot(turn.message())`.
+    ///
+    /// ```
+    /// # use cicada::store::Message;
+    /// use cicada_actors::{SLOT_HEADER, Scheduler};
+    ///
+    /// fn slot_key(message: &Message) -> Option<String> {
+    ///     Scheduler::slot(message).map(|slot| slot.format("%Y-%m-%d %H:%M").to_string())
+    /// }
+    /// assert_eq!(SLOT_HEADER, "cicada-slot");
+    /// ```
+    pub fn slot(message: &Message) -> Option<Timestamp> {
+        parse_slot(message.headers.get(SLOT_HEADER)?)
+    }
+}
+
+/// The slot in `text` when it is exactly in [`SLOT_FORMAT`]: chrono reads `23:59:60Z` as a leap second that formats
+/// back the same, so the sub-second part must be zero too.
+fn parse_slot(text: &str) -> Option<Timestamp> {
+    let slot = cicada::time::parse_instant(text).ok()?;
+    (slot.timestamp_subsec_nanos() == 0 && slot.format(SLOT_FORMAT).to_string() == text).then_some(slot)
 }
 
 /// A retry policy of one attempt: what `Update` takes to turn retries off.
@@ -266,7 +296,7 @@ async fn run(turn: &mut Turn<SchedulerActor>, slot: Option<Timestamp>) -> Handle
     let (target, message) = (state.target.clone(), state.message.clone());
     options.retry = state.retry.clone();
     if let Some(slot) = slot {
-        options = options.header(SLOT_HEADER, slot.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        options = options.header(SLOT_HEADER, slot.format(SLOT_FORMAT).to_string());
     }
     match turn.send_raw(&target, &message.message_type, message.payload, options).await {
         Ok(_) => {}
@@ -338,4 +368,33 @@ fn correlated(turn: &Turn<SchedulerActor>) -> SendOptions {
     let mut options = SendOptions::new();
     options.correlation_id = turn.message().correlation_id.clone();
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_written_form_reads_back() {
+        let slot = cicada::time::parse_instant("2026-11-13T02:00:00Z").unwrap();
+        let written = slot.format(SLOT_FORMAT).to_string();
+        assert_eq!(written, "2026-11-13T02:00:00Z");
+        assert_eq!(parse_slot(&written), Some(slot));
+    }
+
+    /// Scenario: Another form.
+    #[test]
+    fn another_form_gives_none() {
+        for text in [
+            "tomorrow",
+            "2026-11-13T02:00:00+00:00",
+            "2026-11-13T02:00:00.5Z",
+            "2026-11-13T2:0:0Z",
+            "2026-12-31T23:59:60Z",
+            "2026-11-13t02:00:00z",
+            "",
+        ] {
+            assert_eq!(parse_slot(text), None, "{text}");
+        }
+    }
 }
