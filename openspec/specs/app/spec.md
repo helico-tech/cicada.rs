@@ -342,10 +342,11 @@ refuse an explicit `--token`. Existing operator behavior SHALL remain unchanged.
 - **THEN** the command fails before anything starts, and the error names the two ways to protect `serve`: the token
   check of `App::tokens` and a layer of the host in `App::http`
 
-### Requirement: A binary without types has only the operator commands
+### Requirement: A binary without types has only the operator and host commands
 
-A binary built from an `App` that hosts no type SHALL have neither `serve` nor `worker`. `cicada-app` SHALL build
-the binary `cicada`, which is such a binary.
+A binary built from an `App` that hosts no type SHALL have neither `serve` nor `worker`: besides the operator
+commands it SHALL have only the host's commands of `App::command`. `cicada-app` SHALL build the binary `cicada`, which
+is such a binary, with no host command.
 
 #### Scenario: An operator command of the plain binary
 
@@ -361,6 +362,11 @@ the binary `cicada`, which is such a binary.
 
 - **WHEN** `cicada --version` is run
 - **THEN** it prints `cicada` and the version of the crate
+
+#### Scenario: A host command without types
+
+- **WHEN** an `App` without types adds the host command `run`, and the binary runs `run`
+- **THEN** the host's `run` runs, and `serve` is still a command the binary does not know
 
 ### Requirement: A host can run the command on its own runtime
 
@@ -975,10 +981,11 @@ the functions of `App::http`, so a host's layers run first and routes a host mer
 
 ### Requirement: `serve` checks scoped bearer tokens from the host
 
-`serve` SHALL take its tokens from `App::tokens`, lines `<scope> sha256:<hex>` (scopes `worker` and `operator`, hex
-in either case), SHALL hash each presented bearer token with SHA-256 and compare it with every stored hash in constant
-time. The last call of `App::tokens` SHALL win. A bad line, or lines without a token, SHALL fail `serve` with exit
-code 2 before the store opens, naming `App::tokens` and the line but not its text.
+`serve` SHALL take its tokens from `App::tokens` or `App::tokens_with`, lines `<scope> sha256:<hex>` (scopes
+`worker` and `operator`, hex in either case), SHALL hash each presented bearer token with SHA-256 and compare it with
+every stored hash in constant time. The last call of `App::tokens` or
+`App::tokens_with` SHALL win. A bad line, or lines without a token, SHALL fail `serve` with exit code 2 before the
+store opens, naming the method and the line but not its text.
 
 #### Scenario: Good tokens
 
@@ -1001,6 +1008,11 @@ code 2 before the store opens, naming `App::tokens` and the line but not its tex
 - **WHEN** the host gives `App::tokens` only comments and blank lines
 - **THEN** `serve` fails with exit code 2, and the error names `App::tokens`
 
+#### Scenario: The last call wins
+
+- **WHEN** the host calls `App::tokens` and then `App::tokens_with`, or the other way round
+- **THEN** `serve` checks the tokens of the later call, and calls the function only when it came later
+
 ### Requirement: `serve` has no tokens file
 
 `serve` SHALL have no `--tokens-file`, and a non-blank `CICADA_TOKENS_FILE` SHALL fail `serve` with exit code 2
@@ -1015,15 +1027,23 @@ word.
 
 ### Requirement: `serve` requires auth unless the operator opts out
 
-`serve` SHALL start only with tokens of `App::tokens`, with `App::host_auth()`, or with `--no-auth` /
-`CICADA_NO_AUTH=true`. Without any it SHALL fail with exit code 2 before the store opens. The opt-out with
-`App::tokens` or `App::host_auth()` SHALL fail it the same way. `worker` SHALL have no `--no-auth`.
+`serve` SHALL start only with tokens of `App::tokens` or `App::tokens_with`, with `App::host_auth()`, or with
+`--no-auth` / `CICADA_NO_AUTH=true`. Without any it SHALL fail with exit code 2 before the store opens. The opt-out
+with `App::tokens`, `App::tokens_with` or `App::host_auth()` SHALL fail it the same way. `worker` SHALL have no
+`--no-auth`.
 
 #### Scenario: No auth and no opt-out
 
-- **WHEN** `serve --store a.db` runs with no `App::tokens`, no `App::host_auth()` and no `--no-auth`
+- **WHEN** `serve --store a.db` runs with no `App::tokens`, no `App::tokens_with`, no `App::host_auth()` and no
+  `--no-auth`
 - **THEN** it fails with exit code 2, the error names `App::tokens`, `App::host_auth` and `--no-auth`, and `a.db` is not
   created
+
+#### Scenario: Tokens from the host's function
+
+- **WHEN** the host gives `App::tokens_with` a function that returns one operator line, and `serve` runs without an
+  opt-out
+- **THEN** it starts, and a request without that token gets `401`
 
 #### Scenario: The host authenticates
 
@@ -1038,6 +1058,193 @@ word.
 
 #### Scenario: Conflicting settings
 
-- **WHEN** `serve` gets `--no-auth` or `CICADA_NO_AUTH=true` with `App::tokens` or `App::host_auth()`, or
-  `CICADA_NO_AUTH=yes`
+- **WHEN** `serve` gets `--no-auth` or `CICADA_NO_AUTH=true` with `App::tokens`, `App::tokens_with` or
+  `App::host_auth()`, or `CICADA_NO_AUTH=yes`
 - **THEN** it fails with exit code 2 before the store opens, and the error names the flag or the variable
+
+### Requirement: A host adds a command of its own
+
+`App::command(name, about, run)` SHALL add a command named `name` that parses its arguments with the host's
+`clap::Args` type and runs `run` with them and a `CommandContext`. `Ok` SHALL give exit code 0, `Err` exit code 1,
+refused arguments exit code 2 without calling `run`. The top help SHALL list it as `name` with `about`, before `help`,
+whatever name and about the type's attributes give. `node_command` SHALL not count it; `App::run` and `App::run_async` SHALL set up no logging
+for it.
+
+#### Scenario: A host command runs
+
+- **WHEN** a binary with `App::command("run", …)` runs `myapp run task.toml`
+- **THEN** `run` gets the parsed arguments, and the command ends with exit code 0 when `run` returns `Ok`
+
+#### Scenario: A host command fails
+
+- **WHEN** `run` returns an error
+- **THEN** the command fails with exit code 1 and prints the error
+
+#### Scenario: Arguments the host's type refuses
+
+- **WHEN** `myapp run` misses an argument the host's type requires
+- **THEN** it is a usage error with exit code 2, and `run` is not called
+
+#### Scenario: The help lists it
+
+- **WHEN** the binary runs `--help`
+- **THEN** the commands list `run` with its `about`, after the built-in commands and before `help`
+
+#### Scenario: The host's name and about win over the type's
+
+- **WHEN** the host's type has a doc comment of two paragraphs and `#[command(name = "other", about = "theirs")]`,
+  and the host adds it as `App::command("run", "ours", …)`
+- **THEN** the top help and `run -h` show `run` and `ours`, `run --help` shows the doc comment as its long help, and
+  `other` is no command
+
+#### Scenario: Not a node command
+
+- **WHEN** a host asks `node_command` about `myapp run task.toml`
+- **THEN** the answer is no
+
+### Requirement: A host command reaches the server as the operator commands do
+
+A `CommandContext` SHALL resolve the server, context and token from `--context`, `--server` and `--token`, given
+before or after the command, else from `CICADA_SERVER`, `CICADA_CONTEXT` and `CICADA_TOKEN`, else from the config
+file, with the context's headers. Its `default_server` SHALL apply only when none of them gives a server. `client`
+SHALL send the token and headers and give up after its timeout. A host command SHALL refuse `-o`.
+
+#### Scenario: The host's default server
+
+- **WHEN** a host command's context has `default_server("http://127.0.0.1:8080")`, and no flag, variable or context
+  gives a server
+- **THEN** `server()` gives `http://127.0.0.1:8080`
+
+#### Scenario: The operator's server wins over the default
+
+- **WHEN** `--server`, `CICADA_SERVER` or the current context of the config file gives a server
+- **THEN** the context resolves to that server, not to the default
+
+#### Scenario: The token
+
+- **WHEN** `CICADA_TOKEN` is `t1` and `run` calls the server through `client`
+- **THEN** each request carries `Authorization: Bearer t1`
+
+#### Scenario: No server
+
+- **WHEN** no flag, variable, context or default gives a server
+- **THEN** `server()` and `client()` fail with the hint of the spec `cli` on how to name a server
+
+#### Scenario: The output flag
+
+- **WHEN** the binary runs `myapp run task.toml -o json`
+- **THEN** it is a usage error with exit code 2 that says `run` does not take `-o`, without "only its log"
+
+### Requirement: A host command never shadows a built-in one
+
+Before it reads any command line, the binary SHALL fail with exit code 2, naming the command, when a host command's
+final name is a built-in command's (`serve`, `worker`, an operator command, `tui`, `help`, whatever features and
+types), when two host commands share a name, or when the host type's arguments use the id or flag of `--context`,
+`--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands SHALL not be checked.
+
+#### Scenario: The name of an operator command
+
+- **WHEN** a host adds a command named `get`, and the binary runs `--help`
+- **THEN** it fails with exit code 2, and the error names `get`
+
+#### Scenario: A node command's name in a binary without types
+
+- **WHEN** a binary without types adds a host command named `serve`
+- **THEN** every command line fails with exit code 2
+
+#### Scenario: Two commands with one name
+
+- **WHEN** a host adds two commands named `run`
+- **THEN** every command line fails with exit code 2, and the error names `run`
+
+#### Scenario: A server flag of the host's own
+
+- **WHEN** the arguments of the host command `run` have a flag `--server`
+- **THEN** every command line fails with exit code 2, and the error names `run` and `--server`
+
+#### Scenario: A version flag of the host's own
+
+- **WHEN** the arguments of the host command `run` have a flag `-V`
+- **THEN** every command line fails with exit code 2, and the error names `run` and `-V`
+
+### Requirement: The host adds to the help of serve and worker
+
+`App::node_help(text)` SHALL print `text` after the help of `serve` and of `worker`, after `worker`'s own text. The
+last call SHALL win. The top help and the help of the other commands SHALL not show it.
+
+#### Scenario: The help of a node command
+
+- **WHEN** the host calls `App::node_help("Config: MYAPP_CONFIG names the file.")`, and the binary runs
+  `serve --help` or `worker -h`
+- **THEN** the help ends with that text
+
+#### Scenario: Other help
+
+- **WHEN** the binary runs `--help` or `get --help`
+- **THEN** the text is not in the help
+
+### Requirement: Only serve calls the host's token function
+
+`App::tokens_with(f)` SHALL act as `App::tokens` with the lines `f` returns. `serve` SHALL call `f` once, before the
+store opens; no other command and no help SHALL call it. `--no-auth` or `CICADA_NO_AUTH=true` SHALL fail `serve`
+with exit code 2 without calling `f`. An error of `f` SHALL fail `serve` with exit code 1; a bad line SHALL fail it with exit code 2, naming
+`App::tokens_with` and the line.
+
+#### Scenario: Serve asks once
+
+- **WHEN** the host gives `App::tokens_with` a function that returns one worker line, and the binary runs `serve`
+- **THEN** the function is called once, and `serve` logs that the token check is on
+
+#### Scenario: Other commands never ask
+
+- **WHEN** the binary runs `worker`, `get actors`, a host command or `serve --help`
+- **THEN** the function is not called
+
+#### Scenario: The opt-out
+
+- **WHEN** the binary runs `serve --no-auth`, or `serve` with `CICADA_NO_AUTH=true`
+- **THEN** it fails with exit code 2, and the function is not called
+
+#### Scenario: The function fails
+
+- **WHEN** the function returns an error, and the binary runs `serve --store a.db`
+- **THEN** `serve` fails with exit code 1 and that error, and `a.db` is not created
+
+#### Scenario: A bad line
+
+- **WHEN** the function returns a line without the `sha256:` prefix
+- **THEN** `serve` fails with exit code 2, the error names `App::tokens_with` and the line number, and the line's
+  text does not appear in it
+
+### Requirement: The host sets the default log filter
+
+`App::log_default(directives)` SHALL replace `info,sqlx=warn` in `run`'s logging when `RUST_LOG` is unset or does
+not parse, with the cap on `bollard` kept; a `RUST_LOG` that parses SHALL win. Directives that do not parse SHALL fail
+`serve` and `worker` with exit code 2 before anything starts, also in `run_with` and whatever `RUST_LOG` says, naming
+`App::log_default`. Other commands SHALL not check them. The last call SHALL win.
+
+#### Scenario: The host's default
+
+- **WHEN** the host gives `App::log_default("info,myapp=debug")` and `RUST_LOG` is unset
+- **THEN** a `debug` event of `myapp` reaches the log, and a `debug` event of `bollard` does not
+
+#### Scenario: RUST_LOG wins
+
+- **WHEN** the host gives `App::log_default("info,myapp=debug")` and `RUST_LOG` is `warn`
+- **THEN** an `info` event of `myapp` does not reach the log
+
+#### Scenario: A RUST_LOG that does not parse
+
+- **WHEN** the host gives `App::log_default("info,myapp=debug")` and `RUST_LOG` does not parse
+- **THEN** the host's directives filter the log
+
+#### Scenario: Bad directives
+
+- **WHEN** the host gives `App::log_default("myapp=loud")`, and the binary runs `serve --store a.db` or
+  `worker --store a.db`
+- **THEN** it fails with exit code 2, the error names `App::log_default`, and `a.db` is not created
+
+#### Scenario: Other commands
+
+- **WHEN** the host gives directives that do not parse, and the binary runs `get actors`
+- **THEN** the command is not refused for them

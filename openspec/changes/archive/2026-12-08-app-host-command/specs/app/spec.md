@@ -4,8 +4,8 @@
 
 `App::command(name, about, run)` SHALL add a command named `name` that parses its arguments with the host's
 `clap::Args` type and runs `run` with them and a `CommandContext`. `Ok` SHALL give exit code 0, `Err` exit code 1,
-refused arguments exit code 2 without calling `run`. The top help SHALL list it with `about`, before `help`, whatever
-the type's attributes say. `node_command` SHALL not count it; `App::run` and `App::run_async` SHALL set up no logging
+refused arguments exit code 2 without calling `run`. The top help SHALL list it as `name` with `about`, before `help`,
+whatever name and about the type's attributes give. `node_command` SHALL not count it; `App::run` and `App::run_async` SHALL set up no logging
 for it.
 
 #### Scenario: A host command runs
