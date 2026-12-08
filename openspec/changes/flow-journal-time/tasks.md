@@ -27,7 +27,11 @@ written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-atte
   `CICADA_UPDATE_CONTRACTS=true cargo test --workspace` rewrites
   `crates/cicada-actors/tests/contracts/test.sign-up.json`, `sample-service/tests/contracts/e2e.flow.json` and
   `flows.onboarding.json`, and
-  `sample-service/tests/contract-texts.json`; commit what it writes. Verify: `cargo test -p cicada-actors --test
+  `sample-service/tests/contract-texts.json`; commit what it writes. Update the test flow's hash named in the
+  `0.32.0` changelog line of `flow-step-attempt` (`sha256:2295ccd2…`) to the new one. From the code review of
+  `flow-step-attempt`: one virtual-time test that creates a run with `rerun: true` and checks that a closing `Reply`,
+  a deadline that runs out, a park, a final main failure and the end of the run each clear it, and that a sleep not yet
+  due on a second claim passes on `may_have_run()` without the mark. Verify: `cargo test -p cicada-actors --test
   wire_formats`; `cargo test -p cicada-sample-service --test contract_snapshots --test state_samples`; `cargo test -p
   cicada-examples --test samples --test flow_onboarding` (the 0.17 state fixture still reads).
 - [ ] 4. **Changelog and handoff.** Lines under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version): the
