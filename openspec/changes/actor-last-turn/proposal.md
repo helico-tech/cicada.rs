@@ -7,10 +7,11 @@ of each actor to find the newest one. The owner chose to take this after v0.31.0
 
 ## What Changes
 
-One of these, to decide in the change loop:
+Chosen in the design (ADR 0094): the time of an actor's last turn, kept on the actor row by an appended migration 10.
 
-- the time of an actor's last turn on `ActorView` (HTTP) and `ActorSnapshot` (core);
-- or `GET /outcomes` for one address, newest first, with a limit, served by an index.
+- **BREAKING:** `ActorRecord`, `ActorSnapshot` and `ActorView` gain `last_turn_at: Option<Timestamp>` (`lastTurnAt`
+  on the wire, after `pinnedTo`), so struct literals and exhaustive patterns of them add the field: 0.33.0.
+- Not chosen: `GET /outcomes` for one address, newest first, with a limit, served by an index.
 
 ## To decide
 
@@ -29,4 +30,4 @@ After `app-command-aliases`. Before `poll-helper`.
 
 ## Impact
 
-Crates: cicada, cicada-axum, cicada-client.
+Crates: cicada, cicada-axum, cicada-client, cicada-app.
