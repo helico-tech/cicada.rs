@@ -5,7 +5,8 @@
 The container actor keeps a container in line with one armed poll: it arms it, re-arms it, backs off on errors and
 gives up after a limit (ADR 0057). Factory copies that bookkeeping to keep a GitLab note and a Jira comment in line
 the same way (its design `subject-actors.md`). Three copies of retry logic drift apart. The owner chose to look at a
-shared piece after v0.31.0 (G2 A, 2026-12-07).
+shared piece after v0.31.0 (G2 A, 2026-12-07). On 2026-12-08 Factory dropped its subjects' poll, and the owner declined
+a public poll helper for Factory (J10 no); what is left is Cicada's own five hand-written polls.
 
 ## What Changes
 

@@ -25,7 +25,7 @@ One of these, to decide in the change loop:
 
 ## Order
 
-After `flow-pinned-child`. Before `poll-helper`.
+After `member-probe-timeout`. Before `poll-helper`.
 
 ## Impact
 
