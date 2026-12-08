@@ -120,6 +120,7 @@ impl From<ActorSnapshot> for ActorView {
             paused: s.paused,
             parent: s.parent,
             pinned_to: s.pinned_to,
+            last_turn_at: s.last_turn_at,
         }
     }
 }

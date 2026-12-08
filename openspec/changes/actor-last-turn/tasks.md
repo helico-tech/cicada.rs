@@ -20,7 +20,7 @@ From Factory's ask (owner: F3 A, 2026-12-07).
   `a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_turn` for SQLite and PostgreSQL; the existing
   `added_column` tests still pass. Run `cargo test -p cicada --all-features` with
   `CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada`.
-- [ ] 2. **The views and OpenAPI.** Decision 4: `last_turn_at` on `ActorSnapshot` and `ActorView` (`lastTurnAt`, the
+- [x] 2. **The views and OpenAPI.** Decision 4: `last_turn_at` on `ActorSnapshot` and `ActorView` (`lastTurnAt`, the
   last field after `pinnedTo`, `#[schemars(with = "Option<Timestamp>")]`, `#[serde(default, with =
   "serde_instant::option")]`, always written), with rustdoc as in task 1 and "an older server's view reads none";
   mapped from the record wherever the snapshot and the view are built. `last_turn_at: None` in the `ActorView`

@@ -225,6 +225,24 @@ fn an_actor_view_writes_its_pin_and_reads_an_older_view_without_one() {
     assert_eq!(serde_json::to_value(&pinned).unwrap()["pinnedTo"], "host-a");
 }
 
+/// management-api, Scenario: An older server. An actor view writes `lastTurnAt` as its last field, `null` for none, and
+/// reads a view without it as none.
+#[test]
+fn an_actor_view_writes_its_last_turn_and_reads_an_older_view_without_one() {
+    let older = json!({"address": "a/b", "type": "a", "state": {}, "version": 0,
+        "createdAt": "2026-01-01T00:00:00Z", "paused": false, "parent": null, "pinnedTo": null});
+    let view: ActorView = serde_json::from_value(older).unwrap();
+    assert_eq!(view.last_turn_at, None, "an older server's view has none");
+    let written = serde_json::to_value(&view).unwrap();
+    assert_eq!(written["lastTurnAt"], Value::Null, "written as null");
+    assert_eq!(written.as_object().unwrap().keys().last().map(String::as_str), Some("lastTurnAt"), "the last field");
+    let at = parse_instant("2026-12-08T10:15:30.123456Z").unwrap();
+    let turned = ActorView { last_turn_at: Some(at), ..view };
+    let written = serde_json::to_value(&turned).unwrap();
+    assert_eq!(written["lastTurnAt"], "2026-12-08T10:15:30.123456Z");
+    assert_eq!(serde_json::from_value::<ActorView>(written).unwrap(), turned, "read back");
+}
+
 /// type-registry, Scenarios: A registration request, A malformed request and Client-supplied identity fields.
 #[test]
 fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() {

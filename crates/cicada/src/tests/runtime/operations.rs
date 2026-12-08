@@ -583,3 +583,57 @@ async fn list_actors_with_state_pages_see_writes_between_pages() {
     let again = system.list_actors_with_state("counter/e", None, 2).await.unwrap();
     assert_eq!(again.items[0].version, 0, "a version counts the writes of one life");
 }
+
+// ---- the time of the last turn (ADR 0094) ----
+
+/// The last turn time of `address` as `get_actor` reads it, after checking that `list_actors_with_state` reads the same.
+async fn last_turn(system: &ActorSystem, address: &ActorAddress) -> Option<time::Timestamp> {
+    let got = system.get_actor(address).await.unwrap().expect("the actor is there").last_turn_at;
+    let page = system.list_actors_with_state(address.as_str(), None, 10).await.unwrap();
+    assert_eq!(page.items.iter().find(|s| s.address == *address).expect("listed").last_turn_at, got);
+    got
+}
+
+/// Scenario: Before and after the first turn. `get_actor` and `list_actors_with_state` carry none before the first
+/// turn and then the time of a local turn's commit, the `finished_at` of its outcome.
+#[tokio::test(start_paused = true)]
+async fn get_actor_and_list_actors_with_state_carry_the_time_of_a_local_turn() {
+    let test = harness().await;
+    let system = test.system();
+    test.create(&a(), &CounterState::default()).await;
+    assert_eq!(last_turn(system, &a().address()).await, None, "no turn yet");
+    test.advance_time_by(Duration::from_secs(5)).await;
+    let m = test.send(&a(), CounterMsg::Add { n: 1 }).await;
+    test.run_until_idle().await;
+    let finished = test.outcome(&m).await.expect("done").finished_at;
+    assert_eq!(last_turn(system, &a().address()).await, Some(finished));
+}
+
+/// Scenario: A turn of a worker over HTTP, in process. A turn given back with `release_turn` leaves the time; one
+/// completed with `complete_turn` sets it to the time of its commit.
+#[tokio::test(start_paused = true)]
+async fn a_complete_turn_sets_the_last_turn_and_a_release_turn_does_not() {
+    use super::remote_claim_limit::{JobActor, JobMsg, JobState, job, selection, worker};
+    use crate::runtime::{CompleteTurnResult, LeaseTurnsResult, StateReport, TurnEffects, TurnReport};
+
+    let test = harness().await;
+    let system = test.system();
+    system.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    system.create(&job("j"), &JobState::default()).await.unwrap();
+    let address = parse("job/j");
+    let m = accepted(system.send(&job("j"), JobMsg::Run).await.unwrap());
+    let lease = async || match system.lease_turns(&worker(), &selection(), 10).await.unwrap() {
+        LeaseTurnsResult::Leased(mut leases) if leases.len() == 1 => leases.remove(0),
+        other => panic!("expected one lease, got {other:?}"),
+    };
+    let given_back = lease().await;
+    system.release_turn(&address, given_back.epoch).await.unwrap();
+    assert_eq!(last_turn(system, &address).await, None, "a release is no turn");
+    test.advance_time_by(Duration::from_secs(5)).await;
+    let leased = lease().await;
+    let report = TurnReport::Returned { state: StateReport::Unchanged, effects: TurnEffects::default() };
+    let result = system.complete_turn(&address, leased.epoch, &leased.message.id, report).await.unwrap();
+    assert!(matches!(result, CompleteTurnResult::Completed(_)), "{result:?}");
+    let finished = test.outcome(&m).await.expect("done").finished_at;
+    assert_eq!(last_turn(system, &address).await, Some(finished), "the completed turn's commit");
+}

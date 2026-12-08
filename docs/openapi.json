@@ -3031,6 +3031,15 @@
             "minLength": 1,
             "maxLength": 200,
             "default": null
+          },
+          "lastTurnAt": {
+            "description": "The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which\nruns no handler: when that turn ended. Null before the first, and for a new life of the address. Always written;\na view from an older server, which does not write it, reads as none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
           }
         },
         "required": [

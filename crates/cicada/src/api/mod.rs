@@ -95,6 +95,12 @@ pub struct ActorView {
     #[schemars(length(max = 200))]
     #[serde(default)]
     pub pinned_to: Option<NodeId>,
+    /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
+    /// runs no handler: when that turn ended. Null before the first, and for a new life of the address. Always written;
+    /// a view from an older server, which does not write it, reads as none.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub last_turn_at: Option<Timestamp>,
 }
 
 /// One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,

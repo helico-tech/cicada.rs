@@ -766,6 +766,7 @@ mod tests {
             paused: false,
             parent: parent.map(|p| ActorAddress::parse(p).unwrap()),
             pinned_to: None,
+            last_turn_at: None,
         }
     }
 

@@ -113,6 +113,10 @@ pub struct ActorSnapshot {
     pub parent: Option<ActorAddress>,
     /// The only claim owner that may run its turns ([`CreateOptions`](crate::CreateOptions)); `None` for any.
     pub pinned_to: Option<NodeId>,
+    /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
+    /// runs no handler: when that turn ended. `None` before the first, and for a new life of the address; read from an
+    /// older server, which does not send it, also `None`.
+    pub last_turn_at: Option<Timestamp>,
 }
 
 /// How long ago a node or a worker last reported itself, in the store's clock; display only. A worker's status has one

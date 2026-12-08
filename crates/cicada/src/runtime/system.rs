@@ -160,6 +160,7 @@ fn snapshot(record: ActorRecord) -> ActorSnapshot {
         paused: record.paused,
         parent: record.parent,
         pinned_to: record.pinned_to,
+        last_turn_at: record.last_turn_at,
     }
 }
 
