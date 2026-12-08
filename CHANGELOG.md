@@ -7,6 +7,22 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.32.0 — unreleased
+
+The HTTP client waits for an actor's state with one call.
+
+### Added
+
+- `cicada-client`: `ActorClient::wait_state(&r, every, until)` reads the state of `r` at once and then every `every`
+  until `until(state)` returns `Some(t)`, and returns `Ok(Some(t))`. It returns `Ok(None)` when the actor does not
+  exist at a read, the first or a later one. A read that fails with a transport error (not one of a request the client
+  cannot build) or with `408`, `429`, `502`, `503` or `504` is asked again after `every`, with no limit, and the error
+  is dropped; any other error, `500` and a state that does not decode included, ends the wait and is returned. It has
+  no deadline: wrap it in `tokio::time::timeout`; it only reads, so dropping it leaves nothing behind. An `every` of
+  zero is `ClientError::Invalid`, before any request. The turn source, `HttpActorApi` and the retries of a send share
+  one crate-private rule for what is unavailable; their classification is unchanged. Covered by the `wait_state_`
+  tests of `crates/cicada-client/tests/client.rs`.
+
 ## 0.31.0 — 2026-12-07
 
 A flow holds a permit and a place with one request and one wait each, and pins the actor it creates to a node, so a

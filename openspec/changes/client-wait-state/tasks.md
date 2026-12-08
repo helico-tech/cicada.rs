@@ -12,7 +12,7 @@ Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/management-
   dropped), and the doc comment of `ClientError::Invalid`. Verify: the tests of the design's Tests section in
   `crates/cicada-client/tests/client.rs`, in real time with an `every` of a few milliseconds:
   `cargo test -p cicada-client --test client`.
-- [ ] 3. **Changelog and handoff.** A line under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version);
+- [x] 3. **Changelog and handoff.** A line under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version);
   `docs-handoff.md` from the design's Docs section. No edit to `README.md`, `AGENTS.md` or the handwritten docs.
   Verify: `cargo test -p cicada-examples --test docs`.
 - [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
