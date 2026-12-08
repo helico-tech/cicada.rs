@@ -1108,9 +1108,10 @@ A `CommandContext` SHALL resolve the server, context and token from `--context`,
 before or after the command, else from `CICADA_SERVER`, `CICADA_CONTEXT` and `CICADA_TOKEN`, else from the config
 file, with the context's headers. Its `default_server` SHALL apply only when none of them gives a server. Its
 `default_token` SHALL apply only when none of them gives a token, also when a context gives the server; a context
-whose headers hold `Authorization` gives a token. It SHALL not change the server, and a blank default token SHALL count
-as none. `Debug` SHALL show the default token as `***`.
-`client` SHALL send the token and headers and give up after its timeout. A host command SHALL refuse `-o`.
+whose headers hold `Authorization` gives a token. It SHALL not change the server. The default token SHALL be
+trimmed, and a blank one SHALL count as none; a blank token of a flag, variable or context SHALL count as none too.
+`Debug` SHALL show the default token as `***`. `client` SHALL send the token and headers and give up after its
+timeout. A host command SHALL refuse `-o`.
 
 #### Scenario: The host's default server
 
@@ -1156,6 +1157,17 @@ as none. `Debug` SHALL show the default token as `***`.
 
 - **WHEN** a host command's context has `default_token("  ")`, and no flag, variable or context gives a token
 - **THEN** the requests carry no `Authorization` header
+
+#### Scenario: A default token with whitespace at its ends
+
+- **WHEN** a host command's context has `default_token("local\n")`, and no flag, variable or context gives a token
+- **THEN** each request carries `Authorization: Bearer local`
+
+#### Scenario: A blank context token and the host's default token
+
+- **WHEN** a host command's context has `default_token("local")`, and the current context of the config file gives a
+  server and `token = "  "`
+- **THEN** each request carries `Authorization: Bearer local`
 
 #### Scenario: The default token stays hidden
 
