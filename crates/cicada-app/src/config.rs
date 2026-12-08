@@ -233,7 +233,8 @@ fn redacted_url(url: &str) -> String {
 /// the operator commands resolve them. Each of `--server`, `--context` and `--token` (given before or after the command;
 /// the one after it wins), else `CICADA_SERVER`, `CICADA_CONTEXT` or `CICADA_TOKEN`, else the config file, with the
 /// headers of the context; the host's [`Self::default_server`] comes last, only when none of them gives a server, and
-/// its [`Self::default_token`] only when none of them gives a token.
+/// its [`Self::default_token`] only when none of them gives a token. Every token is trimmed, and a blank one counts as
+/// none, so that the next source applies; a blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset.
 ///
 /// [`Self::server`] and [`Self::client`] resolve on each call, so a command that never calls them never fails for want
 /// of a server. Its `Debug` shows neither the token nor the variables.
@@ -260,8 +261,10 @@ impl CommandContext {
 
     /// The token when no `--token`, `CICADA_TOKEN` or context gives one, such as the token of a local node. A context
     /// that gives a server but no token takes it; one whose headers hold `Authorization` keeps that header. It does not
-    /// change the server: [`Self::server`] resolves as without it. A blank token (empty after trimming) counts as none,
-    /// so the requests carry no `Authorization`; `Debug` shows it as `***`.
+    /// change the server: [`Self::server`] resolves as without it. It is trimmed, as a token of a flag, a variable or a
+    /// context is, so `default_token(fs::read_to_string(file)?)` works; a blank one counts as none, so the requests carry
+    /// no `Authorization`. A context's blank token counts as none too, so the context takes this one. `Debug` shows it
+    /// as `***`.
     ///
     /// The token goes to whatever server resolves, and a flag, a variable or a context can name another host than the
     /// one it belongs to: a host whose token belongs to one server checks [`Self::server`] first, for instance that it
@@ -297,7 +300,7 @@ impl CommandContext {
         let mut target = resolve_or(&self.flags, &self.env, &config, &self.bin, self.default_server.as_deref())?;
         let own_header = target.headers.keys().any(|name| name.eq_ignore_ascii_case(AUTHORIZATION.as_str()));
         if target.token.is_none() && !own_header {
-            target.token = self.default_token.clone().filter(|token| !token.trim().is_empty());
+            target.token = trimmed(self.default_token.as_deref());
         }
         Ok(target)
     }
@@ -517,7 +520,8 @@ mod tests {
     }
 
     /// app, Scenarios: The host's default token. The operator's token wins over the default. A context with a server
-    /// and no token. A context's own Authorization header. A blank default token. The default token stays hidden.
+    /// and no token. A context's own Authorization header. A blank default token. A default token with whitespace at
+    /// its ends. A blank context token and the host's default token. The default token stays hidden.
     #[test]
     fn the_host_s_default_token_comes_after_the_flag_the_variable_and_the_context() {
         let dir = tempfile::tempdir().unwrap();
@@ -530,6 +534,10 @@ mod tests {
                 headers: BTreeMap::from([("authorization".to_owned(), "Basic abc".to_owned())]),
                 ..Context::default()
             },
+        );
+        file_config.contexts.insert(
+            "blank".into(),
+            Context { server: "http://blank".into(), token: Some("  ".into()), ..Context::default() },
         );
         file_config.save(&file).unwrap();
         let at = |pairs: &[(&str, &str)], flags: Overrides, token: &str| {
@@ -564,6 +572,11 @@ mod tests {
             assert_eq!(target.token, None, "a blank default token is none");
             assert!(target.headers().unwrap().get(AUTHORIZATION).is_none());
         }
+        let target = at(&b, Overrides::default(), "local\n").target().unwrap();
+        assert_eq!(target.headers().unwrap()[AUTHORIZATION], "Bearer local", "the default token, trimmed");
+        let blank_token = [("CICADA_CONTEXT", "blank")];
+        let target = at(&blank_token, Overrides::default(), "local").target().unwrap();
+        assert_eq!(target.headers().unwrap()[AUTHORIZATION], "Bearer local", "a blank context token takes the default");
 
         let text = format!("{:?}", at(&b, Overrides::default(), "s3cret"));
         assert!(!text.contains("s3cret") && text.contains("default_token: Some(\"***\")"), "{text}");

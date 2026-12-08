@@ -8,7 +8,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 
   `--server` and `--context` stay as given. Unit tests next to the existing ones: the scenarios of the `cli` delta
   (a blank variable and a blank flag fall through, a blank token and no other gives none, `" ab\n"` becomes `ab`, a
   blank server or context variable falls through to the context). Verify: `cargo test -p cicada-app --lib config`.
-- [ ] 2. **Trim the host's default token** (`CommandContext::target`, decision 1) and update the rustdoc of
+- [x] 2. **Trim the host's default token** (`CommandContext::target`, decision 1) and update the rustdoc of
   `default_token` and of `CommandContext` to say that every token is trimmed and a blank one counts as none. Tests:
   `default_token("local\n")` sends `Bearer local`; a context with `token = "  "` takes the default token. Verify:
   `cargo test -p cicada-app --lib config`.
