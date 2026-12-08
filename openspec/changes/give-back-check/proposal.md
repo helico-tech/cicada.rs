@@ -32,7 +32,7 @@ differ by contract. So the change takes the small findings of the 2026-12-08 rev
 
 ## Order
 
-After `actor-last-turn`. Before nothing.
+After `actor-last-turn`. Before `app-blank-token`.
 
 ## Impact
 
