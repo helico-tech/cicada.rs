@@ -25,7 +25,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 
   that every token is trimmed and a blank one counts as none, and that a blank `CICADA_SERVER` or `CICADA_CONTEXT`
   counts as unset for every command. No help text changes, so `docs/reference/cli.md` stays. Verify: `cargo test -p
   cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-app
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-app --all-features` (with the check of
   `docs/reference/cli.md`); `cargo check -p cicada-app` with each of `sqlite`, `postgres` and `tui` alone; `openspec
   validate app-blank-token --strict`; commit. E2E: the worker over HTTP takes its token this way

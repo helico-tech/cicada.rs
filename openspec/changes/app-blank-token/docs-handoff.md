@@ -60,5 +60,6 @@ None.
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` (see the build report). The texts above are proposed; no prose is
-written.
+Ran `cargo test -p cicada-examples --test docs` (11 passed) and `--test skill` (18 passed), and `cargo test -p
+cicada-app --all-features` with PostgreSQL (all passed, the check of `docs/reference/cli.md` included). The texts above
+are proposed; no prose is written.
