@@ -421,9 +421,9 @@ impl App {
     ///
     /// Before it reads any command line, the binary refuses with exit code 2, naming the command: a name or alias,
     /// hidden or visible, that is a name or alias of a built-in command (`serve`, `worker`, every operator command, `tui`
-    /// and `help`, whatever the features and the types); a name or alias that another host command has; a flag of the
-    /// command itself (`short_flag`, `long_flag` or one of their aliases) that is one of the flags below; and an
-    /// argument of the type with the id, long or short flag, or alias of `--context`, `--server`, `--token`,
+    /// and `help`, whatever the features and the types); a name, alias or command flag that another host command has; a
+    /// flag of the command itself (`short_flag`, `long_flag` or one of their aliases) that is one of the flags below;
+    /// and an argument of the type with the id, long or short flag, or alias of `--context`, `--server`, `--token`,
     /// `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked. A built-in
     /// command or a global flag that a later version adds breaks a host that uses its name: that binary then exits with
     /// 2 on every command line.
@@ -681,9 +681,9 @@ impl AppError {
 ///
 /// It counts only as the outermost error itself, for host commands only. Under `.context(…)`, in the `source()` of an
 /// error of the host's, wrapped by `anyhow::Error::msg` or boxed, it is an ordinary error: `error: …` with every
-/// message, exit code 1. An `Exit` from a start hook, a task, the function of [`App::tokens_with`] or of
-/// [`App::node_config_for`] is an ordinary error too (`error: exit code 4`, exit code 1). Built-in commands never give
-/// one.
+/// message, exit code 1. An `Exit` from a start hook, the function of [`App::tokens_with`] or of
+/// [`App::node_config_for`] is an ordinary error too (`error: exit code 4`, exit code 1), and one from a task of
+/// [`App::task`] is handled as any other error of a task. Built-in commands never give one.
 ///
 /// ```no_run
 /// #[derive(clap::Args)]

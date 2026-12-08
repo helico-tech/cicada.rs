@@ -25,8 +25,9 @@ A host command can give a default token for its server and exit with a code of i
 - `cicada-app`: `cicada_app::Exit(pub u8)`, an error a host command of `App::command` returns
   (`Err(Exit(1).into())` or `Err(Exit(1))?`) to end the binary with that code and no `error:` line, after it printed
   its outcome. Only the outermost error counts: under `.context(…)`, in a `source()` chain, wrapped by
-  `anyhow::Error::msg` or from a start hook, a task, `tokens_with` or `node_config_for`, it is an ordinary error
-  (`error: …`, exit code 1). `run_with` gives `Err(AppError::Failed(_))` whose `exit_code()` is the code. Covered by
+  `anyhow::Error::msg` or from a start hook, `tokens_with` or `node_config_for`, it is an ordinary error (`error: …`,
+  exit code 1); from a task it is handled as any other task error. `run_with` gives `Err(AppError::Failed(_))` whose
+  `exit_code()` is the code. Covered by
   `a_host_command_s_exit_gives_its_code_only_when_it_is_the_outermost_error` and
   `an_exit_from_other_host_code_is_an_ordinary_error` in `crates/cicada-app/tests/cli.rs` and
   `run_prints_no_error_line_for_a_host_command_s_exit_only` in `crates/cicada-app/src/lib.rs`.
@@ -39,8 +40,8 @@ A host command can give a default token for its server and exit with a code of i
   `App::log_default("")` count as none too. Covered by
   `the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default` in `crates/cicada-app/src/logging.rs`.
 - `cicada-app`: the check of host commands covers aliases. A host command whose alias (hidden or visible) is a built-in
-  command's name or alias or another host command's name or alias, whose own `short_flag`, `long_flag` or their aliases
-  is a reserved flag, or whose arguments have an alias of a reserved flag (`--context`, `--server`, `--token`,
+  command's name or alias or another host command's name or alias, that shares a subcommand flag or flag alias with
+  another host command, whose own `short_flag`, `long_flag` or their aliases is a reserved flag, or whose arguments have an alias of a reserved flag (`--context`, `--server`, `--token`,
   `-o`/`--output`, `-h`/`--help`, `-V`/`--version`) now fails every command line with exit code 2, naming the command
   and the alias or flag. Covered by `host_commands_that_shadow_a_built_in_one_are_refused` and
   `the_built_in_names_hold_the_aliases_of_the_tree` in `crates/cicada-app/src/command.rs` and

@@ -28,10 +28,10 @@ Any other error SHALL stay as it is: `error: …` and exit code 1. Only host com
 
 #### Scenario: Other host code
 
-- **WHEN** a start hook of `serve`, a task, the token function of `App::tokens_with` or the function of
-  `App::node_config` returns `Err(Exit(4).into())`
+- **WHEN** a start hook of `serve`, the token function of `App::tokens_with` or the function of
+  `App::node_config_for` returns `Err(Exit(4).into())`
 - **THEN** it is an ordinary error, as its own requirement says: the binary prints `error: exit code 4` and exits with
-  code 1
+  code 1; an `Exit` from a task of `App::task` is handled as any other error of a task
 
 #### Scenario: Through run_with
 

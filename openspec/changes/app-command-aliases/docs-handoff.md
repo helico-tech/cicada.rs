@@ -13,6 +13,7 @@ is published.
     command's name or alias;
   - a host command's name or alias equal to another host command's name or alias (as two host commands with one name
     already were);
+  - two host commands with the same subcommand flag or flag alias (`short_flag`, `long_flag` and their aliases);
   - the host command's own `short_flag` or `long_flag`, or one of their aliases, equal to a reserved flag;
   - an argument alias, long or short, hidden or visible (`alias`, `short_alias`, `visible_alias`,
     `visible_short_alias`), equal to a reserved flag (`--context`, `--server`, `--token`, `-o`/`--output`,
@@ -31,7 +32,7 @@ in `crates/cicada-app/tests/cli.rs`.
 **Where.** `docs/guide/app.md`, `Commands of the host`, the bullet **Refused names and flags.**
 
 **Text.** Extend the list: a host command whose name or alias (hidden or visible) is a built-in command's name or
-alias, a name or alias that another host command has, a command flag of its own (`short_flag`, `long_flag` or one of
+alias, a name, alias or command flag (or flag alias) that another host command has, a command flag of its own (`short_flag`, `long_flag` or one of
 their aliases) that is a reserved flag, and arguments whose id, long or short flag, or alias (long or short, hidden or
 visible) is `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The error names
 the command and the alias or flag.

@@ -94,11 +94,11 @@ pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
     command.subcommands(extras.commands.iter().map(|host| hide_flags(host.command.clone(), &OUTPUT_FLAG)))
 }
 
-/// The names and aliases of the built-in commands, whatever the features and the types: a host command never takes
-/// one.
-fn built_in_names() -> Vec<String> {
+/// The names and aliases of the built-in commands of `tree`, and those that every build keeps, whatever the features
+/// and the types: a host command never takes one.
+fn built_in_names(tree: &Command) -> Vec<String> {
     let fixed = ["serve", "worker", "tui", "help"].into_iter().map(str::to_owned);
-    fixed.chain(names_and_aliases(&command("cicada", true, Extras::default()))).collect()
+    fixed.chain(names_and_aliases(tree)).collect()
 }
 
 /// The names of the subcommands of `tree`, each with its aliases, hidden or visible.
@@ -110,6 +110,15 @@ fn names_and_aliases(tree: &Command) -> Vec<String> {
 /// The name of `command` and its aliases, hidden or visible.
 fn own_names(command: &Command) -> Vec<&str> {
     std::iter::once(command.get_name()).chain(command.get_all_aliases()).collect()
+}
+
+/// The subcommand flags of `command` (`long_flag`, `short_flag` and their aliases), as `--long` and `-s`.
+fn own_flags(command: &Command) -> Vec<String> {
+    let longs =
+        command.get_long_flag().into_iter().chain(command.get_all_long_flag_aliases()).map(|l| format!("--{l}"));
+    let shorts =
+        command.get_short_flag().into_iter().chain(command.get_all_short_flag_aliases()).map(|s| format!("-{s}"));
+    longs.chain(shorts).collect()
 }
 
 /// The flags of every command, as id and long flag with the short one, that the arguments of a host command must not
@@ -133,12 +142,17 @@ fn reserved_short(short: char) -> Option<String> {
     RESERVED_FLAGS.iter().any(|(_, reserved)| *reserved == Some(short)).then(|| format!("-{short}"))
 }
 
-/// Refuses host commands that would shadow a built-in one: a name or alias of a built-in command, a name or alias that
-/// another host command has, a flag of the command itself (`short_flag`, `long_flag` or one of their aliases) that is
-/// one of [`RESERVED_FLAGS`], or an argument with the id, long or short flag, or alias of one. The subcommands of a
-/// host's type are not checked.
+/// Refuses host commands that would shadow a built-in one: a name or alias of a built-in command, a name, alias or
+/// subcommand flag that another host command has, a flag of the command itself (`short_flag`, `long_flag` or one of
+/// their aliases) that is one of [`RESERVED_FLAGS`], or an argument with the id, long or short flag, or alias of one.
+/// The subcommands of a host's type are not checked.
 pub(crate) fn check_hosts(hosts: &[HostCommand]) -> Result<(), String> {
-    let built_in = built_in_names();
+    check_hosts_in(hosts, &command("cicada", true, Extras::default()))
+}
+
+/// [`check_hosts`] against the built-in commands of `tree`.
+fn check_hosts_in(hosts: &[HostCommand], tree: &Command) -> Result<(), String> {
+    let built_in = built_in_names(tree);
     for (at, host) in hosts.iter().enumerate() {
         let command = &host.command;
         let name = command.get_name();
@@ -149,6 +163,7 @@ pub(crate) fn check_hosts(hosts: &[HostCommand]) -> Result<(), String> {
             return Err(format!("the host command {name} has the alias {alias}, a name of a built-in command"));
         }
         let names = own_names(command);
+        let flags = own_flags(command);
         for earlier in &hosts[..at] {
             let other = earlier.command.get_name();
             if other == name {
@@ -156,6 +171,9 @@ pub(crate) fn check_hosts(hosts: &[HostCommand]) -> Result<(), String> {
             }
             if let Some(shared) = own_names(&earlier.command).into_iter().find(|n| names.contains(n)) {
                 return Err(format!("the host commands {other} and {name} both have the name or alias {shared}"));
+            }
+            if let Some(shared) = own_flags(&earlier.command).into_iter().find(|f| flags.contains(f)) {
+                return Err(format!("the host commands {other} and {name} both have the flag {shared}"));
             }
         }
         let longs = command.get_long_flag().into_iter().chain(command.get_all_long_flag_aliases());
@@ -665,6 +683,21 @@ mod tests {
     #[derive(Debug, clap::Args)]
     #[command(alias = "run")]
     struct AliasRun {}
+    #[derive(Debug, clap::Args)]
+    #[command(alias = "fetch")]
+    struct AliasFetch {}
+    #[derive(Debug, clap::Args)]
+    #[command(long_flag = "start")]
+    struct FlagStart {}
+    #[derive(Debug, clap::Args)]
+    #[command(long_flag = "begin", long_flag_alias = "start")]
+    struct FlagAliasStart {}
+    #[derive(Debug, clap::Args)]
+    #[command(short_flag = 'r')]
+    struct ShortR {}
+    #[derive(Debug, clap::Args)]
+    #[command(short_flag = 'g', short_flag_alias = 'r')]
+    struct ShortAliasR {}
     /// Arguments whose aliases clash with a reserved flag.
     #[derive(Debug, clap::Args)]
     struct ArgAlias {
@@ -762,23 +795,44 @@ mod tests {
                 }),
                 [" go and walk ", " run"],
             ),
+            (
+                one(|a| {
+                    a.command("run", "x", |_: FlagStart, _| async { Ok(()) }).command(
+                        "go",
+                        "y",
+                        |_: FlagAliasStart, _| async { Ok(()) },
+                    )
+                }),
+                [" run and go ", "flag --start"],
+            ),
+            (
+                one(|a| {
+                    a.command("run", "x", |_: ShortR, _| async { Ok(()) }).command(
+                        "go",
+                        "y",
+                        |_: ShortAliasR, _| async { Ok(()) },
+                    )
+                }),
+                [" run and go ", "flag -r"],
+            ),
         ];
         for (error, named) in cases {
             assert!(named.iter().all(|n| error.contains(n)), "{named:?}: {error}");
         }
     }
 
-    /// The built-in names come with the aliases of the command tree, hidden or visible.
+    /// The built-in names come with the aliases of the command tree, hidden or visible: a host command that uses
+    /// a built-in alias, as name or as alias, is refused.
     #[test]
     fn the_built_in_names_hold_the_aliases_of_the_tree() {
         let tree = Command::new("myapp").subcommand(Command::new("get").alias("g").visible_alias("fetch"));
         assert_eq!(names_and_aliases(&tree), ["get", "g", "fetch"]);
-        let built_in = built_in_names();
-        let tree = command("cicada", true, Extras::default());
-        for sub in tree.get_subcommands() {
-            for name in std::iter::once(sub.get_name()).chain(sub.get_all_aliases()) {
-                assert!(built_in.iter().any(|b| b == name), "{name}");
-            }
-        }
+        let named_g = hosts(crate::App::new().command("g", "x", |_: RunArgs, _| async { Ok(()) }));
+        let error = check_hosts_in(&named_g, &tree).unwrap_err();
+        assert_eq!(error, "the host command g has the name of a built-in command");
+        let alias_fetch = hosts(crate::App::new().command("run", "x", |_: AliasFetch, _| async { Ok(()) }));
+        let error = check_hosts_in(&alias_fetch, &tree).unwrap_err();
+        assert!(error.contains("host command run ") && error.contains("alias fetch,"), "{error}");
+        check_hosts_in(&alias_fetch, &Command::new("myapp")).unwrap();
     }
 }

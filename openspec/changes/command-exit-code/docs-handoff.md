@@ -18,8 +18,10 @@ is published.
 - A code of 0 is allowed (the binary exits 0). 2 is the host's choice, though it means a usage error elsewhere.
 - Not found, so an ordinary error (`error: …` with every message, exit code 1): an `Exit` under `.context(…)`, in the
   `source()` chain of the host's own error, wrapped by `anyhow::Error::msg(Exit(1))`, or boxed.
-- Host commands only: an `Exit` from a start hook, a task, the function of `App::tokens_with` or of
-  `App::node_config_for` is an ordinary error (`error: exit code 4`, exit code 1). Built-in commands never give one.
+- Host commands only: an `Exit` from a start hook, the function of `App::tokens_with` or of `App::node_config_for` is
+  an ordinary error (`error: exit code 4`, exit code 1). An `Exit` from a task of `App::task` is handled as any other
+  task error: before the stop it fails the command with `task <name> ended before the stop: exit code 4` (exit code 1),
+  after the stop it is logged as a warning. Built-in commands never give one.
 - `AppError` gains no variant.
 
 Proof: `a_host_command_s_exit_gives_its_code_only_when_it_is_the_outermost_error` and
@@ -48,8 +50,10 @@ cicada_app::App::new()
 
 **Caveats.** Only the outermost error counts: `.context("…")` on an `Exit`, an error of the host's whose `source()` is
 an `Exit`, `anyhow::Error::msg(Exit(1))` and a boxed `Exit` are ordinary errors (`error: …`, exit 1), so the host's
-words are never swallowed. Only host commands: an `Exit` from `App::on_start`, `App::task`, `App::tokens_with` or
-`App::node_config_for` is an ordinary error. A code of 0 is allowed; 2 reads as a usage error to callers.
+words are never swallowed. Only host commands: an `Exit` from `App::on_start`, `App::tokens_with` or
+`App::node_config_for` is an ordinary error, and one from `App::task` is handled as any other task error (as the
+guide's worker section already says for a task that ends early). A code of 0 is allowed; 2 reads as a usage error to
+callers.
 
 ## Blocking
 

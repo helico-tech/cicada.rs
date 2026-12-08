@@ -46,9 +46,10 @@ L3). No guarantee, wire format or schema changes, so no ADR. Version 0.32.1, a p
    their `ExitCode`; every other error is printed as today (`error: …`). Nothing calls `std::process::exit`, so
    standard output is flushed as today when `main` returns. Not taken: a new variant `AppError::Exit` (the enum is not
    `#[non_exhaustive]`, so a new variant breaks a host's exhaustive `match`: no patch).
-8. **Host commands only.** Only the host command path makes the marker. An `Exit` from a start hook, a task (which
-   `node.rs` wraps with a context anyway), the token function of `tokens_with` or the function of `node_config` is an
-   ordinary error: `error: exit code 4`, exit 1, as their requirements say. Reason: Factory asked for host commands;
+8. **Host commands only.** Only the host command path makes the marker. An `Exit` from a start hook, the token
+   function of `tokens_with` or the function of `node_config_for` is an ordinary error: `error: exit code 4`, exit 1,
+   as their requirements say. An `Exit` from a task is handled as any other task error: `node.rs` wraps it as
+   `task <name> ended before the stop: …` (exit 1) before the stop, and only logs it as a warning after the stop. Reason: Factory asked for host commands;
    the three requirements of hooks, tokens and node config stay true, and a node never exits silently. Not taken:
    any host code (design review round 1: it contradicts those requirements and tasks would differ); a new `AppError`
    variant (no patch).
@@ -79,6 +80,8 @@ L3). No guarantee, wire format or schema changes, so no ADR. Version 0.32.1, a p
 
     - a host command's name or alias equal to another host command's name or alias, as two host commands with one
       name are refused today: clap checks it only in debug builds, and a release build would silently pick one.
+    - two host commands with the same subcommand flag or flag alias (`short_flag`, `long_flag` and their aliases),
+      for the same reason.
 
     The built-in names come with their aliases from the command tree. Built-in commands have no aliases today (no
     `alias` in `cli.rs` or `settings.rs`), but a later one is covered. Not taken: the type's own subcommands (not
