@@ -14,6 +14,8 @@ guarantee (no second note); the owner approved the ask on 2026-12-08 (J9). It is
 - A method on `Step` (Factory proposed `Step::attempt()`) that tells the code of a step whether the delivery running
   it may have run this point before without a commit.
 - The rustdoc of `Step::run` names it for find-or-create effects.
+- **BREAKING:** a mark in `FlowState` (set when a re-arm replaces an armed message) changes every flow's contract hash,
+  so old and new hosts or workers of a flow type cannot run together (ADR 0092, design review 1).
 
 ## To decide
 
@@ -32,6 +34,8 @@ After `flow-pinned-child`. Before `folder-output-store`.
 
 ## Impact
 
-Crates: cicada-actors.
+Crates: cicada-actors, cicada-sample-service.
 
-Additive public API of `cicada-actors`; the actors guide through the handoff.
+Breaking: the contract of every flow (the test flow's contract, the sample service's flow snapshots and
+`contract-texts.json` change; no ready-made actor's contract reference holds a journal). ADR 0092 with its row; the
+actors guide and the upgrade guide through the handoff.

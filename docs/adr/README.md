@@ -96,6 +96,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0089](0089-rules-for-a-worker-over-http.md) | The rules W1–W12 a worker over HTTP keeps (deadline, renewal, release, one report, rejection, abandon, transport, decoding, identity, batch check, token, actor API), with `cicada worker --server` as the reference, and the conformance app `conformance.probe` in `fixtures/worker.json`. |
 | [0090](0090-serve-requires-auth.md) | `serve` requires auth from the host (`App::tokens` or `App::host_auth()`) unless the operator passes `--no-auth`; the tokens file goes; amends 0087. |
 | [0091](0091-a-flow-as-the-caller-of-the-pools.md) | `PermitsMsg::AcquireWithReply` and `PlacementMsg::AskWithReply` take a `ReplyTo`; a route gets one answer (`granted`, `refused`, `cancelled` for a `Cancel` of its waiting request, or `gone` before it was told) and its wait takes no deadline; a deleted run frees what it holds, reversing 0058 for routes. Adds to 0058, 0068 and 0085. |
+| [0092](0092-a-flow-step-knows-it-may-have-run.md) | `Step::may_have_run()` is `attempt > 1` or the run's `FlowState::rerun` mark, which a re-arm that replaces an armed `Continue` sets, a turn that saves nothing passes on, and progress, a park, a cancel or an end clears; never false within one life of a run; every flow's contract hash changes, checked at start and per lease request, so every old node and worker of a flow type stops before the new registration. Adds to 0031, 0044 and 0080. |
 
 ## Design questions
 
