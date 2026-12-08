@@ -12,7 +12,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 
   `default_token` and of `CommandContext` to say that every token is trimmed and a blank one counts as none. Tests:
   `default_token("local\n")` sends `Bearer local`; a context with `token = "  "` takes the default token. Verify:
   `cargo test -p cicada-app --lib config`.
-- [ ] 3. **The worker resolves the same way.** `settings::http_target` drops its own removal of blank variables and
+- [x] 3. **The worker resolves the same way.** `settings::http_target` drops its own removal of blank variables and
   calls `resolve` with the environment as it is; its rustdoc still says a blank variable counts as unset. The worker's
   mode check (`worker_mode`) does not change (decision 2). Verify: the existing worker tests stay green unchanged,
   `cargo test -p cicada-app --test worker_http` and `cargo test -p cicada-app --lib settings`.

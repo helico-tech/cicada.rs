@@ -529,17 +529,12 @@ fn parse_types(kind: Kind, args: &NodeArgs, env: &Env, hosted: &[&'static str]) 
 
 /// The server of a worker over HTTP, with its token and headers, as the operator commands resolve them: each from its
 /// flag, else its variable, else the context of the config file (which may give its token and headers when `--server`
-/// overrides its URL). A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset. `bin` is the binary as it was
-/// called, for the hint. Reads the config file; an error is a failure of the command.
+/// overrides its URL). A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset, and a blank token as none, as in
+/// [`config::resolve`]. `bin` is the binary as it was called, for the hint. Reads the config file; an error is a failure
+/// of the command.
 pub(crate) fn http_target(args: &WorkerArgs, env: &Env, bin: &str) -> anyhow::Result<Target> {
-    let mut env = env.clone();
-    for name in ["CICADA_SERVER", "CICADA_CONTEXT"] {
-        if variable(&env, name).is_none() {
-            env.remove(name);
-        }
-    }
     let flags = Overrides { context: args.context.clone(), server: args.server.clone(), token: args.token.clone() };
-    config::resolve(&flags, &env, &Config::load(&config::path(&env)?)?, bin)
+    config::resolve(&flags, env, &Config::load(&config::path(env)?)?, bin)
 }
 
 /// The value of variable `name`, trimmed; `None` when it is unset or blank.
