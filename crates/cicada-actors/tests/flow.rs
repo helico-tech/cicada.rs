@@ -19,9 +19,9 @@
 //! default hooks that skip the cleanup; and the ends of a run (ADR 0080): saved outputs, a `()` output read back, the
 //! failed end after the last attempt or a permanent error, a lost claim, a `Continue` without a policy, the cleanup of
 //! a failed run, a failing cleanup, the reason's cleaning and cut, refused outputs and ignored messages of a failed
-//! run; log lines under `!step.replaying()`, written once per point of a run; and the helpers `Step::address`,
-//! `Cleanup::failure`, `FlowRun::initial`, `start` and `start_in`. A probe counts every closure invocation and notes
-//! what each wait and lookup returned.
+//! run; log lines under `!step.replaying()`, written once per point of a run; the helpers `Step::address`,
+//! `Cleanup::failure`, `FlowRun::initial`, `start` and `start_in`; and `Step::may_have_run` with the `rerun` mark (ADR
+//! 0092). A probe counts every closure invocation and notes what each wait and lookup returned.
 
 mod common;
 
@@ -101,6 +101,8 @@ struct Probe {
     gate: Arc<tokio::sync::Notify>,
     /// The ids of the [`Op::Mark`]s reached while not replaying, in order.
     marks: Arc<Mutex<Vec<String>>>,
+    /// The key of every call of an [`Op::Step`] or an [`Op::Nul`], with what `Step::may_have_run` said, in order.
+    seen: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 impl Probe {
@@ -145,6 +147,19 @@ impl Probe {
     /// Whether the flow code planned to glitch at `id` does so this time: it fails outside any step.
     fn glitch(&self, id: &str) -> bool {
         self.plans.lock().unwrap().get_mut(id).and_then(VecDeque::pop_front).is_some()
+    }
+
+    /// Notes what `Step::may_have_run` said to the closure called with `key`.
+    fn saw(&self, key: &str, may_have_run: bool) {
+        self.seen.lock().unwrap().push((key.to_owned(), may_have_run));
+    }
+
+    /// The step id of every call of an [`Op::Step`] or an [`Op::Nul`] of the run `key`, with what
+    /// `Step::may_have_run` said, in order.
+    fn seen(&self, key: &str) -> Vec<(String, bool)> {
+        let prefix = format!("test.flow/{key}/");
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter_map(|(k, may)| k.strip_prefix(&prefix).map(|id| (id.to_owned(), *may))).collect()
     }
 
     /// The ids of the marks reached while not replaying, in order.
@@ -704,7 +719,12 @@ impl ScriptFlow {
         let p = &self.probe;
         match op {
             Op::Step { id } => {
-                step.run(&id, |key| p.call(key)).await?;
+                let may_have_run = step.may_have_run();
+                step.run(&id, |key| {
+                    p.saw(&key, may_have_run);
+                    p.call(key)
+                })
+                .await?;
             }
             Op::Repeat { prefix, count } => {
                 for i in 0..count {
@@ -761,7 +781,12 @@ impl ScriptFlow {
                 step.run(&id, |key| async move { p.call(key).await.map(|_| nested(depth)) }).await?;
             }
             Op::Nul { id } => {
-                step.run(&id, |key| async move { p.call(key).await.map(|_| "a\0b".to_owned()) }).await?;
+                let may_have_run = step.may_have_run();
+                step.run(&id, |key| async move {
+                    p.saw(&key, may_have_run);
+                    p.call(key).await.map(|_| "a\0b".to_owned())
+                })
+                .await?;
             }
             Op::Unencodable { id } => {
                 let call = |key: String| async move { p.call(key).await.map(|_| HashMap::from([((1u8, 2u8), 3u8)])) };
@@ -6460,4 +6485,177 @@ async fn start_in_starts_an_independent_run_from_a_turn() {
     test.run_until_idle().await;
     test.advance_time_by(MINUTE).await;
     assert_eq!(helped_state(&test, "t").await.status, FlowStatus::Done, "the run outlives its starter");
+}
+
+// Whether a step may have run before (ADR 0092). The closures of `Op::Step` and `Op::Nul` note what
+// `Step::may_have_run` said.
+
+fn saw(ids: &[(&str, bool)]) -> Vec<(String, bool)> {
+    ids.iter().map(|(id, may)| ((*id).to_owned(), *may)).collect()
+}
+
+/// Scenario: A first run.
+#[tokio::test(start_paused = true)]
+async fn a_run_without_failures_sees_false_at_every_step() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    start(&test, "k", script(steps(&["a", "b", "c"]))).await;
+    while test.system().run_due_turns(1).await.unwrap() == 1 {
+        assert!(!state(&test, "k").await.rerun, "no turn marks the run");
+    }
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.seen("k"), saw(&[("a", false), ("b", false), ("c", false)]));
+}
+
+/// Scenario: A retried step.
+#[tokio::test(start_paused = true)]
+async fn a_retried_step_sees_true_and_the_next_step_false() {
+    let probe = Probe::default();
+    probe.plan("b", &[Act::Fail]);
+    let test = node(&probe).await;
+    start(&test, "k", script(steps(&["a", "b", "c"]))).await;
+    test.run_until_idle().await;
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.seen("k"), saw(&[("a", false), ("b", false), ("b", true), ("c", false)]));
+    assert!(!state(&test, "k").await.rerun, "the attempt is the message's, not the run's");
+}
+
+/// Scenario: A lost claim. The claim that replaces it counts `attempt` 2, although nothing failed.
+#[tokio::test(start_paused = true)]
+async fn the_claim_that_replaces_a_lost_claim_sees_true() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    start(&test, "k", script(steps(&["a", "b"]))).await;
+    test.system().run_due_turns(1).await.unwrap(); // the public Continue arms the run
+    let lease = Duration::from_secs(30);
+    let types = types::<FlowRun<ScriptFlow>>();
+    assert_eq!(cicada_test::claim_and_abandon(test.store(), &types, lease, 1).await.unwrap().len(), 1);
+    tokio::time::sleep(lease + SECOND).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.seen("k"), saw(&[("a", true), ("b", false)]));
+}
+
+/// Scenario: Recovery after a refused result; and An operator retry. The closure ran, its result could not be saved,
+/// and the turn failed for good: the fresh `Continue` of the recovery has `attempt` 1, so only the mark tells.
+#[tokio::test(start_paused = true)]
+async fn a_recovery_after_a_refused_result_sees_true() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    start(&test, "k", script(vec![op(|id| Op::Step { id }, "a"), op(|id| Op::Nul { id }, "n")])).await;
+    test.run_until_idle().await;
+    refused(&test, "k", "NUL").await;
+    assert!(!state(&test, "k").await.rerun);
+
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.system().run_due_turns(1).await.unwrap();
+    assert!(state(&test, "k").await.rerun, "the re-arm replaced the failed Continue");
+    assert_eq!(armed(&test, "k").await.attempt, 0, "a fresh Continue");
+    test.run_until_idle().await;
+    assert_eq!(probe.seen("k"), saw(&[("a", false), ("n", false), ("n", true)]));
+
+    start(&test, "r", script(vec![op(|id| Op::Nul { id }, "m")])).await;
+    test.run_until_idle().await;
+    let failed = state(&test, "r").await.armed.unwrap();
+    let RetryResult::Accepted(_) = test.system().retry_message(&failed).await.unwrap() else { panic!("retried") };
+    test.run_until_idle().await;
+    assert_eq!(probe.seen("r"), saw(&[("m", false), ("m", true)]));
+}
+
+/// Scenario: A re-arm during a sleep. The early turn saves nothing and passes the mark on.
+#[tokio::test(start_paused = true)]
+async fn a_rearm_during_a_sleep_marks_the_step_after_it_until_that_step_commits() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let ops = vec![op(|id| Op::Step { id }, "a"), sleep("w", MINUTE), op(|id| Op::Step { id }, "b")];
+    start(&test, "k", script([ops, steps(&["c"])].concat())).await;
+    test.run_until_idle().await;
+    assert_eq!(journal(&test, "k").await, ["a", "w"]);
+
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.system().run_due_turns(1).await.unwrap();
+    assert!(state(&test, "k").await.rerun, "the timer was replaced");
+    assert_eq!(test.run_until_idle().await, 1, "the early replay of the sleep");
+    assert!(state(&test, "k").await.rerun, "the early turn keeps the mark");
+    assert_eq!(journal(&test, "k").await, ["a", "w"], "and saves no entry");
+
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert!(!state(&test, "k").await.rerun);
+    assert_eq!(probe.seen("k"), saw(&[("a", false), ("b", true), ("c", false)]));
+}
+
+/// Scenario: A parked wait. Nothing runs past an open wait, so a re-arm of a parked run marks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_continue_to_a_parked_run_marks_nothing() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    test.create(&responder("r1"), &ResponderState::default()).await;
+    let ops = vec![ask("ask", "r1", Answer::Later), wait_op("done", "ask"), op(|id| Op::Step { id }, "b")];
+    start(&test, "k", script(ops)).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.armed, None, "parked");
+
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let parked = state(&test, "k").await;
+    assert_eq!((parked.armed, parked.rerun), (None, false), "parked again, unmarked");
+    test.send(&responder("r1"), ResponderMsg::Answer { value: json!("ok") }).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.seen("k"), saw(&[("b", false)]));
+}
+
+/// Scenario: The cleanup. The `Cancel` clears a mark left by the main code, and a retried cleanup step sees true.
+#[tokio::test(start_paused = true)]
+async fn the_cleanup_sees_the_same_and_a_cancel_clears_the_mark() {
+    let probe = Probe::default();
+    probe.plan("x", &[Act::Fail]);
+    let test = node(&probe).await;
+    start(&test, "k", finalized(vec![sleep("w", MINUTE)], steps(&["x", "y"]))).await;
+    test.run_until_idle().await;
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert!(state(&test, "k").await.rerun, "marked while it sleeps");
+
+    test.send(&run("k"), FlowMsg::Cancel).await;
+    test.system().run_due_turns(1).await.unwrap();
+    let cancelling = state(&test, "k").await;
+    assert_eq!((cancelling.status, cancelling.rerun), (FlowStatus::Cancelling, false));
+    test.run_until_idle().await;
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Cancelled);
+    assert_eq!(probe.seen("k"), saw(&[("cancel/x", false), ("cancel/x", true), ("cancel/y", false)]));
+}
+
+/// Scenario: A new life of a run. The old life's retry saw true; the new life starts from an empty journal and sees
+/// false, the limit the rustdoc names.
+#[tokio::test(start_paused = true)]
+async fn a_new_life_of_a_run_sees_false() {
+    let probe = Probe::default();
+    probe.plan("a", &[Act::Fail]);
+    let test = node(&probe).await;
+    start(&test, "k", script(steps(&["a"]))).await;
+    test.run_until_idle().await;
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+
+    test.system().delete_actor(&addr(&run("k"))).await.unwrap();
+    start(&test, "k", script(steps(&["a"]))).await;
+    test.run_until_idle().await;
+    assert_eq!(probe.seen("k"), saw(&[("a", false), ("a", true), ("a", false)]));
+}
+
+/// Scenario: An old state, given at the create: a run created with saved progress and `rerun` sees true at its first
+/// new step, and its commit clears the mark.
+#[tokio::test(start_paused = true)]
+async fn a_run_created_marked_with_progress_sees_true_at_its_first_new_step() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let progress = restored(script(steps(&["a", "b", "c"])), vec![saved("a", json!("from-a-host"))]);
+    start_with(&test, "k", FlowState { rerun: true, ..progress }).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.seen("k"), saw(&[("b", true), ("c", false)]));
 }

@@ -610,12 +610,12 @@ impl JournalEntry {
 /// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
-/// was sent through it. A decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique
-/// valid ids, sleeps and deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals,
-/// waits and replies name earlier requests consistently, at most 2000 replies, the status agrees with `armed`,
-/// `cleanup` and any open wait, only a done run has an output, only a failed run, which always has one, or a
-/// cancelling run has a reason, only a run with a route has replied, and an ended run has an armed `Continue` only
-/// while its route waits for the outcome. The schema describes
+/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. A decoded
+/// state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end
+/// at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests
+/// consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run has
+/// an output, only a failed run, which always has one, or a cancelling run has a reason, only a run with a route has
+/// replied, and an ended run has an armed `Continue` only while its route waits for the outcome. The schema describes
 /// field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A
 /// journal given at the create is trusted as progress: replay checks its order and result types against the flow's
 /// code, not whether its effects happened.
@@ -653,6 +653,13 @@ pub struct FlowState<I, O = ()> {
     /// Whether the outcome was sent through `reply`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replied: bool,
+    /// Whether the next new step of the active journal may have run before without a commit (ADR 0092): set by a turn
+    /// that re-arms the run in place of an armed `Continue`, set to [`Step::may_have_run`] by one that runs flow code,
+    /// saves nothing and arms again (a sleep or a deadline not due), and cleared by one that saves an entry, closes a
+    /// wait, parks, cancels, fails the main code for good or ends the run. [`Step::may_have_run`] reads it. Any value is
+    /// valid: a wrong `true` only sends a step down its slower path.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rerun: bool,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
@@ -694,6 +701,9 @@ struct RawState<I, O> {
     /// Whether the outcome was sent, only with a `reply`; absent: false.
     #[serde(default)]
     replied: bool,
+    /// Whether the next new step may have run before without a commit; absent: false.
+    #[serde(default)]
+    rerun: bool,
     #[serde(skip)]
     output_type: PhantomData<fn() -> O>,
 }
@@ -721,6 +731,7 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             failure: raw.failure,
             reply: raw.reply,
             replied: raw.replied,
+            rerun: raw.rerun,
         };
         state.check()?;
         Ok(state)
@@ -751,6 +762,7 @@ impl<I, O> FlowState<I, O> {
             failure: None,
             reply: None,
             replied: false,
+            rerun: false,
         }
     }
 
@@ -1362,6 +1374,8 @@ pub struct Step {
     main: Option<Vec<JournalEntry>>,
     /// Store time at the claim: what a sleep counts from and is compared with.
     now: Timestamp,
+    /// Whether this execution's new step may have run before: see [`Step::may_have_run`].
+    may_have_run: bool,
     latch: Option<Latch>,
 }
 
@@ -1386,6 +1400,7 @@ impl Step {
             prefix: address.as_str().to_owned(),
             main: None,
             now,
+            may_have_run: false,
             latch: None,
         }
     }
@@ -1436,6 +1451,61 @@ impl Step {
         self.latch.is_some() || self.cursor < self.journal.len()
     }
 
+    /// Whether the delivery running this execution may have run its new step before, without a commit (ADR 0092):
+    /// true when the armed `Continue` was claimed before (a retried error, a lost claim, a lease given back) or the
+    /// run's state holds [`FlowState::rerun`] (a re-arm replaced an armed `Continue` that may have run, such as a
+    /// public `Continue`, an operator retry or a redrive after a turn that failed for good). It is the same for the
+    /// whole execution and speaks of its one new step, as replayed steps do not call their closures; over a
+    /// [`Cleanup`] it speaks of the cleanup's new step.
+    ///
+    /// Within one life of a run it is never false when an earlier execution reached the same new step and did not
+    /// commit; it may be true when nothing ran. A step that finds or creates something in another system uses it to
+    /// look harder before it creates: when it is true and nothing is found, the earlier create may still be on its way.
+    /// It cannot see a new life of the run (deleted and created again, as a supervisor restart does: an empty journal
+    /// and the same keys), nor a run created with saved progress unless that state sets `rerun`.
+    ///
+    /// Read it before [`Step::run`] and move it into the closure, which cannot reach the `Step`. **Never branch flow
+    /// code on it**: as with [`Step::replaying`], a helper called on one side only makes the next replay miss the
+    /// journal, and the run fails for good.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Review;
+    ///
+    /// /// A note on a merge request, found by the marker it carries.
+    /// async fn find_note(_marker: &str) -> Result<Option<String>, HandlerError> { Ok(None) }
+    /// async fn create_note(_marker: &str) -> Result<String, HandlerError> { Ok("note-1".to_owned()) }
+    ///
+    /// impl Flow for Review {
+    ///     const TYPE: &'static str = "review";
+    ///     type Input = ();
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, _input: ()) -> HandlerResult {
+    ///         let unsure = step.may_have_run();
+    ///         let _note: String = step.run("note", |key| async move {
+    ///             if let Some(note) = find_note(&key).await? {
+    ///                 return Ok(note);
+    ///             }
+    ///             if unsure {
+    ///                 // An earlier create may not be listed yet: wait out its request timeout and the list's delay.
+    ///                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    ///                 if let Some(note) = find_note(&key).await? {
+    ///                     return Ok(note);
+    ///                 }
+    ///             }
+    ///             create_note(&key).await
+    ///         }).await?;
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn may_have_run(&self) -> bool {
+        self.may_have_run
+    }
+
     /// The run's address, `<flow type>/<key>`, in main code and, through [`Cleanup`]'s `Deref`, in its cleanup: the
     /// start of every idempotency key of the run, so a flow need not parse it out of a key.
     ///
@@ -1473,6 +1543,10 @@ impl Step {
     /// good. A future of this call dropped while its closure runs (a timeout around it, a `select!`), or a panic caught
     /// around it, fails the turn for good: put a timeout inside the closure. A business outcome to branch on is a
     /// successful `T`, such as a `Result<T, String>`.
+    ///
+    /// The closure runs at least once per point of a run: again after a turn that did not commit. An effect that
+    /// finds or creates something in another system reads [`Step::may_have_run`] before this call and moves it into
+    /// the closure, to look harder before it creates when an earlier attempt's create may not show yet.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -2785,24 +2859,27 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 
 /// The runner of the flow `F`: each run is one actor of type `F::TYPE`, hosted like any other.
 ///
-/// A public `Continue` to a running or cancelling run cancels its armed continuation, if any, and arms a fresh one due now with
-/// `F::retry()` and its own correlation id, without running flow code; so a host starts a run, or recovers one whose
-/// continuation was cancelled, purged or failed, with a `Continue`, and a poke resets the attempts. Only the armed
-/// `Continue` executes the flow: it replays the journal, and the first new step's result commits with the next armed
-/// `Continue`, which keeps the correlation id. A new sleep commits with an armed `Continue` due at its wake time, and
-/// a replayed sleep not yet due arms one due at that same time and saves nothing. A new send or request commits its
+/// A public `Continue` to a running or cancelling run cancels its armed continuation, if any, and arms a fresh one due
+/// now with `F::retry()` and its own correlation id, without running flow code; so a host starts a run, or recovers one
+/// whose continuation was cancelled, purged or failed, with a `Continue`, and a poke resets the attempts. When it
+/// replaces an armed continuation, which may have run the next new step, it sets [`FlowState::rerun`] (ADR 0092); with
+/// nothing armed it keeps it. Only the armed `Continue` executes the flow: it replays the journal, and the first new
+/// step's result commits with the next armed `Continue`, which keeps the correlation id. A new sleep commits with an
+/// armed `Continue` due at its wake time, and a replayed sleep not yet due arms one due at that same time and saves
+/// nothing but the mark: `rerun` becomes the execution's [`Step::may_have_run`]. A new send or request commits its
 /// create, its message and its entry with the next armed `Continue`. A new wait for which the run keeps enough replies
 /// (every one of an all wait, any one of a first wait) commits closed with the next armed `Continue`; one without them
-/// commits open and clears `armed`, and a replayed open wait clears it again, saving nothing else. A new wait with a
-/// deadline and too few replies commits open with an armed `Continue` due at its deadline; replayed before the
-/// deadline, it arms one due then and saves nothing; replayed at or after it with too few replies kept, it commits timed
-/// out, selecting the kept replies of an all wait, with the next armed `Continue`, due now; a replayed open wait for
-/// which the run keeps enough replies commits received the same way, deadline or not. A flow that returns its output
-/// after replaying every entry saves it, marks the run done and clears `armed`; a done, cancelled or failed run ignores
-/// `Continue`, except to send its outcome, and keeps its state until it is deleted. An execution that fails commits nothing; its message follows its
-/// retry policy, and its watchers are told as for any actor. The flow code's own error is the exception (ADR 0080):
-/// when it is permanent or on the last attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup
-/// as a `Cancel` does, so no watcher is told and the run ends failed after its cleanup. The runner installs no watch.
+/// commits open and clears `armed`, and a replayed open wait clears it again, and `rerun`, saving nothing else. A new
+/// wait with a deadline and too few replies commits open with an armed `Continue` due at its deadline; replayed before
+/// the deadline, it arms one due then and saves nothing but the mark, as a sleep does; replayed at or after it with too
+/// few replies kept, it commits timed out, selecting the kept replies of an all wait, with the next armed `Continue`,
+/// due now; a replayed open wait for which the run keeps enough replies commits received the same way, deadline or not.
+/// A flow that returns its output after replaying every entry saves it, marks the run done and clears `armed`; a done,
+/// cancelled or failed run ignores `Continue`, except to send its outcome, and keeps its state until it is deleted. An
+/// execution that fails commits nothing; its message follows its retry policy, and its watchers are told as for any
+/// actor. The flow code's own error is the exception (ADR 0080): when it is permanent or on the last attempt, the turn
+/// succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher is told and the run
+/// ends failed after its cleanup. The runner installs no watch.
 ///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of the run, comes
 /// from the address the request went to, and its request has no kept reply and no closed wait; only then is its value
@@ -2881,22 +2958,26 @@ impl<F: Flow> Actor for FlowActor<F> {
         if turn.state().armed.as_ref() != Some(&turn.message().id) {
             if let Some(old) = turn.state().armed.clone() {
                 turn.cancel(&old)?;
+                // The replaced `Continue` may have run the next new step without a commit (ADR 0092).
+                turn.state_mut().rerun = true;
             }
             return arm(turn, None);
         }
         let state = turn.state();
+        let may_have_run = turn.message().attempt > 1 || state.rerun;
         let replies = state.replies.iter().map(|r| (r.request.clone(), r.value.clone())).collect();
         let (step, returned) = match phase {
             Phase::Main => {
                 let mut step = Step::new(state.journal.clone(), turn.self_address(), turn.now());
                 step.replies = replies;
+                step.may_have_run = may_have_run;
                 let returned = self.flow.run(&mut step, state.input.clone()).await.map(Some);
                 (step, returned)
             }
             Phase::Cleanup => {
                 let step = Step::cleanup(state.cleanup.clone(), state.journal.clone(), turn.self_address(), turn.now());
                 let failure = state.failure.clone();
-                let mut cleanup = Cleanup { step: Step { replies, ..step }, failure };
+                let mut cleanup = Cleanup { step: Step { replies, may_have_run, ..step }, failure };
                 let returned = self.flow.on_cancel(&mut cleanup, state.input.clone()).await.map(|()| None);
                 (cleanup.step, returned)
             }
@@ -2950,20 +3031,30 @@ async fn settle<F: Flow>(
             if let Some(outbox) = outbox {
                 apply(turn, &entry, *outbox).await?;
             }
-            active(turn.state_mut(), phase).push(entry);
+            let state = turn.state_mut();
+            active(state, phase).push(entry);
+            state.rerun = false;
             if park {
-                turn.state_mut().armed = None;
+                state.armed = None;
                 return Ok(());
             }
             arm(turn, wake)
         }
-        Some(Latch::Waiting(until)) => arm(turn, Some(until)),
+        Some(Latch::Waiting(until)) => {
+            // Nothing is saved, so the next new step is the same one: pass on what this execution knew of it.
+            turn.state_mut().rerun = step.may_have_run;
+            arm(turn, Some(until))
+        }
         Some(Latch::Close(index, outcome, selected)) => {
-            close(&mut active(turn.state_mut(), phase)[index], outcome, selected);
+            let state = turn.state_mut();
+            close(&mut active(state, phase)[index], outcome, selected);
+            state.rerun = false;
             arm(turn, None)
         }
         Some(Latch::Parked) => {
-            turn.state_mut().armed = None;
+            let state = turn.state_mut();
+            state.armed = None;
+            state.rerun = false;
             Ok(())
         }
         None => {
@@ -2999,10 +3090,11 @@ async fn settle<F: Flow>(
     }
 }
 
-/// Finishes the turn that ended the run: it arms the `Continue` that sends the outcome when a route is saved (ADR
-/// 0081), and clears `armed` otherwise. The outcome is never sent in this commit: a send to a missing actor would
+/// Finishes the turn that ended the run: it clears `rerun`, arms the `Continue` that sends the outcome when a route is
+/// saved (ADR 0081), and clears `armed` otherwise. The outcome is never sent in this commit: a send to a missing actor would
 /// reject it, and the run would never end.
 fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+    turn.state_mut().rerun = false;
     if turn.state().reply.is_some() {
         return arm(turn, None);
     }
@@ -3144,6 +3236,7 @@ fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: Message
         return Ok(());
     };
     close(active(state, phase).last_mut().expect("the open wait"), WaitOutcome::Received, selected);
+    state.rerun = false;
     if let Some(old) = state.armed.clone().filter(|old| *old != current) {
         turn.cancel(&old)?;
     }
@@ -3151,13 +3244,15 @@ fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: Message
 }
 
 /// Handles a `Cancel` to a running run, without flow code (ADR 0044): cancels the armed continuation unless it is the
-/// current message, marks the run cancelling and arms the cleanup's `Continue`, in the turn's one commit. The journals,
-/// the replies and an open wait stay as they were.
+/// current message, marks the run cancelling, clears `rerun` and arms the cleanup's `Continue`, in the turn's one
+/// commit. The journals, the replies and an open wait stay as they were.
 fn cancel<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     if let Some(old) = turn.state().armed.clone().filter(|old| *old != turn.message().id) {
         turn.cancel(&old)?;
     }
-    turn.state_mut().status = FlowStatus::Cancelling;
+    let state = turn.state_mut();
+    state.status = FlowStatus::Cancelling;
+    state.rerun = false;
     arm(turn, None)
 }
 
@@ -3650,6 +3745,27 @@ mod state_tests {
         let fresh = serde_json::to_value(FlowState::<Value>::new(json!(1))).unwrap();
         assert_eq!((fresh.get("reply"), fresh.get("replied")), (None, None), "a state without a route is unchanged");
         refused(json!({"input": 1, "reply": {"actor": "callers/a", "run": "callers/f", "request": "m1"}}), "actor");
+    }
+
+    /// Scenario: An old state (ADR 0092): `rerun` reads false when absent, is written only when true, and is valid on a
+    /// run of any status.
+    #[test]
+    fn rerun_reads_false_when_absent_and_is_written_only_when_true() {
+        let old = accepted(json!({"input": 1, "journal": [step("a")], "armed": "m1"}));
+        assert!(!old.rerun, "a state of an earlier release");
+        let written = serde_json::to_value(&old).unwrap();
+        assert_eq!(written.get("rerun"), None, "false is not written");
+        assert_eq!(written, serde_json::to_value(FlowState { rerun: false, ..old.clone() }).unwrap());
+        let marked = FlowState { rerun: true, ..old };
+        let written = serde_json::to_value(&marked).unwrap();
+        assert_eq!(written["rerun"], json!(true));
+        assert_eq!(decode(written).unwrap(), marked, "it round-trips");
+        for status in ["running", "cancelling", "done", "cancelled"] {
+            assert!(accepted(json!({"input": 1, "status": status, "rerun": true})).rerun, "{status}");
+        }
+        assert!(accepted(json!({"input": 1, "status": "failed", "failure": "why", "rerun": true})).rerun);
+        let fresh = serde_json::to_value(FlowState::<Value>::new(json!(1))).unwrap();
+        assert_eq!(fresh.get("rerun"), None, "a new state is unchanged");
     }
 
     /// Scenario: Unknown or reused request.
