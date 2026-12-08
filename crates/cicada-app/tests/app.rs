@@ -13,7 +13,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use cicada::api::MessageState;
+use cicada::api::{MessageState, NodeView};
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::runtime::{NodeConfig, NodeState};
 use cicada::store::{MessageStatus, NodeId, OutcomeStatus, SqliteOptions};
@@ -35,6 +35,12 @@ const LOOPBACK_ANY: [&str; 5] = ["myapp", "serve", "--listen", "127.0.0.1:0", "-
 
 /// `serve` on a port of the loopback address, with the auth the app gives.
 const LOOPBACK_AUTH: [&str; 4] = ["myapp", "serve", "--listen", "127.0.0.1:0"];
+
+/// The node rows once there are at least `count`: `serve` listens before its node has written its row.
+async fn listed_nodes(client: &ActorClient, count: usize) -> Vec<NodeView> {
+    eventually("the node rows", || async { client.nodes().await.unwrap().len() >= count }).await;
+    client.nodes().await.unwrap()
+}
 
 #[tokio::test]
 async fn node_config_for_sees_the_selected_types_in_host_order_and_flags_win() {
@@ -58,7 +64,7 @@ async fn node_config_for_sees_the_selected_types_in_host_order_and_flags_win() {
         let args: Vec<_> = LOOPBACK_ANY.into_iter().chain(flags.iter().copied()).collect();
         let (node, base) = Running::serve(app, &db.env(), &args).await;
         let chosen = choice.try_recv().unwrap();
-        let nodes = ActorClient::new(&base).nodes().await.unwrap();
+        let nodes = listed_nodes(&ActorClient::new(&base), 1).await;
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].id.as_str(), override_id.unwrap_or(chosen.as_str()));
         node.stop().await.unwrap();
@@ -76,7 +82,7 @@ async fn the_last_node_config_builder_call_wins() {
     for (app, expected) in apps {
         let db = TempDb::new();
         let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_ANY).await;
-        assert_eq!(ActorClient::new(&base).nodes().await.unwrap()[0].id.as_str(), expected);
+        assert_eq!(listed_nodes(&ActorClient::new(&base), 1).await[0].id.as_str(), expected);
         node.stop().await.unwrap();
     }
 }
@@ -322,7 +328,7 @@ async fn a_worker_handles_what_a_serving_node_that_hosts_nothing_accepts() {
     client.create(&counter, &CounterState::default()).await.unwrap();
     let sent = client.send(&counter, CounterMsg::Add { amount: 2 }).await.unwrap();
     eventually("done", || async { status(&client, &sent.id).await == Some(MessageState::Done) }).await;
-    let nodes = client.nodes().await.unwrap();
+    let nodes = listed_nodes(&client, 2).await;
     let hosting: Vec<usize> = nodes.iter().map(|n| n.hosted.len()).collect();
     assert!(hosting.contains(&0) && hosting.contains(&1), "{nodes:?}");
     server.stop().await.unwrap();
