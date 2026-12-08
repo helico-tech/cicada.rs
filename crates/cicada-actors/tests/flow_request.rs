@@ -1,7 +1,7 @@
 //! A flow run as the target of a request (ADR 0081), on virtual time with `TestActors`: `Start` and its saved route,
 //! one caller per run, the outcome of each end sent in a turn of its own to a flow caller and to an actor caller, late
 //! starts, a deleted caller, a lost outcome sent again, the deepest output, a run without a route, and the outcome
-//! a run's state gives (`FlowState::outcome`).
+//! a run's state gives (`FlowState::outcome`). And an actor that starts a child run with `FlowRun::start_child_in`.
 
 use std::time::Duration;
 
@@ -131,6 +131,11 @@ enum CallerMsg {
         job: Job,
         correlation: Option<String>,
     },
+    /// Starts the run `key` as the caller's child, with the caller as its route, with `start_child_in`.
+    Adopt {
+        key: String,
+        job: Job,
+    },
     FlowDone {
         run: ActorAddress,
         output: Value,
@@ -171,6 +176,10 @@ impl Actor for CallerActor {
                     route = route.correlation(id);
                 }
                 turn.send(&child(&key), FlowMsg::start(route))?;
+                return Ok(());
+            }
+            CallerMsg::Adopt { key, job } => {
+                child(&key).start_child_in(turn, job)?;
                 return Ok(());
             }
             CallerMsg::FlowDone { run, output } => json!({"type": "FlowDone", "run": run, "output": output}),
@@ -510,7 +519,7 @@ fn the_outcome_variants_decode_as_a_callers_family() {
             CallerMsg::FlowDone { run, output } => FlowOutcome::FlowDone { run, output },
             CallerMsg::FlowCancelled { run } => FlowOutcome::FlowCancelled { run },
             CallerMsg::FlowFailed { run, reason } => FlowOutcome::FlowFailed { run, reason },
-            CallerMsg::Ask { .. } => unreachable!(),
+            CallerMsg::Ask { .. } | CallerMsg::Adopt { .. } => unreachable!(),
         };
         assert_eq!(round, outcome);
         assert_eq!(encoded.message_type, serde_json::to_value(&outcome).unwrap()["type"]);
@@ -551,4 +560,37 @@ async fn the_outcome_of_a_runs_state_is_what_its_reply_route_got() {
     let done = child_state(&test, "done").await;
     let run = addr(&child("done"));
     assert_eq!(done.outcome(&run), Some(FlowOutcome::FlowDone { run: run.clone(), output: &json!({"n": 7}) }));
+}
+
+/// Scenario: Started and answered (`start_child_in`). The run is the actor's child, and the actor gets `FlowDone`
+/// without a correlation id, whose `run()` is the run's address.
+#[tokio::test(start_paused = true)]
+async fn an_actor_starts_a_child_run_with_itself_as_the_caller() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    test.send(&Caller("a".into()), CallerMsg::Adopt { key: "k".into(), job: returning(json!(4)) }).await;
+    test.run_until_idle().await;
+
+    let record = test.system().get_actor(&addr(&child("k"))).await.unwrap().unwrap();
+    assert_eq!(record.parent, Some(addr(&Caller("a".into()))));
+    assert_eq!(child_state(&test, "k").await.reply, Some(actor_route("a", None)));
+    let outcomes = got(&test, "a").await;
+    let [Got { outcome, correlation: None }] = outcomes.as_slice() else { panic!("one outcome: {outcomes:?}") };
+    let outcome: FlowOutcome<Value> = serde_json::from_value(outcome.clone()).unwrap();
+    assert_eq!(outcome.run(), &addr(&child("k")));
+    assert_eq!(outcome, FlowOutcome::FlowDone { run: addr(&child("k")), output: json!(4) });
+}
+
+/// Scenario: Deleted with its parent (`start_child_in`).
+#[tokio::test(start_paused = true)]
+async fn a_child_run_started_by_an_actor_is_deleted_with_it() {
+    let test = node().await;
+    test.create(&Caller("a".into()), &CallerState::default()).await;
+    let job = Job { sleep: 60, ..returning(json!(1)) };
+    test.send(&Caller("a".into()), CallerMsg::Adopt { key: "k".into(), job }).await;
+    test.run_until_idle().await;
+    assert_eq!(child_state(&test, "k").await.status, FlowStatus::Running);
+    test.system().delete_actor(&addr(&Caller("a".into()))).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(test.state_json(&child("k")).await, None, "the run went with its parent");
 }

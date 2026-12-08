@@ -271,7 +271,8 @@ impl<F: Flow> FlowRun<F> {
     /// Starts this run of `input` from an actor's turn: buffers its create with [`Self::initial`] and a
     /// [`FlowMsg::Continue`], which commit with the turn, and returns the id of the `Continue`. The run is independent
     /// (a create, not a child create): it outlives the actor that starts it. A turn cannot tell whether the create
-    /// found the run; repeating is safe and re-arms a running run, as [`Self::start`] says.
+    /// found the run; repeating is safe and re-arms a running run, as [`Self::start`] says. [`Self::start_child_in`]
+    /// starts it as the actor's child instead, with the actor as its caller.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -291,6 +292,80 @@ impl<F: Flow> FlowRun<F> {
     pub fn start_in<A: Actor>(&self, turn: &mut Turn<A>, input: F::Input) -> Result<MessageId, TurnError> {
         turn.create(self, &Self::initial(input))?;
         turn.send(self, FlowMsg::Continue)
+    }
+
+    /// Starts this run of `input` as a child of the turn's actor, with the actor as its caller: buffers a child create
+    /// with [`Self::initial`] and a [`FlowMsg::start`] whose route is the actor, without a correlation id, which commit
+    /// with the turn, and returns the id of the `Start`. Deleting the actor deletes the run. The run sends its
+    /// [`FlowOutcome`] to the actor once it ends, as a message of the actor's family, which holds the variants
+    /// `FlowDone`, `FlowCancelled` and `FlowFailed`, checked when the outcome is sent; the outcome carries no
+    /// correlation id, so the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe: a child that
+    /// exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A run that exists with
+    /// another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of its own sets a
+    /// correlation id.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, FlowRun, Step};
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// struct Verify;
+    ///
+    /// impl Flow for Verify {
+    ///     const TYPE: &'static str = "verify";
+    ///     type Input = String;
+    ///     type Output = u32;
+    ///
+    ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
+    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///     }
+    /// }
+    ///
+    /// #[derive(Clone, Serialize, Deserialize)]
+    /// struct Ticket(String);
+    ///
+    /// impl ActorRef for Ticket {
+    ///     const TYPE: &'static str = "tickets";
+    ///     type Message = TicketMsg;
+    /// }
+    ///
+    /// /// The ticket's own command and the three outcome variants of `FlowOutcome<u32>`.
+    /// #[derive(Serialize, Deserialize, JsonSchema)]
+    /// #[serde(tag = "type")]
+    /// enum TicketMsg {
+    ///     Verify { build: String },
+    ///     FlowDone { run: ActorAddress, output: u32 },
+    ///     FlowCancelled { run: ActorAddress },
+    ///     FlowFailed { run: ActorAddress, reason: String },
+    /// }
+    ///
+    /// #[derive(Default, Serialize, Deserialize, JsonSchema)]
+    /// struct Checks {
+    ///     passed: Vec<(String, u32)>,
+    /// }
+    ///
+    /// struct TicketActor;
+    ///
+    /// impl Actor for TicketActor {
+    ///     type Ref = Ticket;
+    ///     type State = Checks;
+    ///
+    ///     async fn handle(&self, turn: &mut Turn<Self>, message: TicketMsg) -> HandlerResult {
+    ///         match message {
+    ///             TicketMsg::Verify { build } => {
+    ///                 FlowRun::<Verify>::named(build.clone()).start_child_in(turn, build)?;
+    ///             }
+    ///             TicketMsg::FlowDone { run, output } => turn.state_mut().passed.push((run.to_string(), output)),
+    ///             TicketMsg::FlowCancelled { .. } | TicketMsg::FlowFailed { .. } => {}
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn start_child_in<A: Actor>(&self, turn: &mut Turn<A>, input: F::Input) -> Result<MessageId, TurnError> {
+        turn.create_child(self, &Self::initial(input))?;
+        let route = ReplyRoute::<FlowOutcome<F::Output>>::actor(turn.self_address().clone());
+        turn.send(self, FlowMsg::start(route))
     }
 }
 
@@ -439,6 +514,28 @@ pub enum FlowOutcome<O> {
         /// The run's saved `failure`.
         reason: String,
     },
+}
+
+impl<O> FlowOutcome<O> {
+    /// The address of the run the outcome comes from, of every variant: an actor that starts several runs tells their
+    /// outcomes apart with it.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::FlowOutcome;
+    ///
+    /// let run = ActorAddress::parse("verify/v1")?;
+    /// let outcome: FlowOutcome<u32> = FlowOutcome::FlowCancelled { run: run.clone() };
+    /// assert_eq!(outcome.run(), &run);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn run(&self) -> &ActorAddress {
+        match self {
+            FlowOutcome::FlowDone { run, .. }
+            | FlowOutcome::FlowCancelled { run }
+            | FlowOutcome::FlowFailed { run, .. } => run,
+        }
+    }
 }
 
 /// The phase of a run (ADR 0044): its main code runs while it is running, its cleanup while it is cancelling.
@@ -3687,6 +3784,18 @@ mod tests {
         let back: FlowRun<NoTraits> = serde_json::from_value(serde_json::json!("k")).unwrap();
         assert_eq!(back.clone().key, "k");
         assert!(cicada::address::RefBinding::<FlowRun<NoTraits>>::new().is_ok());
+    }
+
+    #[test]
+    fn an_outcome_names_its_run_whatever_its_end() {
+        let run = ActorAddress::parse("verify/v1").unwrap();
+        for outcome in [
+            FlowOutcome::FlowDone { run: run.clone(), output: 7 },
+            FlowOutcome::FlowCancelled { run: run.clone() },
+            FlowOutcome::FlowFailed { run: run.clone(), reason: "why".into() },
+        ] {
+            assert_eq!(outcome.run(), &run, "{outcome:?}");
+        }
     }
 }
 

@@ -25,7 +25,7 @@ changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-
   it fails for good; `give_back` when cancelled while queued (nothing released), with a grant that crossed the cancel
   (released), when holding a place (released, no `Cancel`), after the main code released, before the take, and after a
   `gone` place (nothing sent each time).
-- [ ] 3. **An outcome's run and a child start.** Decisions 9 and 10 in `crates/cicada-actors/src/flow.rs`:
+- [x] 3. **An outcome's run and a child start.** Decisions 9 and 10 in `crates/cicada-actors/src/flow.rs`:
   `FlowOutcome::run(&self) -> &ActorAddress`, and `FlowRun::start_child_in(turn, input) -> Result<MessageId, TurnError>`
   (`create_child` with `initial(input)`, `FlowMsg::start` with the turn's actor as the route, no correlation id).
   Rustdoc with an example of each; `start_in`'s rustdoc names `start_child_in`. Verify: `cargo test -p cicada-actors
