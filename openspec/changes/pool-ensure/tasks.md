@@ -39,8 +39,19 @@ From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's note
   each of `openspec/changes/pool-ensure/`, `scheduler-slot/` and `member-probe-timeout/`, from the design's Docs
   section and in the template of `.claude/skills/change-loop/builder.md`. No edit to `README.md`, `AGENTS.md` or the
   handwritten docs. Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `openspec validate pool-ensure --strict`; `openspec validate scheduler-slot --strict`;
   `openspec validate member-probe-timeout --strict`; commit. No contract changes, so `docs/reference/contracts` must
   stay as it is; no E2E class uses these calls.
+
+## Finishing checks (2026-12-08)
+
+`cargo fmt --all --check`: clean. `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo clippy -p cicada-actors --all-targets --all-features -- -D warnings`: clean. `cargo test -p cicada-actors
+--all-features`: 961 passed, 0 failed. `cargo test -p cicada-examples --doc`: 67 passed; `--test docs`: 11 passed;
+`--test skill`: 18 passed. `CICADA_PG_URL=… cargo test --workspace`: 4,289 passed, 0 failed. `openspec validate
+--strict` of the three changes: valid. `docs/reference/contracts` unchanged. Departure from task 4: the log test
+(`probe_timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again`) lives in
+`tests/placement_duplicate.rs`, the binary that reads what the member logs: beside the other tests of
+`placement_member.rs`, which hit the same log call sites without a subscriber, it failed one run in two.

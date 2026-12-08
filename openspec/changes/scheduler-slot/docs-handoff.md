@@ -41,6 +41,8 @@ None. No doctest, link, guarantee row or skill route changes: the change only ad
 
 ## Status
 
-Ran `cargo test -p cicada-actors --lib scheduler` and `--test scheduler` (all pass) and the crate's doctests (all
-pass); the finishing checks are in `openspec/changes/pool-ensure/tasks.md`, task 6. All text above is proposed; no
-protected prose was written.
+Finishing checks of the batch (`openspec/changes/pool-ensure/tasks.md`, task 6): `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p cicada-actors --all-features` 961 passed;
+`cargo test -p cicada-examples --doc` 67, `--test docs` 11, `--test skill` 18 passed; `cargo test --workspace` with
+PostgreSQL 4,289 passed, 0 failed; `openspec validate --strict` valid. All text above is proposed; no protected prose
+was written.
