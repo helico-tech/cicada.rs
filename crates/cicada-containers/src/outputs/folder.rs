@@ -61,6 +61,10 @@ static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 /// several nodes is not supported: there the promise of [`OutputStore`] that the guard of `append_logs` holds also on
 /// other nodes does not apply. Other processes may read a root, as every write is whole when seen.
 ///
+/// The values of one process guard each other's writes only when their roots are the same path once made absolute:
+/// [`std::path::absolute`] resolves no link, and on Unix no `..`. A `..`, a link, or another letter case on a
+/// case-insensitive file system gives separate locks, so give every value of a root the same path.
+///
 /// **Errors.** A failed file operation is [`Unavailable`](OutputErrorKind::Unavailable), as a disk or a mount can come
 /// back; a `files.json` that is not JSON or names a bad hash, and a missing blob, are
 /// [`Other`](OutputErrorKind::Other). Messages name the container, never a path on the host.

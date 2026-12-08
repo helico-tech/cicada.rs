@@ -20,7 +20,7 @@ it is not in `CHANGELOG.md` when you rebase, add your lines under an `unreleased
   `two_ensures_at_once_create_one_pool` names the conformance test
   `s3_concurrent_creates_of_one_instance_create_it_once`. Verify: `cargo test -p cicada-actors --test flow_request
   --test placement --test permits`.
-- [ ] 3. **Rustdoc and comments.** Decision 4: rewrap the ten prose comment lines of `crates/cicada-containers/src`
+- [x] 3. **Rustdoc and comments.** Decision 4: rewrap the ten prose comment lines of `crates/cicada-containers/src`
   over 120 characters that the design lists (code in doc examples, log strings and test JSON stay); the paragraph "One
   process writes a root" of `FolderOutputStore` (`outputs/folder.rs`, about line 58) as the design says; the module
   doc of `crates/cicada-actors/tests/placement_duplicate.rs` on the log capture. Verify: no comment line of

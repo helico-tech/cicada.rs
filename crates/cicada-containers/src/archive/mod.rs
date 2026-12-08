@@ -74,9 +74,10 @@ pub struct InvalidArchive(String);
 
 /// Follows the log of every container of a container job and keeps it in an [`OutputStore`], so it survives the
 /// container's removal. It runs as a task, not in actor turns: a host runs [`run`](Self::run) as an app task or spawns
-/// it itself. The container actor with the same store ([`ContainerActor::with_store`](crate::ContainerActor::with_store))
-/// stores the rest of each log at the end in its own turns, where a long read needs the job's
-/// [`MAX_TURN`](crate::ContainerJob::MAX_TURN); the guarded append keeps each line once between the two.
+/// it itself. The container actor with the same store
+/// ([`ContainerActor::with_store`](crate::ContainerActor::with_store)) stores the rest of each log at the end in its
+/// own turns, where a long read needs the job's [`MAX_TURN`](crate::ContainerJob::MAX_TURN); the guarded append keeps
+/// each line once between the two.
 ///
 /// **Which containers.** The containers [`list`](ContainerRuntime::list) gives for the label [`PREFIX_LABEL`] with the
 /// job's prefix, which the container actor puts on every container it creates. Only existing containers are followed,

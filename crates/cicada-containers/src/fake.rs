@@ -319,7 +319,8 @@ impl FakeRuntime {
         self.lock().fail_next.push((method, kind));
     }
 
-    /// Makes every call of `method` fail with `kind` and without effect, until [`clear_failures`](Self::clear_failures).
+    /// Makes every call of `method` fail with `kind` and without effect, until
+    /// [`clear_failures`](Self::clear_failures).
     pub fn fail_always(&self, method: Method, kind: ErrorKind) {
         self.lock().fail_always.push((method, kind));
     }

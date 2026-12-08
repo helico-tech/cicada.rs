@@ -4,6 +4,9 @@
 //! logs one error and reports `Duplicate`, and the pool alerts once; a redeploy under a new host name, whose old node
 //! removed its row, trips nothing. And the probe timeout's lines: one warning when probes start to time out, one info
 //! line when one answers in time again.
+//!
+//! A later test here that sets a probe timeout turns the log capture on too, as the others do: tracing-core caches per
+//! process whether a log line is wanted, so a test without a subscriber can hide a line from a test that reads it.
 
 use std::fs;
 use std::io::{self, Write};

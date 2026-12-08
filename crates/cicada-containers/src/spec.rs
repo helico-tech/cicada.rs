@@ -418,7 +418,8 @@ impl VolumeSpec {
 }
 
 /// A file for [`copy_in`](crate::ContainerRuntime::copy_in) or
-/// [`start_with_files`](crate::ContainerRuntime::start_with_files). `Debug` shows its path, mode and length, not its contents.
+/// [`start_with_files`](crate::ContainerRuntime::start_with_files). `Debug` shows its path, mode and length, not its
+/// contents.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct CopyFile {

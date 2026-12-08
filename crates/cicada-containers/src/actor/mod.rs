@@ -155,9 +155,9 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// file system and a tmpfs on `/tmp`, set this to a path on a volume.
     const PROGRESS_FILE: &'static str = "/tmp/cicada-progress";
 
-    /// The spec of the container `name` for `request`, built at each create, so secrets never reach the store. The actor
-    /// sets the spec's name to `name` whatever it returns. An `Err` ends the container `failed` with its text and the
-    /// kind `notStarted`, and nothing is made. It is sync: load what it needs before the actor runs.
+    /// The spec of the container `name` for `request`, built at each create, so secrets never reach the store. The
+    /// actor sets the spec's name to `name` whatever it returns. An `Err` ends the container `failed` with its text and
+    /// the kind `notStarted`, and nothing is made. It is sync: load what it needs before the actor runs.
     ///
     /// A create step first inspects the container: one an earlier step started, whose commit was lost, is adopted
     /// without calling `spec` or [`inputs`](Self::inputs), so a refusal now never ends a running container.
@@ -300,7 +300,8 @@ impl Outputs {
 }
 
 /// The folders and files of a container, from [`ContainerJob::inputs`]: put in between its create and its start, the
-/// folders first, and the secret files given at its start. Make it with [`Inputs::default`] and push to the lists. `Debug` shows no file contents.
+/// folders first, and the secret files given at its start. Make it with [`Inputs::default`] and push to the lists.
+/// `Debug` shows no file contents.
 ///
 /// ```
 /// use cicada_containers::{CopyDir, CopyFile, Inputs};
@@ -436,8 +437,8 @@ pub struct ContainerSettings {
 }
 
 impl ContainerSettings {
-    /// The defaults, with names that start with `prefix`. Fails unless it starts with a letter or a digit and holds only
-    /// `A-Za-z0-9_.-`.
+    /// The defaults, with names that start with `prefix`. Fails unless it starts with a letter or a digit and holds
+    /// only `A-Za-z0-9_.-`.
     pub fn new(prefix: impl Into<String>) -> Result<Self, InvalidContainer> {
         let prefix = prefix.into();
         if !valid_name(&prefix) {
@@ -1051,9 +1052,10 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// Reads the progress file of the container `name` and sends its text to the target when it changed since the last
-    /// progress sent, with the next `seq`; nothing without a `progressType`. A missing, skipped or unreadable file sends
-    /// nothing and is not an error, and an empty text is sent only after one that was not. A send the registry refuses
-    /// is not retried and still moves `seq` on; a failed read of the registry fails the turn, to be tried again.
+    /// progress sent, with the next `seq`; nothing without a `progressType`. A missing, skipped or unreadable file
+    /// sends nothing and is not an error, and an empty text is sent only after one that was not. A send the registry
+    /// refuses is not retried and still moves `seq` on; a failed read of the registry fails the turn, to be tried
+    /// again.
     async fn progress(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let Some((to, progress_type)) =
             turn.state().target.as_ref().and_then(|t| Some((t.to.clone(), t.progress_type.clone()?)))
