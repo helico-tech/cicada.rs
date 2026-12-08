@@ -4,7 +4,7 @@ Normal lane. Version: 0.33.0 (**BREAKING**: three public structs gain a field; n
 section). Follow `design.md`; the specs are `specs/store-backends` and `specs/management-api`; ADR 0094 is written.
 From Factory's ask (owner: F3 A, 2026-12-07).
 
-- [ ] 1. **The store and migration 10.** Decisions 2 and 3 and "Migration 10": `last_turn_at: Option<Timestamp>` on
+- [x] 1. **The store and migration 10.** Decisions 2 and 3 and "Migration 10": `last_turn_at: Option<Timestamp>` on
   `ActorRecord` with rustdoc ("the store time of the latest commit of a turn of this actor, a claim-limit failure
   included, which runs no handler; none before the first, and for a new life"). Both SQL stores append migration 10
   (`ALTER TABLE actors ADD COLUMN last_turn_at`, nullable, no default, no index; the module docs of both `schema.rs`

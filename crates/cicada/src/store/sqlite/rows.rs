@@ -68,6 +68,7 @@ pub(crate) fn actor_record(row: &SqliteRow) -> StoreResult<ActorRecord> {
         paused: col::<i64>(row, "paused")? != 0,
         parent: col::<Option<String>>(row, "parent")?.map(|p| address(&p)).transpose()?,
         pinned_to: col::<Option<String>>(row, "pinned_to")?.map(node_id).transpose()?,
+        last_turn_at: col::<Option<i64>>(row, "last_turn_at")?.map(instant),
     })
 }
 

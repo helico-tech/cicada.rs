@@ -8,6 +8,7 @@ use crate::store::{ActorRecord, Message, MessageId, NodeId, RunningTurn, StoreEr
 use crate::time::Timestamp;
 
 /// Result of creating an instance (`PUT /actors/{type}/{key}`). HTTP: `201`, `200`, `404`, `422`, `422`.
+#[allow(clippy::large_enum_variant)] // as the store's `CreateResult`: boxing the record would change the API
 #[derive(Debug, Clone, PartialEq)]
 pub enum CreateActorResult {
     /// The instance was created.

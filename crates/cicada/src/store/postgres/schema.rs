@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 9.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 10.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -26,7 +26,11 @@
 //! in place, and it cannot open the migrated database, so it cannot restart. Migration 8 adds the pin of an actor
 //! (ADR 0052) and is not safe with old nodes: a node of version 7 that keeps running claims pinned actors whatever their
 //! pin, so every old node is stopped before the migration. Migration 9 is additive: it adds the table of workers
-//! (ADR 0084), which a node of version 8 never reads or writes.
+//! (ADR 0084), which a node of version 8 never reads or writes. Migration 10 is additive: it adds the nullable time of
+//! an actor's last turn (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without
+//! setting it, so its turns leave the time as it was, and it cannot open the migrated database. Its restart of an actor
+//! in one commit resets the row in place without this column, so that new life keeps the old life's time. Start the
+//! new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -190,6 +194,10 @@ const MIGRATIONS: &[&[&str]] = &[
             first_seen timestamptz NOT NULL,
             last_seen  timestamptz NOT NULL
         )"#],
+    // 10: the time of an actor's last turn (ADR 0094). `actors.last_turn_at` is the store time of the latest commit of a
+    // turn of the instance, null before the first; nothing is filled in, so every existing actor has none until its
+    // next turn. No index: nothing queries by it. Additive (see the module docs).
+    &["ALTER TABLE {s}.actors ADD COLUMN last_turn_at timestamptz"],
 ];
 
 /// The schema version this code writes.
@@ -325,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_9() {
-        assert_eq!(VERSION, 9);
+    fn the_schema_is_at_version_10() {
+        assert_eq!(VERSION, 10);
     }
 }

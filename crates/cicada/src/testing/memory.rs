@@ -35,6 +35,8 @@ struct ActorRow {
     parent: Option<ActorAddress>,
     /// The only claim owner that may claim it (ADR 0052).
     pinned_to: Option<NodeId>,
+    /// The store time of the latest commit of a turn of it (ADR 0094).
+    last_turn_at: Option<Timestamp>,
     /// Pending messages ordered by `(deliver_at, seq)`.
     mailbox: BTreeSet<(Timestamp, i64, MessageId)>,
 }
@@ -59,6 +61,7 @@ impl ActorRow {
             paused: self.paused,
             parent: self.parent.clone(),
             pinned_to: self.pinned_to.clone(),
+            last_turn_at: self.last_turn_at,
         }
     }
 
@@ -456,6 +459,7 @@ impl InMemoryStore {
                 paused: false,
                 parent: parent.cloned(),
                 pinned_to: pinned_to.cloned(),
+                last_turn_at: None,
                 mailbox: BTreeSet::new(),
             },
         );
@@ -1126,6 +1130,7 @@ impl Backend for InMemoryStore {
             self.remove_all(s, &tree, now);
             if let Some(row) = s.actors.get_mut(commit.address.as_str()) {
                 row.clear_lease();
+                row.last_turn_at = Some(now);
             }
             self.notify(s, &commit.event, notices, now)?;
             Ok(CommitResult::Committed { version, sent, cancelled })

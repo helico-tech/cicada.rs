@@ -161,7 +161,7 @@ macro_rules! visible {
 /// The columns of an actor snapshot, which [`rows::actor_record`] decodes.
 macro_rules! actor_columns {
     () => {
-        "address, type, state, version, created_at, paused, parent, pinned_to"
+        "address, type, state, version, created_at, paused, parent, pinned_to, last_turn_at"
     };
 }
 
@@ -1346,11 +1346,14 @@ impl SqliteStore {
         if stop {
             self.remove_all(c, changes, &tree, now).await?;
         } else {
+            // The release records the turn's time: the commit's store time, the `finished_at` of its outcome.
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = ?",
+                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, last_turn_at = ?
+                     WHERE address = ?",
                 )
+                .bind(micros(now))
                 .bind(address.as_str()),
             )
             .await?;

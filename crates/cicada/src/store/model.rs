@@ -499,6 +499,10 @@ pub struct ActorRecord {
     /// The only claim owner (node or worker id) that may run this actor's turns, or `None` when any owner of a host of
     /// its type may (ADR 0052). Chosen at creation, it never changes for this life of the actor.
     pub pinned_to: Option<NodeId>,
+    /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
+    /// runs no handler; it equals the `finished_at` of the outcome that commit wrote. `None` before the first, and for
+    /// a new life of the address.
+    pub last_turn_at: Option<Timestamp>,
 }
 
 /// What [`ActorSystem::stats`](crate::ActorSystem::stats) counts under an address prefix.

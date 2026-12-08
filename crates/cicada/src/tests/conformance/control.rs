@@ -688,6 +688,7 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         assert!(store.set_paused(&x, true).await.unwrap());
         let before = store.get(&x).await.unwrap().unwrap();
         assert_eq!((before.version, before.paused, before.parent.clone()), (1, true, None));
+        assert!(before.last_turn_at.is_some(), "the old life committed a turn");
         t.advance_ticks(1).await; // the new life is created later than the old one
 
         // p restarts x as its child, with a send: a root becomes a child.
@@ -704,6 +705,7 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         assert_eq!(after.state, json!({"n": 2}), "state");
         assert_eq!(after.version, 0, "version");
         assert!(!after.paused, "paused");
+        assert_eq!(after.last_turn_at, None, "last_turn_at: the new life has run no turn");
         assert_eq!(after.parent, Some(p.clone()), "parent: a root becomes a child of the committing actor");
         let committed_at = outcome_record(&*store, &c.message.id).await.expect("done").finished_at;
         assert!(after.created_at > before.created_at, "created_at: {:?}, {:?}", before.created_at, after.created_at);

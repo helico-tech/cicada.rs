@@ -674,7 +674,7 @@ fn outcome(row: &PgRow) -> Result<OutcomeRecord, TxError> {
 /// The columns of an actor snapshot, which [`actor_record`] decodes.
 macro_rules! actor_columns {
     () => {
-        "address, type, state, version, created_at, paused, parent, pinned_to"
+        "address, type, state, version, created_at, paused, parent, pinned_to, last_turn_at"
     };
 }
 
@@ -687,6 +687,7 @@ fn actor_record(row: &PgRow) -> Result<ActorRecord, TxError> {
         paused: row.try_get("paused")?,
         parent: row.try_get::<Option<String>, _>("parent")?.map(address).transpose()?,
         pinned_to: row.try_get::<Option<String>, _>("pinned_to")?.map(node_id).transpose()?,
+        last_turn_at: row.try_get("last_turn_at")?,
     })
 }
 
@@ -2461,7 +2462,7 @@ impl Backend for PostgresStore {
                 sqlx::query(
                     "UPDATE actors SET state = $2, version = 0, epoch = 0, lease_owner = NULL, lease_until = NULL,
                          lease_message = NULL, cancel_epoch = NULL, paused = false, next_due_at = NULL, parent = $3,
-                         created_at = $4, pinned_to = $5
+                         created_at = $4, pinned_to = $5, last_turn_at = NULL
                      WHERE address = $1",
                 )
                 .bind(at)
@@ -2535,11 +2536,15 @@ impl Backend for PostgresStore {
                 }
             }
             refresh_next_due(tx, r.address.as_str()).await?;
+            // The release records the turn's time: the commit's store time, the `finished_at` of its outcome.
+            let now = tx.now().await?;
             let (version, has_more): (i64, bool) = sqlx::query_as(
-                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = $1
+                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, last_turn_at = $2
+                 WHERE address = $1
                  RETURNING version, next_due_at IS NOT NULL",
             )
             .bind(r.address.as_str())
+            .bind(now)
             .fetch_one(&mut *tx.c)
             .await?;
             if has_more {

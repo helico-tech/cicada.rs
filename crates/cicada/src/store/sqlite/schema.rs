@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 9: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 10: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -21,7 +21,10 @@
 //! in place, and it cannot open the migrated database, so it cannot restart. Migration 8 adds the pin of an actor
 //! (ADR 0052) and is not safe with old nodes: a node of version 7 that keeps running claims pinned actors whatever their
 //! pin, so every old node is stopped before the migration. Migration 9 is additive: it adds the table of workers
-//! (ADR 0084), which a node of version 8 never reads or writes.
+//! (ADR 0084), which a node of version 8 never reads or writes. Migration 10 is additive: it adds the nullable time of
+//! an actor's last turn (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without
+//! setting it, so its turns leave the time as it was, and it cannot open the migrated database. Start the new nodes
+//! before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -208,6 +211,10 @@ SELECT address, type, state, version, epoch, lease_owner, lease_until, lease_mes
     first_seen INTEGER NOT NULL,
     last_seen  INTEGER NOT NULL
 )"],
+    // 10: the time of an actor's last turn (ADR 0094). `actors.last_turn_at` is the store time of the latest commit of a
+    // turn of the instance, null before the first; nothing is filled in, so every existing actor has none until its
+    // next turn. No index: nothing queries by it. Additive (see the module docs).
+    &["ALTER TABLE actors ADD COLUMN last_turn_at INTEGER"],
 ];
 
 /// The schema version this code writes.

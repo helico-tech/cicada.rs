@@ -59,6 +59,7 @@ mod children;
 mod control;
 mod env;
 mod fixture;
+mod last_turn;
 mod lost_claims;
 mod operator;
 mod placement;
@@ -79,6 +80,7 @@ pub mod cases {
     pub use super::changes::*;
     pub use super::children::*;
     pub use super::control::*;
+    pub use super::last_turn::*;
     pub use super::lost_claims::*;
     pub use super::operator::*;
     pub use super::placement::*;
@@ -306,6 +308,11 @@ macro_rules! for_each_case {
             lost_claims_a_commit_after_the_lease_ran_out_succeeds_and_counts_nothing,
             lost_claims_the_message_of_a_lost_claim_is_cancelled_or_purged_and_the_next_one_has_none,
             lost_claims_the_message_in_an_outcome_keeps_its_count,
+            // last_turn.rs
+            last_turn_a_new_actor_has_none_and_a_done_commit_sets_it_to_the_time_of_its_outcome,
+            last_turn_a_reschedule_a_failure_a_cancelled_turn_and_a_turn_that_pauses_itself_set_it,
+            last_turn_work_that_is_no_committed_turn_of_the_actor_leaves_it,
+            last_turn_a_new_life_of_an_address_starts_with_none,
             // placement.rs
             placement_a_create_records_its_pin_and_a_repeat_keeps_the_first_one,
             placement_foreign_pins_never_take_the_place_of_an_eligible_actor,
@@ -375,6 +382,7 @@ fn every_case_is_generated() {
         include_str!("changes.rs"),
         include_str!("children.rs"),
         include_str!("control.rs"),
+        include_str!("last_turn.rs"),
         include_str!("lost_claims.rs"),
         include_str!("s1_to_s10.rs"),
         include_str!("operator.rs"),

@@ -1,4 +1,4 @@
-//! The upgrades from schema versions 1 to 7: a schema built with the migrations of that version, rows written
+//! The upgrades from schema versions 1 to 9: a schema built with the migrations of that version, rows written
 //! with SQL as a node of that version left them, then opened by this version. And rows that only a hand can write: two
 //! actors that name each other as parent, a watch whose watcher is gone. Skipped when `CICADA_PG_URL` is unset.
 
@@ -545,6 +545,50 @@ async fn a_database_of_schema_version_8_keeps_its_nodes_and_gets_an_empty_worker
         store.close().await;
         assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w"]);
         assert_eq!(after, nodes, "a worker record leaves the node rows");
+    })
+    .await;
+}
+
+/// Scenario: Upgrade an existing store to the time of the last turn (ADR 0094): an actor whose message has a `done`
+/// outcome keeps its state, version and mailbox and has no last turn time until its next committed turn.
+#[tokio::test]
+async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_turn() {
+    Old::run(9, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.actors (address, type, state, version, epoch, next_due_at, created_at)
+                VALUES ('notes/a', 'notes', '{"texts":["kept"]}', 3, 9, now(), now());
+               INSERT INTO {s}.messages (id, actor_address, seq, type, payload, headers, deliver_at)
+                VALUES ('m1', 'notes/a', 1, 'Note', '{"text":"x"}', '{}', now());
+               INSERT INTO {s}.outcomes (message_id, actor_address, status, finished_at, envelope)
+                VALUES ('m0', 'notes/a', 'done', now(), '{"id": "m0", "to": "notes/a", "from": null, "type": "Note",
+                    "payload": {}, "deliverAt": "2026-01-01T00:00:00Z", "correlationId": null, "headers": {},
+                    "seq": 0, "attempt": 1}');
+               SELECT setval('{s}.message_seq', 1);
+               SELECT setval('{s}.epoch_seq', 9)"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let a = address("notes/a");
+        let record = store.get(&a).await.unwrap().expect("kept");
+        assert_eq!((record.state, record.version, record.last_turn_at), (json!({"texts": ["kept"]}), 3, None));
+        assert_eq!(store.list_records("notes/", None, 10).await.unwrap().items[0].last_turn_at, None);
+        let pending = store.pending(&a, None, 10).await.unwrap().items;
+        assert_eq!(pending.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"], "the mailbox is kept");
+        let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+        let node = NodeId::new("n").unwrap();
+        let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
+        let done = CommitRequest::new(a.clone(), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
+        assert!(matches!(store.commit(done).await.unwrap(), CommitResult::Committed { .. }));
+        let finished = match store.status(&claim.message.id).await.unwrap() {
+            Some(MessageStatus::Finished(outcome)) => outcome.finished_at,
+            other => panic!("expected an outcome, got {other:?}"),
+        };
+        let last = store.get(&a).await.unwrap().expect("kept").last_turn_at;
+        store.close().await;
+        assert_eq!(last, Some(finished), "the next turn sets it");
     })
     .await;
 }
