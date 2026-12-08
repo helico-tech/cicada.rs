@@ -52,6 +52,13 @@ all its fields adds `rerun: false`.
   `--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version` fail every command line with exit code 2. From now
   on, a new built-in command or global flag is a breaking change for hosts that use its name. Covered by the host
   command tests of `crates/cicada-app/tests/cli.rs` and the unit tests of `src/command.rs` and `src/config.rs`.
+- `cicada-app`: three hooks for the start of a node. `App::node_help(text)` prints a text after the help of `serve`
+  and `worker`. `App::tokens_with(f)` acts as `App::tokens` with lines that only `serve` asks `f` for, once, before the
+  store opens; no other command calls it, an error of `f` exits 1, a bad line 2 naming `App::tokens_with`, and the
+  last call of `tokens` or `tokens_with` wins. `App::log_default(directives)` replaces `info,sqlx=warn` when `RUST_LOG`
+  is unset or does not parse; directives that do not parse fail `serve` and `worker` with exit code 2 before anything
+  starts. Covered by `crates/cicada-app/tests/app.rs` (from `serve_asks_the_token_function_once_and_checks_its_tokens`
+  to `bad_log_directives_fail_serve_and_worker_before_the_store_opens`), `tests/cli.rs` and `src/logging.rs`.
 - `cicada-client`: `ActorClient::wait_state(&r, every, until)` reads the state of `r` at once and then every `every`
   until `until(state)` returns `Some(t)`, and returns `Ok(Some(t))`. It returns `Ok(None)` when the actor does not
   exist at a read, the first or a later one. A read that fails with a transport error (not one of a request the client

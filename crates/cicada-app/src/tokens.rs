@@ -18,6 +18,8 @@ use cicada_axum::{OPEN_ROUTES, Scope, WORKER_ROUTES};
 use sha2::{Digest, Sha256};
 use subtle::{Choice, ConstantTimeEq};
 
+use crate::AppError;
+
 /// The shortest token the check hashes: shorter ones are refused unhashed, so a weak token never works.
 const MIN_TOKEN_CHARS: usize = 32;
 
@@ -30,6 +32,37 @@ pub(crate) enum Auth {
     Host,
     /// No auth: the operator opted out with `--no-auth` or `CICADA_NO_AUTH=true`.
     Off,
+}
+
+/// The function of `App::tokens_with`.
+pub(crate) type TokensFn = Box<dyn FnOnce() -> anyhow::Result<String> + Send>;
+
+/// Where the host's tokens come from: the lines of `App::tokens`, or the function of `App::tokens_with`, which only
+/// [`Self::load`] calls.
+pub(crate) enum HostTokens {
+    Lines(String),
+    With(TokensFn),
+}
+
+impl HostTokens {
+    /// The method of `App` that gave them, for errors.
+    pub(crate) fn method(&self) -> &'static str {
+        match self {
+            Self::Lines(_) => "App::tokens",
+            Self::With(_) => "App::tokens_with",
+        }
+    }
+
+    /// The tokens: the function called once, then the lines parsed. An error of the function is a failure (exit code
+    /// 1); a bad line is a usage error that names the method and the line's number, never its text.
+    pub(crate) fn load(self) -> Result<Tokens, AppError> {
+        let method = self.method();
+        let text = match self {
+            Self::Lines(text) => text,
+            Self::With(f) => f().map_err(AppError::Failed)?,
+        };
+        Tokens::parse(&text).map_err(|e| AppError::Usage(format!("{method}: {e}")))
+    }
 }
 
 /// The hashes of the lines of `App::tokens`, with their scopes.
@@ -45,13 +78,8 @@ impl std::fmt::Debug for Tokens {
 }
 
 impl Tokens {
-    /// Parses the lines of `App::tokens`. An error starts with `App::tokens: ` and names a line by its number, never
-    /// quoting it; lines that hold no token are an error too.
-    pub(crate) fn from_host(text: &str) -> Result<Self, String> {
-        Self::parse(text).map_err(|e| format!("App::tokens: {e}"))
-    }
-
-    /// Parses lines of tokens.
+    /// Parses lines of tokens. An error names a line by its number, never quoting it; lines that hold no token are an
+    /// error too.
     fn parse(text: &str) -> Result<Self, String> {
         let mut entries: Vec<([u8; 32], Scope, usize)> = Vec::new();
         for (at, line) in text.lines().enumerate() {
@@ -238,7 +266,7 @@ mod tests {
     }
 
     fn parse(text: &str) -> Result<Tokens, String> {
-        Tokens::from_host(text)
+        HostTokens::Lines(text.to_owned()).load().map_err(|e| e.to_string())
     }
 
     #[test]

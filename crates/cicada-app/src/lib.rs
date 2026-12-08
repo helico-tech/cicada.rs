@@ -88,6 +88,7 @@ pub use crate::logging::log_filter;
 use crate::node::{HostTask, HostedType, HttpFn, OnStartFn, Parts, Stop};
 pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};
+use crate::tokens::HostTokens;
 
 /// Environment variables, by name: the process environment in [`App::run`], a literal map in tests.
 pub type Env = BTreeMap<String, String>;
@@ -100,10 +101,12 @@ pub struct App {
     http: Vec<HttpFn>,
     on_start: Vec<OnStartFn>,
     tasks: Vec<HostTask>,
-    tokens: Option<String>,
+    tokens: Option<HostTokens>,
     host_auth: bool,
     version: Option<String>,
     commands: Vec<HostCommand>,
+    node_help: Option<String>,
+    log_default: Option<String>,
 }
 
 type NodeConfigFn = Box<dyn FnOnce(&[&'static str]) -> anyhow::Result<NodeConfig> + Send>;
@@ -131,10 +134,12 @@ impl fmt::Debug for App {
             .field("http", &self.http.len())
             .field("on_start", &self.on_start.len())
             .field("tasks", &self.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>())
-            .field("tokens", &self.tokens.is_some())
+            .field("tokens", &self.tokens.as_ref().map(HostTokens::method))
             .field("host_auth", &self.host_auth)
             .field("version", &self.version)
             .field("commands", &self.commands.iter().map(|c| c.command.get_name()).collect::<Vec<_>>())
+            .field("node_help", &self.node_help.is_some())
+            .field("log_default", &self.log_default)
             .finish()
     }
 }
@@ -159,6 +164,8 @@ impl App {
             host_auth: false,
             version: None,
             commands: Vec::new(),
+            node_help: None,
+            log_default: None,
         }
     }
 
@@ -243,8 +250,8 @@ impl App {
     ///
     /// `serve` parses the lines before it opens the store: a line that does not parse, a hash given twice, or lines
     /// without a token fail it with exit code 2 and an error that names `App::tokens` and the line number, never its
-    /// text. `worker` and the operator commands do not read them. The last call wins. With `--no-auth` or
-    /// `CICADA_NO_AUTH=true` it is a usage error; with [`Self::host_auth`] both checks run.
+    /// text. `worker` and the operator commands do not read them. The last call of this or [`Self::tokens_with`] wins.
+    /// With `--no-auth` or `CICADA_NO_AUTH=true` it is a usage error; with [`Self::host_auth`] both checks run.
     ///
     /// ```no_run
     /// # fn main() -> std::io::Result<()> {
@@ -255,7 +262,28 @@ impl App {
     /// # }
     /// ```
     pub fn tokens(mut self, lines: impl Into<String>) -> Self {
-        self.tokens = Some(lines.into());
+        self.tokens = Some(HostTokens::Lines(lines.into()));
+        self
+    }
+
+    /// As [`Self::tokens`], with lines that `serve` asks `f` for, so that no other command reads the host's secret
+    /// store: `serve` calls `f` synchronously once, where it parses the lines of [`Self::tokens`], after checking the
+    /// command line, `CICADA_TOKENS_FILE` and the opt-out, and before [`Self::node_config_for`] and the store. `worker`,
+    /// the operator commands, the host's commands, the help and the version never call it.
+    ///
+    /// An error of `f` fails `serve` with exit code 1; a panic propagates. Its lines are checked as those of
+    /// [`Self::tokens`], and an error names `App::tokens_with` and the line number, never its text (exit code 2).
+    /// `--no-auth` or `CICADA_NO_AUTH=true` with it is a usage error, and `f` is not called; with [`Self::host_auth`]
+    /// both checks run. The last call of this or [`Self::tokens`] wins.
+    ///
+    /// ```no_run
+    /// let app = cicada_app::App::new().tokens_with(|| {
+    ///     // Read only by `serve`.
+    ///     Ok(std::fs::read_to_string("/etc/myapp/cicada-tokens")?)
+    /// });
+    /// ```
+    pub fn tokens_with(mut self, f: impl FnOnce() -> anyhow::Result<String> + Send + 'static) -> Self {
+        self.tokens = Some(HostTokens::With(Box::new(f)));
         self
     }
 
@@ -348,6 +376,27 @@ impl App {
         self
     }
 
+    /// A text printed after the help of `serve` and of `worker` (after the text of `worker` on its modes, a blank line
+    /// between), for `-h` and `--help`: where the host's own config comes from, for example. The top help and the help
+    /// of the other commands do not show it. The last call wins.
+    pub fn node_help(mut self, text: impl Into<String>) -> Self {
+        self.node_help = Some(text.into());
+        self
+    }
+
+    /// The directives of the log filter (the syntax of `RUST_LOG`, such as `info,myapp=debug`) when `RUST_LOG` is unset
+    /// or does not parse, in place of `info,sqlx=warn`, for the logging that [`Self::run`] sets up for `serve` and
+    /// `worker`. A `RUST_LOG` that parses wins, also a blank one; the cap of [`log_filter`] on `bollard` stays. The last
+    /// call wins.
+    ///
+    /// Directives that do not parse fail `serve` and `worker` with exit code 2 before anything starts, also in
+    /// [`Self::run_with`] and whatever `RUST_LOG` says; the error names `App::log_default` and quotes them. The other
+    /// commands, the help and the version do not check them.
+    pub fn log_default(mut self, directives: impl Into<String>) -> Self {
+        self.log_default = Some(directives.into());
+        self
+    }
+
     /// What `--version` prints; `cicada-app` and the version of this crate when it is not called, as `App` does not
     /// know the version of the host.
     pub fn version(mut self, text: impl Into<String>) -> Self {
@@ -415,9 +464,10 @@ impl App {
     }
 
     /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `serve` and
-    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`, `info,sqlx=warn` when unset or
-    /// when it does not parse, with the cap of [`log_filter`] on `bollard`, unless the process has logging already) and
-    /// stops the node on SIGTERM or SIGINT; for an operator command it installs nothing. Returns the exit code: 0 for
+    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`; when it is unset or does not
+    /// parse, by the directives of [`Self::log_default`] when they parse, else by `info,sqlx=warn`; with the cap of
+    /// [`log_filter`] on `bollard`, unless the process has logging already) and stops the node on SIGTERM or SIGINT;
+    /// for an operator command or a host command it installs nothing. Returns the exit code: 0 for
     /// success, the help, the version and a node that was stopped, 2 for a command line that cannot be used, 1 for a
     /// command that failed; an error is printed to standard error as `error: …`. It must not be called inside a
     /// runtime.
@@ -435,7 +485,7 @@ impl App {
     pub async fn run_async(self) -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().collect();
         let shutdown: Pin<Box<dyn Future<Output = ()> + Send>> = if !self.types.is_empty() && node_command(&args) {
-            logging::init();
+            logging::init(self.log_default.as_deref());
             Box::pin(shutdown_signal())
         } else {
             Box::pin(std::future::pending())
@@ -462,7 +512,7 @@ impl App {
             let name = command::program_name(&args);
             let names: Vec<&'static str> = self.types.iter().map(|t| t.name).collect();
             command::check_hosts(&self.commands).map_err(AppError::usage)?;
-            let extras = Extras { commands: &self.commands, node_help: None };
+            let extras = Extras { commands: &self.commands, node_help: self.node_help.as_deref() };
             match command::parse(&args, !names.is_empty(), extras).map_err(AppError::usage)? {
                 Parsed::Help(help) => write!(out, "{help}").map_err(|e| AppError::Failed(e.into())),
                 Parsed::Version => {
@@ -478,17 +528,16 @@ impl App {
                     run.await.map_err(AppError::Failed)
                 }
                 Parsed::Serve(args) => {
-                    self.check_task_names()?;
+                    self.check_node_settings()?;
                     let stop = Stop::watch(shutdown);
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
-                    let auth = settings::auth(self.tokens.as_deref(), self.host_auth, args.no_auth, &env)
-                        .map_err(AppError::usage)?;
+                    let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
                     node::serve(self.into_parts(), settings, auth, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
-                    self.check_task_names()?;
+                    self.check_node_settings()?;
                     let stop = Stop::watch(shutdown);
                     match settings::worker_mode(&args, &env).map_err(AppError::usage)? {
                         WorkerMode::Store => {
@@ -530,14 +579,17 @@ impl App {
         }
     }
 
-    /// Refuses two tasks with one name.
-    fn check_task_names(&self) -> Result<(), AppError> {
+    /// Refuses two tasks with one name, and directives of [`Self::log_default`] that do not parse.
+    fn check_node_settings(&self) -> Result<(), AppError> {
         for (at, task) in self.tasks.iter().enumerate() {
             if self.tasks[..at].iter().any(|t| t.name == task.name) {
                 return Err(AppError::usage(format!("two tasks named {}", task.name)));
             }
         }
-        Ok(())
+        match &self.log_default {
+            Some(directives) => logging::check_host_directives(directives).map_err(AppError::usage),
+            None => Ok(()),
+        }
     }
 
     fn into_parts(self) -> Parts {

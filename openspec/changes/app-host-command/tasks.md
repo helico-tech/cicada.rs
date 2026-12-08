@@ -26,7 +26,7 @@ Everything is in `crates/cicada-app`.
   `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked; the rustdoc says so, and says that a
   new built-in command is a break for a host using its name. Verify: tests for every scenario of "A host command
   never shadows a built-in one"; `cargo test -p cicada-app` (without `tui`) covers a host command named `tui`.
-- [ ] 4. **`node_help` and `tokens_with`.** Decisions 7 and 8: the text after the help of `serve` and `worker`
+- [x] 4. **`node_help` and `tokens_with`.** Decisions 7 and 8: the text after the help of `serve` and `worker`
   (after `worker`'s mode text); `f` called once by `serve` where `App::tokens` lines are parsed, after the opt-out
   check and before `node_config_for` and the store; never by another command or help; an error of `f` exit code 1;
   bad lines exit code 2 naming `App::tokens_with`; the last of `tokens` and `tokens_with` wins; the opt-out with it
@@ -34,7 +34,7 @@ Everything is in `crates/cicada-app`.
   rule. Verify: tests in
   `tests/cli.rs` and `tests/app.rs` for every scenario of "The host adds to the help of serve and worker", "Only serve
   calls the host's token function" and the two MODIFIED auth requirements of `../app-node-hooks/specs/app`.
-- [ ] 5. **`log_default`.** Decisions 9 and 10: the run filter takes a `RUST_LOG` that parses, else the host's
+- [x] 5. **`log_default`.** Decisions 9 and 10: the run filter takes a `RUST_LOG` that parses, else the host's
   directives, else `info,sqlx=warn`, with the cap of `log_filter`; `run_with` checks the directives at the start of
   `serve` and `worker` (exit code 2, naming `App::log_default`, before the store opens); `App::run` and
   `App::run_async` hand them to the logging only when they parse. Rustdoc on `App::log_default` and `App::run`.

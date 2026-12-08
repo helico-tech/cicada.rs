@@ -1035,3 +1035,34 @@ async fn a_host_command_that_shadows_a_built_in_one_fails_every_command_line() {
         }
     }
 }
+
+/// app, Scenarios: The help of a node command. Other help.
+#[tokio::test]
+async fn the_host_s_node_help_ends_the_help_of_serve_and_worker_only() {
+    const TEXT: &str = "Config: MYAPP_CONFIG names the file.";
+    let app = || App::new().host(AccountActor).node_help("an earlier text").node_help(TEXT);
+    for line in [&["myapp", "serve", "--help"][..], &["myapp", "serve", "-h"], &["myapp", "worker", "-h"]] {
+        let help = run(app(), &no_config(), line).await.unwrap();
+        assert!(help.trim_end().ends_with(TEXT), "{line:?}: {help}");
+        assert!(!help.contains("an earlier text"), "the last call wins: {help}");
+    }
+    let worker = run(app(), &no_config(), &["myapp", "worker", "--help"]).await.unwrap();
+    assert!(worker.contains("headers come as for the operator commands.\n\nConfig: MYAPP_CONFIG"), "{worker}");
+    for line in [&["myapp", "--help"][..], &["myapp", "get", "--help"]] {
+        let help = run(app(), &no_config(), line).await.unwrap();
+        assert!(!help.contains(TEXT), "{line:?}: {help}");
+    }
+}
+
+/// app, Scenario: Other commands (the host's directives of the log filter are not checked).
+#[tokio::test]
+async fn bad_log_directives_do_not_refuse_an_operator_or_host_command() {
+    let s = server().await;
+    let app = || App::new().host(AccountActor).log_default("myapp=loud");
+    let listed = run(app(), &no_config(), &["myapp", "--server", &s, "get", "actors"]).await.unwrap();
+    assert!(listed.starts_with("ADDRESS"), "{listed}");
+    let (host, calls) = run_app(Ok(()));
+    run(host.log_default("myapp=loud"), &no_config(), &["myapp", "run", "task.toml"]).await.unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(run(app(), &no_config(), &["myapp", "serve", "--help"]).await.is_ok(), "nor the help");
+}

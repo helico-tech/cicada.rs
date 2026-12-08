@@ -13,26 +13,35 @@ use tracing_subscriber::registry::LookupSpan;
 /// The directives when `RUST_LOG` is missing or does not parse.
 const DEFAULT_DIRECTIVES: &str = "info,sqlx=warn";
 
-/// The logging of `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`], with colours only on
-/// a terminal; nothing when the process has logging already. `try_init` also forwards the records of the `log` crate,
-/// through which bollard logs.
-pub(crate) fn init() {
+/// The logging of `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`] with the host's
+/// directives of `App::log_default`, with colours only on a terminal; nothing when the process has logging already.
+/// `try_init` also forwards the records of the `log` crate, through which bollard logs.
+pub(crate) fn init(host: Option<&str>) {
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let filter = run_filter(std::env::var("RUST_LOG").ok().as_deref());
+    let filter = run_filter(std::env::var("RUST_LOG").ok().as_deref(), host);
     let _ = tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_ansi(ansi).with_filter(filter))
         .try_init();
 }
 
-/// [`log_filter`] of `rust_log`, or of the default directives when it is missing or does not parse.
-fn run_filter<S>(rust_log: Option<&str>) -> impl Filter<S> + Send + Sync + 'static
+/// [`log_filter`] of `rust_log`; when it is missing or does not parse, of the `host`'s directives, and when those are
+/// missing or do not parse, of the default directives.
+fn run_filter<'d, S>(rust_log: Option<&'d str>, host: Option<&'d str>) -> impl Filter<S> + Send + Sync + 'static
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    match rust_log.map(log_filter) {
-        Some(Ok(filter)) => filter,
-        _ => log_filter(DEFAULT_DIRECTIVES).expect("the default directives parse"),
-    }
+    [rust_log, host]
+        .into_iter()
+        .flatten()
+        .find_map(|directives| log_filter(directives).ok())
+        .unwrap_or_else(|| log_filter(DEFAULT_DIRECTIVES).expect("the default directives parse"))
+}
+
+/// Checks the host's directives of `App::log_default`: an error names the method and quotes them.
+pub(crate) fn check_host_directives(directives: &str) -> Result<(), String> {
+    log_filter::<tracing_subscriber::Registry>(directives)
+        .map(drop)
+        .map_err(|e| format!("App::log_default: the directives \"{directives}\" do not parse: {e}"))
 }
 
 /// The filter of a layer that writes logs: the [`EnvFilter`] of `directives` (the syntax of `RUST_LOG`, such as
@@ -200,11 +209,33 @@ mod tests {
             tracing::info!(target: "bollard", "kept");
             tracing::debug!(target: "cicada", "debug only");
         };
-        let debug = reaching_through(run_filter(Some("debug")), emit);
+        let debug = reaching_through(run_filter(Some("debug"), None), emit);
         assert_eq!(debug, [event("bollard", Level::INFO), event("cicada", Level::DEBUG)]);
-        let unparsed = reaching_through(run_filter(Some("cicada=loud")), emit);
+        let unparsed = reaching_through(run_filter(Some("cicada=loud"), None), emit);
         assert_eq!(unparsed, [event("bollard", Level::INFO)]);
-        let missing = reaching_through(run_filter(None), emit);
+        let missing = reaching_through(run_filter(None, None), emit);
         assert_eq!(missing, [event("bollard", Level::INFO)]);
+    }
+
+    /// app, Scenarios: The host's default. RUST_LOG wins. A RUST_LOG that does not parse.
+    #[test]
+    fn the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default() {
+        let emit = || {
+            tracing::debug!(target: "myapp", "debug");
+            tracing::info!(target: "myapp", "info");
+            tracing::debug!(target: "bollard", "body");
+            tracing::debug!(target: "cicada", "debug");
+        };
+        let host = Some("info,myapp=debug,bollard=debug");
+        let own = reaching_through(run_filter(None, host), emit);
+        assert_eq!(own, [event("myapp", Level::DEBUG), event("myapp", Level::INFO)], "bollard stays capped");
+        assert!(reaching_through(run_filter(Some("warn"), host), emit).is_empty(), "RUST_LOG wins");
+        let unparsed = reaching_through(run_filter(Some("myapp=loud"), host), emit);
+        assert_eq!(unparsed, own, "a RUST_LOG that does not parse leaves the host's");
+        let bad_host = reaching_through(run_filter(None, Some("myapp=loud")), emit);
+        assert_eq!(bad_host, [event("myapp", Level::INFO)], "then the default");
+        assert!(check_host_directives("info,myapp=debug").is_ok());
+        let error = check_host_directives("myapp=loud").unwrap_err();
+        assert!(error.starts_with("App::log_default: ") && error.contains("\"myapp=loud\""), "{error}");
     }
 }

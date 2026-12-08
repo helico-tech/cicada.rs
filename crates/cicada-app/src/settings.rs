@@ -14,9 +14,9 @@ use cicada::runtime::{NodeConfig, WorkerConfig};
 use cicada::store::NodeId;
 use clap::{Args, Parser};
 
-use crate::Env;
 use crate::config::{self, Config, Overrides, Target};
-use crate::tokens::{Auth, Tokens};
+use crate::tokens::{Auth, HostTokens};
+use crate::{AppError, Env};
 
 /// Where `serve` listens unless told otherwise: the loopback address, reached by this machine only.
 pub(crate) const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
@@ -294,35 +294,41 @@ pub(crate) fn parse(
     })
 }
 
-/// The auth of `serve` (ADR 0090): the host's `tokens` (the text of `App::tokens`), its `host_auth`, or the opt-out of
-/// `--no-auth` (`no_auth`), else a non-blank `CICADA_NO_AUTH` of `true` or `false`; exactly one of the opt-out and the
-/// host's auth, which may be both tokens and `host_auth`. A non-blank `CICADA_TOKENS_FILE`, the variable of the removed
-/// tokens file, is refused, so that no operator believes it still checks tokens. An error names the flag, the variable
-/// or `App::tokens`, and a line of the tokens only by its number.
-pub(crate) fn auth(tokens: Option<&str>, host_auth: bool, no_auth: bool, env: &Env) -> Result<Auth, String> {
+/// The auth of `serve` (ADR 0090): the host's `tokens` (of `App::tokens` or `App::tokens_with`), its `host_auth`, or
+/// the opt-out of `--no-auth` (`no_auth`), else a non-blank `CICADA_NO_AUTH` of `true` or `false`; exactly one of the
+/// opt-out and the host's auth, which may be both tokens and `host_auth`. A non-blank `CICADA_TOKENS_FILE`, the
+/// variable of the removed tokens file, is refused, so that no operator believes it still checks tokens. The tokens are
+/// loaded last, when everything else holds: the function of `App::tokens_with` is called only then. An error names the
+/// flag, the variable or the method, and a line of the tokens only by its number; an error of the function is a
+/// failure, every other one a usage error.
+pub(crate) fn auth(tokens: Option<HostTokens>, host_auth: bool, no_auth: bool, env: &Env) -> Result<Auth, AppError> {
+    let usage = |message: &str| Err(AppError::Usage(message.to_owned()));
     if variable(env, "CICADA_TOKENS_FILE").is_some() {
-        return Err("CICADA_TOKENS_FILE: serve reads no tokens file any more; the host gives its tokens with \
-                    App::tokens (ADR 0090)"
-            .to_owned());
+        return usage(
+            "CICADA_TOKENS_FILE: serve reads no tokens file any more; the host gives its tokens with App::tokens (ADR \
+             0090)",
+        );
     }
     let opt_out = match (no_auth, variable(env, "CICADA_NO_AUTH")) {
         (true, _) => Some("--no-auth"),
         (false, None | Some("false")) => None,
         (false, Some("true")) => Some("CICADA_NO_AUTH=true"),
-        (false, Some(_)) => return Err("CICADA_NO_AUTH: expected true or false".to_owned()),
+        (false, Some(_)) => return usage("CICADA_NO_AUTH: expected true or false"),
     };
-    let tokens = tokens.map(Tokens::from_host).transpose()?;
     match (opt_out, tokens) {
-        (Some(source), Some(_)) => Err(format!("{source} conflicts with the tokens the host gives with App::tokens")),
+        (Some(source), Some(tokens)) => {
+            usage(&format!("{source} conflicts with the tokens the host gives with {}", tokens.method()))
+        }
         (Some(source), None) if host_auth => {
-            Err(format!("{source} conflicts with App::host_auth, the host's statement that it authenticates"))
+            usage(&format!("{source} conflicts with App::host_auth, the host's statement that it authenticates"))
         }
         (Some(_), None) => Ok(Auth::Off),
-        (None, Some(tokens)) => Ok(Auth::Tokens(tokens)),
+        (None, Some(tokens)) => tokens.load().map(Auth::Tokens),
         (None, None) if host_auth => Ok(Auth::Host),
-        (None, None) => Err("serve needs auth: the host gives tokens with App::tokens, or calls App::host_auth when \
-                             its own layer authenticates; pass --no-auth (or CICADA_NO_AUTH=true) to run without"
-            .to_owned()),
+        (None, None) => usage(
+            "serve needs auth: the host gives tokens with App::tokens, or calls App::host_auth when its own layer \
+             authenticates; pass --no-auth (or CICADA_NO_AUTH=true) to run without",
+        ),
     }
 }
 
@@ -685,7 +691,40 @@ mod tests {
     /// The auth of `serve` with the `flags`, the `env`, the host's `tokens` and its `host_auth`.
     fn serve_auth(flags: &[&str], env: &Env, tokens: Option<&str>, host_auth: bool) -> Result<Auth, String> {
         let serve = ServeArgs::try_parse_from(std::iter::once("serve").chain(flags.iter().copied())).unwrap();
-        auth(tokens, host_auth, serve.no_auth, env)
+        let tokens = tokens.map(|text| HostTokens::Lines(text.to_owned()));
+        auth(tokens, host_auth, serve.no_auth, env).map_err(|e| {
+            assert_eq!(e.exit_code(), 2, "{e}");
+            e.to_string()
+        })
+    }
+
+    /// The function of `App::tokens_with`, called only when nothing else refuses `serve`; its error is a failure.
+    #[test]
+    fn the_token_function_is_called_last_and_its_error_is_a_failure() {
+        let line = format!("operator sha256:{}\n", "cd".repeat(32));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with = |text: Result<String, &'static str>| {
+            let calls = calls.clone();
+            Some(HostTokens::With(Box::new(move || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                text.map_err(anyhow::Error::msg)
+            })))
+        };
+        assert!(matches!(auth(with(Ok(line.clone())), false, false, &Env::new()), Ok(Auth::Tokens(_))));
+        let error = auth(with(Err("the vault is sealed")), false, false, &Env::new()).unwrap_err();
+        assert!(error.exit_code() == 1 && error.to_string() == "the vault is sealed", "{error}");
+        let error = auth(with(Ok("worker 0123456789".into())), false, false, &Env::new()).unwrap_err();
+        let text = error.to_string();
+        assert!(error.exit_code() == 2 && text.starts_with("App::tokens_with: line 1"), "{text}");
+        assert!(!text.contains("0123456789"), "{text}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        for (no_auth, env) in [(true, Env::new()), (false, env(&[("CICADA_NO_AUTH", "true")]))] {
+            let error = auth(with(Ok(line.clone())), false, no_auth, &env).unwrap_err();
+            assert!(error.exit_code() == 2 && error.to_string().contains("App::tokens_with"), "{error}");
+        }
+        let left_over = env(&[("CICADA_TOKENS_FILE", "/run/tokens")]);
+        assert_eq!(auth(with(Ok(line)), false, false, &left_over).unwrap_err().exit_code(), 2);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "not called when serve is refused");
     }
 
     /// Scenario: No auth and no opt-out.

@@ -84,4 +84,13 @@ async fn the_start_log_says_how_the_api_is_protected_and_no_log_line_holds_a_tok
     node.stop().await.unwrap();
     let text = log.text();
     assert!(text.contains("WARN") && text.contains("anyone who reaches 0.0.0.0:"), "{text}");
+
+    // app, Scenario: Serve asks once (the start log of the tokens of `App::tokens_with`).
+    let asked = TempDb::new();
+    let line = format!("worker sha256:{}\n", hash(WORKER_TOKEN));
+    let app = App::new().host(CounterActor).tokens_with(move || Ok(line));
+    let (node, _) = Running::serve(app, &asked.env(), &["myapp", "serve", "--listen", "127.0.0.1:0"]).await;
+    node.stop().await.unwrap();
+    let text = log.text();
+    assert!(text.contains("API token check on: 1 worker, 0 operator tokens"), "{text}");
 }

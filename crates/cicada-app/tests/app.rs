@@ -1047,3 +1047,129 @@ async fn host_auth_with_tokens_runs_both_checks() {
     assert_eq!(passed.status(), StatusCode::UNAUTHORIZED, "then the token check");
     g.node.stop().await.unwrap();
 }
+
+/// A token function that counts its calls and returns `text`.
+fn counted(
+    calls: &Arc<AtomicUsize>,
+    text: Result<String, &'static str>,
+) -> impl FnOnce() -> anyhow::Result<String> + use<> {
+    let calls = calls.clone();
+    move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        text.map_err(anyhow::Error::msg)
+    }
+}
+
+/// app, Scenario: Serve asks once (the token check is on). Scenario: Tokens from the host's function.
+#[tokio::test]
+async fn serve_asks_the_token_function_once_and_checks_its_tokens() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (app, seen) = recording_app();
+    let app = app.tokens_with(counted(&calls, Ok(sha256_line("operator", OPERATOR_TOKEN))));
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_AUTH).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(seen.lock().unwrap().as_ref().unwrap().token_check, "the token check is on");
+    let http = reqwest::Client::new();
+    assert_eq!(http.get(format!("{base}/actors")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let with = http.get(format!("{base}/actors")).header(header::AUTHORIZATION, bearer(OPERATOR_TOKEN));
+    assert_eq!(with.send().await.unwrap().status(), StatusCode::OK);
+    node.stop().await.unwrap();
+}
+
+/// app, Scenario: Other commands never ask.
+#[tokio::test]
+async fn no_other_command_asks_the_token_function() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = || counter_app().tokens_with(counted(&calls, Ok(sha256_line("worker", WORKER_TOKEN))));
+    let db = TempDb::new();
+    let worker = Running::spawn(app(), &db.env(), &["myapp", "worker"]);
+    eventually("the worker opened the store", || async { db.path.exists() }).await;
+    worker.stop().await.unwrap();
+    let error = run(app(), &no_config(), &["myapp", "--server", "http://127.0.0.1:1", "get", "actors"]).await;
+    assert_eq!(error.unwrap_err().exit_code(), 1, "it tried the server");
+    #[derive(clap::Args)]
+    struct NoArgs {}
+    let host = app().command("check", "A host command", |_: NoArgs, _| async { Ok(()) });
+    run(host, &no_config(), &["myapp", "check"]).await.unwrap();
+    run(app(), &no_config(), &["myapp", "serve", "--help"]).await.unwrap();
+    run(app(), &no_config(), &["myapp", "--version"]).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// app, Scenarios: The opt-out. The function fails. A bad line. Conflicting settings (with `App::tokens_with`).
+#[tokio::test]
+async fn the_token_function_is_not_asked_with_the_opt_out_and_its_error_or_bad_line_fails_serve() {
+    let db = TempDb::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let line = || Ok(sha256_line("worker", WORKER_TOKEN));
+    let mut variable = db.env();
+    variable.insert("CICADA_NO_AUTH".into(), "true".into());
+    for (env, flags, source) in
+        [(db.env(), &LOOPBACK_ANY[..], "--no-auth"), (variable, &LOOPBACK_AUTH, "CICADA_NO_AUTH")]
+    {
+        let error = run(counter_app().tokens_with(counted(&calls, line())), &env, flags).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{error}");
+        assert!(error.to_string().starts_with(source) && error.to_string().contains("App::tokens_with"), "{error}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "not asked with the opt-out");
+
+    let failing = counter_app().tokens_with(counted(&calls, Err("the vault is sealed")));
+    let error = run(failing, &db.env(), &LOOPBACK_AUTH).await.unwrap_err();
+    assert!(error.exit_code() == 1 && error.to_string() == "the vault is sealed", "{error}");
+
+    let plain = "0123456789abcdef".repeat(4);
+    let pasted = counter_app().tokens_with(counted(&calls, Ok(format!("# pasted\nworker {plain}\n"))));
+    let error = run(pasted, &db.env(), &LOOPBACK_AUTH).await.unwrap_err();
+    let text = error.to_string();
+    assert!(error.exit_code() == 2 && text.starts_with("App::tokens_with: line 2"), "{text}");
+    assert!(!text.contains(&plain), "{text}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!db.path.exists(), "the store was not opened");
+}
+
+/// app, Scenario: The last call wins (of `App::tokens` and `App::tokens_with`).
+#[tokio::test]
+async fn the_last_call_of_tokens_or_tokens_with_wins() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let http = reqwest::Client::new();
+    let status = |base: String, token: &'static str| {
+        let request = http.get(format!("{base}/actors")).header(header::AUTHORIZATION, bearer(token));
+        async move { request.send().await.unwrap().status() }
+    };
+    let function_later = counter_app()
+        .tokens(sha256_line("operator", WORKER_TOKEN))
+        .tokens_with(counted(&calls, Ok(sha256_line("operator", OPERATOR_TOKEN))));
+    let db = TempDb::new();
+    let (node, base) = Running::serve(function_later, &db.env(), &LOOPBACK_AUTH).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(status(base.clone(), OPERATOR_TOKEN).await, StatusCode::OK);
+    assert_eq!(status(base, WORKER_TOKEN).await, StatusCode::UNAUTHORIZED);
+    node.stop().await.unwrap();
+
+    let lines_later = counter_app()
+        .tokens_with(counted(&calls, Ok(sha256_line("operator", OPERATOR_TOKEN))))
+        .tokens(sha256_line("operator", WORKER_TOKEN));
+    let db = TempDb::new();
+    let (node, base) = Running::serve(lines_later, &db.env(), &LOOPBACK_AUTH).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the function is not called");
+    assert_eq!(status(base.clone(), WORKER_TOKEN).await, StatusCode::OK);
+    assert_eq!(status(base, OPERATOR_TOKEN).await, StatusCode::UNAUTHORIZED);
+    node.stop().await.unwrap();
+}
+
+/// app, Scenario: Bad directives (of `App::log_default`), for `serve` and `worker`, whatever `RUST_LOG` says.
+#[tokio::test]
+async fn bad_log_directives_fail_serve_and_worker_before_the_store_opens() {
+    let db = TempDb::new();
+    let mut env = db.env();
+    env.insert("RUST_LOG".into(), "info".into());
+    for line in [&LOOPBACK_ANY[..], &["myapp", "worker"]] {
+        let error = run(counter_app().log_default("myapp=loud"), &env, line).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{line:?}: {error}");
+        assert!(error.to_string().starts_with("App::log_default: ") && error.to_string().contains("myapp=loud"));
+    }
+    assert!(!db.path.exists(), "the store was not opened");
+    let (node, _) = Running::serve(counter_app().log_default("info,myapp=debug"), &env, &LOOPBACK_ANY).await;
+    node.stop().await.unwrap();
+}
