@@ -13,7 +13,7 @@ by the owner on 2026-12-08 (L1, L2 A, L3, K1). Everything is in `crates/cicada-a
   `src/config.rs` of the order, the context with a server and no token, the context's `Authorization` header, a blank
   token and `Debug`; a `run_with` test in `tests/cli.rs` whose host command reaches a local listener with
   `Authorization: Bearer <default>`: every scenario of "A host command reaches the server as the operator commands do".
-- [ ] 2. **`cicada_app::Exit`.** Decisions 5–8: the public `Exit(pub u8)` with its derives, `Display` and `Error`; the
+- [x] 2. **`cicada_app::Exit`.** Decisions 5–8: the public `Exit(pub u8)` with its derives, `Display` and `Error`; the
   host command path of `run_with` turns a top-level `Exit` (`error.chain().next()` downcast) into a crate-private
   marker in `AppError::Failed`; `AppError::exit_code()` gives its code; `App::run` and `App::run_async` print no
   `error:` line for it. Nothing else makes the marker: an `Exit` from a start hook, a task, `tokens_with` or

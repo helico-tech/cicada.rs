@@ -409,8 +409,9 @@ impl App {
     /// parses the arguments of the command; `run` gets them and a [`CommandContext`], which finds the server, the token
     /// and the headers as the operator commands do.
     ///
-    /// `Ok` gives exit code 0; `Err` gives 1, printed as `error: …`; arguments that the type refuses are a usage error,
-    /// 2, and `run` is not called. A panic propagates. `myapp --help` lists the command after the built-in ones and
+    /// `Ok` gives exit code 0; `Err` gives 1, printed as `error: …`, unless the error is an [`Exit`] returned as it is,
+    /// which gives its own code and prints nothing; arguments that the type refuses are a usage error, 2, and `run` is
+    /// not called. A panic propagates. `myapp --help` lists the command after the built-in ones and
     /// before `help`, in the order of the calls, with `about`: `name` and `about` win over the type's
     /// `#[command(name, about)]`, and a long help from its doc comment stays the long help of `<name> --help`. The
     /// command takes `--context`, `--server` and `--token`, before or after it, and refuses `-o`.
@@ -469,8 +470,8 @@ impl App {
     /// [`log_filter`] on `bollard`, unless the process has logging already) and stops the node on SIGTERM or SIGINT;
     /// for an operator command or a host command it installs nothing. Returns the exit code: 0 for
     /// success, the help, the version and a node that was stopped, 2 for a command line that cannot be used, 1 for a
-    /// command that failed; an error is printed to standard error as `error: …`. It must not be called inside a
-    /// runtime.
+    /// command that failed, the code of a host command's [`Exit`]; an error is printed to standard error as
+    /// `error: …`, except that `Exit`. It must not be called inside a runtime.
     pub fn run(self) -> ExitCode {
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(self.run_async()),
@@ -525,7 +526,7 @@ impl App {
                     let host = self.commands.swap_remove(index);
                     let context = CommandContext::new(name, env, flags);
                     let run = (host.run)(&matches, context).map_err(|e| AppError::usage(command::usage(&e)))?;
-                    run.await.map_err(AppError::Failed)
+                    run.await.map_err(host_failure)
                 }
                 Parsed::Serve(args) => {
                     self.check_node_settings()?;
@@ -616,6 +617,22 @@ mod tests {
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().contains("this binary was built without SQLite"), "{error}");
     }
+
+    /// app, Scenarios: A host command exits with its own code. Through a context. Deeper in the chain. Code zero.
+    #[test]
+    fn run_prints_no_error_line_for_a_host_command_s_exit_only() {
+        assert_eq!(error_line(&host_failure(Exit(3).into())), None);
+        assert_eq!(host_failure(Exit(3).into()).exit_code(), 3);
+        assert_eq!(error_line(&host_failure(Exit(0).into())), None);
+        assert_eq!(host_failure(Exit(0).into()).exit_code(), 0);
+        let wrapped = host_failure(anyhow::Error::from(Exit(3)).context("the run failed"));
+        assert_eq!(error_line(&wrapped).as_deref(), Some("error: the run failed: exit code 3"));
+        assert_eq!(wrapped.exit_code(), 1);
+        let ordinary = AppError::Failed(Exit(4).into());
+        assert_eq!(error_line(&ordinary).as_deref(), Some("error: exit code 4"), "not from a host command");
+        assert_eq!(ordinary.exit_code(), 1);
+        assert_eq!(error_line(&AppError::Usage("bad".into())).as_deref(), Some("error: bad"));
+    }
 }
 
 /// True when `args` (the name of the program first) name `serve` or `worker`, read as the command line reads them:
@@ -633,7 +650,7 @@ pub enum AppError {
     /// separately. It leaves alone a password with a raw `/`, `#`, `?`, `"`, `` ` `` or a space, an authority without
     /// `@`, an address without `//` (`postgres:u:pw@h`) and the libpq form (`host=h password=…`).
     Usage(String),
-    /// The command failed: exit code 1.
+    /// The command failed: exit code 1, or the code of an [`Exit`] that a host command of [`App::command`] returned.
     Failed(anyhow::Error),
 }
 
@@ -644,12 +661,69 @@ impl AppError {
         Self::Usage(command::hide_passwords(&message))
     }
 
-    /// 2 for [`Self::Usage`], 1 for [`Self::Failed`].
+    /// 2 for [`Self::Usage`]; for [`Self::Failed`], the code of an [`Exit`] that a host command returned, else 1.
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
-            Self::Failed(_) => 1,
+            Self::Failed(error) => error.downcast_ref::<HostExit>().map_or(1, |exit| exit.0),
         }
+    }
+}
+
+/// The error of a host command of [`App::command`] that ends the binary with its code and prints nothing:
+/// `return Err(Exit(1).into())` or `Err(Exit(1))?`, after the command has written its outcome to standard output, for
+/// example. [`App::run`] and [`App::run_async`] return the code as their exit code without an `error:` line, and
+/// [`App::run_with`] gives `Err(AppError::Failed(_))` whose [`AppError::exit_code`] is the code. A code of 0 is allowed;
+/// 2 means a usage error elsewhere, but is the host's choice.
+///
+/// It counts only as the outermost error itself, for host commands only. Under `.context(…)`, in the `source()` of an
+/// error of the host's, wrapped by `anyhow::Error::msg` or boxed, it is an ordinary error: `error: …` with every
+/// message, exit code 1. An `Exit` from a start hook, a task, the function of [`App::tokens_with`] or of
+/// [`App::node_config_for`] is an ordinary error too (`error: exit code 4`, exit code 1). Built-in commands never give
+/// one.
+///
+/// ```no_run
+/// #[derive(clap::Args)]
+/// struct RunArgs {}
+///
+/// fn main() -> std::process::ExitCode {
+///     cicada_app::App::new()
+///         .command("run", "Run a task file", |_: RunArgs, _ctx| async move {
+///             println!("the run failed");
+///             Err(cicada_app::Exit(1).into())
+///         })
+///         .run()
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exit(pub u8);
+
+impl fmt::Display for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "exit code {}", self.0)
+    }
+}
+
+impl std::error::Error for Exit {}
+
+/// The marker of a host command's [`Exit`] in [`AppError::Failed`]: only the host command path of `run_with` makes it.
+#[derive(Debug)]
+struct HostExit(u8);
+
+impl fmt::Display for HostExit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "exit code {}", self.0)
+    }
+}
+
+impl std::error::Error for HostExit {}
+
+/// The failure of a host command: its [`Exit`] as a [`HostExit`] when that is the outermost error itself, which
+/// `anyhow::Error::downcast_ref` would also find under a context; any other error as it is.
+fn host_failure(error: anyhow::Error) -> AppError {
+    match error.chain().next().and_then(|outer| outer.downcast_ref::<Exit>()) {
+        Some(&Exit(code)) => AppError::Failed(HostExit(code).into()),
+        None => AppError::Failed(error),
     }
 }
 
@@ -672,14 +746,24 @@ fn process_env() -> Env {
         .collect()
 }
 
-/// The exit code of `result`; an error is printed to standard error first.
+/// The exit code of `result`; an error is printed to standard error first, unless it is a host command's [`Exit`].
 fn exit_code(result: Result<(), AppError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            if let Some(line) = error_line(&e) {
+                eprintln!("{line}");
+            }
             ExitCode::from(e.exit_code())
         }
+    }
+}
+
+/// What [`App::run`] prints to standard error for `error`: nothing for a host command's [`Exit`], else `error: …`.
+fn error_line(error: &AppError) -> Option<String> {
+    match error {
+        AppError::Failed(failure) if failure.downcast_ref::<HostExit>().is_some() => None,
+        _ => Some(format!("error: {error}")),
     }
 }
 

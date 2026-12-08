@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::prelude::*;
 use cicada::runtime::{ActorSystemBuilder, NodeConfig};
-use cicada_app::{App, AppError, Env};
+use cicada_app::{App, AppError, Env, Exit};
 use cicada_axum::actor_api;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1040,6 +1040,73 @@ async fn a_host_command_sends_the_host_s_default_token_only_when_no_other_token_
     run(local("  "), &config, &["myapp", "--server", &s, "health-check"]).await.unwrap();
     assert_eq!(last(), None, "a blank default token sends none");
     assert_eq!(seen.lock().unwrap().len(), 7);
+}
+
+/// An error of the host's own whose `source()` is `Exit(3)`.
+#[derive(Debug)]
+struct RunFailed(Exit);
+
+impl std::fmt::Display for RunFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the run failed")
+    }
+}
+
+impl std::error::Error for RunFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Runs the host command `run` that returns `error`; what `run_with` wrote to its output, and the error.
+async fn run_failing(error: impl FnOnce() -> anyhow::Error + Send + 'static) -> (String, AppError) {
+    let app = App::new().command("run", "Run a task file", move |_: RunArgs, _| async move { Err(error()) });
+    let out = common::Out::default();
+    let line = common::args(&["myapp", "run", "task.toml"]);
+    let result = app.run_with(line, no_config(), out.clone(), std::future::pending()).await;
+    (out.text(), result.unwrap_err())
+}
+
+/// app, Scenarios of "A host command chooses its exit code": through run_with, through a context, deeper in the chain
+/// and code zero; and "A host command fails".
+#[tokio::test]
+async fn a_host_command_s_exit_gives_its_code_only_when_it_is_the_outermost_error() {
+    let (out, error) = run_failing(|| Exit(3).into()).await;
+    assert!(matches!(error, AppError::Failed(_)) && error.exit_code() == 3, "{error:?}");
+    assert_eq!(out, "", "no error line in the output");
+
+    let (_, error) = run_failing(|| Exit(0).into()).await;
+    assert!(matches!(error, AppError::Failed(_)) && error.exit_code() == 0, "{error:?}");
+
+    let (_, error) = run_failing(|| anyhow::Error::from(Exit(3)).context("the run failed")).await;
+    assert_eq!((error.exit_code(), error.to_string()), (1, "the run failed: exit code 3".to_owned()));
+
+    let (_, error) = run_failing(|| RunFailed(Exit(3)).into()).await;
+    assert_eq!((error.exit_code(), error.to_string()), (1, "the run failed: exit code 3".to_owned()));
+
+    let (_, error) = run_failing(|| anyhow::Error::msg(Exit(3))).await;
+    assert_eq!((error.exit_code(), error.to_string()), (1, "exit code 3".to_owned()), "a message is no Exit");
+}
+
+/// app, Scenario: Other host code (a start hook of `serve`, the function of `App::tokens_with` and of
+/// `App::node_config_for`).
+#[tokio::test]
+async fn an_exit_from_other_host_code_is_an_ordinary_error() {
+    let serve = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
+    let apps: Vec<(AppOf, &[&str])> = vec![
+        (Box::new(|| App::new().host(AccountActor).on_start(|_| async { Err(Exit(4).into()) })), &serve),
+        (Box::new(|| App::new().host(AccountActor).node_config_for(|_| Err(Exit(4).into()))), &serve),
+        (
+            Box::new(|| App::new().host(AccountActor).tokens_with(|| Err(Exit(4).into()))),
+            &["myapp", "serve", "--listen", "127.0.0.1:0"],
+        ),
+    ];
+    for (app, line) in apps {
+        let db = common::TempDb::new();
+        let error = run(app(), &db.env(), line).await.unwrap_err();
+        assert!(matches!(error, AppError::Failed(_)), "{error:?}");
+        assert_eq!((error.exit_code(), error.to_string()), (1, "exit code 4".to_owned()), "{line:?}");
+    }
 }
 
 /// The arguments of a host command with a flag `--server` of its own.
