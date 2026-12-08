@@ -235,7 +235,11 @@ fn an_actor_view_writes_its_last_turn_and_reads_an_older_view_without_one() {
     assert_eq!(view.last_turn_at, None, "an older server's view has none");
     let written = serde_json::to_value(&view).unwrap();
     assert_eq!(written["lastTurnAt"], Value::Null, "written as null");
-    assert_eq!(written.as_object().unwrap().keys().last().map(String::as_str), Some("lastTurnAt"), "the last field");
+    assert_eq!(
+        written.as_object().unwrap().keys().next_back().map(String::as_str),
+        Some("lastTurnAt"),
+        "the last field"
+    );
     let at = parse_instant("2026-12-08T10:15:30.123456Z").unwrap();
     let turned = ActorView { last_turn_at: Some(at), ..view };
     let written = serde_json::to_value(&turned).unwrap();
