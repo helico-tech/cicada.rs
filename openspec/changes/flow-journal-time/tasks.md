@@ -19,7 +19,7 @@ written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-atte
   with virtual-time tests of every scenario of the three reader requirements: a cleanup wait that selects a main
   request (a probe that answers `cancelled`), a first wait's loser, a reply kept before its wait, a request of the
   wrong type, a parked run, a wait with a deadline, a cancelling run parked in its cleanup, an ended run.
-- [ ] 3. **Other tests and contracts.** `at: None` in the `JournalEntry` literals of `examples/tests/samples.rs`
+- [x] 3. **Other tests and contracts.** `at: None` in the `JournalEntry` literals of `examples/tests/samples.rs`
   (lines about 195-210) and `sample-service/tests/state_samples.rs`; the time in the literal of
   `examples/tests/flow_onboarding.rs:87`; a state sample with times in `sample-service/tests/states/flow-onboarding/`,
   the old samples kept. Replace the value and doc comment of `FLOW_HASH_OF_0_32_0` in

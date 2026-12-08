@@ -1922,16 +1922,16 @@ impl Flow for SignUpFlow {
     }
 }
 
-/// The hash of the test flow's contract since 0.32.0: the field `rerun` of the state (ADR 0092) changed it from the hash
-/// of 0.27.0, `sha256:20fc99d2…`, which the status `failed`, the fields `output` and `failure` (ADR 0080), and the
-/// message `Start` and the fields `reply` and `replied` (ADR 0081) had changed from the hash of 0.18.0,
-/// `sha256:6ab4427f…`.
-const FLOW_HASH_OF_0_32_0: &str = "sha256:2295ccd230cd3bde7c260c91ec15e4110e86dfb4188944caee17a4d64e331b94";
+/// The hash of the test flow's contract since 0.32.0: the field `rerun` of the state (ADR 0092) and the field `at` of
+/// each journal entry (ADR 0093) changed it from the hash of 0.27.0, `sha256:20fc99d2…`, which the status `failed`, the
+/// fields `output` and `failure` (ADR 0080), and the message `Start` and the fields `reply` and `replied` (ADR 0081) had
+/// changed from the hash of 0.18.0, `sha256:6ab4427f…`.
+const FLOW_HASH_OF_0_32_0: &str = "sha256:2b4dc7d869f2f5a751468f19f012cb4c142c7f01152def1209b1af94f2d45920";
 
 /// A flow's contract is the host's: pinned with the actor tests, not in `docs/reference/contracts`. It holds the sleep
 /// entry of the journal, so a flow that sleeps, as this one does since sleeps were added, has the fixture of before.
 /// Its hash changed in 0.27.0, with the ends of a run (ADR 0080) and the start with a reply route (ADR 0081), and in
-/// 0.32.0, with the mark of a step that may have run (ADR 0092).
+/// 0.32.0, with the mark of a step that may have run (ADR 0092) and the time of each journal entry (ADR 0093).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();

@@ -185,6 +185,21 @@ fn flow_onboarding() {
     (failed.status, failed.armed) = (FlowStatus::Failed, None);
     failed.failure = Some("workspace service unavailable".into());
     record_state_sample(&dir, "failed", &failed);
+    // The times of 0.32.0 (ADR 0093): each entry holds the time of the turn that saved it, a closed wait the time of
+    // the turn that closed it. The samples above have none, and still decode.
+    let mut timed = replied.clone();
+    let times = ["2026-11-14T00:00:00Z", "2026-11-14T00:00:00Z", "2026-11-14T00:00:00Z", "2026-11-14T00:01:00Z"];
+    let times = times.into_iter().chain(["2026-11-14T00:01:00Z", "2026-11-14T00:05:30Z"]);
+    for (entry, time) in timed.journal.iter_mut().zip(times) {
+        let time: Timestamp = time.parse().unwrap();
+        match entry {
+            JournalEntry::Step { at, .. }
+            | JournalEntry::Sleep { at, .. }
+            | JournalEntry::Send { at, .. }
+            | JournalEntry::Wait { at, .. } => *at = Some(time),
+        }
+    }
+    record_state_sample(&dir, "timed", &timed);
     assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
 }
 

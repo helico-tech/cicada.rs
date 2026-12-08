@@ -6989,3 +6989,87 @@ async fn a_cleanup_wait_on_a_main_request_is_the_open_wait_and_selects_its_reply
     assert_eq!(ended.open_wait(), None, "an ended run, whose main wait stays open");
     assert!(matches!(ended.journal.last(), Some(JournalEntry::Wait { outcome: None, .. })));
 }
+
+/// Scenario: An old state, given at the create, of the paths that clear the mark (from the code review of
+/// flow-step-attempt). Runs created with `rerun` lose it at a closing `Reply`, a deadline that runs out, a park, a final
+/// main failure and the end of the run; a public `Continue` with nothing armed keeps it. A sleep not yet due on a
+/// second claim passes on `may_have_run()` without the mark, and the step after the sleep sees it.
+#[tokio::test(start_paused = true)]
+async fn each_path_that_saves_closes_parks_fails_or_ends_clears_a_mark_given_at_the_create() {
+    let probe = Probe::default();
+    probe.plan("x", &[Act::Refuse]);
+    let test = node(&probe).await;
+    let asked = MessageId::new("m1").unwrap();
+    test.create(&responder("r1"), &ResponderState { routes: vec![route(&asked)], asked: 1 }).await;
+    let marked = |ops: Vec<Op>, journal: Vec<JournalEntry>| FlowState { rerun: true, ..restored(script(ops), journal) };
+    let rerun = |key: &'static str| {
+        let test = &test;
+        async move { state(test, key).await.rerun }
+    };
+
+    // A closing Reply, to a run created parked: no Continue runs.
+    let ops = vec![later("ask", "r1"), wait_op("done", "ask")];
+    let journal = vec![saved_request("ask", "r1", "m1"), open_wait("done", &["m1"], WaitMode::All, None)];
+    test.create(&run("k"), &marked(ops.clone(), journal.clone())).await;
+    test.send(&responder("r1"), ResponderMsg::Answer { value: json!("v") }).await;
+    test.system().run_due_turns(1).await.unwrap(); // the responder
+    test.system().run_due_turns(1).await.unwrap(); // the reply
+    assert_eq!(wait_entry(&test, "k", "done").await.0, Some(WaitOutcome::Received));
+    assert!(!rerun("k").await, "a closing Reply clears it");
+    test.run_until_idle().await;
+
+    // A park.
+    start_with(&test, "park", marked(ops, journal)).await;
+    test.system().run_due_turns(1).await.unwrap();
+    assert!(rerun("park").await, "a public Continue with nothing armed keeps it");
+    test.system().run_due_turns(1).await.unwrap();
+    assert_eq!(state(&test, "park").await.armed, None, "parked");
+    assert!(!rerun("park").await, "a park clears it");
+    test.run_until_idle().await;
+
+    // A deadline that runs out.
+    let ops = vec![later("ask", "r1"), timed_op("done", "ask", MINUTE)];
+    let journal =
+        vec![saved_request("ask", "r1", "m2"), open_wait("done", &["m2"], WaitMode::All, Some("2020-01-01T00:00:00Z"))];
+    start_with(&test, "deadline", marked(ops, journal)).await;
+    test.system().run_due_turns(1).await.unwrap();
+    assert!(rerun("deadline").await);
+    test.system().run_due_turns(1).await.unwrap();
+    assert_eq!(timed_entry(&test, "deadline", "done").await.1, Some(WaitOutcome::TimedOut));
+    assert!(!rerun("deadline").await, "a deadline that runs out clears it");
+    test.run_until_idle().await;
+
+    // A final main failure.
+    start_with(&test, "fail", marked(steps(&["x"]), vec![])).await;
+    test.system().run_due_turns(1).await.unwrap();
+    test.system().run_due_turns(1).await.unwrap();
+    assert_eq!(state(&test, "fail").await.status, FlowStatus::Cancelling);
+    assert!(!rerun("fail").await, "a final main failure clears it");
+    test.run_until_idle().await;
+
+    // The end of the run.
+    start_with(&test, "end", marked(steps(&["a"]), vec![saved("a", json!("r-a"))])).await;
+    test.system().run_due_turns(1).await.unwrap();
+    test.system().run_due_turns(1).await.unwrap();
+    assert_eq!(state(&test, "end").await.status, FlowStatus::Done);
+    assert!(!rerun("end").await, "the end of the run clears it");
+    assert_eq!(probe.seen("fail"), saw(&[("x", true)]));
+    assert!(probe.seen("end").is_empty());
+
+    // A sleep not yet due, on a second claim, unmarked.
+    let until = after(test.now(), SLOW);
+    let ops = vec![sleep("w", SLOW), op(|id| Op::Step { id }, "b")];
+    start_with(&test, "sleep", restored(script(ops), vec![saved_sleep("w", until)])).await;
+    test.system().run_due_turns(1).await.unwrap(); // the public Continue arms the run
+    assert!(!rerun("sleep").await);
+    let types = types::<FlowRun<ScriptFlow>>();
+    assert_eq!(cicada_test::claim_and_abandon(test.store(), &types, LEASE, 1).await.unwrap().len(), 1);
+    tokio::time::sleep(LEASE + SECOND).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the second claim replays the sleep");
+    assert_eq!(armed(&test, "sleep").await.deliver_at, until, "not yet due");
+    assert!(rerun("sleep").await, "the second claim passes may_have_run() on");
+    test.advance_time_by(SLOW).await;
+    assert_eq!(state(&test, "sleep").await.status, FlowStatus::Done);
+    assert!(!rerun("sleep").await);
+    assert_eq!(probe.seen("sleep"), saw(&[("b", true)]));
+}

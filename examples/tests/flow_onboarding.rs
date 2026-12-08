@@ -84,7 +84,7 @@ async fn each_step_commits_in_its_own_turn_until_the_run_is_done() {
     let until = time::add(test.now(), COOL_OFF).unwrap();
     assert_eq!(test.run_until_idle().await, 4, "the start, two steps and the sleep");
     let state: State = test.state(&bob()).await;
-    assert_eq!(state.journal[2], JournalEntry::Sleep { id: "cool-off".into(), until });
+    assert_eq!(state.journal[2], JournalEntry::Sleep { id: "cool-off".into(), until, at: Some(test.now()) });
     let timer = test.pending(&bob()).await.into_iter().find(|m| Some(&m.id) == state.armed.as_ref()).unwrap();
     assert_eq!(timer.deliver_at, until, "the next Continue is due at the wake time");
     assert_eq!(services.calls().len(), 2, "no workspace yet");

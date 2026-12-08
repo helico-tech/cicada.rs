@@ -22,13 +22,14 @@ all its fields adds `rerun: false`.
 - **BREAKING** `cicada-actors`: `FlowState` gains `rerun: bool` (ADR 0092), written only when true; a state saved
   without it reads false, so stored runs decode as before. The field is in the state schema, so the contract hash of
   every flow type changes (the test flow's is now
-  `sha256:2295ccd230cd3bde7c260c91ec15e4110e86dfb4188944caee17a4d64e331b94`). The hash is checked when a node starts
-  and on each lease request of a worker, not on each claim: stop every old node and worker of a flow type before the
-  new contract is registered (the maintenance window of "Changing a contract" in `docs/operations.md`), or move new
-  runs to a new type name; only then does `Step::may_have_run` keep its promise. A `FlowState` literal with all its
-  fields adds `rerun: false`. Covered by `rerun_reads_false_when_absent_and_is_written_only_when_true` in
-  `crates/cicada-actors/src/flow.rs`, `the_contract_of_a_test_flow_matches_its_fixture` in
-  `crates/cicada-actors/tests/wire_formats.rs`, and the sample service's contract snapshots.
+  `sha256:2b4dc7d869f2f5a751468f19f012cb4c142c7f01152def1209b1af94f2d45920`, with the `at` of ADR 0093). The hash is
+  checked when a node starts and on each lease request of a worker, not on each claim: stop every old node and worker of
+  a flow type before the new contract is registered (the maintenance window of "Changing a contract" in
+  `docs/operations.md`), or move new runs to a new type name; only then does `Step::may_have_run` keep its promise. A
+  `FlowState` literal with all its fields adds `rerun: false`. Covered by
+  `rerun_reads_false_when_absent_and_is_written_only_when_true` in `crates/cicada-actors/src/flow.rs`,
+  `the_contract_of_a_test_flow_matches_its_fixture` in `crates/cicada-actors/tests/wire_formats.rs`, and the sample
+  service's contract snapshots.
 
 ### Added
 
