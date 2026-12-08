@@ -43,7 +43,8 @@ and a real clock, SQLite likewise, PostgreSQL), the field in
 
 **Where.** `docs/architecture.md`, `Store requirements`, the paragraph on the SQL schema ("it is at version 9").
 
-**Text.** The schema is at version 10. Migration 10 adds the nullable column `actors.last_turn_at` (ADR 0094, `adr/0094-an-actor-keeps-the-time-of-its-last-turn.md`), with no backfill and no index; every existing actor has
+**Text.** The schema is at version 10. Migration 10 adds the nullable column `actors.last_turn_at` (ADR 0094,
+`adr/0094-an-actor-keeps-the-time-of-its-last-turn.md`), with no backfill and no index; every existing actor has
 none until its next committed turn. Every committed commit of the actor's own turn sets it to the commit's store time
 in the statement that releases the lease; a restart in one commit (PostgreSQL resets the row in place) sets it to
 null. It is additive: running schema-9 nodes keep working with the columns they name, but a schema-9 binary refuses
