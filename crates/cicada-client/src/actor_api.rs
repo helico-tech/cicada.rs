@@ -12,7 +12,7 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{ActorClient, Answer, ClientError, encode, http_path, receipt};
+use super::{ActorClient, Answer, ClientError, encode, http_path, receipt, unavailable_status, unavailable_transport};
 
 /// The actor API over HTTP: an [`ActorClient`] with the id and the hosted types of the [`Worker`] it serves, so that
 /// `App::on_start` and `App::task` of `cicada-app` run in a worker over HTTP as on a node on the store.
@@ -87,7 +87,7 @@ pub(crate) enum Kind {
 pub(crate) fn kind(status: u16, problem_type: &str) -> Kind {
     match status {
         400 | 409 | 413 | 422 => Kind::Invalid,
-        408 | 429 | 502 | 503 | 504 => Kind::Unavailable,
+        status if unavailable_status(status) => Kind::Unavailable,
         404 if problem_type == problem_types::NO_SUCH_TYPE => Kind::NoSuchType,
         404 if problem_type == problem_types::NO_SUCH_INSTANCE => Kind::NoSuchInstance,
         _ => Kind::Fatal,
@@ -116,8 +116,8 @@ fn unexpected(what: &str, answer: &Answer) -> ActorApiError {
 fn client_error(what: &str, e: ClientError) -> ActorApiError {
     match e {
         ClientError::Invalid(why) => ActorApiError::Invalid(format!("{what}: {why}")),
-        ClientError::Http(e) if e.is_builder() => ActorApiError::Invalid(format!("{what}: {e}")),
-        ClientError::Http(e) => ActorApiError::Unavailable(format!("{what}: {e}")),
+        ClientError::Http(e) if unavailable_transport(&e) => ActorApiError::Unavailable(format!("{what}: {e}")),
+        ClientError::Http(e) => ActorApiError::Invalid(format!("{what}: {e}")),
         e @ (ClientError::Api(_) | ClientError::Body(_)) => ActorApiError::Fatal(format!("{what}: {e}")),
     }
 }

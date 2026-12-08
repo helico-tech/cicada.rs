@@ -3,7 +3,7 @@
 Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/management-api`. From Factory's ask of
 2026-12-08 (owner: J6).
 
-- [ ] 1. **One "unavailable" rule.** Decision 3: one crate-private helper that says whether a client error or status
+- [x] 1. **One "unavailable" rule.** Decision 3: one crate-private helper that says whether a client error or status
   is worth asking again (a transport error that is not a request-building error; `408`, `429`, `502`, `503`, `504`),
   used by `turns.rs`, `actor_api.rs` and the new call, without changing what those two classify. Verify:
   `cargo test -p cicada-client --lib` (the existing `[408, 429, 502, 503, 504]` assertions still pass).

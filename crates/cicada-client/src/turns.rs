@@ -64,14 +64,14 @@ use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{ActorClient, Answer, ClientError, encode};
+use super::{ActorClient, Answer, ClientError, encode, unavailable_status, unavailable_transport};
 
 /// The error of a call that did not get an answer it can use.
 fn client_error(what: &str, e: ClientError) -> SourceError {
     match e {
         ClientError::Invalid(why) => SourceError::Invalid(format!("{what}: {why}")),
-        ClientError::Http(e) if e.is_builder() => SourceError::Invalid(format!("{what}: {e}")),
-        ClientError::Http(e) => SourceError::Unavailable(format!("{what}: {e}")),
+        ClientError::Http(e) if unavailable_transport(&e) => SourceError::Unavailable(format!("{what}: {e}")),
+        ClientError::Http(e) => SourceError::Invalid(format!("{what}: {e}")),
         e @ (ClientError::Api(_) | ClientError::Body(_)) => SourceError::Fatal(format!("{what}: {e}")),
     }
 }
@@ -83,7 +83,7 @@ fn unexpected(what: &str, answer: &Answer) -> SourceError {
     let why = format!("{what}: HTTP {} {}{detail}", answer.status.as_u16(), problem.title);
     match answer.status.as_u16() {
         400 | 413 | 422 => SourceError::Invalid(why),
-        408 | 429 | 502 | 503 | 504 => SourceError::Unavailable(why),
+        status if unavailable_status(status) => SourceError::Unavailable(why),
         _ => SourceError::Fatal(why),
     }
 }

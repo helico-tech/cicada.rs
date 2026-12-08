@@ -425,7 +425,7 @@ impl ActorClient {
         for attempt in 1..=self.send_attempts {
             let last = attempt == self.send_attempts;
             match self.call(Method::POST, url.clone(), Some(body.clone())).await {
-                Err(ClientError::Http(e)) if !last && !e.is_builder() => {}
+                Err(ClientError::Http(e)) if !last && unavailable_transport(&e) => {}
                 Err(e) => return Err(e),
                 Ok(answer) if answer.status == StatusCode::SERVICE_UNAVAILABLE && !last => {}
                 Ok(answer) => return Ok(answer),
@@ -806,6 +806,17 @@ impl ActorClient {
         let text = response.text().await?;
         Ok(Answer { status, text })
     }
+}
+
+/// A status worth asking again: the node, or a proxy in front of it, cannot answer now (`408`, `429`, `502`, `503`,
+/// `504`). The one "unavailable" rule of the crate, with [`unavailable_transport`].
+pub(crate) fn unavailable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 502 | 503 | 504)
+}
+
+/// A transport failure worth asking again: any but a request this client cannot build.
+pub(crate) fn unavailable_transport(e: &reqwest::Error) -> bool {
+    !e.is_builder()
 }
 
 fn receipt(answer: &Answer, duplicate: bool) -> ClientResult<SendReceipt> {
