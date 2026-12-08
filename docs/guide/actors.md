@@ -497,63 +497,69 @@ Other messages: `Cancel { request }` takes a waiting request out of the queue an
 hold than the capacity. `Audit` sends a `check` to every request of an actor in the books (a flow run gets none) and
 frees nothing; it skips a holder that has not been told of its grant yet.
 
-**From a flow.** From 0.31.0 a [flow](#flows) run acquires a permit itself, without an actor that relays the notices
-([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)). Request it with `PermitsMsg::acquire_with` and wait
-once. The run gets exactly one answer: `granted` with the grant number, `refused` when the queue is full, or
-`cancelled`. It never gets `queued` or an audit's `check`. Here `fresh_id` stands for your source of unique IDs, such
-as a UUID:
+**From a flow.** From 0.31.0 a [flow](#flows) run takes a permit itself, without an actor that relays the notices
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)), and from 0.32.0 with one call,
+`step.take_permit(id, &pool)`: it saves the request `id` and its wait `{id}:wait`, without a deadline, and returns the
+pool's one answer as is: `granted` with the grant number, `refused` when the queue is full, or `cancelled`. It never
+returns `queued` or an audit's `check`. The request ID is the id of the request's own message, unique per run instance
+and attempt and kept by replay, so no step draws one. Give the permit back with `step.release(id)` in the code that
+took it; it saves nothing unless the answer was `granted`, so call it on every path:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{PermitNotice, Permits, PermitsMsg, Step};
-# fn fresh_id() -> String { "agent-run-1".into() }
-# async fn hold(step: &mut Step) -> HandlerResult {
-@@7
-# let _ = notice;
+# use cicada_actors::{PermitNoticeKind, Permits, Step};
+# async fn hold(step: &mut Step, task: String) -> HandlerResult {
+@@6
 # Ok(()) }
 -->
 ```rust
-// One ID per run instance and attempt, drawn once in a step so that replay keeps it.
-let id: String = step.run("permit-id", |_key| async { Ok(fresh_id()) }).await?;
-let pool = Permits::named("agent-runs");
-let build = PermitsMsg::acquire_with(&id).map_err(HandlerError::permanent)?;
-let permit = step.request("permit", &pool, build).await?;
-// No deadline: a wait that times out drops a later `granted`.
-let notice: PermitNotice = step.wait("permitted", &permit).await?;
+let notice = step.take_permit("permit", &Permits::named("agent-runs")).await?;
+if notice.kind != PermitNoticeKind::Granted {
+    return Err(HandlerError::permanent(format!("no permit: {:?}", notice.kind)));
+}
+step.run("work", |_key| async move { Ok(task) }).await?;
+step.release("permit").await?;
 ```
 
-Keep `.map_err(HandlerError::permanent)`: with a plain `?` a bad request ID is a retried error, so it is retried
-before the run fails. In the [cleanup](#cleaning-up-after-a-cancel), ask what the main code got and give the permit
-back:
+In the [cleanup](#cleaning-up-after-a-cancel), `cleanup.give_back(id)` gives back what the main code took, deciding by
+the main journal alone. It does nothing when the run was cancelled before the take or the main code released, and
+sends a `Release` for a main grant. When the main code had no answer yet, it sends a `Cancel` under `{id}:cancel` and
+waits under `{id}:wait`: a `Cancel` answers a waiting request `cancelled` in its own commit, so the wait ends with
+`cancelled`, or with `granted` when the grant crossed the cancel, and then it releases:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Cleanup, MainReply, PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
-# async fn give_back(cleanup: &mut Cleanup) -> HandlerResult {
-@@14
-# Ok(()) }
+# use cicada_actors::{Cleanup, Flow, Step};
+# struct Agent;
+# impl Flow for Agent {
+#     const TYPE: &'static str = "agent";
+#     type Input = String;
+#     type Output = ();
+#     async fn run(&self, _step: &mut Step, _task: String) -> HandlerResult { Ok(()) }
+@@3
+# }
 -->
 ```rust
-let pool = Permits::named("agent-runs");
-let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
-let Some(id) = cleanup.main_result::<String>("permit-id")? else { return Ok(()) };
-let notice = match cleanup.main_reply(&permit)? {
-    MainReply::Open => {
-        cleanup.send("withdraw", &pool, PermitsMsg::Cancel { request: id.clone() }).await?;
-        cleanup.wait("withdrawn", &permit).await?
-    }
-    MainReply::Replied(notice) => notice,
-    MainReply::Closed => return Ok(()),
-};
-if let (PermitNoticeKind::Granted, Some(grant)) = (notice.kind, notice.grant) {
-    cleanup.send("release", &pool, PermitsMsg::Release { request: id, grant }).await?;
+async fn on_cancel(&self, cleanup: &mut Cleanup, _task: String) -> HandlerResult {
+    cleanup.give_back("permit").await
 }
 ```
 
-A `Cancel` answers a waiting request `cancelled` in its own commit, so the cleanup's wait ends with `cancelled`, or
-with `granted` when the grant crossed the cancel; then it releases. Answers carry the headers and the correlation id
-of the request. The rustdoc of `PermitsMsg::acquire_with` has both parts, and the flow `Agent` in
-[permits.rs](../../crates/cicada-actors/tests/permits.rs) tests them.
+- **Ids.** `id` is at most 92 characters, as the helpers add `:wait`, `:cancel` and `:release`; a longer or invalid
+  one fails the turn for good before anything is sent. These ids and the choice of request ID are stored in saved
+  journals and never change. `release` and `give_back` pair only with a `take_*` step of the same `id`; a `release` in
+  the cleanup of a main take, or a second `release` of a granted `id`, fails for good.
+- **Moving to the helpers.** Code that moves from a hand-written request and wait to the helpers changes its step ids,
+  which a running run cannot replay: drain its running runs, or give the flow a new type name.
+- **Reading the answer.** `state.selected_reply::<PermitNotice>("permit")` reads the answer and
+  `state.at("permit:wait")` its time ([a run's progress](#read-a-runs-progress)).
+
+Answers carry the headers and the correlation id of the request. The rustdoc of `Step::take_permit` and
+`Cleanup::give_back` has both parts, and the flow `Taker` in [permits.rs](../../crates/cicada-actors/tests/permits.rs)
+tests them. For a request ID of its own, a flow requests with `PermitsMsg::acquire_with(&id)` and waits once, as the
+flow `Agent` in the same file does; keep `.map_err(HandlerError::permanent)` on it, so a bad ID fails the run rather
+than being retried. The helpers keep the first two rules below by construction; such code keeps them itself, and the
+third holds for both:
 
 - Wait without a deadline. A wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and
   the run then holds that permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request.
@@ -568,13 +574,13 @@ before you delete a holder, or have an operator send `Release` with the number r
 that loses the race to its grant does nothing; the holder then gets `granted` for a request it cancelled, and must
 release it.
 
-This does not hold for a flow run that acquired with `acquire_with`: the pool watches the run, and its deletion frees
-its permit, or takes its request out of the queue, and grants the next waiter. That happens also when work the run
-started still runs, such as a container a run deleted before its cleanup leaves behind
-([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)): the pool may then grant past that work until
-it ends. Delete a run only after its cleanup, or remove its container too. Rarely, a run deleted and created again at
-the same address loses its permit or its queued request to the old run's `Stopped`, even with a fresh request ID, when
-that `Stopped` turn is retried after the new run's request.
+This does not hold for a flow run that acquired with a reply route (`take_permit` or `acquire_with`): the pool
+watches the run, and its deletion frees its permit, or takes its request out of the queue, and grants the next waiter.
+That happens also when work the run started still runs, such as a container a run deleted before its cleanup leaves
+behind ([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)): the pool may then grant past that work
+until it ends. Delete a run only after its cleanup, or remove its container too. Rarely, a run deleted and created
+again at the same address loses its permit or its queued request to the old run's `Stopped`, even with a fresh request
+ID, when that `Stopped` turn is retried after the new run's request.
 
 Every `Acquire` is answered in its own commit, so an `Acquire` whose target is gone records nothing. A repeated
 `Acquire` answers the first `Acquire`'s target with the same grant. A request ID is forgotten at its release: reusing
@@ -845,23 +851,24 @@ sends changes nothing. Rarely, a target deleted and created again at the same ad
 actor's `Stopped`, even with a fresh holder id, when that `Stopped` turn is retried after the new actor's ask.
 
 **From a flow.** From 0.31.0 a [flow](#flows) run asks for a place itself
-([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)): request it with `PlacementMsg::ask_with(holder, needs)`
-and wait once. Draw the holder id once in a step, as for [a permit](#permit-pool), and keep
-`.map_err(HandlerError::permanent)`, so bad input fails the run rather than being retried:
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)), and from 0.32.0 with one call,
+`step.take_place(id, &pool, needs)`: as [`take_permit`](#permit-pool), with the request's own message id as the holder
+id and the needs sorted, each once. More than 32 needs, or a need that is empty, over 100 characters or holds a NUL,
+fail the main code before anything is sent, so its cleanup runs:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Placement, PlacementAnswer, PlacementMsg, Step};
-# async fn place(step: &mut Step, id: String) -> HandlerResult {
+# use cicada_actors::{Placement, PlacementAnswerKind, Step};
+# async fn place(step: &mut Step) -> HandlerResult {
 @@4
-# let _ = answer;
+# let _ = node;
 # Ok(()) }
 -->
 ```rust
-let pool = Placement::named("docker");
-let build = PlacementMsg::ask_with(&id, ["docker"]).map_err(HandlerError::permanent)?;
-let place = step.request("place", &pool, build).await?;
-let answer: PlacementAnswer = step.wait("placed", &place).await?;
+let answer = step.take_place("place", &Placement::named("runners"), ["docker"]).await?;
+let (PlacementAnswerKind::Granted, Some(node)) = (answer.kind, answer.node) else {
+    return Err(HandlerError::permanent(format!("no place: {:?}", answer.kind)));
+};
 ```
 
 The run gets exactly one answer: `granted` with the grant and the node, `refused` with the reason, `cancelled`, or
@@ -869,11 +876,15 @@ The run gets exactly one answer: `granted` with the grant and the node, `refused
 waiting ask gets nothing. Pin the work's actors to `answer.node` with [`Target::pinned_to`](#sending-to-actors). A run
 that was told of its grant hears nothing when its node is declared gone later: the pool frees the place, and the run
 learns nothing. The pool watches the run as any target, so its deletion frees its place or takes its ask out of the
-line. The cleanup is the one of the permit pool with `PlacementMsg::cancel(holder)` and
-`PlacementMsg::release(holder, grant)`; see the flow `Seeker` in
-[placement.rs](../../crates/cicada-actors/tests/placement.rs). The same cautions hold: no deadline on the wait,
-`Cancel` and then wait on the same request in the cleanup, one holder id per run instance and attempt, and cancel the
-run rather than `Release` a grant it was not told of.
+line. `step.release(id)` gives the place back, and `cleanup.give_back(id)` in the cleanup, as for a permit; a `gone`
+answer leaves nothing to give back. The same rules on ids hold, and moving from a hand-written ask to the helpers
+changes the step ids. See the flow `Placer` in [placement.rs](../../crates/cicada-actors/tests/placement.rs).
+
+For a holder id of its own, a flow requests with `PlacementMsg::ask_with(&id, needs)` and
+`.map_err(HandlerError::permanent)`, and waits once, as the flow `Seeker` in the same file does; its cleanup uses
+`PlacementMsg::cancel(holder)` and `PlacementMsg::release(holder, grant)`. The cautions of the permit pool hold for it:
+no deadline on the wait, `Cancel` and then wait on the same request in the cleanup, one holder id per run instance and
+attempt, and cancel the run rather than `Release` a grant it was not told of.
 
 **Taking a node out of service.** Send `PlacementMsg::drain("factory-mac-1")?` to stop new places on a node while its
 running work finishes. A draining node keeps its holders and its offers, and its own offers do not clear the drain, so
@@ -1162,8 +1173,9 @@ client of the node, or `run.start_in(turn, input)?` in an actor's turn. Both cre
 run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed attempts from zero
 again, so a host that calls `start` at every boot of a crash loop restarts that count each time. `start_in` creates an
 independent run, not a child: it outlives the actor that starts it, and the turn cannot tell whether the run existed.
-`FlowMsg::start(route)` is the start that also asks for the outcome ([waiting for another
-run](#waiting-for-another-run)).
+From 0.32.0 `run.start_child_in(turn, input)?` starts the run as a child of the actor instead, with the actor as its
+caller: deleting the actor deletes the run, and the run's outcome comes to the actor as a message ([waiting for another
+run](#waiting-for-another-run)). `FlowMsg::start(route)` is the start that also asks for the outcome.
 
 From 0.27.0 a flow names its result type with `type Output`: `run` returns it once every step is done, and the run
 saves it in `FlowState::output`. Use `type Output = ();` for a flow without a result. Where you create a run yourself,
@@ -1652,11 +1664,69 @@ From 0.27.0 a reusable flow can be started and awaited by flows and by actors
 `step.request_flow::<F>(id, Target::child(&run, &FlowState::new(input)))` and wait for the returned request like any
 other: the wait returns a `FlowOutcome<F::Output>`, matched as `FlowDone { output, .. }`, `FlowCancelled { .. }` or
 `FlowFailed { reason, .. }`. The child run and its `Start` commit with the request entry, and deleting the caller deletes
-the child; the target's type pins the output, so `FlowState::new` needs no `<_>` here. From an actor, create the run
-and send `FlowMsg::start(ReplyRoute::actor(turn.self_address().clone()).correlation(id))` in the same turn; the actor's
-message family holds the three outcome variants with the same names and fields, and the outcome carries the route's
-correlation id. The rustdoc of `Step::request_flow` shows a flow caller, and `CallerActor` in
-[flow_request.rs](../../crates/cicada-actors/tests/flow_request.rs) an actor caller.
+the child; the target's type pins the output, so `FlowState::new` needs no `<_>` here. The rustdoc of
+`Step::request_flow` shows a flow caller.
+
+From an actor, `run.start_child_in(turn, input)?` (from 0.32.0) creates the run as the actor's child and starts it with
+the actor as its route, both committed with the actor's turn. The actor's message family holds the three outcome
+variants with the same names and fields, checked when the outcome is sent. The outcome carries no correlation id: tell
+runs apart with `outcome.run()`, the run's address in every variant. These arms of an actor's `handle` start a run
+and record its output:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{Flow, FlowRun, Step};
+# use serde::{Deserialize, Serialize};
+# struct Verify;
+# impl Flow for Verify {
+#     const TYPE: &'static str = "verify";
+#     type Input = String;
+#     type Output = u32;
+#     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
+#         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+#     }
+# }
+# #[derive(Clone, Serialize, Deserialize)]
+# struct Ticket(String);
+# impl ActorRef for Ticket {
+#     const TYPE: &'static str = "tickets";
+#     type Message = TicketMsg;
+# }
+# #[derive(Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# enum TicketMsg {
+#     Verify { build: String },
+#     FlowDone { run: ActorAddress, output: u32 },
+#     FlowCancelled { run: ActorAddress },
+#     FlowFailed { run: ActorAddress, reason: String },
+# }
+# #[derive(Default, Serialize, Deserialize, JsonSchema)]
+# struct Checks { passed: Vec<(String, u32)> }
+# struct TicketActor;
+# impl Actor for TicketActor {
+#     type Ref = Ticket;
+#     type State = Checks;
+#     async fn handle(&self, turn: &mut Turn<Self>, message: TicketMsg) -> HandlerResult {
+#         match message {
+@@4
+#             TicketMsg::FlowCancelled { .. } | TicketMsg::FlowFailed { .. } => {}
+#         }
+#         Ok(())
+#     }
+# }
+-->
+```rust
+TicketMsg::Verify { build } => {
+    FlowRun::<Verify>::named(build.clone()).start_child_in(turn, build)?;
+}
+TicketMsg::FlowDone { run, output } => turn.state_mut().passed.push((run.to_string(), output)),
+```
+
+Repeating is safe: the child keeps its state, and the same route only restarts it. A run that exists with another
+parent, or none, rejects the actor's commit. For a correlation id, or a run that is not a child, create the run
+yourself and send `FlowMsg::start(ReplyRoute::actor(turn.self_address().clone()).correlation(id))` in the same turn;
+the outcome then carries the route's correlation id. `CallerActor` in
+[flow_request.rs](../../crates/cicada-actors/tests/flow_request.rs) is a tested actor caller of both kinds.
 
 - A run has one caller: a second `Start` with another route fails for good. Start one run per caller.
 - The outcome is sent after the end, in a turn of its own. If the caller is gone, only that outcome message fails;
@@ -1783,7 +1853,8 @@ answer, reread status or resend Cancel; cancelling and cancelled runs ignore it.
 
 **Cancellation waits its turn.** Mailbox order `(deliverAt, seq)` applies; an execution already running may still
 commit effects first. Earlier effects and reply/timeout decisions stay saved, but main code never resumes after
-Cancel commits. Cancel itself stops no target or child: release resources in `Flow::on_cancel` below.
+Cancel commits. Cancel itself stops no target or child: release resources in `Flow::on_cancel` below, and cancel a
+child run with [`cleanup.cancel_flow`](#cleaning-up-after-a-cancel).
 
 A cancelled run is terminal and readable until deletion; use a new key for a new job. Done and failed runs ignore Cancel.
 Any sender allowed to message the run can cancel it. Success is an ordinary done turn, with no watcher notification;
@@ -1815,6 +1886,42 @@ with no new entry, commits `cancelled` in a separate turn.
 From 0.30.1 `cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`.
 It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
 through it.
+
+**Cancel a child run.** A parent's `Cancel` stops no child run, and deleting the parent deletes a `Target::child` run
+at once, which then runs no cleanup. From 0.32.0 `cleanup.cancel_flow::<O>(id, timeout)` cancels the child that the
+main request `id` of `step.request_flow` started, and waits up to `timeout` for its end, deciding by the main journal
+alone:
+
+<!-- doctest
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_actors::{Cleanup, FlowOutcome, Waited};
+# async fn clean(cleanup: &mut Cleanup) -> HandlerResult {
+@@6
+# Ok(())
+# }
+-->
+```rust
+match cleanup.cancel_flow::<u32>("verify", Duration::from_secs(300)).await? {
+    None => {}                                                 // never started
+    Some(Waited::Received(FlowOutcome::FlowDone { .. })) => {} // it ended first
+    Some(Waited::Received(_)) => {}                            // cancelled, or failed
+    Some(Waited::TimedOut) => {}                               // still running: it goes on
+}
+```
+
+| Main journal | `cancel_flow` |
+| --- | --- |
+| No entry `id`: the run was cancelled before the request | `None`; sends nothing |
+| A closed main wait has the child's outcome, a first wait's loser that ended before the wait closed included | `Some(Received(outcome))`; sends nothing |
+| No closed main wait names the request | `Cancel` to the child under `{id}:cancel`, then a wait with `timeout` under `{id}:wait`: `Some(Received(outcome))`, any of the three (a child that ended first ignores the `Cancel`), or `Some(TimedOut)` |
+| A closed main wait names the request without its outcome (it timed out, or lost a first join) | The `Cancel`, then `Some(TimedOut)` without a wait |
+
+Only a child of the run is cancelled: a main entry `id` that is no request, or a request made with `Target::create` or
+to a run that existed, fails the turn for good with nothing sent, as such a run may have another caller. So does an
+`id` over 93 characters. On a timeout the child goes on, and its late outcome is dropped. A child deleted by hand makes
+the `Cancel`'s commit fail, as any send to a missing actor. The ids `{id}:cancel` and `{id}:wait` are stored in saved
+journals and never change.
 
 [flow_resources.rs](../../examples/src/flow_resources.rs) stops its sandbox, waits for confirmed removal, releases
 capacity by the reservation's key, then reports. This is the body of its `on_cancel`:

@@ -323,12 +323,17 @@ In Rust, a `FlowState` literal with all its fields adds `rerun: false`, a `Journ
 pattern that names every field of an entry adds `..`. A test that compares an entry the runner wrote with a literal
 includes its time.
 
+**Pool steps change step ids.** The new `Step::take_permit`, `Step::take_place`, `Step::release` and
+`Cleanup::give_back` ([permit pool](../guide/actors.md#permit-pool)) change no contract, but a flow that moves from the
+hand-written request and wait to them changes its step ids, which a running run cannot replay: drain its running runs
+or give it a new type name.
+
 **`App` commands.** From 0.32.0 a host adds [commands of its own](../guide/app.md#commands-of-the-host). From now on, a
 built-in command or global flag that a release adds is a breaking change for a host that uses its name, as that binary
 then exits with code 2 on every command line; the changelog lists it.
 
-The rest of 0.32.0 is additive: `ActorClient::wait_state`, `FolderOutputStore`, and `App::node_help`,
-`App::tokens_with` and `App::log_default`.
+The rest of 0.32.0 is additive: `ActorClient::wait_state`, `FolderOutputStore`, `FlowRun::start_child_in`,
+`Cleanup::cancel_flow`, `FlowOutcome::run`, and `App::node_help`, `App::tokens_with` and `App::log_default`.
 
 ## Upgrade to 0.31.0
 
