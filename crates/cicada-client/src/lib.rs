@@ -79,8 +79,8 @@ pub enum ClientError {
     /// wrong content type on a `200`, or no response headers within 10 s.
     #[error("Unexpected response body: {0}")]
     Body(String),
-    /// The request cannot be made: a ref, message or state that cannot be encoded, or an address this client cannot
-    /// put into a URL.
+    /// The request cannot be made: a ref, message or state that cannot be encoded, an address this client cannot
+    /// put into a URL, or an interval of zero for [`ActorClient::wait_state`].
     #[error("{0}")]
     Invalid(String),
 }
@@ -294,12 +294,7 @@ impl ActorClient {
 
     /// Snapshot of the instance at `address` (`GET /actors/{path}`), or `None` when it does not exist.
     pub async fn get_actor(&self, address: &ActorAddress) -> ClientResult<Option<ActorView>> {
-        let answer = self.call(Method::GET, self.url(&http_path(address)?, &[])?, None).await?;
-        match answer.status {
-            StatusCode::OK => answer.decode().map(Some),
-            StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
-            _ => Err(answer.failure()),
-        }
+        actor_view(&self.call(Method::GET, self.url(&http_path(address)?, &[])?, None).await?)
     }
 
     /// Snapshot of `r`; see [`Self::get_actor`].
@@ -309,12 +304,48 @@ impl ActorClient {
 
     /// The state of `r` decoded as `S`, or `None` when the instance does not exist.
     pub async fn state<R: ActorRef, S: DeserializeOwned>(&self, r: &R) -> ClientResult<Option<S>> {
-        let Some(view) = self.get(r).await? else {
-            return Ok(None);
-        };
-        serde_json::from_value(view.state)
-            .map(Some)
-            .map_err(|e| ClientError::Body(format!("The state of {} cannot be decoded: {e}", view.address)))
+        self.get(r).await?.map(decode_state).transpose()
+    }
+
+    /// Reads the state of `r` until `until` answers: at once, then every `every`, returning `Some` of the first value
+    /// `until` gives. `T` may be a `Result` when the check itself can fail.
+    ///
+    /// `None` when the instance does not exist at a read, the first or a later one: the caller says what that means.
+    /// A read that fails with a transport error (but not one of a request this client cannot build) or with `408`,
+    /// `429`, `502`, `503` or `504` is asked again after `every`, any number of times, and the error is dropped. Every
+    /// other error ends the wait and is returned: another status, `500` included, a state that does not decode as `S`
+    /// ([`ClientError::Body`]), a ref or URL this client cannot use.
+    ///
+    /// There is no deadline: wrap the call in [`tokio::time::timeout`]. The wait only reads, so dropping it leaves
+    /// nothing behind. A wrong host or port is asked again like a node that restarts, so such a wait ends only at that
+    /// timeout; a caller that must say why polls [`Self::state`] in its own loop. An `every` of zero is
+    /// [`ClientError::Invalid`], before any request.
+    pub async fn wait_state<R: ActorRef, S: DeserializeOwned, T>(
+        &self,
+        r: &R,
+        every: Duration,
+        mut until: impl FnMut(S) -> Option<T>,
+    ) -> ClientResult<Option<T>> {
+        if every.is_zero() {
+            return Err(ClientError::Invalid("The interval of wait_state must be positive".to_owned()));
+        }
+        let url = self.url(&http_path(&address_of(r)?)?, &[])?;
+        loop {
+            match self.call(Method::GET, url.clone(), None).await {
+                Err(ClientError::Http(e)) if unavailable_transport(&e) => {}
+                Err(e) => return Err(e),
+                Ok(answer) if unavailable_status(answer.status.as_u16()) => {}
+                Ok(answer) => match actor_view(&answer)? {
+                    None => return Ok(None),
+                    Some(view) => {
+                        if let Some(t) = until(decode_state(view)?) {
+                            return Ok(Some(t));
+                        }
+                    }
+                },
+            }
+            tokio::time::sleep(every).await;
+        }
     }
 
     /// Admin delete (`DELETE /actors/{path}`): removes the instance and every descendant and purges their mailboxes.
@@ -817,6 +848,20 @@ pub(crate) fn unavailable_status(status: u16) -> bool {
 /// A transport failure worth asking again: any but a request this client cannot build.
 pub(crate) fn unavailable_transport(e: &reqwest::Error) -> bool {
     !e.is_builder()
+}
+
+/// The answer of `GET /actors/{path}`: the view, or `None` for the API's own `404`.
+fn actor_view(answer: &Answer) -> ClientResult<Option<ActorView>> {
+    match answer.status {
+        StatusCode::OK => answer.decode().map(Some),
+        StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
+        _ => Err(answer.failure()),
+    }
+}
+
+fn decode_state<S: DeserializeOwned>(view: ActorView) -> ClientResult<S> {
+    serde_json::from_value(view.state)
+        .map_err(|e| ClientError::Body(format!("The state of {} cannot be decoded: {e}", view.address)))
 }
 
 fn receipt(answer: &Answer, duplicate: bool) -> ClientResult<SendReceipt> {

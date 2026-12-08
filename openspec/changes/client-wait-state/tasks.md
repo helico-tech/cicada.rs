@@ -7,7 +7,7 @@ Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/management-
   is worth asking again (a transport error that is not a request-building error; `408`, `429`, `502`, `503`, `504`),
   used by `turns.rs`, `actor_api.rs` and the new call, without changing what those two classify. Verify:
   `cargo test -p cicada-client --lib` (the existing `[408, 429, 502, 503, 504]` assertions still pass).
-- [ ] 2. **`ActorClient::wait_state`.** Decisions 1, 2 and 4 to 7 in `crates/cicada-client/src/lib.rs`, with rustdoc
+- [x] 2. **`ActorClient::wait_state`.** Decisions 1, 2 and 4 to 7 in `crates/cicada-client/src/lib.rs`, with rustdoc
   (what is asked again, `None` for a missing actor, no deadline: wrap it in `tokio::time::timeout`, skipped errors are
   dropped), and the doc comment of `ClientError::Invalid`. Verify: the tests of the design's Tests section in
   `crates/cicada-client/tests/client.rs`, in real time with an `every` of a few milliseconds:

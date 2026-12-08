@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -226,6 +227,129 @@ async fn a_503_on_send_is_retried() {
     let once = ActorClient::new(&base).send_attempts(1);
     let e = once.send(&acme(), AccountMsg::Deposit { amount: 1 }).await.unwrap_err();
     assert_eq!(e.status(), Some(503));
+}
+
+/// The interval of the `wait_state` tests.
+const EVERY: Duration = Duration::from_millis(5);
+
+#[tokio::test]
+async fn wait_state_returns_what_its_closure_gives_once_the_state_gets_there() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &owned_by("Ada")).await.unwrap();
+    let seen = Mutex::new(Vec::new());
+    let r = acme();
+    let wait = actors.wait_state(&r, EVERY, |s: AccountState| {
+        seen.lock().unwrap().push(s.balance);
+        (s.balance == 2).then_some(s.owner)
+    });
+    let sends = async {
+        eventually(async || !seen.lock().unwrap().is_empty()).await;
+        for _ in 0..2 {
+            actors.send(&acme(), AccountMsg::Deposit { amount: 1 }).await.unwrap();
+        }
+    };
+    let (got, ()) = tokio::join!(wait, sends);
+    assert_eq!(got.unwrap().as_deref(), Some("Ada"));
+    let seen = seen.into_inner().unwrap();
+    assert_eq!((seen.first(), seen.last()), (Some(&0), Some(&2)), "read at once, then until it holds: {seen:?}");
+}
+
+#[tokio::test]
+async fn wait_state_is_none_for_an_actor_that_does_not_exist_or_is_deleted_while_it_waits() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let never = |_: AccountState| None::<()>;
+    assert_eq!(actors.wait_state(&acme(), EVERY, never).await.unwrap(), None);
+
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let reads = AtomicUsize::new(0);
+    let r = acme();
+    let wait = actors.wait_state(&r, EVERY, |_: AccountState| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        None::<()>
+    });
+    let delete = async {
+        eventually(async || reads.load(Ordering::SeqCst) >= 2).await;
+        assert!(actors.delete(&acme()).await.unwrap());
+    };
+    let (got, ()) = tokio::join!(wait, delete);
+    assert_eq!(got.unwrap(), None);
+}
+
+/// A scripted answer to a read of an actor.
+#[derive(Debug, Clone, Copy)]
+enum Reply {
+    Status(u16),
+    /// The API's answer, with its body broken off.
+    Break,
+}
+
+/// Server middleware that counts the reads of an actor (`GET /actors/…`) and answers each with the next reply of
+/// `script`, or lets the API answer when the script is empty.
+fn scripted(script: Arc<Mutex<VecDeque<Reply>>>, reads: Arc<AtomicUsize>) -> impl FnOnce(Router) -> Router {
+    move |router| {
+        router.layer(middleware::from_fn(move |req: Request, next: Next| {
+            let (script, reads) = (script.clone(), reads.clone());
+            async move {
+                if req.method() != Method::GET || !req.uri().path().starts_with("/actors/") {
+                    return next.run(req).await;
+                }
+                reads.fetch_add(1, Ordering::SeqCst);
+                let reply = script.lock().unwrap().pop_front();
+                match reply {
+                    None => next.run(req).await,
+                    Some(Reply::Status(status)) => StatusCode::from_u16(status).unwrap().into_response(),
+                    Some(Reply::Break) => {
+                        let response = next.run(req).await;
+                        let broken = futures::stream::iter([Err::<String, _>(std::io::Error::other("read lost"))]);
+                        (response.status(), Body::from_stream(broken)).into_response()
+                    }
+                }
+            }
+        }))
+    }
+}
+
+#[tokio::test]
+async fn wait_state_ends_on_a_state_it_cannot_decode_and_refuses_a_zero_interval() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (actors, _, _) = client_test(scripted(Arc::default(), reads.clone())).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let mut calls = 0;
+    let e = actors
+        .wait_state(&acme(), EVERY, |_: String| {
+            calls += 1;
+            Some(())
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ClientError::Body(_)), "{e:?}");
+    assert_eq!((calls, reads.load(Ordering::SeqCst)), (0, 1));
+
+    let e = actors.wait_state(&acme(), Duration::ZERO, |_: AccountState| Some(())).await.unwrap_err();
+    assert!(matches!(e, ClientError::Invalid(_)), "{e:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "no request");
+}
+
+#[tokio::test]
+async fn wait_state_asks_again_while_the_node_is_unavailable_and_stops_at_any_other_error() {
+    let unavailable = [408, 429, 502, 503, 504].map(Reply::Status);
+    let script = Arc::new(Mutex::new(VecDeque::from_iter(unavailable.into_iter().chain([Reply::Break]))));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (actors, base, _) = client_test(scripted(script.clone(), reads.clone())).await;
+    actors.create(&acme(), &owned_by("Ada")).await.unwrap();
+    let got = actors.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap();
+    assert_eq!(got.as_deref(), Some("Ada"));
+    assert_eq!(reads.load(Ordering::SeqCst), 7, "five statuses and a broken body asked again");
+
+    script.lock().unwrap().push_back(Reply::Status(500));
+    let e = actors.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap_err();
+    assert_eq!(e.status(), Some(500), "{e:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 8, "read once");
+
+    let not_http = ActorClient::new(base.replace("http://", "ftp://"));
+    let e = not_http.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap_err();
+    assert!(matches!(&e, ClientError::Http(e) if e.is_builder()), "{e:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 8, "no request");
 }
 
 #[tokio::test]
