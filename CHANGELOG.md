@@ -9,13 +9,14 @@ moves: a correction is a new version.
 
 ## 0.32.0 — unreleased
 
-A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder,
-and each journal entry keeps the time of its turn, so a host shows a run's progress without steps that record the
-clock; a flow takes and gives back a pool's permit or place, and an actor or a cleanup starts or cancels a child
-flow, with one call each; the HTTP client waits for an actor's state with one call; container outputs get a store on
-files under a folder, ready for production; and a host adds commands of its own to an `App` binary and sets the help,
-the tokens and the log filter of its nodes. Every flow's contract changes: the nodes and workers of a flow type upgrade
-in one maintenance window.
+A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder, and
+each journal entry keeps the time of its turn, so a host shows a run's progress without steps that record the clock; a
+flow takes and gives back a pool's permit or place, and an actor or a cleanup starts or cancels a child flow, with one
+call each; start-up code sets up a permit or placement pool with one call, a scheduler's target reads its slot, and a
+placement member stops waiting for a probe that hangs; the HTTP client waits for an actor's state with one call;
+container outputs get a store on files under a folder, ready for production; and a host adds commands of its own to an
+`App` binary and sets the help, the tokens and the log filter of its nodes. Every flow's contract changes: the nodes and
+workers of a flow type upgrade in one maintenance window.
 
 **BREAKING** for hosts of flows: every flow type's contract hash changes, Rust code that builds a `FlowState` by all
 its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fields adds `at: None`.
@@ -95,6 +96,30 @@ its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fie
   `an_actor_starts_a_child_run_with_itself_as_the_caller` to
   `cancel_flow_of_a_run_that_is_no_child_or_of_a_long_id_fails_for_good` in
   `crates/cicada-actors/tests/flow_request.rs`, and the doctests of the three items.
+- `cicada-actors`: `Permits::ensure(api, state)` and `Placement::ensure(api, state)` set a pool up from start-up code
+  or a client, with any `ActorApi`, as `Scheduler::ensure` does, and return `true` when they created it. An existing
+  permit pool gets one `Resize` with the state's capacity: a shrink revokes nothing, and its `maxWaiting` stays as
+  created. An existing placement pool gets a `Configure` with the state's silence, node limit, line limit and holder
+  limit, and every call then sends `Rearm`, which repairs a lost check; its alert target, nodes, holders and line stay,
+  so a state's `alerts` counts only at the create (change it with `PlacementMsg::alerts`). Every call resets these
+  settings, also ones an operator set: a rolling deploy undoes a `Resize { capacity: 0 }` pause or a `Configure`. Give
+  every node the same settings; with different ones the last call the pool handles wins. No message or contract
+  changes. Covered by the `ensure_` tests and `two_ensures_at_once_create_one_pool` in
+  `crates/cicada-actors/tests/permits.rs`, the `ensure_` tests of `tests/placement.rs`, and the doctests of both calls.
+- `cicada-actors`: `SLOT_HEADER`, the name of the header `cicada-slot` in which a scheduler's delivery carries its
+  slot, and `Scheduler::slot(&Message)`, the slot a message carries: in a turn, `Scheduler::slot(turn.message())`.
+  It gives `None` when the header is absent, as for a `Run` a client sent without a slot, and for any text not exactly
+  in the form the scheduler writes (UTC to the second, `2026-11-13T02:00:00Z`): no offset, fraction, unpadded field or
+  leap second. It reads only the header, so a relay or a `CopyHeaders` that names `cicada-slot` carries the slot
+  onward. Covered by `a_target_reads_the_slot_of_a_delivery_and_none_for_a_run_now` in
+  `crates/cicada-actors/tests/scheduler.rs`, the unit tests of `src/scheduler.rs` and the doctest of `Scheduler::slot`.
+- `cicada-actors`: `MemberSettings::with_probe_timeout(timeout)`, with `probe_timeout()`, bounds the wait of a
+  `PlacementMember` for its probe; zero is refused, and none, the default, waits as before. A probe that has not
+  answered in time is dropped, which cancels what it awaits, and the round sends no offer, so the node goes silent at
+  the pool by itself; the next round calls the probe again. The member logs one warning when probes start to time out
+  and one info line when one answers in time again; a restart forgets this. A probe that blocks its thread without
+  awaiting is not stopped. Covered by `a_zero_probe_timeout_is_refused` to
+  `without_a_timeout_a_slow_probe_is_waited_for_and_offers` in `crates/cicada-actors/tests/placement_member.rs`.
 - `cicada-app`: `App::command(name, about, run)` adds a command of the host next to the built-in ones, also in a
   binary without types. A `clap::Args` type parses its arguments; `run` is async and gets them and a `CommandContext`,
   whose `server()` and `client(timeout)` find the server, token and headers as the operator commands do

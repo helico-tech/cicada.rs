@@ -34,7 +34,7 @@ From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's note
   timeout below the interval. Verify: virtual-time tests with `TestActors` in `tests/placement_member.rs` for every
   scenario of `../member-probe-timeout/specs/placement-pool` (the first round answers, then the probe hangs; the log
   capture of `tests/placement_duplicate.rs`); `cargo test -p cicada-actors --test placement_member`.
-- [ ] 5. **Changelog and handoffs.** Lines under the `0.32.0` section of `CHANGELOG.md`, Added (see builder.md,
+- [x] 5. **Changelog and handoffs.** Lines under the `0.32.0` section of `CHANGELOG.md`, Added (see builder.md,
   Version): the two `ensure` calls, `SLOT_HEADER` with `Scheduler::slot`, and the probe timeout. A `docs-handoff.md` in
   each of `openspec/changes/pool-ensure/`, `scheduler-slot/` and `member-probe-timeout/`, from the design's Docs
   section and in the template of `.claude/skills/change-loop/builder.md`. No edit to `README.md`, `AGENTS.md` or the
