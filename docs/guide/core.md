@@ -346,6 +346,35 @@ per page. Keep the prefix and pass each page’s `next` cursor to the next call.
 Rows in a page share a committed snapshot; pages do not. Versions count state writes of one actor life, restart at 0
 on recreation, and do not track pause/resume. Pick small pages for large states. One unreadable row fails the page.
 
+From 0.33.0 each snapshot (`ActorSnapshot`, from `get_actor` and `list_actors_with_state`) has `last_turn_at`: when the
+actor's latest turn ended, the store time of its commit
+([ADR 0094](../adr/0094-an-actor-keeps-the-time-of-its-last-turn.md)). A dashboard reads it from the listing instead
+of reading outcomes, which retention removes:
+
+<!-- doctest
+# async fn show(system: &cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+@@4
+# Ok(())
+# }
+-->
+```rust
+let page = system.list_actors_with_state("job/", None, 100).await?;
+for actor in &page.items {
+    println!("{} last turn: {:?}", actor.address, actor.last_turn_at);
+}
+```
+
+| Sets `last_turn_at` | Leaves it |
+| --- | --- |
+| A done, failed or cancelled turn, and a retried attempt | A claim, a renewal, a release or a lost claim |
+| A claim-limit failure, which runs no handler | A cancel of a pending message; a purge, pause or resume from outside |
+| A turn that pauses, resumes or purges its own actor | Another actor's turn, even one that pauses or purges this one |
+
+It is the latest commit of a turn, not the latest handler run, and equals the `finished_at` of the outcome that commit
+wrote; a retried attempt writes no outcome. A turn that never commits, on a node that died or with a lease given back,
+leaves it. It is `None` before the first turn, for a new life of the address (a delete and a create, or a supervisor's
+restart in one commit), and for an actor whose last turn came before the upgrade to 0.33.0.
+
 ### Follow changes
 
 Subscribe to `changes(prefix)` **before reading**. On the initial `Resync`, replace your view by listing the prefix;
@@ -353,7 +382,10 @@ then process queued hints. On `Changed { address }`, reread that actor, or remov
 On every later `Resync`, list again.
 
 Hints are best effort, without replay, state or versions. They cover committed actor changes, not mailbox or lease
-changes. Memory/SQLite cover one `Store` and its clones; PostgreSQL covers upgraded nodes on the same schema.
+changes. A turn that writes no state publishes no hint, though its commit moves the actor's
+[`last_turn_at`](#list-actors-with-their-state): a view kept up by hints can show an older one, so a dashboard that
+shows it rereads the state listing now and then. Memory/SQLite cover one `Store` and its clones; PostgreSQL covers
+upgraded nodes on the same schema.
 `stop()` leaves the feed open; `Store::close()` ends it. Keep a periodic full read for separately opened SQLite stores,
 older PostgreSQL writers or manual SQL. See [HTTP changes](http.md#follow-changes-over-http) for browser consumers.
 

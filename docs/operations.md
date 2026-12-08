@@ -131,6 +131,8 @@ Upgrade nodes before clients unless the release requires coordinated replacement
 Version 0.28.1's schema 9 only adds the `workers` table and is additive: start new nodes first, then stop old ones,
 and do not restart 0.27.0 nodes against the migrated schema. The worker list is not a liveness signal for alerts; the
 node-down monitor still watches nodes only.
+Version 0.33.0's schema 10 only adds `actors.last_turn_at` and is additive: start new nodes first, then stop old ones,
+and do not restart 0.32 nodes against the migrated schema. Turns on old nodes leave the time of the last turn as it was.
 Version 0.20.0's schema 8 requires draining every old direct-store node and worker before migration; old claimers
 ignore pins. Follow the [0.20.0 procedure](how-to/upgrading.md#upgrade-to-0200).
 Version 0.21.0 changes the contract of every container job type and of every type that takes a `ContainerEnded`;

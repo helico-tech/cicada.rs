@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 9 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 10 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -280,6 +280,32 @@ migrated database.
 is a `400`. `ActorClient` leaves absent optional fields out of request bodies (no `"retry": null`), so a new client
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
+
+## Upgrade to 0.33.0
+
+**Version 0.33.0 breaks Rust code that builds `ActorRecord`, `ActorSnapshot` or `ActorView` by all their fields.**
+Each gains `last_turn_at: Option<Timestamp>`, the time of the actor's last turn
+([ADR 0094](../adr/0094-an-actor-keeps-the-time-of-its-last-turn.md),
+[list actors with their state](../guide/core.md#list-actors-with-their-state)). Add `last_turn_at: None` to a struct
+literal, and `..` to a pattern that names every field.
+
+Schema migration 10 adds the nullable column `actors.last_turn_at`, with no backfill and no index. It is additive:
+start the new nodes first, then stop the old ones. A 0.32 binary refuses the migrated database, so do not restart or
+roll back 0.32 nodes against it. Until the old nodes stop, their turns leave the time as it was, and on PostgreSQL a
+0.32 node's restart of an actor in one commit, such as a supervisor's, keeps the old life's time. Existing actors show
+no last turn until their next turn after the upgrade.
+
+The HTTP field `lastTurnAt` is additive for readers in both directions: old clients ignore it, and new clients read
+an older server's missing field as `None`, which looks the same as an actor without a turn. Contracts and guarantees
+do not change.
+
+**A misused `give_back` now fails.** A flow cleanup's `Cleanup::give_back(id)` of a main entry `id` that is no
+`take_permit` or `take_place` (a step, a sleep, a send to another actor) now fails the turn for good also when the
+main journal holds an `{id}:release`; before, it returned `Ok` and hid the bug. Correct code, which pairs `give_back`
+only with a `take_*` step of the same `id`, sees no change. A cleanup in progress that replays such a call fails for
+good after the upgrade: the runner refuses it, so the run stays `cancelling` and does not end on its own
+([cleanup recovery](../guide/actors.md#cleaning-up-after-a-cancel)). Fix the cleanup code, deploy it to every host and
+worker of the type, then send the run a public `Continue`.
 
 ## Upgrade to 0.32.1
 

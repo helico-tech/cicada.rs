@@ -500,6 +500,10 @@ The wide table shows `PINNED-TO` after `PARENT`; `describe actor` and JSON show 
 shows `Pinned to`. An existing actor keeps its pin. A blank, over-200-character or NUL pin is a usage error (exit 2).
 There is no pin filter: use the state listing and mailbox to [diagnose waiting pinned work](../operations.md#pinned-actors-that-wait).
 
+From 0.33.0, `describe actor` and `get actor ADDR -o json` (or `-o yaml`) also show `lastTurnAt`, the time of the
+actor's [latest turn](core.md#list-actors-with-their-state) (`null` before the first), and so does the TUI's describe
+screen, which shows the whole actor view. The tables and the facts on the TUI's actor screen leave it out.
+
 A delete includes descendants. Retry creates a new message; purge/cancel/delete have distinct effects:
 read [the incident guide](../operations.md#on-call) first. Listings show one page; `--all` traverses every page.
 Missing items and API failures exit 1. Usage errors exit 2.

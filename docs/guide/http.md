@@ -394,8 +394,11 @@ field meanings need a new format. Finite fixtures do not prove compatibility for
 `ActorClient::list_actors_with_state` / `GET /actors/states` returns full actor snapshots in one store read per page.
 Use this for dashboards instead of listing addresses then fetching each actor. Keep pages small for large states;
 one unreadable row fails the page. Each row, like `GET /actors/{type}/{key}`, includes `pinnedTo` (`null` when
-unpinned). New clients read an older server's missing field as `None`.
-See [core paging semantics](core.md#list-actors-with-their-state).
+unpinned) and, from 0.33.0, `lastTurnAt` (`null` before the first turn): the store time of the commit of the actor's
+latest turn, also of one a worker completed through `POST /leases/complete`. A turn given back through
+`POST /leases/release` leaves it. Dashboards read it here instead of reading outcomes per actor. New clients read an
+older server's missing fields as `None`; for `lastTurnAt` that looks the same as no turn yet.
+See [the core guide](core.md#list-actors-with-their-state) for paging and for what sets the last turn.
 
 ### Follow changes over HTTP
 

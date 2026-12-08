@@ -104,7 +104,7 @@ mutation of the actor, its lease or message counters. `next_due_at` uses the sam
 not consume a slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility.
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 9. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 10. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -131,9 +131,15 @@ direct-store nodes: an already-running schema-7 node ignores pins, and a schema-
 Stop every old direct-store node and worker before migration; see [upgrading to
 0.20.0](how-to/upgrading.md#upgrade-to-0200). Migration 9 adds the table `workers`, the display-only list of executors
 outside the node ([ADR 0084](adr/0084-a-worker-list-from-lease-requests.md)). It is additive: running schema-8 nodes
-keep working, but a schema-8 binary refuses the migrated database, so it cannot restart or roll back. The SQLite store
-sets up only a new or empty database: one without a schema version that already holds tables belongs to another program,
-and opening it fails and leaves it as it was (ADR 0017).
+keep working, but a schema-8 binary refuses the migrated database, so it cannot restart or roll back. Migration 10 adds
+the nullable column `actors.last_turn_at` ([ADR 0094](adr/0094-an-actor-keeps-the-time-of-its-last-turn.md)), with no
+backfill and no index; every existing actor has none until its next turn. Every commit of the actor's own turn that the
+store applies sets it to the commit's store time, in the statement that releases the lease; a restart in one commit
+(PostgreSQL resets the row in place) sets it to null. It is additive: running schema-9 nodes keep working with the
+columns they name, but their turns leave the time as it was, and a schema-9 node's restart of an actor in one commit on
+PostgreSQL keeps the old life's time. A schema-9 binary refuses the migrated database, so it cannot restart or roll
+back. The SQLite store sets up only a new or empty database: one without a schema version that already holds tables
+belongs to another program, and opening it fails and leaves it as it was (ADR 0017).
 
 ## Turn semantics
 
@@ -482,7 +488,11 @@ An HTTP create accepts optional `pinnedTo`, absent or null for unpinned, and omi
 The same field on a returned create of `/leases/complete` has the same rules. Pins are non-blank `NodeId`s, at most
 200 characters with no NUL; invalid pins are `400`. The create response remains only `address` and `created`:
 read an existing actor to see the pin it kept. Actor views always write `pinnedTo` (`null` when unpinned); new readers
-accept an older server's missing field as `None`.
+accept an older server's missing field as `None`. They also always write `lastTurnAt`, the last field
+([ADR 0094](adr/0094-an-actor-keeps-the-time-of-its-last-turn.md)): the store time of the latest commit of a turn of
+the actor, which is the `finishedAt` of the outcome that commit wrote (a retried attempt writes none), and `null` before
+the first and for a new life. A view without it, from an older server, reads as none, so a new client cannot tell an
+older server from an actor without a turn.
 
 Actors are listed by address (`GET /actors`, `ActorSystem::list_actors`) or with their state (`GET /actors/states`,
 `ActorSystem::list_actors_with_state`, ADR 0033). The second has the prefix, order, cursors and limits of the first,
@@ -568,7 +578,9 @@ carries no state, version or kind of change, because a version starts again at 0
   delete or a stop, with every descendant). It collects each address once, at most 100 and 7,998 encoded bytes;
   beyond either, or when it cannot name its addresses from the work it does anyway, it publishes one `Resync`. Mailbox,
   lease, watch, node and sweep work publish nothing, and neither does a rolled-back, rejected or fenced commit. The
-  prefix is literal, as for the listing; a `Resync` reaches every prefix.
+  prefix is literal, as for the listing; a `Resync` reaches every prefix. A commit of a turn that writes no state, such
+  as a failed or retried attempt, publishes no hint, though it moves the actor's `lastTurnAt` (ADR 0094): a view kept
+  up by hints can show an older `lastTurnAt` until it rereads the actor or the state listing.
 - **The hub.** Each store owns one bounded broadcast (1024 items) and a source state, `Up`, `Down` or `Closed`, shared
   by its clones. One short lock orders state changes, publication and a subscription with its reading of the state. A
   stream's first and every later resync takes a fresh receiver and the state together: `Up` yields `Resync`, `Down`
