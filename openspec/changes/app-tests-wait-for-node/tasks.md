@@ -9,5 +9,5 @@ Fast lane (tests only). Version: none (no library change; no changelog line). Fr
   cicada-app --test app` passes, and passes 20 times in a row with the machine under load (for example with
   `cargo test --workspace` running beside it); say how it was checked.
 - [x] 2. **Handoff.** `docs-handoff.md` saying no user prose is needed. Verify: the file exists.
-- [ ] 3. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 3. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-app --all-features`; `openspec validate app-tests-wait-for-node --strict`; commit.
