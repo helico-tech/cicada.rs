@@ -40,7 +40,7 @@ changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-
   code saw `FlowDone` (nothing sent); a first wait's loser whose outcome came early (nothing sent); cancelled before the
   request (`None`, nothing sent); a timed-out main wait (`Cancel` sent, `TimedOut`); a request made with
   `Target::create`, and an `id` of 94 characters, fail the turn for good with nothing sent.
-- [ ] 5. **Changelog and handoffs.** Lines under `### Added` of `## 0.32.0 — unreleased` in `CHANGELOG.md` (see
+- [x] 5. **Changelog and handoffs.** Lines under `### Added` of `## 0.32.0 — unreleased` in `CHANGELOG.md` (see
   builder.md, Version): `Step::take_permit`, `Step::take_place`, `Step::release` and `Cleanup::give_back`; and
   `FlowRun::start_child_in`, `Cleanup::cancel_flow` and `FlowOutcome::run`, each naming its tests. A `docs-handoff.md`
   in each change folder (template in `.claude/skills/change-loop/builder.md`) from the design's Docs section. The

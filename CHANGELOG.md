@@ -11,10 +11,11 @@ moves: a correction is a new version.
 
 A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder,
 and each journal entry keeps the time of its turn, so a host shows a run's progress without steps that record the
-clock; the HTTP client waits for an actor's state with one call; container outputs get a store on files under a
-folder, ready for production; and a host adds commands of its own to an `App` binary and sets the help, the tokens and
-the log filter of its nodes. Every flow's contract changes: the nodes and workers of a flow type upgrade in one
-maintenance window.
+clock; a flow takes and gives back a pool's permit or place, and an actor or a cleanup starts or cancels a child
+flow, with one call each; the HTTP client waits for an actor's state with one call; container outputs get a store on
+files under a folder, ready for production; and a host adds commands of its own to an `App` binary and sets the help,
+the tokens and the log filter of its nodes. Every flow's contract changes: the nodes and workers of a flow type upgrade
+in one maintenance window.
 
 **BREAKING** for hosts of flows: every flow type's contract hash changes, Rust code that builds a `FlowState` by all
 its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fields adds `at: None`.
@@ -69,6 +70,31 @@ its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fie
   the interrupted main wait of a cancelling or ended run. Covered by the doctests of the three readers and
   `the_state_gives_an_entrys_time_its_open_wait_and_the_reply_its_wait_selected` to
   `a_cleanup_wait_on_a_main_request_is_the_open_wait_and_selects_its_reply` in `crates/cicada-actors/tests/flow.rs`.
+- `cicada-actors`: pool steps for flows, each a fixed sequence of steps a flow could write by hand (ADR 0091).
+  `Step::take_permit(id, &Permits)` and `Step::take_place(id, &Placement, needs)` save a request under `id` whose
+  request ID or holder id is the request's own message id, then a wait without a deadline under `{id}:wait`, and return
+  the pool's one answer as is: `granted`, `refused`, `cancelled`, or `gone` for a place; bad needs are a permanent error
+  before anything is sent. `Step::release(id)` sends a `Release` with the answer's ID and grant under `{id}:release`
+  after a `granted`, and saves nothing otherwise. `Cleanup::give_back(id)` decides by the main journal: nothing before
+  the take or after a main release, a `Release` of a main grant, and for an ask without an answer a `Cancel` under
+  `{id}:cancel`, a wait under `{id}:wait` and a `Release` when the grant crossed the cancel. An `id` is at most 92
+  characters, and the ids and the request ID are stored in saved journals: they never change. Code that moves from the
+  hand-written recipe to these helpers changes its step ids: drain its running runs, or use a new type name. Covered by
+  the tests from `take_permit_is_granted_in_one_wait_under_the_requests_own_id` to
+  `give_back_before_the_take_sends_nothing` in `crates/cicada-actors/tests/permits.rs`, from
+  `take_place_is_granted_with_its_node_under_the_requests_own_id` to `give_back_after_a_gone_place_sends_nothing` in
+  `tests/placement.rs`, and the doctests of `take_permit` and `take_place`.
+- `cicada-actors`: child flow helpers. `FlowRun::start_child_in(turn, input)` creates the run as a child of the turn's
+  actor and starts it with the actor as its route, without a correlation id; it returns the `Start`'s id.
+  `FlowOutcome::run()` gives the run's address of every variant, so an actor tells its runs' outcomes apart.
+  `Cleanup::cancel_flow::<O>(id, timeout)` cancels the child run of the main `request_flow` `id`: `None` before the
+  request, the outcome when a closed main wait has it (nothing sent), a `Cancel` under `{id}:cancel` and a wait with
+  `timeout` under `{id}:wait` while the main code had no answer, and a `Cancel` and `TimedOut` after a timed-out main
+  wait. A request that did not create its run as a child, and an `id` over 93 characters, fail the turn for good.
+  Covered by `an_outcome_names_its_run_whatever_its_end` in `crates/cicada-actors/src/flow.rs`, the tests from
+  `an_actor_starts_a_child_run_with_itself_as_the_caller` to
+  `cancel_flow_of_a_run_that_is_no_child_or_of_a_long_id_fails_for_good` in
+  `crates/cicada-actors/tests/flow_request.rs`, and the doctests of the three items.
 - `cicada-app`: `App::command(name, about, run)` adds a command of the host next to the built-in ones, also in a
   binary without types. A `clap::Args` type parses its arguments; `run` is async and gets them and a `CommandContext`,
   whose `server()` and `client(timeout)` find the server, token and headers as the operator commands do
