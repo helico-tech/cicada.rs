@@ -6,7 +6,7 @@ the specs are `specs/app` here and `../command-exit-code/specs/app`, `../log-emp
 `../app-command-aliases/specs/app`. From Factory's asks on 0.32.0 and the code review of `app-host-command`, approved
 by the owner on 2026-12-08 (L1, L2 A, L3, K1). Everything is in `crates/cicada-app`.
 
-- [ ] 1. **`CommandContext::default_token`.** Decisions 1–4: the default token after `resolve_or`, used only when no
+- [x] 1. **`CommandContext::default_token`.** Decisions 1–4: the default token after `resolve_or`, used only when no
   flag, variable or context gives a token (a context whose headers hold `Authorization` gives one); a blank one counts
   as none; `server()` unchanged; `Debug` shows `***`. Rustdoc with the warnings of decision 3 (any resolved server;
   check `server()` first; proxies by `HTTP_PROXY`/`ALL_PROXY` unless `NO_PROXY`). Verify: unit tests in

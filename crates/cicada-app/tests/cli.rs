@@ -985,6 +985,63 @@ async fn a_host_command_reaches_the_server_with_the_token_and_the_headers_of_the
     assert!(error.to_string().starts_with("no server: pass --server") && error.to_string().contains("`myapp config"));
 }
 
+/// What each request carried as `Authorization`, in order.
+type Seen = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+/// Lets every request through and records its `Authorization`.
+fn record_authorization(seen: Seen) -> impl FnOnce(Router) -> Router {
+    move |app| {
+        app.layer(middleware::from_fn(move |request: Request, next: Next| {
+            let value = request.headers().get(header::AUTHORIZATION).map(|v| v.to_str().unwrap().to_owned());
+            seen.lock().unwrap().push(value);
+            next.run(request)
+        }))
+    }
+}
+
+/// app, Scenarios of "A host command reaches the server as the operator commands do": the host's default token, the
+/// operator's token wins over it, a context with a server and no token, a context's own Authorization header and a
+/// blank default token.
+#[tokio::test]
+async fn a_host_command_sends_the_host_s_default_token_only_when_no_other_token_is_given() {
+    let seen = Seen::default();
+    let s = server_with(record_authorization(seen.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "[contexts.bare]\nserver = \"{s}\"\n[contexts.own]\nserver = \"{s}\"\ntoken = \"t1\"\n\
+             [contexts.basic]\nserver = \"{s}\"\nheaders = {{ \"Authorization\" = \"Basic abc\" }}\n"
+        ),
+    )
+    .unwrap();
+    let config = Env::from([("CICADA_CONFIG".to_owned(), file.display().to_string())]);
+    let with = |pairs: &[(&str, &str)]| {
+        let mut env = config.clone();
+        env.extend(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        env
+    };
+    let local = |token: &'static str| health_app(move |ctx| ctx.default_token(token));
+    let last = || seen.lock().unwrap().last().cloned().flatten();
+
+    run(local("local"), &config, &["myapp", "--server", &s, "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Bearer local"), "the default token with --server");
+    run(local("local"), &config, &["myapp", "--server", &s, "--token", "t1", "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Bearer t1"), "the flag wins");
+    run(local("local"), &with(&[("CICADA_TOKEN", "t1")]), &["myapp", "--server", &s, "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Bearer t1"), "the variable wins");
+    run(local("local"), &config, &["myapp", "--context", "own", "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Bearer t1"), "the context's token wins");
+    run(local("local"), &with(&[("CICADA_CONTEXT", "bare")]), &["myapp", "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Bearer local"), "a context with a server and no token");
+    run(local("local"), &config, &["myapp", "--context", "basic", "health-check"]).await.unwrap();
+    assert_eq!(last().as_deref(), Some("Basic abc"), "the context's own Authorization header");
+    run(local("  "), &config, &["myapp", "--server", &s, "health-check"]).await.unwrap();
+    assert_eq!(last(), None, "a blank default token sends none");
+    assert_eq!(seen.lock().unwrap().len(), 7);
+}
+
 /// The arguments of a host command with a flag `--server` of its own.
 #[derive(Debug, clap::Args)]
 struct OwnServer {

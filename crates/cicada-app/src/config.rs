@@ -227,7 +227,8 @@ fn redacted_url(url: &str) -> String {
 /// What a host command of [`crate::App::command`] gets besides its arguments: the server, the token and the headers as
 /// the operator commands resolve them. Each of `--server`, `--context` and `--token` (given before or after the command;
 /// the one after it wins), else `CICADA_SERVER`, `CICADA_CONTEXT` or `CICADA_TOKEN`, else the config file, with the
-/// headers of the context; the host's [`Self::default_server`] comes last, only when none of them gives a server.
+/// headers of the context; the host's [`Self::default_server`] comes last, only when none of them gives a server, and
+/// its [`Self::default_token`] only when none of them gives a token.
 ///
 /// [`Self::server`] and [`Self::client`] resolve on each call, so a command that never calls them never fails for want
 /// of a server. Its `Debug` shows neither the token nor the variables.
@@ -236,18 +237,33 @@ pub struct CommandContext {
     env: Env,
     flags: Overrides,
     default_server: Option<String>,
+    default_token: Option<String>,
 }
 
 impl CommandContext {
     /// The context of the binary called `bin`, with the environment `run_with` got and the global flags.
     pub(crate) fn new(bin: String, env: Env, flags: Overrides) -> Self {
-        Self { bin, env, flags, default_server: None }
+        Self { bin, env, flags, default_server: None, default_token: None }
     }
 
     /// The server when no flag, variable or context gives one, such as `http://127.0.0.1:8080` for a local node. A
     /// current context of the config file wins over it, as the operator's own pick.
     pub fn default_server(mut self, url: impl Into<String>) -> Self {
         self.default_server = Some(url.into());
+        self
+    }
+
+    /// The token when no `--token`, `CICADA_TOKEN` or context gives one, such as the token of a local node. A context
+    /// that gives a server but no token takes it; one whose headers hold `Authorization` keeps that header. It does not
+    /// change the server: [`Self::server`] resolves as without it. A blank token (empty after trimming) counts as none,
+    /// so the requests carry no `Authorization`; `Debug` shows it as `***`.
+    ///
+    /// The token goes to whatever server resolves, and a flag, a variable or a context can name another host than the
+    /// one it belongs to: a host whose token belongs to one server checks [`Self::server`] first, for instance that it
+    /// is on loopback. A request to a loopback address goes through a proxy named by `HTTP_PROXY` or `ALL_PROXY` unless
+    /// `NO_PROXY` covers the host, as for the operator commands.
+    pub fn default_token(mut self, token: impl Into<String>) -> Self {
+        self.default_token = Some(token.into());
         self
     }
 
@@ -273,7 +289,12 @@ impl CommandContext {
 
     fn target(&self) -> anyhow::Result<Target> {
         let config = Config::load(&path(&self.env)?)?;
-        resolve_or(&self.flags, &self.env, &config, &self.bin, self.default_server.as_deref())
+        let mut target = resolve_or(&self.flags, &self.env, &config, &self.bin, self.default_server.as_deref())?;
+        let own_header = target.headers.keys().any(|name| name.eq_ignore_ascii_case(AUTHORIZATION.as_str()));
+        if target.token.is_none() && !own_header {
+            target.token = self.default_token.clone().filter(|token| !token.trim().is_empty());
+        }
+        Ok(target)
     }
 }
 
@@ -285,6 +306,7 @@ impl std::fmt::Debug for CommandContext {
             .field("server", &self.flags.server.as_deref().map(redacted_url))
             .field("token", &self.flags.token.as_ref().map(|_| "***"))
             .field("default_server", &self.default_server.as_deref().map(redacted_url))
+            .field("default_token", &self.default_token.as_ref().map(|_| "***"))
             .finish_non_exhaustive()
     }
 }
@@ -437,6 +459,59 @@ mod tests {
         let text = format!("{context:?}");
         assert!(!text.contains("s3cret") && !text.contains("fl4g") && !text.contains("CICADA"), "{text}");
         assert!(text.contains("http://127.0.0.1:8080"), "{text}");
+    }
+
+    /// app, Scenarios: The host's default token. The operator's token wins over the default. A context with a server
+    /// and no token. A context's own Authorization header. A blank default token. The default token stays hidden.
+    #[test]
+    fn the_host_s_default_token_comes_after_the_flag_the_variable_and_the_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let mut file_config = config();
+        file_config.contexts.insert(
+            "basic".into(),
+            Context {
+                server: "http://basic".into(),
+                headers: BTreeMap::from([("authorization".to_owned(), "Basic abc".to_owned())]),
+                ..Context::default()
+            },
+        );
+        file_config.save(&file).unwrap();
+        let at = |pairs: &[(&str, &str)], flags: Overrides, token: &str| {
+            let mut all = vec![("CICADA_CONFIG", file.to_str().unwrap())];
+            all.extend_from_slice(pairs);
+            CommandContext::new("myapp".into(), env(&all), flags).default_token(token)
+        };
+        let token = |context: &CommandContext| context.target().unwrap().token;
+        let flag = Overrides { token: Some("tf".into()), ..Overrides::default() };
+        let b = [("CICADA_CONTEXT", "b")];
+
+        assert_eq!(token(&at(&b, flag, "local")).as_deref(), Some("tf"), "the flag");
+        let variable = [("CICADA_CONTEXT", "b"), ("CICADA_TOKEN", "te")];
+        assert_eq!(token(&at(&variable, Overrides::default(), "local")).as_deref(), Some("te"), "the variable");
+        assert_eq!(token(&at(&[], Overrides::default(), "local")).as_deref(), Some("ta"), "the context's token");
+        let context = at(&b, Overrides::default(), "local");
+        assert_eq!(token(&context).as_deref(), Some("local"), "a context with a server and no token");
+        assert_eq!(context.server().unwrap(), "http://b", "the server is unchanged");
+        let server = Overrides { server: Some("http://127.0.0.1:9".into()), ..Overrides::default() };
+        let missing = dir.path().join("missing.toml");
+        let context = CommandContext::new("myapp".into(), env(&[("CICADA_CONFIG", missing.to_str().unwrap())]), server);
+        let context = context.default_token("local");
+        assert_eq!(context.server().unwrap(), "http://127.0.0.1:9");
+        assert_eq!(token(&context).as_deref(), Some("local"), "with --server and no context");
+
+        let target = at(&[("CICADA_CONTEXT", "basic")], Overrides::default(), "local").target().unwrap();
+        assert_eq!(target.token, None, "the context's own Authorization header gives the token");
+        assert_eq!(target.headers().unwrap()[AUTHORIZATION], "Basic abc");
+
+        for blank in ["", "  "] {
+            let target = at(&b, Overrides::default(), blank).target().unwrap();
+            assert_eq!(target.token, None, "a blank default token is none");
+            assert!(target.headers().unwrap().get(AUTHORIZATION).is_none());
+        }
+
+        let text = format!("{:?}", at(&b, Overrides::default(), "s3cret"));
+        assert!(!text.contains("s3cret") && text.contains("default_token: Some(\"***\")"), "{text}");
     }
 
     #[test]
