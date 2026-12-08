@@ -26,6 +26,12 @@ up), used by the container actor, if one fits without bending it.
   columns wide (rewrap to 120); the rustdoc of `FolderOutputStore` says its locks guard store values on the same path
   as written (a `..`, a link or another letter case on a case-insensitive file system gives separate locks).
 
+- From the code review of `flow-pool-steps` (2026-12-08): the "Not a child" scenario of `cancel_flow` has no test for
+  a named target that existed; repeating `start_child_in` keeping the run's state and route has no test; `give_back`
+  (`crates/cicada-actors/src/flow/pools.rs` about lines 259-262) looks for a main `{id}:release` before it checks that
+  `id` is a pool request, so a misused `id` with such an entry returns `Ok`; the test that `Release` names the answer's
+  ID covers only the permit pool.
+
 ## Out of scope
 
 - A topic that creates its subscribers by a key from the message (declined, G1 A, 2026-12-07: Factory's inbox actor
