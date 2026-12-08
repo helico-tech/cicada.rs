@@ -13,6 +13,9 @@ of the warning that a new built-in name breaks hosts.
 - The clash check also refuses a host command alias that equals a built-in name, and argument aliases that equal the
   reserved flags.
 - The two rustdoc lines.
+- From the code review of `app-tests-wait-for-node`: `crates/cicada-app/tests/cli.rs` (`nodes_types_and_health`, about
+  line 437) reads the node list right after `system.start()`; low risk on its single-threaded runtime, but it can
+  wait for the row the same way.
 
 ## Out of scope
 
