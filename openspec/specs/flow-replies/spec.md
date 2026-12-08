@@ -274,9 +274,10 @@ cause a committed received decision. The first latch and predecessor decode-erro
 ### Requirement: Reply and timeout races follow actual mailbox handling order
 
 A deadline SHALL be the earliest time timeout may be selected, not a reply acceptance cutoff. Reply turns SHALL
-close eligible open waits when enough replies are present, without reading the clock. Mailbox ordering SHALL remain (deliverAt,seq). Once a
-choice commits it SHALL NOT change; later replies for a closed wait SHALL be ignored before value checks. Timeout
-SHALL NOT cancel target work or perform cleanup.
+close eligible open waits when enough replies are present, deciding without the clock; they only record their claim
+time as the wait's `at` (ADR 0093). Mailbox ordering SHALL remain (deliverAt,seq). Once a choice commits it SHALL NOT
+change; later replies for a closed wait SHALL be ignored before value checks. Timeout SHALL NOT cancel target work or
+perform cleanup.
 
 #### Scenario: Equal delivery times
 
@@ -288,6 +289,7 @@ SHALL NOT cancel target work or perform cleanup.
 
 - **WHEN** a timer was purged or cancelled and an eligible reply making the wait sufficient is handled after until while the wait remains open
 - **THEN** received commits and arms now using that reply's correlation
+- **AND** the wait's `at` is the reply turn's claim time, after its `until`
 
 #### Scenario: Late reply after timeout
 
