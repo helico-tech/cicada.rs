@@ -9,13 +9,15 @@ moves: a correction is a new version.
 
 ## 0.32.0 — unreleased
 
-A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder;
-the HTTP client waits for an actor's state with one call; and container outputs get a store on files under a folder,
-ready for production. Every flow's contract changes: the nodes and workers of a flow type upgrade in one maintenance
-window. A host adds commands of its own to an `App` binary, and sets the help, the tokens and the log filter of its nodes.
+A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder,
+and each journal entry keeps the time of its turn, so a host shows a run's progress without steps that record the
+clock; the HTTP client waits for an actor's state with one call; container outputs get a store on files under a
+folder, ready for production; and a host adds commands of its own to an `App` binary and sets the help, the tokens and
+the log filter of its nodes. Every flow's contract changes: the nodes and workers of a flow type upgrade in one
+maintenance window.
 
-**BREAKING** for hosts of flows: every flow type's contract hash changes, and Rust code that builds a `FlowState` by
-all its fields adds `rerun: false`.
+**BREAKING** for hosts of flows: every flow type's contract hash changes, Rust code that builds a `FlowState` by all
+its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fields adds `at: None`.
 
 ### Changed
 
@@ -30,6 +32,19 @@ all its fields adds `rerun: false`.
   `rerun_reads_false_when_absent_and_is_written_only_when_true` in `crates/cicada-actors/src/flow.rs`,
   `the_contract_of_a_test_flow_matches_its_fixture` in `crates/cicada-actors/tests/wire_formats.rs`, and the sample
   service's contract snapshots.
+- **BREAKING** `cicada-actors`: each `JournalEntry` variant gains `at: Option<Timestamp>` (ADR 0093), wire `at`, written
+  only when set: the store time at the claim of the turn that saved the entry, or, for a closed wait, of the turn that
+  closed it. An entry saved before reads `None` and writes back without it, so stored runs decode as before. The field
+  is in the state schema, so every flow type's contract hash changes again, together with ADR 0092's `rerun` (the test
+  flow's is now `sha256:2b4dc7d869f2f5a751468f19f012cb4c142c7f01152def1209b1af94f2d45920`): one maintenance window or
+  a new type name covers both. Restored running and cancelling runs are created with `"rerun": true`. A `JournalEntry`
+  literal adds `at: None`, and a pattern that names every field adds `..`. A reply turn that closes a wait still
+  decides without the clock and only records its claim time. Covered by the journal time tests of
+  `crates/cicada-actors/tests/flow.rs` (`each_new_entry_keeps_the_claim_time_of_its_turn_and_a_timeout_sets_its_own`
+  to `an_old_journal_keeps_no_times_and_its_open_wait_takes_the_time_of_its_close`),
+  `an_entry_without_a_time_reads_none_and_is_written_without_it` and `replay_ignores_the_time_of_an_entry` in
+  `crates/cicada-actors/src/flow.rs`, `the_contract_of_a_test_flow_matches_its_fixture`, the sample service's contract
+  snapshots and its state sample `flow-onboarding/timed.json`.
 
 ### Added
 
@@ -44,6 +59,16 @@ all its fields adds `rerun: false`.
   flow code on it. Covered by the tests of `crates/cicada-actors/tests/flow.rs` from
   `a_run_without_failures_sees_false_at_every_step` to
   `a_run_created_marked_with_progress_sees_true_at_its_first_new_step`, and the doctest of `Step::may_have_run`.
+- `cicada-actors`: `JournalEntry::at()` gives an entry's time (ADR 0093). `FlowState::at(id)` gives the time of the
+  main entry `id`, `None` for no such entry or one saved before 0.32.0. `FlowState::selected_reply::<T>(id)` gives the
+  kept reply to the main request `id`, decoded, once a closed wait of either journal selected it (a cleanup wait on a
+  main request included), `Some(Err(..))` when it does not decode, and `None` for an id that is no main request or
+  while no closed wait selected it (an open wait, a reply kept early, a first wait's loser, a reply a timed-out wait did
+  not get). `FlowState::open_wait()` gives the wait the run is parked in or waits out: the last main entry while
+  running, or the last cleanup entry while cancelling, when it is a wait without an outcome; `None` otherwise, also for
+  the interrupted main wait of a cancelling or ended run. Covered by the doctests of the three readers and
+  `the_state_gives_an_entrys_time_its_open_wait_and_the_reply_its_wait_selected` to
+  `a_cleanup_wait_on_a_main_request_is_the_open_wait_and_selects_its_reply` in `crates/cicada-actors/tests/flow.rs`.
 - `cicada-app`: `App::command(name, about, run)` adds a command of the host next to the built-in ones, also in a
   binary without types. A `clap::Args` type parses its arguments; `run` is async and gets them and a `CommandContext`,
   whose `server()` and `client(timeout)` find the server, token and headers as the operator commands do

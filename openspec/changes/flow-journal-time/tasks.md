@@ -34,7 +34,7 @@ written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-atte
   due on a second claim passes on `may_have_run()` without the mark. Verify: `cargo test -p cicada-actors --test
   wire_formats`; `cargo test -p cicada-sample-service --test contract_snapshots --test state_samples`; `cargo test -p
   cicada-examples --test samples --test flow_onboarding` (the 0.17 state fixture still reads).
-- [ ] 4. **Changelog and handoff.** Lines under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version): the
+- [x] 4. **Changelog and handoff.** Lines under the `0.32.0` section of `CHANGELOG.md` (see builder.md, Version): the
   field `at` with `JournalEntry::at`, and `FlowState::at`, `selected_reply` and `open_wait`, under Added; a
   **BREAKING** line naming ADR 0093: every flow's contract hash changes again (with ADR 0092's), `at: None` in
   `JournalEntry` literals and `..` in patterns that name every field. `docs-handoff.md` (template in
