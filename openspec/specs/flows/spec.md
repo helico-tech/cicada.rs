@@ -764,10 +764,12 @@ the `take_*` step `id` got `granted`, and SHALL save nothing otherwise. It SHALL
 
 ### Requirement: A cleanup gives back what the main code took
 
-`Cleanup::give_back(id)` SHALL decide from the main journal alone: nothing with no main request `id` or a main
-`{id}:release`; `Release` with the answer's ID after a main `granted`. When no closed main wait names the request it
-SHALL send `Cancel` with the request's message id under `{id}:cancel`, wait under `{id}:wait`, and send `Release`
-under `{id}:release` if that wait got `granted`. After `refused`, `cancelled` or `gone` it SHALL send nothing.
+`Cleanup::give_back(id)` SHALL decide from the main journal alone: nothing with no main entry `id`; a main entry
+`id` that is no request to a permit or placement pool SHALL fail the turn for good, with or without a main
+`{id}:release`; for a pool request, nothing with a main `{id}:release`, and `Release` with the answer's ID after a main
+`granted`. When no closed main wait names the request it SHALL send `Cancel` with the request's message id under
+`{id}:cancel`, wait under `{id}:wait`, and send `Release` under `{id}:release` if that wait got `granted`. After
+`refused`, `cancelled` or `gone` it SHALL send nothing.
 
 #### Scenario: Cancelled while queued
 
@@ -798,6 +800,12 @@ under `{id}:release` if that wait got `granted`. After `refused`, `cancelled` or
 
 - **WHEN** `take_place` returned `gone`, and the run is then cancelled
 - **THEN** `give_back` sends nothing
+
+#### Scenario: Not a take, with or without a release
+
+- **WHEN** the main journal holds a step `permit`, with or without an entry `permit:release`, and the cleanup calls
+  `give_back("permit")`
+- **THEN** the turn fails for good, and nothing is sent to a pool
 
 ### Requirement: An actor starts a child flow with itself as the caller
 
