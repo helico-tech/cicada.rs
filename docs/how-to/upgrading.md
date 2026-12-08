@@ -281,6 +281,19 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.32.1
+
+Version 0.32.1 breaks no API: `CommandContext::default_token` and `cicada_app::Exit` are additive, and the store
+schema, the HTTP API, the guarantees and the contracts do not change. Two behaviours of `App` change:
+
+- **An empty `RUST_LOG` no longer silences a node.** `RUST_LOG=` or a blank value now counts as unset for `serve` and
+  `worker`, so the host's `App::log_default` or `info,sqlx=warn` applies. A node that should log nothing sets
+  `RUST_LOG=off`.
+- **Aliases and flags of host commands are checked.** A host command alias that is the name or alias of a built-in or
+  another host command, a subcommand flag that two host commands share, or a subcommand flag or argument alias that is
+  a reserved flag now fails every command line with exit code 2, `serve` included. The error names the command and the
+  alias or flag: rename it before you deploy ([refused names and flags](../guide/app.md#commands-of-the-host)).
+
 ## Upgrade to 0.32.0
 
 **Version 0.32.0 changes the contract of every flow type, once for two changes.** The flow state gains `rerun`, the

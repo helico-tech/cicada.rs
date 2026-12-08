@@ -119,6 +119,14 @@ fn main() -> std::process::ExitCode {
 
 - **Exit codes.** `Ok` exits 0; `Err` exits 1, printed as `error: …`; arguments the type refuses are a usage error, 2,
   and `run` is not called. A panic propagates.
+- **An exit code of its own.** From 0.32.1 a command that has printed its outcome and must still exit non-zero returns
+  `cicada_app::Exit(code)`, as `Err(Exit(1).into())` or `Err(Exit(1))?`: the binary exits with that code and prints
+  nothing on standard error. `run_with` gives `Err(AppError::Failed(_))` whose `exit_code()` is the code. Only an
+  `Exit` returned as it is counts. Under `.context(…)`, in the `source()` chain of another error, wrapped by
+  `anyhow::Error::msg` or boxed, it is an ordinary error (`error: …` with every message, exit code 1), so the host's
+  own words are never dropped. It works for host commands only: an `Exit` from a start hook, `App::tokens_with` or
+  `App::node_config_for` is an ordinary error (`error: exit code 4`, exit code 1), and one from a task of `App::task`
+  is handled as any other task error. A code of 0 is allowed; callers read 2 as a usage error.
 - **Help.** `myapp --help` lists the host's commands after the built-in ones and before `help`, in the order of the
   calls, with the host's `about`. The host's `name` and `about` win over the type's `#[command(name, about)]`; a long
   help from the type's doc comment stays the long help of `myapp run --help`, which also shows the type's arguments
@@ -129,16 +137,66 @@ fn main() -> std::process::ExitCode {
   Bearer <token>` and the context's headers, with the timeout on each request. They resolve on each call, so a command
   that never calls them never fails for want of a server. With no server at all they fail with the operator commands'
   hint. The context's `Debug` shows no token and no variable.
+- **Default token.** From 0.32.1 `ctx.default_token(token)` gives the token when no `--token`, `CICADA_TOKEN` or
+  context gives one, such as the token of a local node. A context with a server and no token takes it; a context whose
+  headers hold `Authorization` keeps that header. It does not change the server. A blank token counts as none, so the
+  requests carry no `Authorization`, and the context's `Debug` shows it as `***`. The token goes to whatever server
+  resolves, and a flag, a variable or a context can name another host than the one it belongs to: check
+  `ctx.server()` first, as in the example below.
 - **Not a node command.** `cicada_app::node_command` answers no for it, so `run` sets up no logging and no signal
   handler: Ctrl-C ends the process.
-- **Refused names and flags.** Before it reads any command line, help and version included, the binary exits 2,
-  naming the command, for a host command named as a built-in one (`serve`, `worker`, any operator command, `tui`,
-  `help`, whatever the features and the types), two host commands with one name, or a type whose arguments use the id,
-  long or short flag of `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. This
-  fails every command line, `serve` included. For a default server, use `default_server`, not a `--server` of your
-  own. The subcommands of the host's type are not checked.
+- **Refused names and flags.** Before it reads any command line, help and version included, the binary exits 2 and
+  names the command and the name, alias or flag, when:
+  - a host command's name or alias, hidden or visible, is the name or alias of a built-in command (`serve`, `worker`,
+    any operator command, `tui`, `help`, whatever the features and the types) or of another host command;
+  - two host commands share a subcommand flag (`short_flag`, `long_flag` or one of their aliases);
+  - a host command's own subcommand flag, or an argument's id, long or short flag, or alias (long or short, hidden or
+    visible), is a reserved flag: `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or
+    `-V`/`--version`.
+
+  This fails every command line, `serve` included; from 0.32.1 the check covers aliases and subcommand flags. For a
+  default server, use `default_server`, not a `--server` of your own. The subcommands of the host's type are not
+  checked.
 - **Later versions.** A built-in command or global flag that a later version adds breaks a host that uses its name:
   that binary then exits 2 on every command line. Such a version lists it as a breaking change.
+
+A command for a local node can send that node's token and report a failure through its exit code. This one adds the
+token only when the server it resolves is on loopback, prints the number of failed outcomes and exits 1 when there are
+any:
+
+```rust,no_run
+use std::time::Duration;
+
+use cicada_app::Exit;
+
+/// Counts the failed outcomes of the local node.
+#[derive(clap::Args)]
+struct FailuresArgs {}
+
+fn main() -> std::process::ExitCode {
+    cicada_app::App::new()
+        .command("failures", "Count the failed outcomes", |_: FailuresArgs, ctx| async move {
+            let ctx = ctx.default_server("http://127.0.0.1:8080");
+            let server = reqwest::Url::parse(&ctx.server()?)?;
+            let host = server.host_str().unwrap_or_default().trim_matches(['[', ']']);
+            let ctx = if host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+                let token = std::fs::read_to_string(".myapp/token").unwrap_or_default();
+                ctx.default_token(token.trim())
+            } else {
+                ctx
+            };
+            let failed = ctx.client(Duration::from_secs(30))?.stats("").await?.failed.unwrap_or(0);
+            println!("{failed} failed");
+            if failed == 0 { Ok(()) } else { Err(Exit(1).into()) }
+        })
+        .run()
+}
+```
+
+`reqwest::Url` comes from the `reqwest` crate. A missing or empty token file gives a blank token, so the request goes
+without one. `server()` and `client()` each read the config file, so a file changed between the two calls is not
+noticed. A request to a loopback address still goes through a proxy named by `HTTP_PROXY` or `ALL_PROXY` unless
+`NO_PROXY` covers the host, as for the operator commands.
 
 ### Authentication
 
@@ -297,8 +355,10 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options.
 On an unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after
 one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`. When it is
-unset or does not parse, the filter is the host's `App::log_default(directives)` (from 0.32.0, the syntax of
-`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins, a blank one too.
+unset, blank or does not parse, the filter is the host's `App::log_default(directives)` (from 0.32.0, the syntax of
+`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins. From 0.32.1 an empty or
+blank one counts as unset, and so do blank directives of `App::log_default`; before, `RUST_LOG=` silenced `serve` and
+`worker`. For no logs, set `RUST_LOG=off`.
 Directives of `App::log_default` that do not parse fail `serve` and `worker` with exit code 2 before the store opens,
 whatever `RUST_LOG` says, and the error names `App::log_default`; other commands do not check them. The target
 `bollard` never logs below `info`, whatever `RUST_LOG` says, as its debug lines hold container secrets;
@@ -462,7 +522,9 @@ Resolve each field independently:
 
 In a [command of the host](#commands-of-the-host), `CommandContext::default_server(url)` adds a last source for the
 server: it applies only when neither `--server`, `CICADA_SERVER` nor a context (named, or the config's current one)
-gives one. The operator commands have no default. With no server at all, the context fails with the operator
+gives one. From 0.32.1 `CommandContext::default_token(token)` likewise adds a last source for the token: it applies
+only when neither `--token`, `CICADA_TOKEN` nor the context gives one, and an `Authorization` header of the context
+counts as one. The operator commands have neither default. With no server at all, the context fails with the operator
 commands' hint: ``no server: pass --server, set CICADA_SERVER, or add a context with `myapp config set-context` ``.
 
 Context headers/token still apply when its URL is overridden. A missing file is empty; an unreadable file or unknown
