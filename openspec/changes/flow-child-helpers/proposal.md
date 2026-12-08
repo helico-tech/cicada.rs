@@ -23,7 +23,7 @@ and waiting for its end, and reading which run an outcome belongs to. The owner 
 
 ## Order
 
-After `flow-pool-steps`. Before `client-wait-state`.
+After `flow-pool-steps`. Before `pool-ensure`.
 
 ## Impact
 

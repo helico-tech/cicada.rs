@@ -25,7 +25,7 @@ One of these, to decide in the change loop:
 
 ## Order
 
-After `member-probe-timeout`. Before `poll-helper`.
+After `app-command-aliases`. Before `poll-helper`.
 
 ## Impact
 

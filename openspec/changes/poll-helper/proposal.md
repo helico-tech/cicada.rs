@@ -20,6 +20,12 @@ up), used by the container actor, if one fits without bending it.
 - Its shape: a state struct with methods a host calls from its `handle`, or a helper over `Turn`.
 - Its place: `cicada-actors`, which `cicada-containers` depends on already.
 
+## Small findings
+
+- From the code review of `folder-output-store` (2026-12-08): `crates/cicada-containers/src/lib.rs` line 7 is 190
+  columns wide (rewrap to 120); the rustdoc of `FolderOutputStore` says its locks guard store values on the same path
+  as written (a `..`, a link or another letter case on a case-insensitive file system gives separate locks).
+
 ## Out of scope
 
 - A topic that creates its subscribers by a key from the message (declined, G1 A, 2026-12-07: Factory's inbox actor

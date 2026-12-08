@@ -22,7 +22,7 @@ change of its own.
 
 ## Order
 
-After `scheduler-slot`. Before `actor-last-turn`.
+After `scheduler-slot`. Before `app-tests-wait-for-node`.
 
 ## Impact
 
