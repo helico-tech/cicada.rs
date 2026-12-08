@@ -19,7 +19,7 @@ Normal lane. Version: 0.32.0. Follow `design.md`; the spec is `specs/container-o
   set back by `File::set_modified`: 31 days with 30 removes and `expire` gives 1, 29 keeps; a file, a link and a folder
   `notes` in `containers/` stay; no retention removes nothing; a missing `containers/` gives 0; a folder with only
   `tmp/` counts by its own time (`#[cfg(unix)]`).
-- [ ] 3. **Changelog and handoff.** An Added line under `## 0.32.0 — unreleased` in `CHANGELOG.md` (start the section
+- [x] 3. **Changelog and handoff.** An Added line under `## 0.32.0 — unreleased` in `CHANGELOG.md` (start the section
   if it is not there; see builder.md, Version), naming the tests that cover it; `docs-handoff.md` from the design's
   Docs section. No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify:
   `cargo test -p cicada-examples --test docs`.

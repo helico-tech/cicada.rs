@@ -9,7 +9,8 @@ moves: a correction is a new version.
 
 ## 0.32.0 — unreleased
 
-The HTTP client waits for an actor's state with one call.
+The HTTP client waits for an actor's state with one call, and container outputs get a store on files under a
+folder, ready for production.
 
 ### Added
 
@@ -22,6 +23,20 @@ The HTTP client waits for an actor's state with one call.
   zero is `ClientError::Invalid`, before any request. The turn source, `HttpActorApi` and the retries of a send share
   one crate-private rule for what is unavailable; their classification is unchanged. Covered by the `wait_state_`
   tests of `crates/cicada-client/tests/client.rs`.
+- `cicada-containers`: `FolderOutputStore`, an `OutputStore` on files under a folder, exported without a feature.
+  `FolderOutputStore::new(root)` touches no disk; `folder(container)` gives a container's folder,
+  `<root>/containers/<safe name>`, where the safe name is the name's first 64 characters in lower case, `-` and 16 hex
+  digits of its SHA-256, so `Job` and `job` stay apart on a case-insensitive file system. The layout is stable and is
+  that of Factory's store, so its folders read back: `logs.ndjson` (one synced record per append, a cut-off record is
+  not read and the next append drops it), `files.json`, `blobs/<sha256>` and `tmp/`, with whole writes renamed into
+  place. One process writes a root (one node, or every writer pinned to the node that has it); a root on a mount shared
+  by several nodes is not supported, the exception to the `OutputStore` promise that the append guard holds on other
+  nodes. `with_retention_days(NonZeroU32)` and `expire()`, called by the host such as from an hourly `App::task`,
+  remove container folders whose last write is at least that many days old, for outputs whose actor is gone. Covered by
+  the tests of `crates/cicada-containers/src/outputs/folder/tests.rs` (`check_output_store` twice beside another
+  container, a folder written in the layout read back, the safe-name vectors, case kept apart, a cut-off append, two
+  store values whose parallel appends give one `Conflict`, an equal and a replaced `put_file`, a damaged index, a
+  missing root, and `expire` with file times set back) and the doctest of `FolderOutputStore`.
 
 ## 0.31.0 — 2026-12-07
 
