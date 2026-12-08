@@ -37,4 +37,9 @@ None. No doctest, link, guarantee row or skill route changes.
 
 ## Status
 
-See the report of the build for the check results. All text above is proposed; no protected prose was written.
+`cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy -p
+cicada-actors -p cicada-containers --all-targets --all-features -- -D warnings` clean; `cargo test -p cicada-actors
+--all-features` 965 passed; `cargo test -p cicada-containers --all-features` 387 passed; `cargo test -p
+cicada-examples --doc` 77, `--test docs` 11, `--test skill` 18 passed; `cargo test --workspace` with PostgreSQL 4,310
+passed, 0 failed; `openspec validate give-back-check --strict` valid. All text above is proposed; no protected prose
+was written.

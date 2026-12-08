@@ -32,7 +32,7 @@ it is not in `CHANGELOG.md` when you rebase, add your lines under an `unreleased
   `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`): the guide's `give_back` text already
   matches, so it asks for the upgrade-guide line of the fix only. No edit to `README.md`, `AGENTS.md` or the guides.
   Verify: `cargo test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-containers --all-features`;
   `cargo test -p cicada-examples --doc`; `cargo test --workspace`; `openspec validate give-back-check --strict`;
   commit. No E2E class: the change touches no HTTP crate, `sample-service/`, `e2e/` or the `serve` and `worker`
