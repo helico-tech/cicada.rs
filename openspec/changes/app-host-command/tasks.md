@@ -40,7 +40,7 @@ Everything is in `crates/cicada-app`.
   `App::run_async` hand them to the logging only when they parse. Rustdoc on `App::log_default` and `App::run`.
   Verify: unit tests in `src/logging.rs` (the filter order, `bollard` capped) and `run_with` tests for every scenario
   of "The host sets the default log filter".
-- [ ] 6. **Reference, changelog and handoffs.** `cargo test -p cicada-app --features tui cli_reference` passes with
+- [x] 6. **Reference, changelog and handoffs.** `cargo test -p cicada-app --features tui cli_reference` passes with
   `docs/reference/cli.md` unchanged; if it does change, regenerate it with `CICADA_UPDATE_CLI=true`, commit it and
   say why in the report. Lines under the `0.32.0` section of `CHANGELOG.md`, Added (see builder.md, Version): one for
   `App::command` and `CommandContext`, saying that from now on a new built-in command is a breaking change for hosts
