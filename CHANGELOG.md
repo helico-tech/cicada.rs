@@ -41,11 +41,12 @@ A host command can give a default token for its server and exit with a code of i
   `the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default` in `crates/cicada-app/src/logging.rs`.
 - `cicada-app`: the check of host commands covers aliases. A host command whose alias (hidden or visible) is a built-in
   command's name or alias or another host command's name or alias, that shares a subcommand flag or flag alias with
-  another host command, whose own `short_flag`, `long_flag` or their aliases is a reserved flag, or whose arguments have an alias of a reserved flag (`--context`, `--server`, `--token`,
-  `-o`/`--output`, `-h`/`--help`, `-V`/`--version`) now fails every command line with exit code 2, naming the command
-  and the alias or flag. Covered by `host_commands_that_shadow_a_built_in_one_are_refused` and
-  `the_built_in_names_hold_the_aliases_of_the_tree` in `crates/cicada-app/src/command.rs` and
-  `a_host_command_that_shadows_a_built_in_one_fails_every_command_line` in `crates/cicada-app/tests/cli.rs`.
+  another host command, whose own `short_flag`, `long_flag` or their aliases is a reserved flag, or whose arguments have
+  an alias of a reserved flag (`--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help`, `-V`/`--version`) now
+  fails every command line with exit code 2, naming the command and the alias or flag. Covered by
+  `host_commands_that_shadow_a_built_in_one_are_refused` and `the_built_in_names_hold_the_aliases_of_the_tree` in
+  `crates/cicada-app/src/command.rs` and `a_host_command_that_shadows_a_built_in_one_fails_every_command_line` in
+  `crates/cicada-app/tests/cli.rs`.
 
 ## 0.32.0 — 2026-12-08
 

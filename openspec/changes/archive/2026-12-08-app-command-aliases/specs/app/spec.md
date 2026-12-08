@@ -6,9 +6,9 @@ Before it reads any command line, the binary SHALL fail with exit code 2, naming
 final name or one of its aliases, visible or hidden, is a built-in command's name or alias (`serve`, `worker`, an
 operator command, `tui`, `help`, whatever features and types), when two host commands share a name or one's name or
 alias is another's name or alias, when two host commands share a short or long subcommand flag or flag alias, when the
-host command's own short or long flag or one of their aliases is one of the reserved flags, or when the host type's arguments use the id, flag or alias, long or short, visible or hidden, of
-`--context`, `--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands SHALL not be
-checked.
+host command's own short or long flag or one of their aliases is one of the reserved flags, or when the host type's
+arguments use the id, flag or alias, long or short, visible or hidden, of `--context`, `--server`, `--token`, `-o`,
+`-h`/`--help` or `-V`/`--version`. The type's own subcommands SHALL not be checked.
 
 #### Scenario: The name of an operator command
 

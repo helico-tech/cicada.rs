@@ -1065,10 +1065,10 @@ with `App::tokens`, `App::tokens_with` or `App::host_auth()` SHALL fail it the s
 ### Requirement: A host adds a command of its own
 
 `App::command(name, about, run)` SHALL add a command named `name` that parses its arguments with the host's
-`clap::Args` type and runs `run` with them and a `CommandContext`. `Ok` SHALL give exit code 0, `Err` exit code 1,
-refused arguments exit code 2 without calling `run`. The top help SHALL list it as `name` with `about`, before `help`,
-whatever name and about the type's attributes give. `node_command` SHALL not count it; `App::run` and `App::run_async` SHALL set up no logging
-for it.
+`clap::Args` type and runs `run` with them and a `CommandContext`. `Ok` SHALL give exit code 0, `Err` exit code 1 with
+the error printed, unless the error is an `Exit` with a code of its own; refused arguments exit code 2 without calling
+`run`. The top help SHALL list it as `name` with `about`, before `help`, whatever name and about the type's attributes
+give. `node_command` SHALL not count it; `App::run` and `App::run_async` SHALL set up no logging for it.
 
 #### Scenario: A host command runs
 
@@ -1077,7 +1077,7 @@ for it.
 
 #### Scenario: A host command fails
 
-- **WHEN** `run` returns an error
+- **WHEN** `run` returns an error that is no `Exit`
 - **THEN** the command fails with exit code 1 and prints the error
 
 #### Scenario: Arguments the host's type refuses
@@ -1106,8 +1106,11 @@ for it.
 
 A `CommandContext` SHALL resolve the server, context and token from `--context`, `--server` and `--token`, given
 before or after the command, else from `CICADA_SERVER`, `CICADA_CONTEXT` and `CICADA_TOKEN`, else from the config
-file, with the context's headers. Its `default_server` SHALL apply only when none of them gives a server. `client`
-SHALL send the token and headers and give up after its timeout. A host command SHALL refuse `-o`.
+file, with the context's headers. Its `default_server` SHALL apply only when none of them gives a server. Its
+`default_token` SHALL apply only when none of them gives a token, also when a context gives the server; a context
+whose headers hold `Authorization` gives a token. It SHALL not change the server, and a blank default token SHALL count
+as none. `Debug` SHALL show the default token as `***`.
+`client` SHALL send the token and headers and give up after its timeout. A host command SHALL refuse `-o`.
 
 #### Scenario: The host's default server
 
@@ -1125,6 +1128,40 @@ SHALL send the token and headers and give up after its timeout. A host command S
 - **WHEN** `CICADA_TOKEN` is `t1` and `run` calls the server through `client`
 - **THEN** each request carries `Authorization: Bearer t1`
 
+#### Scenario: The host's default token
+
+- **WHEN** a host command's context has `default_token("local")`, `--server` names a server, no flag, variable or
+  context gives a token, and `run` calls the server through `client`
+- **THEN** each request carries `Authorization: Bearer local`, and `server()` gives the server of `--server`
+
+#### Scenario: The operator's token wins over the default
+
+- **WHEN** a host command's context has `default_token("local")`, and `--token`, `CICADA_TOKEN` or the chosen context
+  gives the token `t1`
+- **THEN** each request carries `Authorization: Bearer t1`
+
+#### Scenario: A context with a server and no token
+
+- **WHEN** a host command's context has `default_token("local")`, and the current context of the config file gives a
+  server but no token
+- **THEN** each request to that server carries `Authorization: Bearer local`
+
+#### Scenario: A context's own Authorization header
+
+- **WHEN** a host command's context has `default_token("local")`, and the current context of the config file gives a
+  server, no token, and the header `Authorization: Basic abc`
+- **THEN** each request carries `Authorization: Basic abc`
+
+#### Scenario: A blank default token
+
+- **WHEN** a host command's context has `default_token("  ")`, and no flag, variable or context gives a token
+- **THEN** the requests carry no `Authorization` header
+
+#### Scenario: The default token stays hidden
+
+- **WHEN** a host command formats its context with `{:?}` after `default_token("s3cret")`
+- **THEN** the text shows `***` and not `s3cret`
+
 #### Scenario: No server
 
 - **WHEN** no flag, variable, context or default gives a server
@@ -1138,9 +1175,12 @@ SHALL send the token and headers and give up after its timeout. A host command S
 ### Requirement: A host command never shadows a built-in one
 
 Before it reads any command line, the binary SHALL fail with exit code 2, naming the command, when a host command's
-final name is a built-in command's (`serve`, `worker`, an operator command, `tui`, `help`, whatever features and
-types), when two host commands share a name, or when the host type's arguments use the id or flag of `--context`,
-`--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands SHALL not be checked.
+final name or one of its aliases, visible or hidden, is a built-in command's name or alias (`serve`, `worker`, an
+operator command, `tui`, `help`, whatever features and types), when two host commands share a name or one's name or
+alias is another's name or alias, when two host commands share a short or long subcommand flag or flag alias, when the
+host command's own short or long flag or one of their aliases is one of the reserved flags, or when the host type's
+arguments use the id, flag or alias, long or short, visible or hidden, of `--context`, `--server`, `--token`, `-o`,
+`-h`/`--help` or `-V`/`--version`. The type's own subcommands SHALL not be checked.
 
 #### Scenario: The name of an operator command
 
@@ -1157,15 +1197,41 @@ types), when two host commands share a name, or when the host type's arguments u
 - **WHEN** a host adds two commands named `run`
 - **THEN** every command line fails with exit code 2, and the error names `run`
 
+#### Scenario: An alias with a built-in name
+
+- **WHEN** the host command `run` has the alias `get`, or the visible alias `serve`
+- **THEN** every command line fails with exit code 2, and the error names `run` and the alias
+
+#### Scenario: A command flag that is a reserved flag
+
+- **WHEN** the host command `run` has the long flag `server`, or the short flag `V`
+- **THEN** every command line fails with exit code 2, and the error names `run` and the flag
+
 #### Scenario: A server flag of the host's own
 
 - **WHEN** the arguments of the host command `run` have a flag `--server`
 - **THEN** every command line fails with exit code 2, and the error names `run` and `--server`
 
+#### Scenario: An argument alias that is a reserved flag
+
+- **WHEN** an argument of the host command `run` has the alias `server`, or the short alias `V`
+- **THEN** every command line fails with exit code 2, and the error names `run` and `--server` or `-V`
+
 #### Scenario: A version flag of the host's own
 
 - **WHEN** the arguments of the host command `run` have a flag `-V`
 - **THEN** every command line fails with exit code 2, and the error names `run` and `-V`
+
+#### Scenario: An alias of one host command is another's name
+
+- **WHEN** the host commands `run` and `go` exist and `go` has the alias `run`
+- **THEN** every command line fails with exit code 2, and the error names `go` and the alias
+
+#### Scenario: Two host commands with one subcommand flag
+
+- **WHEN** the host commands `run` and `go` exist, `run` has the long flag `start`, and `go` has the long flag alias
+  `start`
+- **THEN** every command line fails with exit code 2, and the error names `run`, `go` and `--start`
 
 ### Requirement: The host adds to the help of serve and worker
 
@@ -1218,10 +1284,12 @@ with exit code 2 without calling `f`. An error of `f` SHALL fail `serve` with ex
 
 ### Requirement: The host sets the default log filter
 
-`App::log_default(directives)` SHALL replace `info,sqlx=warn` in `run`'s logging when `RUST_LOG` is unset or does
-not parse, with the cap on `bollard` kept; a `RUST_LOG` that parses SHALL win. Directives that do not parse SHALL fail
-`serve` and `worker` with exit code 2 before anything starts, also in `run_with` and whatever `RUST_LOG` says, naming
-`App::log_default`. Other commands SHALL not check them. The last call SHALL win.
+The logging of `serve` and `worker` in `run` SHALL take `RUST_LOG` when it parses and is not blank; a `RUST_LOG` that is
+empty or only spaces SHALL count as unset. When `RUST_LOG` is unset, blank or does not parse,
+`App::log_default(directives)` SHALL replace `info,sqlx=warn`, with the cap on `bollard` kept; without it, or when its
+directives are blank, the filter SHALL be `info,sqlx=warn`. Directives that do not parse SHALL fail `serve` and `worker`
+with exit code 2 before anything starts, also in `run_with` and whatever `RUST_LOG` says, naming `App::log_default`.
+Other commands SHALL not check them. The last call SHALL win.
 
 #### Scenario: The host's default
 
@@ -1238,6 +1306,21 @@ not parse, with the cap on `bollard` kept; a `RUST_LOG` that parses SHALL win. D
 - **WHEN** the host gives `App::log_default("info,myapp=debug")` and `RUST_LOG` does not parse
 - **THEN** the host's directives filter the log
 
+#### Scenario: A blank RUST_LOG
+
+- **WHEN** the host gives `App::log_default("info,myapp=debug")` and `RUST_LOG` is empty or only spaces
+- **THEN** the host's directives filter the log: a `debug` event of `myapp` reaches it
+
+#### Scenario: A blank RUST_LOG without the host's directives
+
+- **WHEN** the host gives no `App::log_default` and `RUST_LOG` is empty
+- **THEN** `info,sqlx=warn` filters the log: an `info` event of `cicada` reaches it, and a `debug` event does not
+
+#### Scenario: Blank directives of the host
+
+- **WHEN** the host gives `App::log_default("")` and `RUST_LOG` is unset
+- **THEN** `info,sqlx=warn` filters the log
+
 #### Scenario: Bad directives
 
 - **WHEN** the host gives `App::log_default("myapp=loud")`, and the binary runs `serve --store a.db` or
@@ -1248,3 +1331,41 @@ not parse, with the cap on `bollard` kept; a `RUST_LOG` that parses SHALL win. D
 
 - **WHEN** the host gives directives that do not parse, and the binary runs `get actors`
 - **THEN** the command is not refused for them
+
+### Requirement: A host command chooses its exit code
+
+When the error of a host command of `App::command` is a `cicada_app::Exit(code)` returned as it is (the outermost
+error, not under `.context()` nor in a `source()` chain), the binary SHALL exit with `code` and print no `error:` line.
+Any other error SHALL stay as it is: `error: …` and exit code 1. Only host commands SHALL do so.
+
+#### Scenario: A host command exits with its own code
+
+- **WHEN** a host command prints a failed run to standard output and returns `Err(Exit(3).into())`
+- **THEN** the binary exits with code 3, its standard output holds the run, and nothing is printed to standard error
+
+#### Scenario: Through a context
+
+- **WHEN** a host command returns `Exit(3)` wrapped by `.context("the run failed")`
+- **THEN** the binary prints `error: the run failed: exit code 3` and exits with code 1
+
+#### Scenario: Deeper in the chain
+
+- **WHEN** a host command returns an error of its own type whose `source()` is `Exit(3)`
+- **THEN** the binary prints `error: ` and the error's message ending with `: exit code 3`, and exits with code 1
+
+#### Scenario: Code zero
+
+- **WHEN** a host command returns `Err(Exit(0).into())`
+- **THEN** the binary exits with code 0 and prints no `error:` line
+
+#### Scenario: Other host code
+
+- **WHEN** a start hook of `serve`, the token function of `App::tokens_with` or the function of
+  `App::node_config_for` returns `Err(Exit(4).into())`
+- **THEN** it is an ordinary error, as its own requirement says: the binary prints `error: exit code 4` and exits with
+  code 1; an `Exit` from a task of `App::task` is handled as any other error of a task
+
+#### Scenario: Through run_with
+
+- **WHEN** a host calls `run_with` for a host command that returns `Exit(3)`
+- **THEN** it gets `Err(AppError::Failed(_))` whose `exit_code()` is 3, and no `error:` line is written to its output

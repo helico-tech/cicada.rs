@@ -24,18 +24,18 @@ is published.
 - A test fix: `nodes_types_and_health` in `crates/cicada-app/tests/cli.rs` waits for the node row before it reads it.
 
 Proof: `host_commands_that_shadow_a_built_in_one_are_refused` and `the_built_in_names_hold_the_aliases_of_the_tree` in
-`crates/cicada-app/src/command.rs`; the alias case of `a_host_command_that_shadows_a_built_in_one_fails_every_command_line`
-in `crates/cicada-app/tests/cli.rs`.
+`crates/cicada-app/src/command.rs`; the alias case of
+`a_host_command_that_shadows_a_built_in_one_fails_every_command_line` in `crates/cicada-app/tests/cli.rs`.
 
 ## 1. Aliases in the refused names and flags
 
 **Where.** `docs/guide/app.md`, `Commands of the host`, the bullet **Refused names and flags.**
 
-**Text.** Extend the list: a host command whose name or alias (hidden or visible) is a built-in command's name or
-alias, a name, alias or command flag (or flag alias) that another host command has, a command flag of its own (`short_flag`, `long_flag` or one of
-their aliases) that is a reserved flag, and arguments whose id, long or short flag, or alias (long or short, hidden or
-visible) is `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The error names
-the command and the alias or flag.
+**Text.** Extend the list: a host command whose name or alias (hidden or visible) is a built-in command's name or alias,
+a name, alias or command flag (or flag alias) that another host command has, a command flag of its own (`short_flag`,
+`long_flag` or one of their aliases) that is a reserved flag, and arguments whose id, long or short flag, or alias (long
+or short, hidden or visible) is `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`.
+The error names the command and the alias or flag.
 
 **Caveats.** From 0.32.1 a host whose command alias shadows a built-in name or another host command, or whose flag or
 argument alias is a reserved flag, fails every command line with exit code 2: such a host renames the alias. The
