@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.32.1 — unreleased
+## 0.32.1 — 2026-12-08
 
 A host command can give a default token for its server and exit with a code of its own without an error line; an empty
 `RUST_LOG` no longer silences a node, and the check of host commands also covers their aliases.
