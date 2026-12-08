@@ -20,8 +20,9 @@ Version: 0.33.0, a new minor (**BREAKING**: three public structs gain a field). 
   backfill from outcomes.
 - Served by `ActorSystem::get_actor`, `ActorSystem::list_actors_with_state`, `GET /actors/{type}/{key}`,
   `GET /actors/states`, and `ActorClient::get_actor` / `list_actors_with_state`. `GET /actors` stays address-only.
-  `cicada describe actor ADDR` and `cicada get actor ADDR -o json` show `lastTurnAt` without a code change; the tables
-  and the TUI do not show it.
+  `cicada describe actor ADDR`, `cicada get actor ADDR -o json` and the TUI's describe screen (the whole actor view as
+  JSON or YAML) show `lastTurnAt` without a code change; only the tables and the facts on the TUI's actor screen leave
+  it out.
 - Change hints are unchanged: a commit that writes no state publishes no hint, so a view kept up by hints can show an
   older `lastTurnAt` until it rereads the actor.
 - Migration 10 of SQLite and PostgreSQL adds the nullable column `actors.last_turn_at` (no index). Additive.
@@ -112,7 +113,8 @@ the same as "no turn yet".
 **Where.** `docs/guide/app.md`, the paragraph after the pin example ("The wide table shows `PINNED-TO`…").
 
 **Text.** From 0.33.0, `describe actor` and `-o json` also show `lastTurnAt`, the time of the actor's latest turn
-(`null` before the first). The tables and the TUI do not show it.
+(`null` before the first), and so does the TUI's describe screen, which shows the whole actor view as JSON or YAML.
+Only the tables and the facts on the TUI's actor screen leave it out.
 
 **Caveats.** None.
 
