@@ -37,7 +37,7 @@ of 2026-12-08 (owner: J9).
   upgrade note (stop every old node and worker of a flow type before the new contract is registered, or use a new type
   name). No edit to `README.md`, `AGENTS.md` or the handwritten docs. Verify: `cargo test -p cicada-examples --test
   docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture` (the sample service's
   `e2e.flow` contract changes); `openspec validate flow-step-attempt --strict`; commit.

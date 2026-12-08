@@ -121,5 +121,6 @@ None. No doctest, link, guarantee row or skill route breaks: no doc block builds
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` and the finishing checks listed in the report. The text above is
-proposed; no protected prose is written yet.
+Ran `cargo test -p cicada-examples --test docs` (11 passed) and `--doc` (67 passed); `cargo test --workspace` with
+PostgreSQL (4192 passed, 0 failed) includes the skill tests; `SampleExecutorTest` in Docker (7 passed). No doctest,
+link, guarantee row or skill route breaks. The text above is proposed; no protected prose is written yet.
