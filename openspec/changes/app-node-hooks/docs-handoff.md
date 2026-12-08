@@ -97,10 +97,11 @@ None. The API is additive and no heading moves.
 
 ## Status
 
-Checks run on the branch `feat/app-host-command` for both changes: see the build report of this batch for numbers;
-`cargo fmt --all --check`, `cargo clippy -p cicada-app --all-targets --all-features -- -D warnings`,
-`cargo clippy --workspace --all-targets`, `cargo test -p cicada-app --all-features`, `cargo test --workspace`,
-`cargo test -p cicada-app --features tui cli_reference` (`docs/reference/cli.md` unchanged),
-`cargo test -p cicada-examples --doc`, `--test docs`, the E2E class `SampleExecutorTest`, and
-`openspec validate app-host-command --strict` / `app-node-hooks --strict`. All prose above is proposed text; none is
-written yet.
+Checks run on the branch `feat/app-host-command` for both changes: `cargo fmt --all --check`, clean;
+`cargo clippy -p cicada-app --all-targets --all-features -- -D warnings` and `cargo clippy --workspace --all-targets`,
+clean; `cargo test -p cicada-app --all-features` with `CICADA_PG_URL` (280 passed, 0 failed); `cargo test --workspace`
+with `CICADA_PG_URL` (4192 passed, 0 failed); `cargo test -p cicada-app --features tui cli_reference`, passed with
+`docs/reference/cli.md` unchanged; `cargo test -p cicada-examples --doc` (67 passed), `--test docs` (11 passed) and
+`--test skill` (18 passed); `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e` (7 passed);
+`openspec validate app-host-command --strict` and `openspec validate app-node-hooks --strict`, valid. All prose above
+is proposed text; none is written yet.

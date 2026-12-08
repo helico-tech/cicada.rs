@@ -48,7 +48,7 @@ Everything is in `crates/cicada-app`.
   `openspec/changes/app-host-command/` and one in `openspec/changes/app-node-hooks/`, from the design's Docs section.
   No edit to `README.md`, `AGENTS.md` or the guides. Verify: `cargo test -p cicada-examples --test docs`;
   `cargo test -p cicada-examples --doc`.
-- [ ] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`;
+- [x] 7. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`;
   `cargo clippy -p cicada-app --all-targets --all-features -- -D warnings`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-app --all-features`; `cargo test --workspace`; the E2E class this touches through `serve` and
   `worker`: `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture`;
