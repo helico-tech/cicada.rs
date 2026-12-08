@@ -79,5 +79,6 @@ None. The change is additive: no doctest, link, guarantee row or skill route bre
 
 ## Status
 
-Ran `cargo test -p cicada-client --test client` (39 passed), `cargo test -p cicada-examples --test docs` and the
-finishing checks (see the report). Part 1 is proposed text; the docs session writes it.
+Ran `cargo test -p cicada-client --all-features` (all passed, 39 in `tests/client.rs`), `cargo test -p cicada-examples
+--test docs` (11 passed), `--doc` (67 passed) and `--test skill` (18 passed), and `cargo test --workspace` with
+PostgreSQL (4169 passed, 0 failed). Part 1 is proposed text, not compiled; the docs session writes it.
