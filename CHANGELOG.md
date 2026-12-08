@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.33.0 — unreleased
+## 0.33.0 — 2026-12-08
 
 An actor keeps the time of its last turn: `get_actor`, `list_actors_with_state`, `GET /actors/{type}/{key}` and
 `GET /actors/states` serve it as `lastTurnAt`, so a dashboard reads it for every actor in one page instead of reading
