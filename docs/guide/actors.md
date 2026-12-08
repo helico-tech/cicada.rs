@@ -1236,7 +1236,7 @@ create](#find-or-create-in-another-system).
 | Errors | `?` propagates the first new step’s suspension/error; catching it cannot continue the turn. A transient error fails the turn until the last attempt of the flow's retry policy; a permanent error, or the last attempt, ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
 | Business decisions | Save a successful value such as `Result<T, String>` and branch on it |
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
-| Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step before you create. Never branch flow code on `may_have_run` itself |
+| Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step under the same rule; fail after a few rounds. Never branch flow code on `may_have_run` itself |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
@@ -1269,8 +1269,11 @@ host before starting sleeping runs. Sleep ids share the step namespace/1000-entr
 A step that finds or creates something in another system, such as a note on a merge request found by a marker, must
 take care when it runs again: the other system may hold the first create while its list does not show it yet. From
 0.32.0 `step.may_have_run()` says when that can be ([ADR 0092](../adr/0092-a-flow-step-knows-it-may-have-run.md)).
-Look the thing up by a marker, the step's key. When `may_have_run()` is true and nothing is found, save that, sleep the
-call's request timeout plus the other system's list delay, and look again in a new step before you create:
+Look the thing up by a marker of the run. Each round is a step with its own id, and every round follows one rule:
+read `may_have_run()` before the step; when it is true and nothing is found, save "unsure", sleep the call's request
+timeout plus the other system's list delay, and start the next round. So only a step that runs with `may_have_run()`
+false creates: the first execution of the first round, or of a round after a settle sleep. After a few rounds, fail
+the run and let a person look:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -1278,16 +1281,15 @@ call's request timeout plus the other system's list delay, and look again in a n
 # use serde::{Deserialize, Serialize};
 # async fn find_note(_marker: &str) -> Result<Option<String>, HandlerError> { Ok(None) }
 # async fn create_note(_marker: &str) -> Result<String, HandlerError> { Ok("note-1".to_owned()) }
-@@11
+@@12
 # async fn run(step: &mut Step) -> Result<String, HandlerError> {
-@@23
-# Ok(note)
+@@19
 # }
 -->
 ```rust
 use std::time::Duration;
 
-/// What the first look found.
+/// What one round found.
 #[derive(Serialize, Deserialize)]
 enum Found {
     Note(String),
@@ -1295,31 +1297,34 @@ enum Found {
 }
 
 const SETTLE: Duration = Duration::from_secs(40); // the call's timeout (30 s) plus the list's delay (10 s)
+const ROUNDS: u32 = 3;
 
-let marker = format!("{}/note", step.address()); // the key of the step "note"
-let unsure = step.may_have_run(); // read before the step: its closure cannot reach the Step
-let found: Found = step.run("note", |key| async move {
-    if let Some(note) = find_note(&key).await? {
-        return Ok(Found::Note(note));
+let marker = format!("{}/note", step.address()); // one marker for every round
+for round in 1..=ROUNDS {
+    let unsure = step.may_have_run(); // read before the step: its closure cannot reach the Step
+    let marker = marker.clone();
+    let found: Found = step.run(&format!("note-{round}"), |_key| async move {
+        if let Some(note) = find_note(&marker).await? {
+            return Ok(Found::Note(note));
+        }
+        if unsure {
+            return Ok(Found::Unsure); // never create after a possible create without a settle wait
+        }
+        Ok(Found::Note(create_note(&marker).await?))
+    }).await?;
+    match found {
+        Found::Note(note) => return Ok(note),
+        Found::Unsure => step.sleep(&format!("settle-{round}"), SETTLE).await?,
     }
-    if unsure {
-        return Ok(Found::Unsure);
-    }
-    Ok(Found::Note(create_note(&key).await?))
-}).await?;
-let note = match found {
-    Found::Note(note) => note,
-    Found::Unsure => {
-        step.sleep("note-settle", SETTLE).await?;
-        step.run("note-again", |_key| async move {
-            match find_note(&marker).await? {
-                Some(note) => Ok(note),
-                None => create_note(&marker).await,
-            }
-        }).await?
-    }
-};
+}
+Err(HandlerError::permanent(format!("note: still unsure after {ROUNDS} rounds; check the other system")))
 ```
+
+**The result.** Within one life of a run, no create follows a possible earlier create without a settle wait. A round
+whose step may have run before never creates; a step cut off after its create is retried with `may_have_run()` true,
+finds nothing yet, saves "unsure" and leads to a settle sleep. This holds as long as the settle time covers the call's
+timeout plus the list delay. A run still unsure after the last round fails for good with that reason, after its
+cleanup ([how a run ends](#how-a-run-ends)).
 
 - **Sleep in the flow, not in the closure.** A sleep inside the closure counts against the turn's lease and its
   [maximum duration](core.md#configuration); `step.sleep` is durable and holds no turn.
@@ -1332,8 +1337,9 @@ let note = match found {
   progress. A `true` when nothing ran costs only the slower path.
 - **What it cannot see.** A new life of a run, deleted and created again as a supervisor restart does (an empty journal
   and the same keys), and a run created with saved progress, unless that state sets `"rerun": true`.
-- **Still at least once.** The step runs at least once ([G4](../guarantees.md)), and so does `note-again`: a retry of
-  it waits the flow's backoff, not another settle time. Exactly once in the other system is still the step's work.
+- **Still at least once.** Each round's step runs at least once ([G4](../guarantees.md)): it may search again, but
+  never creates again after a possible create without a settle wait. The steps and sleeps of all rounds count toward
+  the 1,000 entries of a journal.
 
 ### Sending to actors
 
