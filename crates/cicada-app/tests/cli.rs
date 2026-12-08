@@ -831,3 +831,207 @@ fn the_tui_without_a_terminal_fails_cleanly() {
     assert!(stderr.starts_with("error: cannot start the terminal UI"), "{stderr}");
     assert!(output.stdout.is_empty(), "stdout: {:?}", String::from_utf8_lossy(&output.stdout));
 }
+
+/// The arguments of the host command `run` in these tests.
+#[derive(Debug, clap::Args)]
+struct RunArgs {
+    /// The task file.
+    file: String,
+}
+
+/// What the host's `run` was called with, in order.
+type Calls = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// An app hosting `account` with the host command `run`, which records its file and then returns `result`.
+fn run_app(result: Result<(), &'static str>) -> (App, Calls) {
+    let calls = Calls::default();
+    let seen = calls.clone();
+    let app = App::new().host(AccountActor).command("run", "Run a task file", move |args: RunArgs, _| async move {
+        seen.lock().unwrap().push(args.file);
+        result.map_err(anyhow::Error::msg)
+    });
+    (app, calls)
+}
+
+/// app, Scenario: A host command runs. Scenario: A host command fails. Scenario: Arguments the host's type refuses.
+#[tokio::test]
+async fn a_host_command_runs_with_its_arguments_and_its_result_is_the_exit_code() {
+    let (app, calls) = run_app(Ok(()));
+    assert_eq!(run(app, &no_config(), &["myapp", "run", "task.toml"]).await.unwrap(), "");
+    assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
+
+    let (app, calls) = run_app(Err("the run failed"));
+    let error = run(app, &no_config(), &["myapp", "run", "task.toml"]).await.unwrap_err();
+    assert!(matches!(error, AppError::Failed(_)) && error.exit_code() == 1, "{error:?}");
+    assert_eq!(error.to_string(), "the run failed");
+    assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
+
+    let (app, calls) = run_app(Ok(()));
+    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "run"]).await else { panic!("a usage error") };
+    assert!(usage.contains("<FILE>") && usage.contains("Usage: myapp run"), "{usage}");
+    assert!(calls.lock().unwrap().is_empty(), "run is not called");
+}
+
+/// app, Scenario: The help lists it.
+#[tokio::test]
+async fn the_help_lists_a_host_command_before_help() {
+    let help = run(run_app(Ok(())).0, &no_config(), &["myapp", "--help"]).await.unwrap();
+    let commands: Vec<&str> = help
+        .split("Commands:\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .take_while(|l| l.starts_with("  "))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(commands[commands.len() - 2..], ["run", "help"], "{help}");
+    assert!(help.contains("Run a task file"), "{help}");
+}
+
+/// app, Scenario: A host command without types.
+#[tokio::test]
+async fn a_binary_without_types_runs_its_host_command_and_still_has_no_serve() {
+    let calls = Calls::default();
+    let seen = calls.clone();
+    let app = || {
+        let seen = seen.clone();
+        App::new().command("run", "Run a task file", move |args: RunArgs, _| async move {
+            seen.lock().unwrap().push(args.file);
+            Ok(())
+        })
+    };
+    run(app(), &no_config(), &["myapp", "run", "task.toml"]).await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
+    let Err(AppError::Usage(usage)) = run(app(), &no_config(), &["myapp", "serve", "--store", "actors.db"]).await
+    else {
+        panic!("a usage error")
+    };
+    assert!(usage.contains("unrecognized subcommand 'serve'"), "{usage}");
+}
+
+/// app, Scenario: The output flag.
+#[tokio::test]
+async fn a_host_command_refuses_the_output_flag() {
+    let (app, calls) = run_app(Ok(()));
+    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "run", "task.toml", "-o", "json"]).await else {
+        panic!("a usage error")
+    };
+    assert_eq!(usage, "run does not take -o");
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+/// Requires `Bearer t1` and, when `tenant`, the header `X-Tenant: ops`; counts what it lets through.
+fn guard(tenant: bool, passed: Arc<AtomicUsize>) -> impl FnOnce(Router) -> Router {
+    move |app| {
+        app.layer(middleware::from_fn(move |request: Request, next: Next| {
+            let passed = passed.clone();
+            async move {
+                let headers = request.headers();
+                let token = headers.get(header::AUTHORIZATION).is_some_and(|v| v == "Bearer t1");
+                let tenant = !tenant || headers.get("x-tenant").is_some_and(|v| v == "ops");
+                if token && tenant {
+                    passed.fetch_add(1, Ordering::SeqCst);
+                    next.run(request).await
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                }
+            }
+        }))
+    }
+}
+
+/// An app whose host command `health` asks the server for its health through the context's client, after `prepare`.
+fn health_app(prepare: impl FnOnce(cicada_app::CommandContext) -> cicada_app::CommandContext + Send + 'static) -> App {
+    #[derive(clap::Args)]
+    struct NoArgs {}
+    App::new().command("health-check", "Ask the node", move |_: NoArgs, ctx| async move {
+        let ctx = prepare(ctx);
+        anyhow::ensure!(ctx.client(Duration::from_secs(5))?.health().await?, "unhealthy");
+        Ok(())
+    })
+}
+
+/// app, Scenarios of "A host command reaches the server as the operator commands do": the token, the context's
+/// headers, a global flag before the command, the host's default server and no server.
+#[tokio::test]
+async fn a_host_command_reaches_the_server_with_the_token_and_the_headers_of_the_context() {
+    let passed = Arc::new(AtomicUsize::new(0));
+    let s = server_with(guard(false, passed.clone())).await;
+    let mut env = no_config();
+    env.insert("CICADA_TOKEN".into(), "t1".into());
+    run(health_app(|ctx| ctx), &env, &["myapp", "--server", &s, "health-check"]).await.unwrap();
+    run(health_app(|ctx| ctx), &env, &["myapp", "health-check", "--server", &s]).await.unwrap();
+    let default = s.clone();
+    run(health_app(move |ctx| ctx.default_server(default)), &env, &["myapp", "health-check"]).await.unwrap();
+    assert_eq!(passed.load(Ordering::SeqCst), 3, "each call carried the token");
+    let error = run(health_app(|ctx| ctx), &no_config(), &["myapp", "--server", &s, "health-check"]).await;
+    assert!(error.unwrap_err().to_string().starts_with("401 "), "no token, no entry");
+
+    let tenant = Arc::new(AtomicUsize::new(0));
+    let s = server_with(guard(true, tenant.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(
+        &file,
+        format!("[contexts.local]\nserver = \"{s}\"\ntoken = \"t1\"\nheaders = {{ \"X-Tenant\" = \"ops\" }}\n"),
+    )
+    .unwrap();
+    let env = Env::from([("CICADA_CONFIG".to_owned(), file.display().to_string())]);
+    run(health_app(|ctx| ctx), &env, &["myapp", "--context", "local", "health-check"]).await.unwrap();
+    assert_eq!(tenant.load(Ordering::SeqCst), 1, "the token and the headers of the context");
+
+    let error = run(health_app(|ctx| ctx), &no_config(), &["myapp", "health-check"]).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert!(error.to_string().starts_with("no server: pass --server") && error.to_string().contains("`myapp config"));
+}
+
+/// The arguments of a host command with a flag `--server` of its own.
+#[derive(Debug, clap::Args)]
+struct OwnServer {
+    #[arg(long)]
+    server: Option<String>,
+}
+
+/// The arguments of a host command with a flag `-V` of its own.
+#[derive(Debug, clap::Args)]
+struct OwnVersion {
+    #[arg(short = 'V')]
+    verbose: bool,
+}
+
+/// The arguments of a host command with a flag `--help` of its own.
+#[derive(Debug, clap::Args)]
+#[command(disable_help_flag = true)]
+struct OwnHelp {
+    #[arg(long)]
+    help: bool,
+}
+
+/// Builds an app again for each command line.
+type AppOf = Box<dyn Fn() -> App>;
+
+/// app, Scenarios of "A host command never shadows a built-in one", each on every command line.
+#[tokio::test]
+async fn a_host_command_that_shadows_a_built_in_one_fails_every_command_line() {
+    let ok = |_: RunArgs, _| async { Ok(()) };
+    let cases: Vec<(AppOf, &[&str])> = vec![
+        (Box::new(move || App::new().host(AccountActor).command("get", "x", ok)), &["get"]),
+        (Box::new(move || App::new().command("serve", "x", ok)), &["serve"]),
+        (Box::new(move || App::new().host(AccountActor).command("tui", "x", ok)), &["tui"]),
+        (Box::new(move || App::new().command("help", "x", ok)), &["help"]),
+        (Box::new(move || App::new().command("run", "a", ok).command("run", "b", ok)), &["run"]),
+        (Box::new(|| App::new().command("run", "x", |_: OwnServer, _| async { Ok(()) })), &["run", "--server"]),
+        (Box::new(|| App::new().command("run", "x", |_: OwnVersion, _| async { Ok(()) })), &["run", "-V"]),
+        (Box::new(|| App::new().command("run", "x", |_: OwnHelp, _| async { Ok(()) })), &["run", "--help"]),
+    ];
+    for (app, named) in cases {
+        for line in
+            [&["myapp", "--help"][..], &["myapp", "--version"], &["myapp", "get", "actors"], &["myapp", "serve"]]
+        {
+            let error = run(app(), &no_config(), line).await.unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{named:?} {line:?}: {error}");
+            let text = error.to_string();
+            assert!(named.iter().all(|n| text.contains(n)), "{named:?} {line:?}: {text}");
+        }
+    }
+}

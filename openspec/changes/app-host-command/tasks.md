@@ -5,7 +5,7 @@ Normal lane. Version: 0.32.0. Grouped (ADR 0083): these tasks build `app-host-co
 From Factory's ask, approved by the owner on 2026-12-08 (J2); `App::local_token` was declined and is not built.
 Everything is in `crates/cicada-app`.
 
-- [ ] 1. **Host commands: builder, tree and run.** Decisions 1, 2, 4 and 5: `App::command` (the name and `about` set
+- [x] 1. **Host commands: builder, tree and run.** Decisions 1, 2, 4 and 5: `App::command` (the name and `about` set
   after `C::augment_args`, so the host's win; a type's `long_about` stays the long help), the host commands in the
   tree of `command::command` (also without types, after the built-in commands and before `help`), a parsed variant
   that `run_with` dispatches (`Ok` 0, `Err` 1, refused arguments 2 without calling `run`), `-o` hidden and refused
@@ -14,13 +14,13 @@ Everything is in `crates/cicada-app`.
   example. Verify: unit tests in `src/command.rs` and `run_with` tests in `tests/cli.rs` for every scenario of "A host
   adds a command of its own" and of the MODIFIED "A binary without types has only the operator commands", and the
   output-flag scenario.
-- [ ] 2. **`CommandContext`.** Decision 3: public, next to `HttpContext`; `default_server`, `server` and `client` on
+- [x] 2. **`CommandContext`.** Decision 3: public, next to `HttpContext`; `default_server`, `server` and `client` on
   `config::resolve` with the default as the last source; `--context`, `--server` and `--token` before or after the
   command (after wins); a `Debug` without the token or a variable. Verify: unit tests of the resolution order in
   `src/config.rs` (flag, variable, context, default; no server gives the hint), and a `run_with` test whose host
   command calls a local listener through `client`, which gets `Authorization: Bearer <t>` and the context's headers:
   the scenarios of "A host command reaches the server as the operator commands do".
-- [ ] 3. **Clashes.** Decision 6: before any command line is read, exit code 2 naming the command for a built-in
+- [x] 3. **Clashes.** Decision 6: before any command line is read, exit code 2 naming the command for a built-in
   name (on the final name; `tui` and `help` included, whatever the features and types), two host commands with one
   name, and arguments of the host's type with the id, long or short flag of `--context`, `--server`, `--token`, `-o`,
   `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked; the rustdoc says so, and says that a

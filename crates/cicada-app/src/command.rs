@@ -1,15 +1,39 @@
-//! The command line of a binary built from [`crate::App`]: the operator commands of [`crate::cli`], and `serve` and
-//! `worker` in a binary that hosts types, named after the binary as it was called.
+//! The command line of a binary built from [`crate::App`]: the operator commands of [`crate::cli`], `serve` and
+//! `worker` in a binary that hosts types, and the host's own commands of [`crate::App::command`], named after the
+//! binary as it was called.
 
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgMatches, Command, CommandFactory, FromArgMatches};
 
 use crate::cli::Cli;
+use crate::config::{CommandContext, Overrides};
 use crate::settings::{ServeArgs, WorkerArgs};
+
+/// The future of a host command.
+pub(crate) type HostFuture = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
+
+/// The run of a host command: its arguments read from the matches of its subcommand, then the host's function; an
+/// error is arguments that the host's type refuses.
+pub(crate) type HostRun = Box<dyn FnOnce(&ArgMatches, CommandContext) -> Result<HostFuture, clap::Error> + Send>;
+
+/// A command of the host: its subcommand, with the host's name and `about`, and its run.
+pub(crate) struct HostCommand {
+    pub(crate) command: Command,
+    pub(crate) run: HostRun,
+}
+
+/// What the host adds to the command line: its commands, and the text after the help of `serve` and `worker`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Extras<'a> {
+    pub(crate) commands: &'a [HostCommand],
+    pub(crate) node_help: Option<&'a str>,
+}
 
 /// What a command line asks for.
 pub(crate) enum Parsed {
@@ -19,6 +43,8 @@ pub(crate) enum Parsed {
     Serve(Box<ServeArgs>),
     /// `worker`.
     Worker(Box<WorkerArgs>),
+    /// The host command at `index` of [`Extras::commands`], with the matches of its subcommand and the global flags.
+    Host { index: usize, matches: Box<ArgMatches>, flags: Overrides },
     /// The help, rendered.
     Help(String),
     /// The version.
@@ -39,23 +65,79 @@ pub(crate) fn program_name(args: &[OsString]) -> String {
         .unwrap_or_else(|| "cicada".to_owned())
 }
 
-/// The command tree of a binary called `name`; with `node`, it has `serve` and `worker`.
-pub(crate) fn command(name: &str, node: bool) -> Command {
-    let command = Cli::command().name(name.to_owned()).bin_name(name.to_owned());
-    if !node {
-        return command;
+/// The command tree of a binary called `name`; with `node`, it has `serve` and `worker`, with the host's text after
+/// their help. The host's commands come after the built-in ones, in the order of the calls, with or without `node`.
+pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
+    let mut command = Cli::command().name(name.to_owned()).bin_name(name.to_owned());
+    if node {
+        let mut serve = ServeArgs::command()
+            .about(
+                "Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the host's auth or --no-auth",
+            )
+            .display_order(0);
+        let mut worker_help = WORKER_HELP.to_owned();
+        if let Some(text) = extras.node_help {
+            serve = serve.after_help(text.to_owned());
+            worker_help = format!("{worker_help}\n\n{text}");
+        }
+        let worker = WorkerArgs::command()
+            .about(
+                "Host the types and serve nothing, on a store or through a server's HTTP API, until SIGTERM or SIGINT",
+            )
+            .after_help(worker_help)
+            .display_order(0);
+        command = command
+            .about("Run a Cicada node, or talk to one over its HTTP API.")
+            .subcommand(hide_flags(serve, &OPERATOR_FLAGS))
+            .subcommand(hide_flags(worker, &OUTPUT_FLAG));
     }
-    let serve = ServeArgs::command()
-        .about("Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the host's auth or --no-auth")
-        .display_order(0);
-    let worker = WorkerArgs::command()
-        .about("Host the types and serve nothing, on a store or through a server's HTTP API, until SIGTERM or SIGINT")
-        .after_help(WORKER_HELP)
-        .display_order(0);
-    command
-        .about("Run a Cicada node, or talk to one over its HTTP API.")
-        .subcommand(hide_flags(serve, &OPERATOR_FLAGS))
-        .subcommand(hide_flags(worker, &OUTPUT_FLAG))
+    command.subcommands(extras.commands.iter().map(|host| hide_flags(host.command.clone(), &OUTPUT_FLAG)))
+}
+
+/// The names of the built-in commands, whatever the features and the types: a host command never takes one.
+fn built_in_names() -> Vec<String> {
+    let operator = Cli::command().get_subcommands().map(|c| c.get_name().to_owned()).collect::<Vec<_>>();
+    ["serve", "worker", "tui", "help"].into_iter().map(str::to_owned).chain(operator).collect()
+}
+
+/// The flags of every command, as id and long flag with the short one, that the arguments of a host command must not
+/// use: the global flags of the operator commands, `-o` (which a host command refuses), the help and the version.
+const RESERVED_FLAGS: [(&str, Option<char>); 6] = [
+    ("context", None),
+    ("server", None),
+    ("token", None),
+    ("output", Some('o')),
+    ("help", Some('h')),
+    ("version", Some('V')),
+];
+
+/// Refuses host commands that would shadow a built-in one: a built-in name, two host commands with one name, or an
+/// argument with the id, long or short flag of [`RESERVED_FLAGS`]. The subcommands of a host's type are not checked.
+pub(crate) fn check_hosts(hosts: &[HostCommand]) -> Result<(), String> {
+    let built_in = built_in_names();
+    for (at, host) in hosts.iter().enumerate() {
+        let name = host.command.get_name();
+        if built_in.iter().any(|b| b == name) {
+            return Err(format!("the host command {name} has the name of a built-in command"));
+        }
+        if hosts[..at].iter().any(|h| h.command.get_name() == name) {
+            return Err(format!("two host commands named {name}"));
+        }
+        for arg in host.command.get_arguments() {
+            for (long, short) in RESERVED_FLAGS {
+                let flag = match short {
+                    _ if arg.get_long() == Some(long) || arg.get_id() == long => format!("--{long}"),
+                    Some(short) if arg.get_short() == Some(short) => format!("-{short}"),
+                    _ => continue,
+                };
+                return Err(format!(
+                    "the host command {name} has an argument that clashes with {flag}, a flag the command line keeps \
+                     for itself"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What the help of `worker` says after its flags.
@@ -82,9 +164,9 @@ fn hide_flags(command: Command, flags: &[(&'static str, &'static str)]) -> Comma
 
 /// Reads `args`, which start with the name of the program; `node` says whether the binary hosts types. An error is the
 /// message of a command line that cannot be used, without clap's `error: `.
-pub(crate) fn parse(args: &[OsString], node: bool) -> Result<Parsed, String> {
+pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result<Parsed, String> {
     let name = program_name(args);
-    let mut command = command(&name, node);
+    let mut command = command(&name, node, extras);
     let matches = match command.try_get_matches_from_mut(args) {
         Ok(matches) => matches,
         Err(e) => {
@@ -98,6 +180,17 @@ pub(crate) fn parse(args: &[OsString], node: bool) -> Result<Parsed, String> {
             };
         }
     };
+    if let Some((host, sub)) = matches.subcommand()
+        && let Some(index) = extras.commands.iter().position(|h| h.command.get_name() == host)
+    {
+        if !given_flags(&OUTPUT_FLAG, &matches, sub).is_empty() {
+            return Err(format!("{host} does not take -o"));
+        }
+        // A global flag reaches the matches of the subcommand from before or after it; the one after it wins.
+        let flag = |id: &str| sub.get_one::<String>(id).cloned();
+        let flags = Overrides { context: flag("context"), server: flag("server"), token: flag("token") };
+        return Ok(Parsed::Host { index, matches: Box::new(sub.clone()), flags });
+    }
     match matches.subcommand() {
         Some(("serve", sub)) => {
             refuse_flags("serve", &OPERATOR_FLAGS, &matches, sub)?;
@@ -120,11 +213,7 @@ pub(crate) fn parse(args: &[OsString], node: bool) -> Result<Parsed, String> {
 /// The flags of the operator commands are global, so clap takes them before `serve` and `worker` too, and after them as
 /// the hidden flags of [`hide_flags`]; there `flags` would do nothing, and `serve --token` would look like protection.
 fn refuse_flags(command: &str, flags: &[(&str, &str)], top: &ArgMatches, sub: &ArgMatches) -> Result<(), String> {
-    let given: Vec<&str> = flags
-        .iter()
-        .filter(|(id, _)| [top, sub].iter().any(|m| m.value_source(id) == Some(ValueSource::CommandLine)))
-        .map(|(_, flag)| *flag)
-        .collect();
+    let given = given_flags(flags, top, sub);
     if given.is_empty() {
         return Ok(());
     }
@@ -138,9 +227,18 @@ fn refuse_flags(command: &str, flags: &[(&str, &str)], top: &ArgMatches, sub: &A
     Err(format!("{command} does not take {}: it prints no results, only its log", given.join(", ")))
 }
 
+/// The flags of `flags` given on the command line, before or after the command.
+fn given_flags<'a>(flags: &[(&str, &'a str)], top: &ArgMatches, sub: &ArgMatches) -> Vec<&'a str> {
+    flags
+        .iter()
+        .filter(|(id, _)| [top, sub].iter().any(|m| m.value_source(id) == Some(ValueSource::CommandLine)))
+        .map(|(_, flag)| *flag)
+        .collect()
+}
+
 /// The text of a clap error without its leading `error: ` and its trailing newline, and without passwords: clap quotes
 /// what it cannot use, such as an address given without `--store`.
-fn usage(error: &clap::Error) -> String {
+pub(crate) fn usage(error: &clap::Error) -> String {
     let text = error.render().to_string();
     let text = text.strip_prefix("error: ").unwrap_or(&text);
     hide_passwords(text.trim_end())
@@ -242,8 +340,8 @@ mod tests {
 
     #[test]
     fn the_command_trees_are_consistent() {
-        command("myapp", false).debug_assert();
-        command("myapp", true).debug_assert();
+        command("myapp", false, Extras::default()).debug_assert();
+        command("myapp", true, Extras::default()).debug_assert();
     }
 
     #[test]
@@ -255,30 +353,36 @@ mod tests {
 
     #[test]
     fn the_help_names_the_binary_as_it_was_called() {
-        let Ok(Parsed::Help(help)) = parse(&args(&["/opt/myapp", "--help"]), true) else { panic!("help") };
+        let Ok(Parsed::Help(help)) = parse(&args(&["/opt/myapp", "--help"]), true, Extras::default()) else {
+            panic!("help")
+        };
         assert!(help.contains("Usage: myapp") && help.contains("\n  serve ") && help.contains("\n  worker "), "{help}");
-        let Ok(Parsed::Help(help)) = parse(&args(&["cicada", "--help"]), false) else { panic!("help") };
+        let Ok(Parsed::Help(help)) = parse(&args(&["cicada", "--help"]), false, Extras::default()) else {
+            panic!("help")
+        };
         assert!(!help.contains("\n  serve ") && !help.contains("\n  worker "), "{help}");
     }
 
     /// Scenario: Startup hooks run over HTTP (the worker's help no longer refuses them; ADR 0088).
     #[test]
     fn the_worker_help_names_the_mode_and_refuses_no_hook() {
-        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "worker", "--help"]), true) else { panic!("help") };
+        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "worker", "--help"]), true, Extras::default()) else {
+            panic!("help")
+        };
         assert!(help.contains("the server owns the store and the leases"), "{help}");
         assert!(!help.contains("App::on_start") && !help.contains("App::task"), "{help}");
     }
 
     #[test]
     fn an_unknown_command_is_a_usage_error_without_the_prefix() {
-        let Err(error) = parse(&args(&["myapp", "nope"]), true) else { panic!("an error") };
+        let Err(error) = parse(&args(&["myapp", "nope"]), true, Extras::default()) else { panic!("an error") };
         assert!(error.starts_with("unrecognized subcommand 'nope'"), "{error}");
         assert!(error.contains("Usage: myapp"), "{error}");
     }
 
     #[test]
     fn no_command_is_a_usage_error_with_the_help() {
-        let Err(error) = parse(&args(&["myapp"]), true) else { panic!("an error") };
+        let Err(error) = parse(&args(&["myapp"]), true, Extras::default()) else { panic!("an error") };
         assert!(error.starts_with("a command is missing") && error.contains("Usage: myapp"), "{error}");
     }
 
@@ -292,13 +396,13 @@ mod tests {
             &["myapp", "serve", "--context", "prod"],
             &["myapp", "serve", "-o", "json"],
         ] {
-            let Err(error) = parse(&args(line), true) else { panic!("{line:?}: an error") };
+            let Err(error) = parse(&args(line), true, Extras::default()) else { panic!("{line:?}: an error") };
             assert!(error.starts_with("serve does not take "), "{line:?}: {error}");
             assert!(error.contains("App::tokens") && error.contains("App::http"), "{error}");
             assert!(!error.contains("no authentication"), "{error}");
         }
         for line in [&["myapp", "worker", "-o", "json"][..], &["myapp", "-o", "json", "worker"]] {
-            let Err(error) = parse(&args(line), true) else { panic!("{line:?}: an error") };
+            let Err(error) = parse(&args(line), true, Extras::default()) else { panic!("{line:?}: an error") };
             assert!(error.starts_with("worker does not take -o"), "{line:?}: {error}");
         }
     }
@@ -311,20 +415,214 @@ mod tests {
             &["myapp", "--server", "http://x", "--context", "c", "--token", "t", "worker"],
             &["myapp", "--server", "http://x", "worker", "--context", "c", "--token", "t"],
         ] {
-            let Ok(Parsed::Worker(worker)) = parse(&args(line), true) else { panic!("{line:?}: a worker") };
+            let Ok(Parsed::Worker(worker)) = parse(&args(line), true, Extras::default()) else {
+                panic!("{line:?}: a worker")
+            };
             let given = (worker.server.as_deref(), worker.context.as_deref(), worker.token.as_deref());
             assert_eq!(given, (Some("http://x"), Some("c"), Some("t")), "{line:?}");
         }
         let Ok(Parsed::Worker(worker)) =
-            parse(&args(&["myapp", "--server", "http://a", "worker", "--server", "http://b"]), true)
+            parse(&args(&["myapp", "--server", "http://a", "worker", "--server", "http://b"]), true, Extras::default())
         else {
             panic!("a worker")
         };
         assert_eq!(worker.server.as_deref(), Some("http://b"), "the flag after the command wins");
         assert!(crate::node_command(&args(&["myapp", "--server", "http://x", "worker"])));
         assert!(crate::node_command(&args(&["myapp", "worker", "--context", "prod"])));
-        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "worker", "--help"]), true) else { panic!("help") };
+        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "worker", "--help"]), true, Extras::default()) else {
+            panic!("help")
+        };
         assert!(help.contains("--server <URL>") && help.contains("--token <TOKEN>"), "{help}");
         assert!(!help.contains("--output"), "{help}");
+    }
+
+    /// Arguments of a host command.
+    #[derive(Debug, clap::Args)]
+    struct RunArgs {
+        /// The task file.
+        file: String,
+        /// Follow the run.
+        #[arg(long)]
+        follow: bool,
+    }
+
+    /// Runs a task file.
+    ///
+    /// The long help of the type: it says more than the first paragraph.
+    #[derive(Debug, clap::Args)]
+    #[command(name = "other", about = "theirs")]
+    struct Documented {
+        file: String,
+    }
+
+    /// The host commands of `app`.
+    fn hosts(app: crate::App) -> Vec<HostCommand> {
+        app.commands
+    }
+
+    fn run_command() -> Vec<HostCommand> {
+        hosts(crate::App::new().command("run", "Run a task file", |_: RunArgs, _| async { Ok(()) }))
+    }
+
+    fn with_hosts(commands: &[HostCommand]) -> Extras<'_> {
+        Extras { commands, node_help: None }
+    }
+
+    fn help(line: &[&str], node: bool, extras: Extras<'_>) -> String {
+        match parse(&args(line), node, extras) {
+            Ok(Parsed::Help(help)) => help,
+            Err(e) => panic!("{line:?}: {e}"),
+            Ok(_) => panic!("{line:?}: no help"),
+        }
+    }
+
+    /// The names of the commands in the top help, in order.
+    fn listed(help: &str) -> Vec<String> {
+        let commands = help.split("Commands:\n").nth(1).unwrap_or_default();
+        commands
+            .lines()
+            .take_while(|l| l.starts_with("  "))
+            .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn the_trees_with_host_commands_are_consistent() {
+        let commands = run_command();
+        command("myapp", false, with_hosts(&commands)).debug_assert();
+        command("myapp", true, with_hosts(&commands)).debug_assert();
+    }
+
+    /// app, Scenario: The help lists it (also without types).
+    #[test]
+    fn the_help_lists_host_commands_after_the_built_in_ones_and_before_help() {
+        let commands =
+            hosts(crate::App::new().command("run", "Run a task file", |_: RunArgs, _| async { Ok(()) }).command(
+                "audit",
+                "Audit the runs",
+                |_: RunArgs, _| async { Ok(()) },
+            ));
+        for node in [true, false] {
+            let help = help(&["myapp", "--help"], node, with_hosts(&commands));
+            let names = listed(&help);
+            assert_eq!(names[names.len() - 3..], ["run", "audit", "help"], "{help}");
+            assert_eq!(names.contains(&"serve".to_owned()), node, "{help}");
+            assert!(help.contains("  run ") && help.contains("Run a task file"), "{help}");
+        }
+    }
+
+    /// app, Scenario: The host's name and about win over the type's.
+    #[test]
+    fn the_host_s_name_and_about_win_over_the_type_s() {
+        let commands = hosts(crate::App::new().command("run", "ours", |_: Documented, _| async { Ok(()) }));
+        let extras = with_hosts(&commands);
+        let top = help(&["myapp", "--help"], true, extras);
+        assert!(top.contains("ours") && !top.contains("theirs") && !listed(&top).contains(&"other".to_owned()));
+        let short = help(&["myapp", "run", "-h"], true, extras);
+        assert!(short.starts_with("ours") && short.contains("Usage: myapp run"), "{short}");
+        let long = help(&["myapp", "run", "--help"], true, extras);
+        assert!(long.contains("it says more than the first paragraph"), "{long}");
+        let Err(error) = parse(&args(&["myapp", "other", "x"]), true, extras) else { panic!("other is no command") };
+        assert!(error.contains("unrecognized subcommand 'other'"), "{error}");
+    }
+
+    /// The help of a host command shows its arguments and the three global flags, not `-o`.
+    #[test]
+    fn the_help_of_a_host_command_shows_its_arguments_and_the_global_flags() {
+        let commands = run_command();
+        let help = help(&["myapp", "run", "--help"], false, with_hosts(&commands));
+        assert!(help.contains("<FILE>") && help.contains("--follow"), "{help}");
+        for flag in ["--context <CONTEXT>", "--server <SERVER>", "--token <TOKEN>"] {
+            assert!(help.contains(flag), "{flag}: {help}");
+        }
+        assert!(!help.contains("--output"), "{help}");
+    }
+
+    /// The global flags before or after the host command; the one after it wins.
+    #[test]
+    fn a_host_command_takes_the_global_flags_before_or_after_it() {
+        let commands = run_command();
+        let flags = |line: &[&str]| match parse(&args(line), true, with_hosts(&commands)) {
+            Ok(Parsed::Host { index: 0, flags, .. }) => (flags.context, flags.server, flags.token),
+            Err(e) => panic!("{line:?}: {e}"),
+            Ok(_) => panic!("{line:?}: not the host command"),
+        };
+        let all = (Some("c".to_owned()), Some("http://x".to_owned()), Some("t".to_owned()));
+        for line in [
+            &["myapp", "--context", "c", "--server", "http://x", "--token", "t", "run", "f"][..],
+            &["myapp", "run", "f", "--context", "c", "--server", "http://x", "--token", "t"],
+            &["myapp", "--server", "http://x", "run", "--context", "c", "f", "--token", "t"],
+        ] {
+            assert_eq!(flags(line), all, "{line:?}");
+        }
+        let after = flags(&["myapp", "--server", "http://a", "run", "f", "--server", "http://b"]);
+        assert_eq!(after.1.as_deref(), Some("http://b"), "the flag after the command wins");
+        assert_eq!(flags(&["myapp", "run", "f"]), (None, None, None));
+    }
+
+    /// app, Scenario: The output flag.
+    #[test]
+    fn a_host_command_refuses_the_output_flag_with_a_message_of_its_own() {
+        let commands = run_command();
+        for line in [&["myapp", "run", "task.toml", "-o", "json"][..], &["myapp", "-o", "json", "run", "task.toml"]] {
+            let Err(error) = parse(&args(line), true, with_hosts(&commands)) else { panic!("{line:?}: an error") };
+            assert_eq!(error, "run does not take -o", "{line:?}");
+        }
+    }
+
+    /// app, Scenario: Not a node command.
+    #[test]
+    fn a_host_command_is_not_a_node_command() {
+        assert!(!crate::node_command(&args(&["myapp", "run", "task.toml"])));
+    }
+
+    /// Arguments that clash with a flag of every command, by long flag, short flag or id.
+    #[derive(Debug, clap::Args)]
+    struct OwnServer {
+        #[arg(long)]
+        server: String,
+    }
+    #[derive(Debug, clap::Args)]
+    struct OwnVersion {
+        #[arg(short = 'V')]
+        verbose: bool,
+    }
+    #[derive(Debug, clap::Args)]
+    struct OwnHelp {
+        #[arg(long = "help")]
+        assist: bool,
+    }
+    #[derive(Debug, clap::Args)]
+    struct TokenById {
+        token: Option<String>,
+    }
+    #[derive(Debug, clap::Args)]
+    struct OwnOutput {
+        #[arg(short)]
+        out: Option<String>,
+    }
+
+    /// app, Scenarios of "A host command never shadows a built-in one".
+    #[test]
+    fn host_commands_that_shadow_a_built_in_one_are_refused() {
+        let ok = |_: RunArgs, _| async { Ok(()) };
+        for name in ["serve", "worker", "get", "config", "tui", "help"] {
+            let error = check_hosts(&hosts(crate::App::new().command(name, "x", ok))).unwrap_err();
+            assert!(error.contains(&format!("host command {name} ")), "{error}");
+        }
+        let error = check_hosts(&hosts(crate::App::new().command("run", "a", ok).command("run", "b", ok))).unwrap_err();
+        assert_eq!(error, "two host commands named run");
+        let flag = |commands: Vec<HostCommand>| check_hosts(&commands).unwrap_err();
+        let cases = [
+            (flag(hosts(crate::App::new().command("run", "x", |_: OwnServer, _| async { Ok(()) }))), "--server"),
+            (flag(hosts(crate::App::new().command("run", "x", |_: OwnVersion, _| async { Ok(()) }))), "-V"),
+            (flag(hosts(crate::App::new().command("run", "x", |_: OwnHelp, _| async { Ok(()) }))), "--help"),
+            (flag(hosts(crate::App::new().command("run", "x", |_: TokenById, _| async { Ok(()) }))), "--token"),
+            (flag(hosts(crate::App::new().command("run", "x", |_: OwnOutput, _| async { Ok(()) }))), "-o"),
+        ];
+        for (error, named) in cases {
+            assert!(error.contains("host command run ") && error.contains(&format!(" {named},")), "{named}: {error}");
+        }
+        check_hosts(&run_command()).unwrap();
     }
 }

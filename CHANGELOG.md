@@ -12,7 +12,7 @@ moves: a correction is a new version.
 A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder;
 the HTTP client waits for an actor's state with one call; and container outputs get a store on files under a folder,
 ready for production. Every flow's contract changes: the nodes and workers of a flow type upgrade in one maintenance
-window.
+window. A host adds commands of its own to an `App` binary, and sets the help, the tokens and the log filter of its nodes.
 
 **BREAKING** for hosts of flows: every flow type's contract hash changes, and Rust code that builds a `FlowState` by
 all its fields adds `rerun: false`.
@@ -43,7 +43,15 @@ all its fields adds `rerun: false`.
   flow code on it. Covered by the tests of `crates/cicada-actors/tests/flow.rs` from
   `a_run_without_failures_sees_false_at_every_step` to
   `a_run_created_marked_with_progress_sees_true_at_its_first_new_step`, and the doctest of `Step::may_have_run`.
-
+- `cicada-app`: `App::command(name, about, run)` adds a command of the host next to the built-in ones, also in a
+  binary without types. A `clap::Args` type parses its arguments; `run` is async and gets them and a `CommandContext`,
+  whose `server()` and `client(timeout)` find the server, token and headers as the operator commands do
+  (`--server`/`--context`/`--token` before or after the command, the `CICADA_…` variables, the config file), with the
+  host's `default_server` last. `Ok` exits 0, `Err` 1, refused arguments 2; `-o` is refused, and no logging or signal
+  handler is set up. A host command named as a built-in one, two with one name, or arguments that use `--context`,
+  `--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version` fail every command line with exit code 2. From now
+  on, a new built-in command or global flag is a breaking change for hosts that use its name. Covered by the host
+  command tests of `crates/cicada-app/tests/cli.rs` and the unit tests of `src/command.rs` and `src/config.rs`.
 - `cicada-client`: `ActorClient::wait_state(&r, every, until)` reads the state of `r` at once and then every `every`
   until `until(state)` returns `Some(t)`, and returns `Ok(Some(t))`. It returns `Ok(None)` when the actor does not
   exist at a read, the first or a later one. A read that fails with a transport error (not one of a request the client

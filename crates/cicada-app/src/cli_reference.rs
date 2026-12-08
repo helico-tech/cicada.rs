@@ -105,11 +105,11 @@ impl Actor for ProbeActor {
 /// The reference as the code renders it.
 async fn reference() -> String {
     let mut pages = Vec::new();
-    for path in paths(&command::command("cicada", false)) {
+    for path in paths(&command::command("cicada", false, command::Extras::default())) {
         let text = help(App::new(), &path).await;
         pages.push((path.join(" "), text));
     }
-    let serve_and_worker = paths(&command::command("myapp", true))
+    let serve_and_worker = paths(&command::command("myapp", true, command::Extras::default()))
         .into_iter()
         .filter(|path| path.get(1).is_some_and(|word| word == "serve" || word == "worker"));
     for path in serve_and_worker {

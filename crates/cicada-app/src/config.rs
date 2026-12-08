@@ -154,14 +154,29 @@ pub struct Target {
 /// Resolves the target: each of server, context and token from the flag, else the environment, else the file. `bin` is
 /// the binary as it was called, for the hint.
 pub fn resolve(flags: &Overrides, env: &Env, config: &Config, bin: &str) -> anyhow::Result<Target> {
+    resolve_or(flags, env, config, bin, None)
+}
+
+/// [`resolve`], with `default` as the server when neither the flag, the environment nor a context gives one.
+pub fn resolve_or(
+    flags: &Overrides,
+    env: &Env,
+    config: &Config,
+    bin: &str,
+    default: Option<&str>,
+) -> anyhow::Result<Target> {
     let from_env = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
     let name = flags.context.clone().or_else(|| from_env("CICADA_CONTEXT")).or_else(|| config.current_context.clone());
     let context = match &name {
         Some(name) => Some(config.contexts.get(name).ok_or_else(|| anyhow!("no context '{name}' in the config file"))?),
         None => None,
     };
-    let server =
-        flags.server.clone().or_else(|| from_env("CICADA_SERVER")).or_else(|| context.map(|c| c.server.clone()));
+    let server = flags
+        .server
+        .clone()
+        .or_else(|| from_env("CICADA_SERVER"))
+        .or_else(|| context.map(|c| c.server.clone()))
+        .or_else(|| default.map(str::to_owned));
     let Some(server) = server else {
         bail!("no server: pass --server, set CICADA_SERVER, or add a context with `{bin} config set-context`");
     };
@@ -206,6 +221,71 @@ fn redacted_url(url: &str) -> String {
             }
             _ => "***".to_owned(),
         },
+    }
+}
+
+/// What a host command of [`crate::App::command`] gets besides its arguments: the server, the token and the headers as
+/// the operator commands resolve them. Each of `--server`, `--context` and `--token` (given before or after the command;
+/// the one after it wins), else `CICADA_SERVER`, `CICADA_CONTEXT` or `CICADA_TOKEN`, else the config file, with the
+/// headers of the context; the host's [`Self::default_server`] comes last, only when none of them gives a server.
+///
+/// [`Self::server`] and [`Self::client`] resolve on each call, so a command that never calls them never fails for want
+/// of a server. Its `Debug` shows neither the token nor the variables.
+pub struct CommandContext {
+    bin: String,
+    env: Env,
+    flags: Overrides,
+    default_server: Option<String>,
+}
+
+impl CommandContext {
+    /// The context of the binary called `bin`, with the environment `run_with` got and the global flags.
+    pub(crate) fn new(bin: String, env: Env, flags: Overrides) -> Self {
+        Self { bin, env, flags, default_server: None }
+    }
+
+    /// The server when no flag, variable or context gives one, such as `http://127.0.0.1:8080` for a local node. A
+    /// current context of the config file wins over it, as the operator's own pick.
+    pub fn default_server(mut self, url: impl Into<String>) -> Self {
+        self.default_server = Some(url.into());
+        self
+    }
+
+    /// The base URL of the server.
+    ///
+    /// # Errors
+    ///
+    /// No server from a flag, a variable, a context or the default, with the hint of the operator commands on how to
+    /// name one; a context that the config file does not have; a config file that cannot be read.
+    pub fn server(&self) -> anyhow::Result<String> {
+        Ok(self.target()?.server)
+    }
+
+    /// A client of the server whose requests carry the token as `Authorization: Bearer <token>` and the headers of the
+    /// context, and give up after `timeout` each.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::server`], and a header or token that is no valid header value.
+    pub fn client(&self, timeout: Duration) -> anyhow::Result<ActorClient> {
+        self.target()?.client(timeout)
+    }
+
+    fn target(&self) -> anyhow::Result<Target> {
+        let config = Config::load(&path(&self.env)?)?;
+        resolve_or(&self.flags, &self.env, &config, &self.bin, self.default_server.as_deref())
+    }
+}
+
+impl std::fmt::Debug for CommandContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandContext")
+            .field("bin", &self.bin)
+            .field("context", &self.flags.context)
+            .field("server", &self.flags.server.as_deref().map(redacted_url))
+            .field("token", &self.flags.token.as_ref().map(|_| "***"))
+            .field("default_server", &self.default_server.as_deref().map(redacted_url))
+            .finish_non_exhaustive()
     }
 }
 
@@ -315,6 +395,48 @@ mod tests {
     fn no_server_anywhere_says_how_to_set_one() {
         let error = resolve(&Overrides::default(), &Env::new(), &Config::default(), "cicada").unwrap_err().to_string();
         assert!(error.contains("--server") && error.contains("CICADA_SERVER"), "{error}");
+    }
+
+    /// app, Scenarios: The host's default server. The operator's server wins over the default. No server.
+    #[test]
+    fn the_host_s_default_server_comes_after_the_flag_the_variable_and_the_context() {
+        let default = Some("http://default");
+        let server = |flags: &Overrides, env: &Env, config: &Config| {
+            resolve_or(flags, env, config, "myapp", default).unwrap().server
+        };
+        let flag = Overrides { server: Some("http://flag".into()), ..Overrides::default() };
+        let variable = env(&[("CICADA_SERVER", "http://env")]);
+        assert_eq!(server(&flag, &variable, &config()), "http://flag");
+        assert_eq!(server(&Overrides::default(), &variable, &config()), "http://env");
+        assert_eq!(server(&Overrides::default(), &Env::new(), &config()), "http://a", "the current context");
+        assert_eq!(server(&Overrides::default(), &Env::new(), &Config::default()), "http://default");
+        let token = env(&[("CICADA_TOKEN", "t1")]);
+        let target = resolve_or(&Overrides::default(), &token, &Config::default(), "myapp", default).unwrap();
+        assert_eq!(target.token.as_deref(), Some("t1"), "the token still comes from its sources");
+
+        let error = resolve_or(&Overrides::default(), &Env::new(), &Config::default(), "myapp", None).unwrap_err();
+        assert!(error.to_string().starts_with("no server: pass --server"), "{error}");
+        assert!(error.to_string().contains("`myapp config set-context`"), "{error}");
+    }
+
+    /// The context of a host command resolves on each call, from the config file of its environment.
+    #[test]
+    fn a_command_context_resolves_on_each_call_and_hides_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let env = env(&[("CICADA_CONFIG", file.to_str().unwrap()), ("CICADA_TOKEN", "s3cret")]);
+        let flags = Overrides { token: Some("fl4g".into()), ..Overrides::default() };
+        let context = CommandContext::new("myapp".into(), env, flags);
+        let error = context.server().unwrap_err().to_string();
+        assert!(error.starts_with("no server: ") && error.contains("myapp config set-context"), "{error}");
+        assert!(context.client(Duration::from_secs(1)).is_err());
+        config().save(&file).unwrap();
+        assert_eq!(context.server().unwrap(), "http://a", "read again on the next call");
+        let context = context.default_server("http://127.0.0.1:8080");
+        assert_eq!(context.server().unwrap(), "http://a", "the current context wins over the default");
+        let text = format!("{context:?}");
+        assert!(!text.contains("s3cret") && !text.contains("fl4g") && !text.contains("CICADA"), "{text}");
+        assert!(text.contains("http://127.0.0.1:8080"), "{text}");
     }
 
     #[test]

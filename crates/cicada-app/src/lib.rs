@@ -38,6 +38,8 @@
 //! - The operator commands of `cicada` (`get`, `send`, `create`, …), which talk to a node only over HTTP, through
 //!   [`cicada_client::ActorClient`], also in a binary that serves. The server comes from `--server`, `CICADA_SERVER` or
 //!   a context of the config file.
+//! - The host's own commands of [`App::command`], with the arguments of a `clap` type and a [`CommandContext`] that
+//!   finds the server as the operator commands do.
 //!
 //! The store comes from `--store` or `CICADA_STORE` (a `postgres://` address, `sqlite:FILE` or the path of a SQLite
 //! file), the types from `--types` or `CICADA_TYPES`, and each setting of the node from its flag or its variable
@@ -80,7 +82,8 @@ use cicada::observer::TurnObserver;
 use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
 
-use crate::command::Parsed;
+use crate::command::{Extras, HostCommand, Parsed};
+pub use crate::config::CommandContext;
 pub use crate::logging::log_filter;
 use crate::node::{HostTask, HostedType, HttpFn, OnStartFn, Parts, Stop};
 pub use crate::node::{HttpContext, Stopping};
@@ -100,6 +103,7 @@ pub struct App {
     tokens: Option<String>,
     host_auth: bool,
     version: Option<String>,
+    commands: Vec<HostCommand>,
 }
 
 type NodeConfigFn = Box<dyn FnOnce(&[&'static str]) -> anyhow::Result<NodeConfig> + Send>;
@@ -130,6 +134,7 @@ impl fmt::Debug for App {
             .field("tokens", &self.tokens.is_some())
             .field("host_auth", &self.host_auth)
             .field("version", &self.version)
+            .field("commands", &self.commands.iter().map(|c| c.command.get_name()).collect::<Vec<_>>())
             .finish()
     }
 }
@@ -153,6 +158,7 @@ impl App {
             tokens: None,
             host_auth: false,
             version: None,
+            commands: Vec::new(),
         }
     }
 
@@ -349,6 +355,65 @@ impl App {
         self
     }
 
+    /// Adds a command of the host named `name`, next to the built-in ones, also in a binary without types: Factory's
+    /// `run`, which starts a run and follows it, for example. The type of the closure's arguments, a `clap::Args`,
+    /// parses the arguments of the command; `run` gets them and a [`CommandContext`], which finds the server, the token
+    /// and the headers as the operator commands do.
+    ///
+    /// `Ok` gives exit code 0; `Err` gives 1, printed as `error: …`; arguments that the type refuses are a usage error,
+    /// 2, and `run` is not called. A panic propagates. `myapp --help` lists the command after the built-in ones and
+    /// before `help`, in the order of the calls, with `about`: `name` and `about` win over the type's
+    /// `#[command(name, about)]`, and a long help from its doc comment stays the long help of `<name> --help`. The
+    /// command takes `--context`, `--server` and `--token`, before or after it, and refuses `-o`.
+    /// [`node_command`] answers no for it, so [`Self::run`] sets up no logging and no signal handler: Ctrl-C ends the
+    /// process.
+    ///
+    /// Before it reads any command line, the binary refuses with exit code 2, naming the command: a name of a built-in
+    /// command (`serve`, `worker`, every operator command, `tui` and `help`, whatever the features and the types), two
+    /// host commands with one name, and an argument of the type with the id, long or short flag of `--context`,
+    /// `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not
+    /// checked. A built-in command that a later version adds breaks a host that uses its name: that binary then exits
+    /// with 2 on every command line.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// /// Starts a run of a task file and follows it.
+    /// #[derive(clap::Args)]
+    /// struct RunArgs {
+    ///     /// The task file.
+    ///     file: std::path::PathBuf,
+    /// }
+    ///
+    /// fn main() -> std::process::ExitCode {
+    ///     cicada_app::App::new()
+    ///         .command("run", "Run a task file", |args: RunArgs, ctx| async move {
+    ///             let client = ctx.default_server("http://127.0.0.1:8080").client(Duration::from_secs(30))?;
+    ///             anyhow::ensure!(client.health().await?, "the node is not healthy");
+    ///             println!("running {}", args.file.display());
+    ///             Ok(())
+    ///         })
+    ///         .run()
+    /// }
+    /// ```
+    pub fn command<C, F, Fut>(mut self, name: impl Into<String>, about: impl Into<String>, run: F) -> Self
+    where
+        C: clap::Args,
+        F: FnOnce(C, CommandContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let name = name.into();
+        let command = C::augment_args(clap::Command::new(name.clone())).name(name).about(about.into());
+        self.commands.push(HostCommand {
+            command,
+            run: Box::new(move |matches, context| {
+                let args = C::from_arg_matches(matches)?;
+                Ok(Box::pin(run(args, context)))
+            }),
+        });
+        self
+    }
+
     /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `serve` and
     /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`, `info,sqlx=warn` when unset or
     /// when it does not parse, with the cap of [`log_filter`] on `bollard`, unless the process has logging already) and
@@ -396,7 +461,9 @@ impl App {
             let mut out = out;
             let name = command::program_name(&args);
             let names: Vec<&'static str> = self.types.iter().map(|t| t.name).collect();
-            match command::parse(&args, !names.is_empty()).map_err(AppError::usage)? {
+            command::check_hosts(&self.commands).map_err(AppError::usage)?;
+            let extras = Extras { commands: &self.commands, node_help: None };
+            match command::parse(&args, !names.is_empty(), extras).map_err(AppError::usage)? {
                 Parsed::Help(help) => write!(out, "{help}").map_err(|e| AppError::Failed(e.into())),
                 Parsed::Version => {
                     let version =
@@ -404,6 +471,12 @@ impl App {
                     writeln!(out, "{version}").map_err(|e| AppError::Failed(e.into()))
                 }
                 Parsed::Operator(cli) => operator::run(*cli, &name, &env, &mut out).await.map_err(AppError::Failed),
+                Parsed::Host { index, matches, flags } => {
+                    let host = self.commands.swap_remove(index);
+                    let context = CommandContext::new(name, env, flags);
+                    let run = (host.run)(&matches, context).map_err(|e| AppError::usage(command::usage(&e)))?;
+                    run.await.map_err(AppError::Failed)
+                }
                 Parsed::Serve(args) => {
                     self.check_task_names()?;
                     let stop = Stop::watch(shutdown);
@@ -497,7 +570,7 @@ mod tests {
 /// false for `--context serve get actors`, for `serve --help` and for a command line that cannot be used. A host asks
 /// it before it builds what only a node needs, such as an exporter of telemetry.
 pub fn node_command(args: &[OsString]) -> bool {
-    matches!(command::parse(args, true), Ok(Parsed::Serve(_) | Parsed::Worker(_)))
+    matches!(command::parse(args, true, Extras::default()), Ok(Parsed::Serve(_) | Parsed::Worker(_)))
 }
 
 /// Why a command did not succeed.
