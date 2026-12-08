@@ -32,6 +32,11 @@ up), used by the container actor, if one fits without bending it.
   `id` is a pool request, so a misused `id` with such an entry returns `Ok`; the test that `Release` names the answer's
   ID covers only the permit pool.
 
+- From the code review of `pool-ensure` (2026-12-08): the module doc of
+  `crates/cicada-actors/tests/placement_duplicate.rs` can say that a later test there that sets a probe timeout must
+  turn the log capture on too (tracing-core caches per process whether a log line is wanted); the "two calls at once"
+  test of `ensure` runs on the in-memory store only, so the SQL stores' create race rests on their own tests.
+
 ## Out of scope
 
 - A topic that creates its subscribers by a key from the message (declined, G1 A, 2026-12-07: Factory's inbox actor
