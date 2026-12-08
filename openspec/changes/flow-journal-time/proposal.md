@@ -33,7 +33,7 @@ After `folder-output-store`. Before `app-host-command`.
 
 ## Impact
 
-Crates: cicada-actors.
+Crates: cicada-actors, cicada-sample-service, cicada-examples.
 
-Breaking: the contract of every flow (the generated contract references and the test flow's contract change). An ADR
-with its row; the actors guide and the upgrade guide through the handoff.
+Breaking: the contract of every flow (the test flow's contract, the sample service's flow snapshots and
+`contract-texts.json` change; no ready-made actor's contract reference holds a journal). ADR 0093 with its row; the actors guide and the upgrade guide through the handoff.
