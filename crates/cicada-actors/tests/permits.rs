@@ -1325,6 +1325,27 @@ async fn give_back_before_the_take_sends_nothing() {
     assert!(pool_handled(&test).await.is_empty());
 }
 
+/// Scenario: Not a take, with or without a release (`give_back`). A main step `permit` fails the cleanup's turn for
+/// good, also when the main journal holds a `permit:release`; the run is cancelled before the main code replays.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_main_entry_that_is_no_take_fails_for_good_with_or_without_a_release() {
+    let step = serde_json::json!({"kind": "step", "id": "permit", "result": null});
+    let release = serde_json::json!(
+        {"kind": "send", "id": "permit:release", "to": "cicada.permits/builds", "message": "m2", "reply": false}
+    );
+    for journal in [vec![step.clone()], vec![step, release]] {
+        let test = node(1, 10).await;
+        let version = test.version(&pool()).await;
+        test.create(&taker("t1"), &serde_json::json!({"input": {}, "journal": journal})).await;
+        cancel_taker(&test, "t1").await;
+        let state = taker_state(&test, "t1").await;
+        assert_eq!((state.status, state.cleanup.len()), (FlowStatus::Cancelling, 0), "{journal:?}");
+        assert!(failed_for_good(&test, "t1").await.contains("no request to a pool"), "{journal:?}");
+        assert_eq!(test.version(&pool()).await, version);
+        assert!(pool_handled(&test).await.is_empty());
+    }
+}
+
 // Ensure: set a pool up from start-up code.
 
 /// Scenario: A new pool. `ensure` creates it with the state's capacity and queue bound.
@@ -1380,7 +1401,9 @@ async fn ensure_keeps_the_queue_bound_of_the_create() {
     assert_eq!(state(&test).await.max_waiting, 100);
 }
 
-/// Scenario: Two nodes at once. Exactly one call creates the pool, and the pool has that state.
+/// Scenario: Two nodes at once. Exactly one call creates the pool, and the pool has that state. On the in-memory store;
+/// the SQL stores' create race is the conformance test `s3_concurrent_creates_of_one_instance_create_it_once`, which
+/// every backend runs.
 #[tokio::test(start_paused = true)]
 async fn two_ensures_at_once_create_one_pool() {
     let test = hosts(None).await;

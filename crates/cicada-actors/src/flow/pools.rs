@@ -238,8 +238,9 @@ impl Cleanup {
     /// deciding by the main journal alone, which stays as it was when the run was cancelled. Pass its error on with
     /// `?`. It returns `Ok(())` in every case below:
     ///
-    /// - no main entry `id` (the run was cancelled before the take), or a main `{id}:release` (the main code released
-    ///   with [`Step::release`]): nothing;
+    /// - no main entry `id` (the run was cancelled before the take): nothing;
+    /// - a main request `id` to a pool and a main `{id}:release` (the main code released with [`Step::release`]):
+    ///   nothing;
     /// - an answer of the main code's wait: `granted` sends a `Release` with the answer's ID and grant under
     ///   `{id}:release`; `refused`, `cancelled` and `gone` send nothing;
     /// - no answer yet (the wait not saved, open, or its answer kept before it): a `Cancel` with the request's message
@@ -249,17 +250,14 @@ impl Cleanup {
     /// - a closed main wait without an answer, which a take never saves: nothing.
     ///
     /// It pairs only with a `take_*` step of the same `id`. A main entry `id` that is no request to a permit or
-    /// placement pool, and an invalid `id` or one over 92 characters, fail the turn for good. The cleanup ids it saves
+    /// placement pool, with or without a main `{id}:release`, and an invalid `id` or one over 92 characters, fail the
+    /// turn for good. The cleanup ids it saves
     /// are stored in saved journals and never change.
     pub async fn give_back(&mut self, id: &str) -> HandlerResult {
         self.step.check_helper_id("give_back", id, MAX_POOL_ID)?;
         let Some(entry) = self.main_entry(id, "give_back")? else {
             return Ok(());
         };
-        let released = format!("{id}:release");
-        if self.main_journal().iter().any(|entry| entry.id() == released) {
-            return Ok(());
-        }
         let pool = match &entry {
             JournalEntry::Send { to, reply: true, .. } => Pool::of(to),
             _ => None,
@@ -272,6 +270,10 @@ impl Cleanup {
             );
             return Err(self.step.refuse(reason));
         };
+        let released = format!("{id}:release");
+        if self.main_journal().iter().any(|entry| entry.id() == released) {
+            return Ok(());
+        }
         let (to, message) = (to.clone(), message.clone());
         let request = Request::<Value>::new(message.clone());
         let answer = match self.main_reply(&request)? {
