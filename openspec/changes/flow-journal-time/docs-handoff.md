@@ -135,4 +135,9 @@ None. No doctest, link, guarantee row or skill route breaks: no doc block builds
 
 ## Status
 
-To be filled with the finishing checks.
+Ran `cargo fmt --all --check` (clean), `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy -p
+cicada-actors --all-targets --all-features -- -D warnings` (clean), `cargo test -p cicada-actors --all-features` (907
+passed, 0 failed), `cargo test -p cicada-examples --doc` (67 passed), `--test docs` (11 passed), `cargo test
+--workspace` with PostgreSQL (4208 passed, 0 failed; it includes the skill tests), `SampleExecutorTest` in Docker (7
+passed) and `openspec validate flow-journal-time --strict` (valid). No doctest, link, guarantee row or skill route
+breaks. The text above is proposed; no protected prose is written yet.

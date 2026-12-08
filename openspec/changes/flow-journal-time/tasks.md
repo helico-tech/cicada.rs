@@ -43,7 +43,7 @@ written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-atte
   `ContractMismatch`; a new type name or a maintenance window, the store kept; restored running and cancelling runs set
   `"rerun": true`. No edit to `README.md`, `AGENTS.md` or the guides. Verify: `cargo test -p cicada-examples --test
   docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-actors --all-features`; `cargo test -p cicada-examples --doc`; `cargo test --workspace`;
   `CICADA_E2E=1 CICADA_E2E_ONLY=SampleExecutorTest cargo test -p cicada-e2e -- --nocapture` (the sample service's
   `e2e.flow` contract changes); `openspec validate flow-journal-time --strict`; commit.
