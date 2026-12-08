@@ -27,7 +27,7 @@ From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's note
   form; a virtual-time test with `TestActors` in `tests/scheduler.rs` where the target records
   `Scheduler::slot(turn.message())` for a tick's delivery and a manual `Run`; `cargo test -p cicada-actors --lib
   scheduler` and `--test scheduler`.
-- [ ] 4. **`MemberSettings::with_probe_timeout`.** Decisions 9 to 12 in `crates/cicada-actors/src/placement/member.rs`:
+- [x] 4. **`MemberSettings::with_probe_timeout`.** Decisions 9 to 12 in `crates/cicada-actors/src/placement/member.rs`:
   the setting (zero refused) and `probe_timeout()`, `tokio::time::timeout` around the probe, a timed-out probe as
   `None`, the in-memory flag: one warning when probes start to time out, one info line when one answers in time again.
   Rustdoc: no timeout by default, the future is dropped, a probe that blocks its thread is not stopped, keep the

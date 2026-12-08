@@ -1,9 +1,11 @@
 //! The member of a placement pool: the identity file in a temp folder (made once, read the same after a restart, and
 //! an unreadable or invalid file refused and left as it is), and the member's rounds on virtual time with `TestActors`
 //! (offers while the probe answers, none when it does not, the node's own id, a failed send tried again, the stop also
-//! while the probe hangs, and a zero interval refused).
+//! while the probe hangs, and a zero interval refused). And the probe timeout: a probe that hangs is dropped after it
+//! with no offer, logged once each way, a zero timeout is refused, and without one a slow probe still offers.
 
 use std::fs;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -324,6 +326,147 @@ async fn a_capacity_with_a_resource_key_offers_it() {
     test.run_until_idle().await;
     let later: PlacementState = test.state(&pool()).await;
     assert_eq!(later.nodes["from-flag"].heard_at, state.nodes["from-flag"].heard_at, "an empty key: no offer");
+    stop.send(()).unwrap();
+    run.await.unwrap();
+}
+
+// The probe timeout.
+
+/// Scenario: A zero timeout.
+#[test]
+fn a_zero_probe_timeout_is_refused() {
+    assert_eq!(MemberSettings::new().probe_timeout(), None, "none by default");
+    let e = MemberSettings::new().with_probe_timeout(Duration::ZERO).unwrap_err();
+    assert_eq!(e.to_string(), "a member's probe timeout is zero");
+    assert_eq!(MemberSettings::new().with_probe_timeout(secs(5)).unwrap().probe_timeout(), Some(secs(5)));
+}
+
+/// Records, when dropped, how long after `started` it was.
+struct Dropped(Arc<Mutex<Vec<Duration>>>, tokio::time::Instant);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push(self.1.elapsed());
+    }
+}
+
+/// Scenario: A probe that hangs. With a timeout of 5 s, the probe answers in the first round and never after: one
+/// offer, each later probe dropped 5 s after it started, and the pool marks the node silent 60 s after the offer.
+#[tokio::test(start_paused = true)]
+async fn a_probe_that_hangs_is_dropped_after_the_timeout_and_the_node_goes_silent() {
+    let test = node(true).await;
+    let start = test.now();
+    let temp = TempDir::new().unwrap();
+    let calls = Arc::new(AtomicU32::new(0));
+    let drops = Arc::new(Mutex::new(Vec::new()));
+    let (counted, dropped) = (calls.clone(), drops.clone());
+    let probe = move || {
+        let call = counted.fetch_add(1, Ordering::SeqCst);
+        let guard = Dropped(dropped.clone(), tokio::time::Instant::now());
+        async move {
+            let _guard = guard;
+            if call == 0 {
+                return Some(Capacity::new(["arm64"], 4));
+            }
+            std::future::pending().await
+        }
+    };
+    let settings = MemberSettings::new().with_probe_timeout(secs(5)).unwrap();
+    let (stop, run) = spawn(&test, PlacementMember::new(pool(), identity(&temp), settings, probe));
+    test.advance_time_by(secs(1)).await;
+    let state: PlacementState = test.state(&pool()).await;
+    assert_eq!(state.nodes["from-flag"].heard_at, start, "the first round offers");
+    for _ in 0..5 {
+        test.advance_time_by(secs(15)).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 6, "a round every 15 s, 0 through 75 s: the hung probes end their rounds");
+    let drops = drops.lock().unwrap().clone();
+    assert_eq!(drops[0], Duration::ZERO, "the first answered at once");
+    assert_eq!(drops[1..], [secs(5); 4], "each later probe dropped 5 s after its start; the fifth still runs");
+    let entry = &test.state::<_, PlacementState>(&pool()).await.nodes["from-flag"];
+    assert_eq!((entry.heard_at, entry.status), (start, PlacementNodeStatus::Silent), "one offer, then silent");
+    stop.send(()).unwrap();
+    run.await.unwrap();
+}
+
+/// What the subscriber wrote.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Scenario: Logged once each way. The probe times out in three rounds and then answers in time: one warning, then
+/// one info line, and the answer is offered.
+#[tokio::test(start_paused = true)]
+async fn timeouts_are_logged_once_when_they_start_and_once_when_the_probe_answers_again() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let test = node(true).await;
+    let start = test.now();
+    let temp = TempDir::new().unwrap();
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = calls.clone();
+    let probe = move || {
+        let call = counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if call < 3 {
+                std::future::pending::<()>().await;
+            }
+            Some(Capacity::new(["arm64"], 4))
+        }
+    };
+    let settings = MemberSettings::new().with_probe_timeout(secs(5)).unwrap();
+    let (stop, run) = spawn(&test, PlacementMember::new(pool(), identity(&temp), settings, probe));
+    for _ in 0..4 {
+        test.advance_time_by(secs(15)).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 5, "rounds at 0 through 60 s");
+    let entry = &test.state::<_, PlacementState>(&pool()).await.nodes["from-flag"];
+    assert_eq!((time::between(start, entry.heard_at), entry.places), (secs(60), 4), "the rounds at 45 and 60 s offer");
+    stop.send(()).unwrap();
+    run.await.unwrap();
+
+    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines = |text: &str| written.lines().filter(|line| line.contains(text)).collect::<Vec<_>>();
+    let warned = lines("the probe did not answer within PT5S");
+    assert_eq!(warned.len(), 1, "{written}");
+    assert!(warned[0].contains("WARN") && warned[0].contains("pool=\"runners\""), "{}", warned[0]);
+    let back = lines("the probe answers in time again");
+    assert_eq!(back.len(), 1, "{written}");
+    assert!(back[0].contains("INFO"), "{}", back[0]);
+    assert!(written.find("did not answer").unwrap() < written.find("answers in time again").unwrap());
+}
+
+/// Scenario: No timeout. A probe that answers after one minute is waited for, and its answer is offered.
+#[tokio::test(start_paused = true)]
+async fn without_a_timeout_a_slow_probe_is_waited_for_and_offers() {
+    let test = node(true).await;
+    let start = test.now();
+    let temp = TempDir::new().unwrap();
+    let slow = || async {
+        tokio::time::sleep(secs(60)).await;
+        Some(Capacity::new(["arm64"], 4))
+    };
+    let (stop, run) = spawn(&test, PlacementMember::new(pool(), identity(&temp), MemberSettings::new(), slow));
+    for _ in 0..61 {
+        test.advance_time_by(secs(1)).await;
+    }
+    test.run_until_idle().await;
+    let entry = &test.state::<_, PlacementState>(&pool()).await.nodes["from-flag"];
+    assert_eq!((time::between(start, entry.heard_at), entry.places), (secs(60), 4));
     stop.send(()).unwrap();
     run.await.unwrap();
 }

@@ -12,6 +12,7 @@ use std::time::Duration;
 use cicada::prelude::*;
 use cicada::runtime::SendResult;
 use cicada::store::NodeId;
+use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::MissedTickBehavior;
 
@@ -224,19 +225,24 @@ pub enum IdentityErrorKind {
 /// use cicada_actors::MemberSettings;
 ///
 /// assert_eq!(MemberSettings::new().interval(), Duration::from_secs(15));
+/// assert_eq!(MemberSettings::new().probe_timeout(), None);
 /// let settings = MemberSettings::new().with_interval(Duration::from_secs(5))?;
+/// let settings = settings.with_probe_timeout(Duration::from_secs(3))?;
+/// assert_eq!(settings.probe_timeout(), Some(Duration::from_secs(3)));
 /// assert!(MemberSettings::new().with_interval(Duration::ZERO).is_err());
+/// assert!(MemberSettings::new().with_probe_timeout(Duration::ZERO).is_err());
 /// # Ok::<(), cicada_actors::InvalidPlacement>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSettings {
     interval: Duration,
+    probe_timeout: Option<Duration>,
 }
 
 impl MemberSettings {
-    /// The defaults: an interval of 15 seconds.
+    /// The defaults: an interval of 15 seconds and no probe timeout.
     pub fn new() -> Self {
-        Self { interval: Duration::from_secs(15) }
+        Self { interval: Duration::from_secs(15), probe_timeout: None }
     }
 
     /// These settings with the time between rounds `interval`; fails when it is zero. Keep it well below the pool's
@@ -252,6 +258,25 @@ impl MemberSettings {
     /// The time between rounds.
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// These settings with the longest wait for the probe `timeout`; fails when it is zero. A probe that has not
+    /// answered by then is dropped, which cancels what it awaits, and the round sends no offer, as for a probe that
+    /// gives `None`; the next round calls the probe again. The member logs a warning when probes start to time out
+    /// and an info line when one answers in time again. Keep it below the interval. A probe that blocks its thread
+    /// without awaiting cannot be stopped: a probe must await its runtime. Without one, the default, a member waits
+    /// for its probe as long as it takes.
+    pub fn with_probe_timeout(mut self, timeout: Duration) -> Result<Self, InvalidPlacement> {
+        if timeout.is_zero() {
+            return Err(InvalidPlacement("a member's probe timeout is zero".into()));
+        }
+        self.probe_timeout = Some(timeout);
+        Ok(self)
+    }
+
+    /// The longest wait for the probe; none: no limit.
+    pub fn probe_timeout(&self) -> Option<Duration> {
+        self.probe_timeout
     }
 }
 
@@ -309,7 +334,8 @@ impl Capacity {
 /// takes longer delays the next one. It calls the probe: a [`Capacity`] sends
 /// `Offer { node, instance, labels, places, resource }` to the pool, with the node's own id ([`ActorSystem::node_id`],
 /// the one its claims and pins use, also when `--node-id` overrides the identity's) and the identity's instance; `None`
-/// sends nothing, so a node whose runtime does not answer goes silent at the pool by itself.
+/// sends nothing, so a node whose runtime does not answer goes silent at the pool by itself. With a
+/// [`probe_timeout`](MemberSettings::with_probe_timeout), a probe that has not answered within it counts as `None`.
 ///
 /// **Duplicates** (ADR 0071). Each round first reads the node's own row in the node table
 /// ([`ActorSystem::node`]). Two machines under one node id write that one row in turn, so a host name there that is set
@@ -359,6 +385,8 @@ pub struct PlacementMember<P> {
     probe: P,
     /// The other host name last logged as a duplicate.
     logged: Option<String>,
+    /// The last probe timed out, which was logged: the next answer in time is logged too.
+    timing_out: bool,
 }
 
 impl<P> std::fmt::Debug for PlacementMember<P> {
@@ -379,7 +407,7 @@ where
     /// A member that offers to `pool` under `identity`'s instance what `probe` gives, each round. It keeps `identity`,
     /// and so the lock of its folder, until it is dropped.
     pub fn new(pool: Placement, identity: NodeIdentity, settings: MemberSettings, probe: P) -> Self {
-        Self { pool, identity, settings, probe, logged: None }
+        Self { pool, identity, settings, probe, logged: None, timing_out: false }
     }
 
     /// Offers in rounds through `system` until `stop` completes, then returns. No error ends it.
@@ -430,10 +458,10 @@ where
 
     /// Calls the probe and sends its offer.
     async fn offer(&mut self, system: &ActorSystem) {
-        let pool = self.pool.pool.as_str();
-        let Some(Capacity { labels, places, resource }) = (self.probe)().await else {
+        let Some(Capacity { labels, places, resource }) = self.probe().await else {
             return;
         };
+        let pool = self.pool.pool.as_str();
         let (node, instance) = (system.node_id().as_str().to_owned(), self.identity.instance.clone());
         let offer = match PlacementMsg::offer_of(node, instance, labels, places, resource) {
             Ok(offer) => offer,
@@ -446,6 +474,35 @@ where
             Ok(SendResult::Accepted(_)) => {}
             Ok(other) => tracing::warn!(pool, "placement member: the offer was not accepted: {other:?}"),
             Err(e) => tracing::warn!(pool, "placement member: the offer failed: {e}"),
+        }
+    }
+
+    /// The probe's answer; none when it does not answer within the probe timeout, logged when that starts and ends.
+    async fn probe(&mut self) -> Option<Capacity> {
+        let Some(timeout) = self.settings.probe_timeout else {
+            return (self.probe)().await;
+        };
+        let pool = self.pool.pool.as_str();
+        let after = format_duration(timeout);
+        match tokio::time::timeout(timeout, (self.probe)()).await {
+            Ok(answer) => {
+                if self.timing_out {
+                    tracing::info!(pool, timeout = after, "placement member: the probe answers in time again");
+                    self.timing_out = false;
+                }
+                answer
+            }
+            Err(_) => {
+                if !self.timing_out {
+                    tracing::warn!(
+                        pool,
+                        timeout = after,
+                        "placement member: the probe did not answer within {after}: no offers while it times out"
+                    );
+                    self.timing_out = true;
+                }
+                None
+            }
         }
     }
 }
