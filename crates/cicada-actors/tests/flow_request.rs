@@ -9,13 +9,14 @@ use cicada::prelude::*;
 use cicada::store::{Message, NodeId, OutcomeStatus};
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, ReplyRoute, ReplyTo, Step, Target,
+    Waited,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// What a child run does: sleeps `sleep` seconds when not zero, fails for good when `fail`, else returns `output`
-/// wrapped in `depth` arrays.
+/// wrapped in `depth` arrays; its cleanup first sleeps `slow_undo` seconds when not zero.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 struct Job {
@@ -23,6 +24,8 @@ struct Job {
     depth: u32,
     fail: bool,
     sleep: u64,
+    /// Seconds the cleanup sleeps before its step `undo`.
+    slow_undo: u64,
 }
 
 fn returning(output: Value) -> Job {
@@ -48,7 +51,10 @@ impl Flow for Child {
         Ok((0..job.depth).fold(job.output, |inner, _| Value::Array(vec![inner])))
     }
 
-    async fn on_cancel(&self, cleanup: &mut Cleanup, _job: Job) -> HandlerResult {
+    async fn on_cancel(&self, cleanup: &mut Cleanup, job: Job) -> HandlerResult {
+        if job.slow_undo > 0 {
+            cleanup.sleep("slow", Duration::from_secs(job.slow_undo)).await?;
+        }
         cleanup.run("undo", |_key| async { Ok(()) }).await
     }
 }
@@ -198,7 +204,12 @@ async fn got(test: &TestActors, key: &str) -> Vec<Got> {
 
 async fn node() -> TestActors {
     TestActors::builder()
-        .with(|node| node.host(FlowActor::new(Child)).host(FlowActor::new(Parent)).host(CallerActor))
+        .with(|node| {
+            node.host(FlowActor::new(Child))
+                .host(FlowActor::new(Parent))
+                .host(CallerActor)
+                .host(FlowActor::new(Overseer))
+        })
         .build()
         .await
         .unwrap()
@@ -593,4 +604,241 @@ async fn a_child_run_started_by_an_actor_is_deleted_with_it() {
     test.system().delete_actor(&addr(&Caller("a".into()))).await.unwrap();
     test.run_until_idle().await;
     assert_eq!(test.state_json(&child("k")).await, None, "the run went with its parent");
+}
+
+// A cleanup that cancels a child run: `Cleanup::cancel_flow`.
+
+/// What `test.overseer` does: sleeps `before` seconds, asks the child run `key` doing `job` under `id` (`verify` when
+/// empty), created with `Target::create` when `independent`, and waits for it, with a deadline of `timeout` seconds
+/// when not zero; with `rival`, it also asks the child run `rival.0` doing `rival.1` under `rival`, sleeps `nap`
+/// seconds, and waits for the first of the two. Then it holds for an hour. Its cleanup saves what `cancel_flow` with a
+/// timeout of 60 seconds returned as the step `result`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Oversee {
+    id: String,
+    key: String,
+    job: Job,
+    before: u64,
+    independent: bool,
+    timeout: u64,
+    rival: Option<(String, Job)>,
+    nap: u64,
+}
+
+impl Oversee {
+    fn id(&self) -> &str {
+        if self.id.is_empty() { "verify" } else { &self.id }
+    }
+}
+
+struct Overseer;
+
+impl Flow for Overseer {
+    const TYPE: &'static str = "test.overseer";
+    type Input = Oversee;
+    type Output = ();
+
+    async fn run(&self, step: &mut Step, plan: Oversee) -> HandlerResult {
+        if plan.before > 0 {
+            step.sleep("before", Duration::from_secs(plan.before)).await?;
+        }
+        let run = child(&plan.key);
+        let initial = FlowState::new(plan.job.clone());
+        let target = if plan.independent { Target::create(&run, &initial) } else { Target::child(&run, &initial) };
+        let first = step.request_flow::<Child>(plan.id(), target).await?;
+        match &plan.rival {
+            Some((key, job)) => {
+                let (run, initial) = (child(key), FlowState::new(job.clone()));
+                let rival = step.request_flow::<Child>("rival", Target::child(&run, &initial)).await?;
+                step.sleep("nap", Duration::from_secs(plan.nap)).await?;
+                step.wait_first("first", &[first, rival]).await?;
+            }
+            None if plan.timeout > 0 => {
+                let _ = step.wait_timeout("outcome", &first, Duration::from_secs(plan.timeout)).await?;
+            }
+            None => {
+                step.wait("outcome", &first).await?;
+            }
+        }
+        step.sleep("hold", Duration::from_secs(3600)).await
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, plan: Oversee) -> HandlerResult {
+        let result = match cleanup.cancel_flow::<Value>(plan.id(), Duration::from_secs(60)).await? {
+            None => json!("none"),
+            Some(Waited::TimedOut) => json!("timedOut"),
+            Some(Waited::Received(outcome)) => serde_json::to_value(outcome).unwrap(),
+        };
+        cleanup.run("result", |_key| async move { Ok(result) }).await.map(|_: Value| ())
+    }
+}
+
+fn overseer(key: &str) -> FlowRun<Overseer> {
+    FlowRun::named(key)
+}
+
+async fn overseer_state(test: &TestActors, key: &str) -> FlowState<Oversee, ()> {
+    test.state(&overseer(key)).await
+}
+
+/// Starts `test.overseer/o` with `plan`, runs what is due, cancels it and runs what is due.
+async fn oversee_and_cancel(test: &TestActors, plan: Oversee) {
+    test.create(&overseer("o"), &FlowRun::<Overseer>::initial(plan)).await;
+    test.send(&overseer("o"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.send(&overseer("o"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+}
+
+/// The ids of the cleanup journal of `test.overseer/o`, and the result it saved, if any.
+async fn cleanup_of(test: &TestActors) -> (Vec<String>, Option<Value>) {
+    let state = overseer_state(test, "o").await;
+    let ids = state.cleanup.iter().map(|e| e.id().to_owned()).collect();
+    let result = state.cleanup.iter().find_map(|e| match e {
+        cicada_actors::JournalEntry::Step { id, result, .. } if id == "result" => Some(result.clone()),
+        _ => None,
+    });
+    (ids, result)
+}
+
+/// The `Cancel` messages the child run `key` handled or has pending.
+async fn cancels_to(test: &TestActors, key: &str) -> usize {
+    let handled = test.system().outcomes(None, &format!("test.child/{key}"), None, None, 500).await.unwrap().items;
+    let pending = test.pending(&child(key)).await;
+    let types = handled.into_iter().map(|o| o.envelope.message_type).chain(pending.into_iter().map(|m| m.message_type));
+    types.filter(|t| t == "Cancel").count()
+}
+
+fn sleeping(seconds: u64) -> Job {
+    Job { sleep: seconds, ..returning(json!(1)) }
+}
+
+/// Scenario: A running child. Its cleanup runs, and `cancel_flow` returns its `FlowCancelled`.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_cancels_a_running_child_and_returns_its_end() {
+    let test = node().await;
+    oversee_and_cancel(&test, Oversee { key: "c".into(), job: sleeping(3600), ..Oversee::default() }).await;
+    let (ids, result) = cleanup_of(&test).await;
+    assert_eq!(ids, ["verify:cancel", "verify:wait", "result"]);
+    assert_eq!(result, Some(json!({"type": "FlowCancelled", "run": "test.child/c"})));
+    let cancelled = child_state(&test, "c").await;
+    assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 1), "the child's cleanup ran");
+    assert_eq!(overseer_state(&test, "o").await.status, FlowStatus::Cancelled);
+}
+
+/// Scenario: A slow child. Its cleanup outlasts the timeout: `TimedOut`, and the child goes on.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_times_out_on_a_slow_child_cleanup_and_the_child_goes_on() {
+    let test = node().await;
+    let job = Job { slow_undo: 3600, ..sleeping(3600) };
+    oversee_and_cancel(&test, Oversee { key: "c".into(), job, ..Oversee::default() }).await;
+    assert_eq!(child_state(&test, "c").await.status, FlowStatus::Cancelling);
+    test.advance_time_by(Duration::from_secs(60)).await;
+    test.run_until_idle().await;
+    let (ids, result) = cleanup_of(&test).await;
+    assert_eq!(ids, ["verify:cancel", "verify:wait", "result"]);
+    assert_eq!(result, Some(json!("timedOut")));
+    assert_eq!(overseer_state(&test, "o").await.status, FlowStatus::Cancelled);
+    assert_eq!(child_state(&test, "c").await.status, FlowStatus::Cancelling, "the child goes on");
+    test.advance_time_by(Duration::from_secs(3600)).await;
+    test.run_until_idle().await;
+    assert_eq!(child_state(&test, "c").await.status, FlowStatus::Cancelled, "its late outcome is dropped");
+    assert!(test.failures().await.is_empty(), "nothing failed: {:?}", test.failures().await);
+}
+
+/// Scenario: The main code saw the end. `cancel_flow` returns that outcome and sends nothing.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_after_the_main_code_saw_the_end_returns_it_and_sends_nothing() {
+    let test = node().await;
+    oversee_and_cancel(&test, Oversee { key: "c".into(), job: returning(json!(7)), ..Oversee::default() }).await;
+    let (ids, result) = cleanup_of(&test).await;
+    assert_eq!(ids, ["result"]);
+    assert_eq!(result, Some(json!({"type": "FlowDone", "run": "test.child/c", "output": 7})));
+    assert_eq!(cancels_to(&test, "c").await, 0);
+}
+
+/// Scenario: A first wait's loser that ended early. Its outcome was kept before the first wait closed with the other
+/// request: `cancel_flow` returns it and sends nothing.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_of_a_first_waits_loser_that_ended_early_returns_its_outcome() {
+    let test = node().await;
+    let plan = Oversee {
+        key: "slow".into(),
+        job: Job { sleep: 5, ..returning(json!("late")) },
+        rival: Some(("fast".into(), returning(json!("early")))),
+        nap: 10,
+        ..Oversee::default()
+    };
+    test.create(&overseer("o"), &FlowRun::<Overseer>::initial(plan)).await;
+    test.send(&overseer("o"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.advance_time_by(Duration::from_secs(10)).await;
+    test.run_until_idle().await;
+    let state = overseer_state(&test, "o").await;
+    let first = state.journal.iter().find(|e| e.id() == "first").expect("the first wait");
+    let cicada_actors::JournalEntry::Wait { requests, received, .. } = first else { panic!("{first:?}") };
+    assert_eq!(received, &[requests[1].clone()], "the rival won; `verify` lost with its outcome kept");
+    test.send(&overseer("o"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let (ids, result) = cleanup_of(&test).await;
+    assert_eq!(ids, ["result"]);
+    assert_eq!(result, Some(json!({"type": "FlowDone", "run": "test.child/slow", "output": "late"})));
+    assert_eq!(cancels_to(&test, "slow").await, 0);
+}
+
+/// Scenario: No child. Cancelled before its request: `None`, and nothing is sent.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_before_the_request_returns_none() {
+    let test = node().await;
+    oversee_and_cancel(&test, Oversee { key: "c".into(), job: sleeping(60), before: 3600, ..Oversee::default() }).await;
+    assert_eq!(cleanup_of(&test).await, (vec!["result".to_owned()], Some(json!("none"))));
+    assert_eq!(test.state_json(&child("c")).await, None);
+}
+
+/// Scenario: The main wait timed out. `Cancel` is sent, and `cancel_flow` returns `TimedOut` without a wait.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_after_a_timed_out_main_wait_sends_cancel_and_returns_timed_out() {
+    let test = node().await;
+    let plan = Oversee { key: "c".into(), job: sleeping(3600), timeout: 10, ..Oversee::default() };
+    test.create(&overseer("o"), &FlowRun::<Overseer>::initial(plan)).await;
+    test.send(&overseer("o"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.advance_time_by(Duration::from_secs(10)).await;
+    test.run_until_idle().await;
+    test.send(&overseer("o"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(
+        cleanup_of(&test).await,
+        (vec!["verify:cancel".to_owned(), "result".to_owned()], Some(json!("timedOut")))
+    );
+    assert_eq!(cancels_to(&test, "c").await, 1);
+    assert_eq!(child_state(&test, "c").await.status, FlowStatus::Cancelled);
+}
+
+/// Scenario: Not a child. A request made with `Target::create`, and an id of 94 characters, fail the turn for good
+/// with nothing sent.
+#[tokio::test(start_paused = true)]
+async fn cancel_flow_of_a_run_that_is_no_child_or_of_a_long_id_fails_for_good() {
+    for (plan, why) in [
+        (
+            Oversee { key: "c".into(), job: sleeping(3600), independent: true, ..Oversee::default() },
+            "may have another caller",
+        ),
+        (
+            Oversee { id: "v".repeat(94), key: "c".into(), job: sleeping(3600), ..Oversee::default() },
+            "at most 93 characters",
+        ),
+    ] {
+        let test = node().await;
+        oversee_and_cancel(&test, plan).await;
+        let state = overseer_state(&test, "o").await;
+        assert_eq!((state.status, state.cleanup.len()), (FlowStatus::Cancelling, 0), "{why}");
+        let failures = test.failures().await;
+        let failure = failures.iter().rfind(|f| f.envelope.to == addr(&overseer("o"))).expect("the cleanup failed");
+        assert!(failure.error.as_deref().unwrap().contains(why), "{failure:?}");
+        assert_eq!(failure.envelope.failures, 0, "for good");
+        assert_eq!(cancels_to(&test, "c").await, 0);
+        assert_eq!(child_state(&test, "c").await.status, FlowStatus::Running);
+    }
 }

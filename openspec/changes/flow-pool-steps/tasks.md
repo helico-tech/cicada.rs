@@ -32,7 +32,7 @@ changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-
   --lib flow` with a unit test of `run()` for each variant, and `cargo test -p cicada-actors --test flow_request` with a
   virtual-time test (`TestActors`): an actor starts a run with `start_child_in`, the run is its child, the actor
   receives `FlowDone` whose `run()` is the run's address, and deleting the actor deletes the run.
-- [ ] 4. **Cancelling a child.** Decision 11: `Cleanup::cancel_flow::<O>(id, timeout)`, the `id` check (at most 93
+- [x] 4. **Cancelling a child.** Decision 11: `Cleanup::cancel_flow::<O>(id, timeout)`, the `id` check (at most 93
   characters), the misuse check (a main request whose send did not create a child), and every case of `main_reply`.
   Rustdoc: the results, child runs only, the suffixes never change, a child deleted by hand fails the `Cancel`'s commit.
   Verify: `cargo test -p cicada-actors --test flow_request` with virtual-time tests (`TestActors`): a running child ends

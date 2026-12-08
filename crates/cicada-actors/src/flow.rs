@@ -3026,6 +3026,112 @@ impl Cleanup {
         }
     }
 
+    /// Cancels the child run that the main request `id` of [`Step::request_flow`] started, and waits up to `timeout`
+    /// for its end, deciding by the main journal alone. Pass its error on with `?`. It returns:
+    ///
+    /// - `None`, sending nothing, when the main journal holds no entry `id`: the run was cancelled before the request,
+    ///   and no child run was asked for;
+    /// - `Some(Received(outcome))`, sending nothing, when a closed main wait selected or kept the child's outcome: the
+    ///   child ended, the loser of a first wait whose outcome came before the wait closed included;
+    /// - when no closed main wait names the request: a [`FlowMsg::Cancel`] to the child under `{id}:cancel`, then a
+    ///   [`Step::wait_timeout`] on the main request under `{id}:wait`, which returns `Some(Received(outcome))` with any
+    ///   of the three outcomes (a child that ended first ignores the `Cancel`), or `Some(TimedOut)`;
+    /// - when a closed main wait names the request without its outcome (the main wait timed out, or lost a first
+    ///   join): the `Cancel` under `{id}:cancel`, then `Some(TimedOut)` without a wait, as the cleanup cannot wait on
+    ///   that request.
+    ///
+    /// Only a child of this run is cancelled: a main entry `id` that is no request, or a request whose send did not
+    /// create its target as a child of the run ([`Target::child`]), fails the turn for good with nothing sent, as a run
+    /// created with [`Target::create`] or found existing may have another caller. So does an invalid `id` or one over
+    /// 93 characters, so that `{id}:cancel` fits. The child's `Cancel` runs its cleanup, whose outcome then closes this
+    /// wait. On a timeout the child goes on, and its late outcome is dropped. A child deleted by hand makes the
+    /// `Cancel`'s commit fail, as any send to a missing actor. The cleanup ids it saves are stored in saved journals
+    /// and never change.
+    ///
+    /// A parent's own `Cancel` stops no child; deleting the parent deletes a child at once, which then runs no cleanup.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Cleanup, Flow, FlowOutcome, FlowRun, FlowState, Step, Target, Waited};
+    ///
+    /// struct Verify;
+    ///
+    /// impl Flow for Verify {
+    ///     const TYPE: &'static str = "verify";
+    ///     type Input = String;
+    ///     type Output = u32;
+    ///
+    ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
+    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///     }
+    /// }
+    ///
+    /// struct Delivery;
+    ///
+    /// impl Flow for Delivery {
+    ///     const TYPE: &'static str = "delivery";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, build: String) -> HandlerResult {
+    ///         let run = FlowRun::<Verify>::named(format!("{build}-verify"));
+    ///         let initial = FlowState::new(build);
+    ///         let verify = step.request_flow::<Verify>("verify", Target::child(&run, &initial)).await?;
+    ///         step.wait("verified", &verify).await?;
+    ///         Ok(())
+    ///     }
+    ///
+    ///     async fn on_cancel(&self, cleanup: &mut Cleanup, _build: String) -> HandlerResult {
+    ///         match cleanup.cancel_flow::<u32>("verify", Duration::from_secs(300)).await? {
+    ///             None => {}                                          // never started
+    ///             Some(Waited::Received(FlowOutcome::FlowDone { .. })) => {} // it ended first
+    ///             Some(Waited::Received(_)) => {}                     // cancelled, or failed
+    ///             Some(Waited::TimedOut) => {}                        // still running: it goes on
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub async fn cancel_flow<O: DeserializeOwned + Send>(
+        &mut self,
+        id: &str,
+        timeout: Duration,
+    ) -> Result<Option<Waited<FlowOutcome<O>>>, HandlerError> {
+        self.step.check_helper_id("cancel_flow", id, MAX_ID_LENGTH - ":cancel".len())?;
+        let Some(entry) = self.main_entry(id, "cancel_flow")? else {
+            return Ok(None);
+        };
+        let (to, message) = match entry {
+            JournalEntry::Send { to, message, reply: true, create: Some(CreateKind::Child), .. } => (to, message),
+            JournalEntry::Send { to, reply: true, .. } => {
+                return Err(self.step.refuse(format!(
+                    "cancel_flow `{id}` cancels only a run its request created as a child of this run, but the \
+                     request `{id}` did not create {to} as one: it may have another caller"
+                )));
+            }
+            other => {
+                return Err(self.step.refuse(format!(
+                    "cancel_flow `{id}` cancels the run of a main request, but the main journal holds {} `{id}`",
+                    other.kind()
+                )));
+            }
+        };
+        let request = Request::<FlowOutcome<O>>::new(message);
+        let cancel = || cicada::message::encode(&FlowMsg::Cancel).map_err(|e| e.to_string());
+        match self.main_reply(&request)? {
+            MainReply::Replied(outcome) => Ok(Some(Waited::Received(outcome))),
+            MainReply::Open => {
+                self.step.send_to(&format!("{id}:cancel"), &to, cancel)?;
+                Ok(Some(self.step.wait_timeout(&format!("{id}:wait"), &request, timeout).await?))
+            }
+            MainReply::Closed => {
+                self.step.send_to(&format!("{id}:cancel"), &to, cancel)?;
+                Ok(Some(Waited::TimedOut))
+            }
+        }
+    }
+
     /// The main journal's saved entries, as they were when the run was cancelled: raw data, step values and send
     /// destinations included, with no lookup's protection and no replies. Code that decodes them is ordinary replayed
     /// code: a caught error or panic there does not stop the cleanup from succeeding, as it does for the typed lookups.
