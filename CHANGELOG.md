@@ -9,7 +9,45 @@ moves: a correction is a new version.
 
 ## 0.33.0 — unreleased
 
-A flow cleanup's `give_back` of an id that is no take of a pool fails for good, also after a release of that id.
+An actor keeps the time of its last turn: `get_actor`, `list_actors_with_state`, `GET /actors/{type}/{key}` and
+`GET /actors/states` serve it as `lastTurnAt`, so a dashboard reads it for every actor in one page instead of reading
+outcomes, and both SQL stores gain an additive migration 10; a flow cleanup's `give_back` of an id that is no take
+of a pool fails for good, also after a release of that id.
+
+**BREAKING** for Rust code that builds `ActorRecord`, `ActorSnapshot` or `ActorView` by all their fields, or matches
+them by every field: add `last_turn_at: None`, or `..`.
+
+### Changed
+
+- **BREAKING** `cicada`: `ActorRecord`, `ActorSnapshot` and `ActorView` gain `last_turn_at: Option<Timestamp>` (ADR
+  0094); a struct literal adds `last_turn_at: None`, and a pattern that names every field adds `..`. Migration 10 of
+  SQLite and PostgreSQL adds the nullable column `actors.last_turn_at`, with no backfill and no index. It is additive:
+  nodes of schema 9 keep running, but their turns leave the time as it was and a restart of an actor in one commit by
+  such a node on PostgreSQL keeps the old life's time; a schema-9 binary refuses the migrated store. Start the new
+  nodes before stopping the old ones.
+
+### Added
+
+- `cicada`: the time of an actor's last turn (ADR 0094). Every committed commit of the actor's own turn sets it to the
+  commit's store time, the `finishedAt` of the outcome it writes: done, failed, cancelled and rescheduled, a
+  claim-limit failure included (which runs no handler), from a node or through `POST /leases/complete`. A claim, a
+  renewal, a release, a lost claim, a fenced or rejected commit, a cancel of a pending message, a purge, a pause or a
+  resume from outside or by another actor, and another actor's turn leave it; a turn that pauses, resumes or purges its
+  own actor commits, so it counts. A new actor, and a new life of an address, also one a commit deletes and creates,
+  has none, and so has every existing actor until its next turn. On the wire it is `lastTurnAt`, the last field of
+  `ActorView`, always written and `null` for none; a view of an older server without it reads as none, the same as an
+  actor without a turn. `GET /actors` stays address-only, and no change hint is added, so a view kept up by change
+  hints can show an older time. Covered by the conformance module `last_turn.rs` (every backend), the field in
+  `control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_every_field` and in the fuzz comparison,
+  `a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_turn` (SQLite and PostgreSQL),
+  `get_actor_and_list_actors_with_state_carry_the_time_of_a_local_turn` and
+  `a_complete_turn_sets_the_last_turn_and_a_release_turn_does_not` in `crates/cicada/src/tests/runtime/operations.rs`,
+  `an_actor_view_writes_its_last_turn_and_reads_an_older_view_without_one` in `crates/cicada/src/api/tests.rs`,
+  `the_view_and_the_state_row_write_the_time_of_the_last_turn_null_before_the_first` and
+  `a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_it` in `crates/cicada-axum/tests/api.rs`,
+  `both_routers_describe_the_last_turn_of_an_actor_view_as_optional_and_nullable` in
+  `crates/cicada-axum/tests/openapi.rs`, and `get_actor_and_the_state_listing_return_the_time_of_the_last_turn` in
+  `crates/cicada-client/tests/client.rs`. `docs/openapi.json` has the field.
 
 ### Fixed
 

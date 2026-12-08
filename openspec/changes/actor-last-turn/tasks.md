@@ -37,7 +37,7 @@ From Factory's ask (owner: F3 A, 2026-12-07).
   routers' documents have it as optional and nullable. In `crates/cicada-client/tests/client.rs`, `get_actor` and
   `list_actors_with_state` return it. Verify: `cargo test -p cicada-axum` and `cargo test -p cicada-client`, and the
   OpenAPI drift test.
-- [ ] 4. **Changelog and handoff.** A new `0.33.0` section under the `unreleased` heading of `CHANGELOG.md` (see
+- [x] 4. **Changelog and handoff.** A new `0.33.0` section under the `unreleased` heading of `CHANGELOG.md` (see
   builder.md, Version) with a summary line, the field under Added (naming the tests), and a **BREAKING** line naming
   ADR 0094: `last_turn_at` in literals of `ActorRecord`, `ActorSnapshot` and `ActorView` and `..` in patterns that name
   every field; migration 10 is additive, start new nodes before stopping old ones. `docs-handoff.md` (template in
