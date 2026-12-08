@@ -23,7 +23,7 @@ of the warning that a new built-in name breaks hosts.
 
 ## Order
 
-After `app-tests-wait-for-node`. Before `actor-last-turn`.
+After `log-empty-rust-log`. Before `actor-last-turn`.
 
 ## Impact
 

@@ -37,6 +37,11 @@ up), used by the container actor, if one fits without bending it.
   turn the log capture on too (tracing-core caches per process whether a log line is wanted); the "two calls at once"
   test of `ensure` runs on the in-memory store only, so the SQL stores' create race rests on their own tests.
 
+- From Factory on 0.32.0 (2026-12-08), optional and not blocking: a reader for "has the main journal's wait `id`
+  closed?", such as `FlowState::closed_wait(&self, id) -> Option<&JournalEntry>` (main journal only) or
+  `JournalEntry::is_closed()`. `FlowState::at` also times an open wait, and `selected_reply` counts a reply that only a
+  cleanup wait selected, both by design; Factory keeps a 4-line reader of its own. Needs the owner's yes.
+
 ## Out of scope
 
 - A topic that creates its subscribers by a key from the message (declined, G1 A, 2026-12-07: Factory's inbox actor
