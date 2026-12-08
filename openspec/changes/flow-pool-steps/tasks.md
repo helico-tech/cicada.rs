@@ -4,7 +4,7 @@ Normal lane. Version: 0.32.0. Grouped (ADR 0083): these tasks build `flow-pool-s
 Follow `design.md`; the specs are `specs/flows` here and `../flow-child-helpers/specs/flows`. No ADR: no contract
 changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-attempt` and `flow-journal-time`.
 
-- [ ] 1. **The take steps.** Decisions 1 to 5 in a child module of `flow` (e.g.
+- [x] 1. **The take steps.** Decisions 1 to 5 in a child module of `flow` (e.g.
   `crates/cicada-actors/src/flow/pools.rs`): `Step::take_permit(id, &Permits)` and `Step::take_place(id, &Placement,
   needs)`, a request under `id` whose pool request ID or holder id is the request's message id (`reply.request`), and a
   wait without a deadline under `{id}:wait`; the `id` check (at most 92 characters) before anything; bad needs as
@@ -16,7 +16,7 @@ changes. From Factory's asks of 2026-12-08 (owner: J3, J5). Build on `flow-step-
   holder's `request` equal to the request's message id; refused with the queue full; a place granted with its node;
   refused with its reason; 33 needs end the main code as failed with nothing sent; an `id` of 93 characters fails the
   turn for good with nothing sent; a run deleted and created again at the same address takes with another request ID.
-- [ ] 2. **Giving back.** Decisions 6 to 8: `Step::release(id)` and `Cleanup::give_back(id)`, from the journal alone,
+- [x] 2. **Giving back.** Decisions 6 to 8: `Step::release(id)` and `Cleanup::give_back(id)`, from the journal alone,
   the pool from the request entry's `to`, a `Release` with the ID and grant of the answer (`notice.request`,
   `answer.holder`), the message id only for the `Cancel` of an open ask; the sends by address through a private path in
   `flow`. Rustdoc: both pair only with a `take_*` step of the same `id`, the step ids they save, and every case of

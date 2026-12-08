@@ -2,7 +2,7 @@
 //! the commit of each `Acquire`, a full queue, releases and cancels, resizes, audits, the undelivered grant that comes
 //! back, and the refusals for good. And a flow run as the caller (ADR 0091): one answer per route, no `queued` and no
 //! `check`, `cancelled` in the commit of a `Cancel`, a grant that crossed the cancel, and a deleted run that frees what
-//! it holds.
+//! it holds. And the pool steps of a flow: `Step::take_permit`, `Step::release` and `Cleanup::give_back`.
 
 mod common;
 
@@ -78,7 +78,8 @@ async fn node_observed(capacity: u32, max_waiting: u32, copy: Option<CopyHeaders
                 .host(HolderActor)
                 .host(WorkerActor)
                 .host(WitnessActor)
-                .host(FlowActor::new(Agent));
+                .host(FlowActor::new(Agent))
+                .host(FlowActor::new(Taker));
             match copy {
                 Some(copy) => node.observe(copy),
                 None => node,
@@ -1004,4 +1005,316 @@ async fn a_stopped_sent_by_a_client_frees_nothing() {
     test.run_until_idle().await;
     assert_eq!(status(&test, &m).await, Some(OutcomeStatus::Done));
     assert_eq!(state(&test).await, before);
+}
+
+// The pool steps of a flow: `take_permit`, `release` and `give_back`.
+
+/// What the test flow `taker` does: sleeps `before` seconds, takes a permit under `id` (`permit` when empty), sleeps
+/// `hold` seconds, releases when `release`, then sleeps `after` seconds. With `no_take` it only releases.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Plan {
+    id: String,
+    before: u64,
+    hold: u64,
+    release: bool,
+    after: u64,
+    no_take: bool,
+}
+
+impl Plan {
+    fn id(&self) -> &str {
+        if self.id.is_empty() { "permit" } else { &self.id }
+    }
+}
+
+/// `taker/{run}`: takes a permit of the pool with `take_permit` and returns the answer; its cleanup is `give_back`.
+struct Taker;
+
+impl Flow for Taker {
+    const TYPE: &'static str = "taker";
+    type Input = Plan;
+    type Output = Option<PermitNotice>;
+
+    async fn run(&self, step: &mut Step, plan: Plan) -> Result<Option<PermitNotice>, HandlerError> {
+        if plan.no_take {
+            step.release(plan.id()).await?;
+            return Ok(None);
+        }
+        if plan.before > 0 {
+            step.sleep("before", secs(plan.before)).await?;
+        }
+        let notice = step.take_permit(plan.id(), &pool()).await?;
+        if plan.hold > 0 {
+            step.sleep("hold", secs(plan.hold)).await?;
+        }
+        if plan.release {
+            step.release(plan.id()).await?;
+        }
+        if plan.after > 0 {
+            step.sleep("after", secs(plan.after)).await?;
+        }
+        Ok(Some(notice))
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, plan: Plan) -> HandlerResult {
+        cleanup.give_back(plan.id()).await
+    }
+}
+
+fn secs(n: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(n)
+}
+
+fn taker(run: &str) -> FlowRun<Taker> {
+    FlowRun::named(run)
+}
+
+/// Creates the run `taker/{run}` with `plan`, starts it and runs what is due.
+async fn take(test: &TestActors, run: &str, plan: Plan) {
+    test.create(&taker(run), &FlowRun::<Taker>::initial(plan)).await;
+    test.send(&taker(run), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn taker_state(test: &TestActors, run: &str) -> FlowState<Plan, Option<PermitNotice>> {
+    test.state(&taker(run)).await
+}
+
+/// Cancels the run `taker/{run}` and runs what is due.
+async fn cancel_taker(test: &TestActors, run: &str) {
+    test.send(&taker(run), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+}
+
+fn ids(journal: &[JournalEntry]) -> Vec<&str> {
+    journal.iter().map(JournalEntry::id).collect()
+}
+
+/// The message id of the request `id` of a journal.
+fn message_of(journal: &[JournalEntry], id: &str) -> String {
+    let message = journal.iter().find_map(|entry| match entry {
+        JournalEntry::Send { id: saved, message, reply: true, .. } if saved == id => Some(message.to_string()),
+        _ => None,
+    });
+    message.expect("the request")
+}
+
+/// The types of the messages the pool handled.
+async fn pool_handled(test: &TestActors) -> Vec<String> {
+    let handled = test.system().outcomes(None, "cicada.permits/", None, None, 500).await.unwrap().items;
+    handled.into_iter().map(|o| o.envelope.message_type).collect()
+}
+
+/// The failure of the last failed turn of `taker/{run}`, which must have failed for good.
+async fn failed_for_good(test: &TestActors, run: &str) -> String {
+    let failures = test.failures().await;
+    let failure = failures.iter().rfind(|f| f.envelope.to == addr(&taker(run))).expect("the turn failed");
+    assert_eq!(failure.envelope.failures, 0, "for good: {failure:?}");
+    failure.error.clone().unwrap_or_default()
+}
+
+/// Scenario: Granted at once (`take_permit`). One request and one wait; the request ID is the request's message id.
+#[tokio::test(start_paused = true)]
+async fn take_permit_is_granted_in_one_wait_under_the_requests_own_id() {
+    let test = node(2, 10).await;
+    take(&test, "t1", Plan::default()).await;
+    let done = taker_state(&test, "t1").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(ids(&done.journal), ["permit", "permit:wait"]);
+    let request = message_of(&done.journal, "permit");
+    let notice = PermitNotice { pool: "builds".into(), request: request.clone(), kind: Granted, grant: Some(1) };
+    assert_eq!(done.output, Some(Some(notice)));
+    let held = &state(&test).await.holders[0];
+    assert_eq!((held.request.as_str(), held.to.as_str()), (request.as_str(), "taker/t1"));
+    assert_eq!(held.reply_request.as_ref().map(|m| m.to_string()), Some(request));
+    assert!(done.at("permit:wait").is_some(), "the time of the answer");
+}
+
+/// Scenario: The queue is full (`take_permit`).
+#[tokio::test(start_paused = true)]
+async fn take_permit_returns_refused_when_the_queue_is_full() {
+    let test = node(1, 0).await;
+    ask(&test, "a").await;
+    take(&test, "t1", Plan::default()).await;
+    let done = taker_state(&test, "t1").await;
+    assert_eq!(done.output.flatten().map(|n| n.kind), Some(Refused));
+    assert_eq!((holders(&test).await, waiting(&test).await), (vec![("a".to_owned(), 1)], vec![]));
+}
+
+/// Scenario: Bad input. An id of 93 characters fails the turn for good, before anything is sent.
+#[tokio::test(start_paused = true)]
+async fn take_permit_with_an_id_of_93_characters_fails_for_good_and_sends_nothing() {
+    let test = node(1, 10).await;
+    let version = test.version(&pool()).await;
+    take(&test, "t1", Plan { id: "x".repeat(93), ..Plan::default() }).await;
+    let running = taker_state(&test, "t1").await;
+    assert_eq!((running.status, running.journal.len()), (FlowStatus::Running, 0), "the run stays as it was");
+    assert!(failed_for_good(&test, "t1").await.contains("at most 92 characters"));
+    assert_eq!(test.version(&pool()).await, version);
+    assert!(pool_handled(&test).await.is_empty());
+}
+
+/// Scenario: A new life of a run. Deleted, created again at the same address, it takes with another request ID.
+#[tokio::test(start_paused = true)]
+async fn a_new_life_of_a_run_takes_with_another_request_id() {
+    let test = node(2, 10).await;
+    take(&test, "t1", Plan::default()).await;
+    let first = message_of(&taker_state(&test, "t1").await.journal, "permit");
+    test.system().delete_actor(&addr(&taker("t1"))).await.unwrap();
+    test.run_until_idle().await;
+    take(&test, "t1", Plan::default()).await;
+    let again = taker_state(&test, "t1").await;
+    let second = message_of(&again.journal, "permit");
+    assert_ne!(first, second);
+    assert_eq!(again.output.flatten().map(|n| (n.request, n.kind)), Some((second.clone(), Granted)));
+    assert_eq!(holders(&test).await, [(second, 2)], "the old life's permit was freed at its deletion");
+}
+
+/// Scenario: Released after a grant. The waiting run is granted.
+#[tokio::test(start_paused = true)]
+async fn release_frees_the_permit_and_the_waiting_run_is_granted() {
+    let test = node(1, 10).await;
+    take(&test, "t1", Plan { hold: 60, release: true, ..Plan::default() }).await;
+    take(&test, "t2", Plan::default()).await;
+    assert_eq!(taker_state(&test, "t2").await.status, FlowStatus::Running, "t2 waits");
+    test.advance_time_by(secs(60)).await;
+    test.run_until_idle().await;
+    let released = taker_state(&test, "t1").await;
+    assert_eq!(ids(&released.journal), ["permit", "permit:wait", "hold", "permit:release"]);
+    let t2 = taker_state(&test, "t2").await;
+    assert_eq!(t2.output.flatten().map(|n| (n.kind, n.grant)), Some((Granted, Some(2))));
+    let request = message_of(&t2.journal, "permit");
+    assert_eq!(holders(&test).await, [(request, 2)]);
+}
+
+/// Scenario: Nothing to release. After a refusal, `release` saves nothing.
+#[tokio::test(start_paused = true)]
+async fn release_after_a_refusal_saves_nothing() {
+    let test = node(1, 0).await;
+    ask(&test, "a").await;
+    take(&test, "t1", Plan { release: true, ..Plan::default() }).await;
+    let done = taker_state(&test, "t1").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(ids(&done.journal), ["permit", "permit:wait"]);
+}
+
+/// Scenario: No take. `release` of an id the run never took fails the turn for good.
+#[tokio::test(start_paused = true)]
+async fn release_without_a_take_fails_for_good() {
+    let test = node(1, 10).await;
+    take(&test, "t1", Plan { no_take: true, ..Plan::default() }).await;
+    let running = taker_state(&test, "t1").await;
+    assert_eq!((running.status, running.journal.len()), (FlowStatus::Running, 0));
+    assert!(failed_for_good(&test, "t1").await.contains("pairs with a take of a pool"));
+}
+
+/// The state of a `taker` run whose take `permit` was answered with `grant` of `request`, an ID that is not the
+/// request's message id, as a run given its progress at the create; it holds for an hour, and releases after when
+/// `release`.
+fn answered_as(request: &str, grant: u64, release: bool) -> serde_json::Value {
+    serde_json::json!({
+        "input": {"hold": 3600, "release": release},
+        "journal": [
+            {"kind": "send", "id": "permit", "to": "cicada.permits/builds", "message": "m1", "reply": true},
+            {"kind": "wait", "id": "permit:wait", "requests": ["m1"], "mode": "all", "outcome": "received",
+             "received": ["m1"]}],
+        "replies": [{"request": "m1", "value": {"pool": "builds", "request": request, "kind": "granted", "grant": grant}}]
+    })
+}
+
+/// `release` and `give_back` name the ID of the answer in the `Release`, not the request's message id.
+#[tokio::test(start_paused = true)]
+async fn release_and_give_back_name_the_id_of_the_answer() {
+    let test = node(2, 10).await;
+    test.send(&pool(), PermitsMsg::acquire("other", &holder("a"), "Permit").unwrap()).await;
+    test.run_until_idle().await;
+    test.create(&taker("t1"), &answered_as("other", 1, true)).await;
+    test.send(&taker("t1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    test.advance_time_by(secs(3600)).await;
+    test.run_until_idle().await;
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Done);
+    assert!(holders(&test).await.is_empty(), "the release named `other`");
+
+    test.send(&pool(), PermitsMsg::acquire("another", &holder("b"), "Permit").unwrap()).await;
+    test.run_until_idle().await;
+    test.create(&taker("t2"), &answered_as("another", 2, false)).await;
+    test.send(&taker("t2"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    cancel_taker(&test, "t2").await;
+    let cancelled = taker_state(&test, "t2").await;
+    assert_eq!((cancelled.status, ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["permit:release"]));
+    assert!(holders(&test).await.is_empty(), "the give back named `another`");
+}
+
+/// Scenario: Cancelled while queued (`give_back`). The request leaves the queue, the wait ends cancelled, and nothing
+/// is released.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_waiting_request_cancels_it_and_releases_nothing() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    take(&test, "t2", Plan::default()).await;
+    cancel_taker(&test, "t2").await;
+    let cancelled = taker_state(&test, "t2").await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled);
+    assert_eq!(ids(&cancelled.cleanup), ["permit:cancel", "permit:wait"]);
+    assert!(waiting(&test).await.is_empty());
+    release(&test, "a", 1).await;
+    assert!(holders(&test).await.is_empty(), "never granted");
+}
+
+/// Scenario: The grant crossed the cancel (`give_back`). The cleanup's wait gets the grant and releases it.
+#[tokio::test(start_paused = true)]
+async fn give_back_releases_a_grant_that_crossed_the_cancel() {
+    let test = node(1, 10).await;
+    ask(&test, "a").await;
+    take(&test, "t2", Plan::default()).await;
+    test.system().pause_mailbox(&addr(&taker("t2"))).await.unwrap();
+    test.send(&taker("t2"), FlowMsg::Cancel).await;
+    release(&test, "a", 1).await;
+    assert_eq!(holders(&test).await.len(), 1, "t2 was granted");
+    test.system().resume_mailbox(&addr(&taker("t2"))).await.unwrap();
+    test.run_until_idle().await;
+    let cancelled = taker_state(&test, "t2").await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled);
+    assert_eq!(ids(&cancelled.cleanup), ["permit:cancel", "permit:wait", "permit:release"]);
+    assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
+}
+
+/// A run cancelled while it holds its permit releases it, with no `Cancel`.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_held_permit_releases_it_without_a_cancel() {
+    let test = node(1, 10).await;
+    take(&test, "t1", Plan { hold: 3600, ..Plan::default() }).await;
+    cancel_taker(&test, "t1").await;
+    let cancelled = taker_state(&test, "t1").await;
+    assert_eq!((cancelled.status, ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["permit:release"]));
+    assert!(holders(&test).await.is_empty());
+    assert!(!pool_handled(&test).await.contains(&"Cancel".to_owned()));
+}
+
+/// Scenario: Released already. The main code released before the cancel: `give_back` sends nothing.
+#[tokio::test(start_paused = true)]
+async fn give_back_after_the_main_code_released_sends_nothing() {
+    let test = node(1, 10).await;
+    take(&test, "t1", Plan { release: true, after: 3600, ..Plan::default() }).await;
+    let handled = pool_handled(&test).await;
+    cancel_taker(&test, "t1").await;
+    let cancelled = taker_state(&test, "t1").await;
+    assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 0));
+    assert_eq!(pool_handled(&test).await, handled);
+}
+
+/// Scenario: Cancelled before the take. `give_back` sends nothing.
+#[tokio::test(start_paused = true)]
+async fn give_back_before_the_take_sends_nothing() {
+    let test = node(1, 10).await;
+    let version = test.version(&pool()).await;
+    take(&test, "t1", Plan { before: 3600, ..Plan::default() }).await;
+    cancel_taker(&test, "t1").await;
+    let cancelled = taker_state(&test, "t1").await;
+    assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 0));
+    assert_eq!(test.version(&pool()).await, version);
+    assert!(pool_handled(&test).await.is_empty());
 }

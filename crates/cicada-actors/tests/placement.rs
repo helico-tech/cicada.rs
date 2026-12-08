@@ -22,7 +22,8 @@
 //! its `cicada send` recipe.
 //! And answers sent in later turns carry the headers and correlation id of the ask they answer, with `CopyHeaders`.
 //! And a flow run as the caller (ADR 0091): one answer per route, no `queued`, `cancelled` in the commit of a `Cancel`,
-//! a grant that crossed the cancel, and `gone` only to a run not yet told of its grant.
+//! a grant that crossed the cancel, and `gone` only to a run not yet told of its grant. And the pool steps of a flow:
+//! `Step::take_place`, `Step::release` and `Cleanup::give_back`.
 
 mod common;
 
@@ -35,9 +36,9 @@ use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, Timestamp};
 use cicada::{Failed, FailureCause, StopCause, Stopped};
 use cicada_actors::{
-    Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, MainReply, Placement, PlacementActor,
-    PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg, PlacementNodeStatus, PlacementNotice,
-    PlacementNoticeKind, PlacementRefusal, PlacementState, Step,
+    Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, Placement,
+    PlacementActor, PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg, PlacementNodeStatus,
+    PlacementNotice, PlacementNoticeKind, PlacementRefusal, PlacementState, Step,
 };
 use cicada_test::TestActors;
 use common::*;
@@ -177,6 +178,7 @@ async fn node_limits(silence: u64, max_nodes: u32, max_waiting: u32, max_holders
                 .host(WitnessActor)
                 .host(RunActor)
                 .host(FlowActor::new(Seeker))
+                .host(FlowActor::new(Placer))
         })
         .build()
         .await
@@ -2475,4 +2477,190 @@ async fn a_deleted_route_holder_frees_its_place_for_the_line() {
     test.run_until_idle().await;
     assert_eq!(holders(&test).await, [holder("r2", 2, "mac-1")]);
     assert_eq!(watched(&test).await, ["cicada.placement/runners", "run/r2"]);
+}
+
+// The pool steps of a flow: `take_place`, `release` and `give_back`.
+
+/// What the test flow `placer` does: takes a place for `needs` under `place`, sleeps `hold` seconds, and releases
+/// when `release`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Spot {
+    needs: Vec<String>,
+    hold: u64,
+    release: bool,
+}
+
+/// `placer/{run}`: takes a place of the pool with `take_place` and returns the answer; its cleanup is `give_back`.
+struct Placer;
+
+impl Flow for Placer {
+    const TYPE: &'static str = "placer";
+    type Input = Spot;
+    type Output = PlacementAnswer;
+
+    async fn run(&self, step: &mut Step, spot: Spot) -> Result<PlacementAnswer, HandlerError> {
+        let answer = step.take_place("place", &pool(), spot.needs).await?;
+        if spot.hold > 0 {
+            step.sleep("hold", secs(spot.hold)).await?;
+        }
+        if spot.release {
+            step.release("place").await?;
+        }
+        Ok(answer)
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, _spot: Spot) -> HandlerResult {
+        cleanup.give_back("place").await
+    }
+}
+
+fn placer(run: &str) -> FlowRun<Placer> {
+    FlowRun::named(run)
+}
+
+fn spot(needs: &[&str], hold: u64, release: bool) -> Spot {
+    Spot { needs: needs.iter().map(|n| (*n).to_owned()).collect(), hold, release }
+}
+
+/// Creates the run `placer/{run}` with `spot`, starts it and runs what is due.
+async fn place(test: &TestActors, run: &str, spot: Spot) {
+    test.create(&placer(run), &FlowRun::<Placer>::initial(spot)).await;
+    test.send(&placer(run), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn placer_state(test: &TestActors, run: &str) -> FlowState<Spot, PlacementAnswer> {
+    test.state(&placer(run)).await
+}
+
+fn entry_ids(journal: &[JournalEntry]) -> Vec<&str> {
+    journal.iter().map(JournalEntry::id).collect()
+}
+
+/// The message id of the request `place` of a journal.
+fn place_request(journal: &[JournalEntry]) -> String {
+    let message = journal.iter().find_map(|entry| match entry {
+        JournalEntry::Send { id, message, reply: true, .. } if id == "place" => Some(message.to_string()),
+        _ => None,
+    });
+    message.expect("the request")
+}
+
+/// The types of the messages the pool handled.
+async fn pool_handled(test: &TestActors) -> Vec<String> {
+    let handled = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap().items;
+    handled.into_iter().map(|o| o.envelope.message_type).collect()
+}
+
+/// Scenario: A place (`take_place`). Granted with its node; the holder id is the request's message id.
+#[tokio::test(start_paused = true)]
+async fn take_place_is_granted_with_its_node_under_the_requests_own_id() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    place(&test, "p1", spot(&["arm64", "arm64"], 0, false)).await;
+    let done = placer_state(&test, "p1").await;
+    assert_eq!(entry_ids(&done.journal), ["place", "place:wait"]);
+    let request = place_request(&done.journal);
+    let answer = done.output.unwrap();
+    assert_eq!(
+        (answer.kind, answer.grant, answer.node.as_deref(), answer.holder.as_str()),
+        (PlacementAnswerKind::Granted, Some(1), Some("mac-1"), request.as_str())
+    );
+    let held = &held(&test).await.holders[0];
+    assert_eq!((held.holder.as_str(), held.to.as_str()), (request.as_str(), "placer/p1"));
+    assert_eq!(held.reply_request.as_ref().map(|m| m.to_string()), Some(request));
+    assert_eq!(held.needs, ["arm64"], "sorted, each once");
+}
+
+/// `take_place` returns `refused` with its reason.
+#[tokio::test(start_paused = true)]
+async fn take_place_returns_refused_with_its_reason() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    place(&test, "p1", spot(&["gpu"], 0, false)).await;
+    let answer = placer_state(&test, "p1").await.output.unwrap();
+    assert_eq!((answer.kind, answer.reason), (PlacementAnswerKind::Refused, Some(PlacementRefusal::NoNode)));
+}
+
+/// Scenario: Bad input (`take_place`). 33 needs end the main code as failed, before anything is sent.
+#[tokio::test(start_paused = true)]
+async fn take_place_with_33_needs_fails_the_main_code_and_sends_nothing() {
+    let test = node().await;
+    let version = test.version(&pool()).await;
+    let needs: Vec<String> = (0..33).map(|n| format!("l{n}")).collect();
+    place(&test, "p1", Spot { needs, ..Spot::default() }).await;
+    let failed = placer_state(&test, "p1").await;
+    assert_eq!((failed.status, failed.journal.len()), (FlowStatus::Failed, 0));
+    assert!(failed.failure.unwrap().contains("at most 32 needs"));
+    assert_eq!(test.version(&pool()).await, version);
+}
+
+/// Scenario: Nothing to release. After `take_place` returned `refused`, `release` sends nothing and saves nothing.
+#[tokio::test(start_paused = true)]
+async fn release_after_a_refused_place_saves_nothing() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    place(&test, "p1", spot(&["gpu"], 0, true)).await;
+    let done = placer_state(&test, "p1").await;
+    assert_eq!((done.status, entry_ids(&done.journal)), (FlowStatus::Done, vec!["place", "place:wait"]));
+    assert!(!pool_handled(&test).await.contains(&"Release".to_owned()));
+}
+
+/// `release` of a granted place frees it for the line.
+#[tokio::test(start_paused = true)]
+async fn release_of_a_place_frees_it_for_the_line() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    place(&test, "p1", spot(&["arm64"], 30, true)).await;
+    ask(&test, "r2", &["arm64"]).await;
+    test.advance_time_by(secs(30)).await;
+    test.run_until_idle().await;
+    assert_eq!(entry_ids(&placer_state(&test, "p1").await.journal), ["place", "place:wait", "hold", "place:release"]);
+    assert_eq!(holders(&test).await, [holder("r2", 2, "mac-1")]);
+}
+
+/// Scenario: Held when cancelled. The place is released, and no `Cancel` is sent.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_held_place_releases_it_without_a_cancel() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    place(&test, "p1", spot(&["arm64"], 3600, false)).await;
+    test.send(&placer("p1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let cancelled = placer_state(&test, "p1").await;
+    assert_eq!((cancelled.status, entry_ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["place:release"]));
+    assert!(holders(&test).await.is_empty());
+    assert!(!pool_handled(&test).await.contains(&"Cancel".to_owned()));
+}
+
+/// Scenario: A gone place. `take_place` returned `gone`; the cancelled run's `give_back` sends nothing.
+#[tokio::test(start_paused = true)]
+async fn give_back_after_a_gone_place_sends_nothing() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    ask(&test, "r1", &["arm64"]).await;
+    place(&test, "p2", spot(&["arm64"], 3600, false)).await;
+    assert_eq!(line(&test).await.len(), 1, "p2 waits");
+    // Granted from the line, its `granted` not yet told, on a silent node: as a crash between the two would leave it.
+    let request = place_request(&placer_state(&test, "p2").await.journal);
+    let mut stored = test.state_json(&pool()).await.unwrap();
+    stored["nextGrant"] = json!(5);
+    stored["waiting"] = json!([]);
+    stored["holders"] = json!([{"holder": request, "needs": ["arm64"], "to": "placer/p2", "replyRequest": request,
+        "grant": 4, "node": "mac-1", "notified": false}]);
+    stored["nodes"]["mac-1"]["status"] = json!("silent");
+    (stored["armed"], stored["armedId"]) = (Value::Null, Value::Null);
+    test.system().delete_actor(&addr(&pool())).await.unwrap();
+    test.create(&pool(), &stored).await;
+    send(&test, PlacementMsg::gone("mac-1").unwrap()).await;
+    let holding = placer_state(&test, "p2").await;
+    assert_eq!(holding.output, None);
+    assert_eq!(holding.selected_reply::<PlacementAnswer>("place").unwrap().unwrap().kind, PlacementAnswerKind::Gone);
+    let handled = pool_handled(&test).await;
+    test.send(&placer("p2"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let cancelled = placer_state(&test, "p2").await;
+    assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 0));
+    assert_eq!(pool_handled(&test).await, handled);
 }

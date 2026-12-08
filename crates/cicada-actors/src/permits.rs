@@ -162,6 +162,11 @@ impl PermitsMsg {
     /// takes, so that a flow run holds a permit with one request and one wait (ADR 0091). Fails for a request ID that
     /// is empty, longer than 200 characters or holds a NUL, before anything is sent.
     ///
+    /// A flow takes a permit with [`Step::take_permit`](crate::Step::take_permit) and gives it back with
+    /// [`Step::release`](crate::Step::release) and [`Cleanup::give_back`](crate::Cleanup::give_back), which do the
+    /// steps below and use the request's own message id as the request ID. This builder stays for code that needs its
+    /// own request ID.
+    ///
     /// The run gets exactly one answer: `granted`, `refused` or `cancelled`. Wait for it without a deadline: a wait
     /// closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run then holds that
     /// permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request. In the cleanup, ask

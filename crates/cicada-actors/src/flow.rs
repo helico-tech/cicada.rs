@@ -33,6 +33,8 @@ use crate::ReplyRoute;
 use crate::reply::send_encoded_reply;
 use crate::supervisor::retry_policy;
 
+mod pools;
+
 /// The most entries a journal may hold.
 const MAX_ENTRIES: usize = 1_000;
 /// The most replies a run keeps: one per request, of at most 2000 sends.
@@ -2636,6 +2638,65 @@ impl Step {
     fn refuse(&mut self, reason: String) -> HandlerError {
         self.latch = Some(Latch::Permanent(reason));
         HandlerError::new(Suspend)
+    }
+
+    /// Checks the id of a `helper` that saves its entries under the id with fixed suffixes: after the latch, a valid
+    /// step id of at most `most` characters, so that every suffixed id fits; a refusal fails the turn for good.
+    fn check_helper_id(&mut self, helper: &str, id: &str, most: usize) -> Result<(), HandlerError> {
+        if self.latch.is_some() {
+            return Err(HandlerError::new(Suspend));
+        }
+        if let Err(reason) = check_id(id) {
+            return Err(self.refuse(format!("{helper}: {reason}")));
+        }
+        if id.len() > most {
+            return Err(self.refuse(format!(
+                "{helper} saves entries under `{id}` with suffixes, so its id is at most {most} characters, was {}",
+                id.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The send `id` of the message `make` encodes to the actor at `to`, which must exist when it commits:
+    /// [`Step::send`] by address, for a helper whose target comes from a saved entry. It replays as a send does and
+    /// calls `make` only for a new entry; a target that is the run and a message that does not encode fail the turn
+    /// for good.
+    fn send_to(
+        &mut self,
+        id: &str,
+        to: &ActorAddress,
+        make: impl FnOnce() -> Result<cicada::message::EncodedMessage, String>,
+    ) -> HandlerResult {
+        if self.latch.is_some() {
+            return Err(HandlerError::new(Suspend));
+        }
+        match self.replay(id, "send") {
+            Err(reason) => return Err(self.refuse(reason)),
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+        }
+        if let Err(reason) = self.room(id, "send") {
+            return Err(self.refuse(reason));
+        }
+        if *to == self.address {
+            return Err(self.refuse(format!("send `{id}` names the run itself, {to}; a flow sends nothing to itself")));
+        }
+        let encoded = match make() {
+            Ok(encoded) => encoded,
+            Err(reason) => return Err(self.refuse(format!("the message of send `{id}` does not encode: {reason}"))),
+        };
+        let entry = JournalEntry::Send {
+            id: id.to_owned(),
+            to: to.clone(),
+            message: MessageId::random(),
+            create: None,
+            reply: false,
+            at: None,
+        };
+        let outbox = Outbox { message_type: encoded.message_type, payload: encoded.payload, state: None, pin: None };
+        self.latch = Some(Latch::New(entry, Some(Box::new(outbox))));
+        Err(HandlerError::new(Suspend))
     }
 }
 

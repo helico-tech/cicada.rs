@@ -384,6 +384,11 @@ impl PlacementMsg {
     /// characters or holds a NUL, more than 32 needs, and a need that is empty, longer than 100 characters or holds a
     /// NUL, before anything is sent.
     ///
+    /// A flow takes a place with [`Step::take_place`](crate::Step::take_place) and gives it back with
+    /// [`Step::release`](crate::Step::release) and [`Cleanup::give_back`](crate::Cleanup::give_back), which do the
+    /// steps below and use the request's own message id as the holder id. This builder stays for code that needs its
+    /// own holder id.
+    ///
     /// The run gets exactly one answer: `granted` with the node to pin its work to, `refused` with the reason,
     /// `cancelled`, or `gone` when the node is declared gone before the run was told of its grant. Wait for it without
     /// a deadline: a wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run
@@ -1124,6 +1129,14 @@ fn check_ask(
     message_type: Option<&str>,
 ) -> Result<Vec<String>, InvalidPlacement> {
     check_ask_fields(holder, &needs, message_type)?;
+    needs.sort();
+    needs.dedup();
+    Ok(needs)
+}
+
+/// Checks the needs of an ask, as [`PlacementMsg::ask_with`] does, and returns them sorted, each once.
+pub(crate) fn check_needs(mut needs: Vec<String>) -> Result<Vec<String>, InvalidPlacement> {
+    check_labels(&needs, "needs", "need")?;
     needs.sort();
     needs.dedup();
     Ok(needs)
