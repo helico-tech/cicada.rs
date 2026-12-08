@@ -1276,7 +1276,8 @@ impl ActorSystem {
         })
     }
 
-    /// Address, state, version and parent of an instance (`GET /actors/{type}/{key}`).
+    /// A snapshot of an instance (`GET /actors/{type}/{key}`): its address, state, version, parent, pin and the time of
+    /// its last turn, among the fields of [`ActorSnapshot`]; `None` when the instance is absent.
     pub async fn get_actor(&self, address: &ActorAddress) -> Result<Option<ActorSnapshot>, OpError> {
         Ok(self.inner.store.get(address).await?.map(snapshot))
     }

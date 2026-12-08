@@ -90,10 +90,10 @@ impl ObservedTurn for () {
 
 /// The sends of a turn that a header of an observer goes on ([`TurnStart::add_header_for`]).
 ///
-/// A timer is a send to the turn's own actor with a delivery of [`Delivery::At`](crate::store::Delivery::At) or
-/// [`Delivery::After`](crate::store::Delivery::After), whatever the time asked for: a zero delay or a past instant
-/// counts, though the store makes such a message due at once. The send method does not matter, and neither does the
-/// actor's type. Every other send of the turn is one of the others, a delayed send to another actor too.
+/// A timer is a send to the turn's own actor with a delivery of [`Delivery::At`] or [`Delivery::After`], whatever the
+/// time asked for: a zero delay or a past instant counts, though the store makes such a message due at once. The send
+/// method does not matter, and neither does the actor's type. Every other send of the turn is one of the others, a
+/// delayed send to another actor too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sends {
     /// Every send of the turn: timers and the others.

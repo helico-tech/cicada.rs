@@ -635,10 +635,10 @@ async fn a_repeated_start_child_in_keeps_the_runs_first_input_journal_and_route(
 
 /// What `test.overseer` does: sleeps `before` seconds, asks the child run `key` doing `job` under `id` (`verify` when
 /// empty), created with `Target::create` when `independent`, or found with `Target::existing` and started with
-/// `FlowMsg::start` when `existing`, and waits for it, with a deadline of `timeout` seconds
-/// when not zero; with `rival`, it also asks the child run `rival.0` doing `rival.1` under `rival`, sleeps `nap`
-/// seconds, and waits for the first of the two. Then it holds for an hour. Its cleanup saves what `cancel_flow` with a
-/// timeout of 60 seconds returned as the step `result`.
+/// `FlowMsg::start` when `existing`, and waits for it, with a deadline of `timeout` seconds when not zero; with
+/// `rival`, it also asks the child run `rival.0` doing `rival.1` under `rival`, sleeps `nap` seconds, and waits for the
+/// first of the two. Then it holds for an hour. Its cleanup saves what `cancel_flow` with a timeout of 60 seconds
+/// returned as the step `result`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 struct Oversee {

@@ -251,8 +251,7 @@ impl Cleanup {
     ///
     /// It pairs only with a `take_*` step of the same `id`. A main entry `id` that is no request to a permit or
     /// placement pool, with or without a main `{id}:release`, and an invalid `id` or one over 92 characters, fail the
-    /// turn for good. The cleanup ids it saves
-    /// are stored in saved journals and never change.
+    /// turn for good. The cleanup ids it saves are stored in saved journals and never change.
     pub async fn give_back(&mut self, id: &str) -> HandlerResult {
         self.step.check_helper_id("give_back", id, MAX_POOL_ID)?;
         let Some(entry) = self.main_entry(id, "give_back")? else {
