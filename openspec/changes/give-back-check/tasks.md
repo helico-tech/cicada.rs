@@ -26,7 +26,7 @@ it is not in `CHANGELOG.md` when you rebase, add your lines under an `unreleased
   doc of `crates/cicada-actors/tests/placement_duplicate.rs` on the log capture. Verify: no comment line of
   `crates/cicada-containers/src` over 120 characters but `outputs/memory.rs` 20 (count characters, not bytes);
   `cargo test -p cicada-containers --all-features --doc`; `cargo test -p cicada-actors --test placement_duplicate`.
-- [ ] 4. **Changelog and handoff.** A `Fixed` line for `give_back` under the `0.33.0` section of `CHANGELOG.md` (see
+- [x] 4. **Changelog and handoff.** A `Fixed` line for `give_back` under the `0.33.0` section of `CHANGELOG.md` (see
   builder.md, Version), naming the test, with the upgrade effect of decision 2: a cleanup in progress that replays a
   misused `give_back` now fails for good and stays `cancelling`; fix the cleanup code, then send a public `Continue`.
   `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`): the guide's `give_back` text already

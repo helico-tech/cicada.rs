@@ -7,6 +7,20 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.33.0 — unreleased
+
+A flow cleanup's `give_back` of an id that is no take of a pool fails for good, also after a release of that id.
+
+### Fixed
+
+- `cicada-actors`: `Cleanup::give_back(id)` checks that the main entry `id` is a request to a permit or placement pool
+  before it looks for a main `{id}:release`. A main entry `id` that is no such request now fails the turn for good also
+  when the main journal holds an `{id}:release`, as the rustdoc and the actors guide say; before, it returned `Ok` and
+  hid the bug in the cleanup code. A run of a real take is unchanged. Upgrade: a cleanup in progress that replays such
+  a misused `give_back` now fails for good and its run stays `cancelling`; fix the cleanup code, then send the run a
+  public `Continue`. Covered by `give_back_of_a_main_entry_that_is_no_take_fails_for_good_with_or_without_a_release`
+  in `crates/cicada-actors/tests/permits.rs`.
+
 ## 0.32.1 — 2026-12-08
 
 A host command can give a default token for its server and exit with a code of its own without an error line; an empty
