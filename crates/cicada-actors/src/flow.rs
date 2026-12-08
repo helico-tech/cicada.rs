@@ -826,6 +826,87 @@ impl<I, O> FlowState<I, O> {
         })
     }
 
+    /// The time of the entry `id` of the main journal, of any kind (ADR 0093): the store time of the turn that saved
+    /// it, or that closed it for a wait. `None` when the main journal holds no entry `id`, or when that entry was saved
+    /// before 0.32.0; [`FlowState::journal`] tells the two apart. A host reads a run's progress from it without a step
+    /// that records the clock.
+    ///
+    /// ```
+    /// use cicada_actors::FlowState;
+    ///
+    /// let state: FlowState<String> = serde_json::from_value(serde_json::json!({"input": "u1", "journal": [
+    ///     {"kind": "step", "id": "account", "result": "a1", "at": "2026-12-08T10:00:00Z"},
+    ///     {"kind": "step", "id": "welcome", "result": null}]}))?;
+    /// assert_eq!(state.at("account"), Some("2026-12-08T10:00:00Z".parse()?));
+    /// assert_eq!(state.at("welcome"), None, "saved by an earlier release");
+    /// assert_eq!(state.at("absent"), None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn at(&self, id: &str) -> Option<Timestamp> {
+        self.journal.iter().find(|entry| entry.id() == id)?.at()
+    }
+
+    /// The kept reply to the request `id` of the main journal as a `T`, once a closed wait of either journal selected
+    /// it: a cleanup wait on a main request counts. `None` for an id that names no request of the main journal, and
+    /// while no closed wait selected the request: no wait yet, an open wait, a reply kept before its wait, the loser of a
+    /// first wait, or a request whose reply a timed-out wait did not get. `Some(Err(..))` when the reply does not decode
+    /// as a `T`. Like replay, it returns the selection, not a reply kept later.
+    ///
+    /// ```
+    /// use cicada_actors::FlowState;
+    ///
+    /// let state: FlowState<String> = serde_json::from_value(serde_json::json!({"input": "u1",
+    ///     "journal": [
+    ///         {"kind": "send", "id": "a", "to": "jobs/j1", "message": "m1", "reply": true},
+    ///         {"kind": "send", "id": "b", "to": "jobs/j2", "message": "m2", "reply": true},
+    ///         {"kind": "wait", "id": "first", "requests": ["m1", "m2"], "mode": "first", "outcome": "received",
+    ///          "received": ["m2"]}],
+    ///     "replies": [{"request": "m2", "value": "two"}, {"request": "m1", "value": "one"}]}))?;
+    /// assert_eq!(state.selected_reply::<String>("b").unwrap()?, "two");
+    /// assert!(state.selected_reply::<String>("a").is_none(), "kept after the wait chose b");
+    /// assert!(state.selected_reply::<u32>("b").unwrap().is_err());
+    /// assert!(state.selected_reply::<String>("first").is_none(), "a wait is no request");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn selected_reply<T: DeserializeOwned>(&self, id: &str) -> Option<Result<T, serde_json::Error>> {
+        let request = self.journal.iter().find_map(|entry| match entry {
+            JournalEntry::Send { id: saved, message, reply: true, .. } if saved == id => Some(message),
+            _ => None,
+        })?;
+        let selected = |entry: &JournalEntry| matches!(entry, JournalEntry::Wait { outcome: Some(_), received, .. } if received.contains(request));
+        if !self.journal.iter().chain(&self.cleanup).any(selected) {
+            return None;
+        }
+        let reply = self.replies.iter().find(|reply| reply.request == *request)?;
+        Some(T::deserialize(&reply.value))
+    }
+
+    /// The wait the run is parked in or waits out: the last entry of the main journal while the run is running, or of
+    /// the cleanup journal while it is cancelling, when it is a wait without an outcome, with or without a deadline.
+    /// `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its [`JournalEntry::id`] and
+    /// [`JournalEntry::at`] say which wait and since when.
+    ///
+    /// ```
+    /// use cicada_actors::FlowState;
+    ///
+    /// let mut state: FlowState<String> = serde_json::from_value(serde_json::json!({"input": "u1", "journal": [
+    ///     {"kind": "send", "id": "ask", "to": "jobs/j1", "message": "m1", "reply": true},
+    ///     {"kind": "wait", "id": "permitted", "requests": ["m1"], "mode": "all", "at": "2026-12-08T10:00:00Z"}]}))?;
+    /// let open = state.open_wait().expect("parked");
+    /// assert_eq!((open.id(), open.at()), ("permitted", Some("2026-12-08T10:00:00Z".parse()?)));
+    /// state.status = cicada_actors::FlowStatus::Cancelling;
+    /// assert!(state.open_wait().is_none(), "the interrupted main wait is not the one the run waits in");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn open_wait(&self) -> Option<&JournalEntry> {
+        let journal = match self.status {
+            FlowStatus::Running => &self.journal,
+            FlowStatus::Cancelling => &self.cleanup,
+            FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => return None,
+        };
+        journal.last().filter(|entry| matches!(entry, JournalEntry::Wait { outcome: None, .. }))
+    }
+
     /// The outcome of the ended run at `run`, as the run's reply route gets it (see [`FlowMsg::Start`]): done with
     /// its output, cancelled, or failed with its reason. `None` while the run is running or cancelling, and for a done
     /// state without an output, which a checked state never is. It borrows the output, so a client that read the

@@ -6847,3 +6847,145 @@ async fn an_old_journal_keeps_no_times_and_its_open_wait_takes_the_time_of_its_c
     assert_eq!(times(&done.journal), [("ask", None), ("done", Some(closed)), ("after", Some(closed))]);
     assert!(main_json(&test, "k").await[0].get("at").is_none(), "the old request is still written without `at`");
 }
+
+/// Scenarios: A saved request; No time; A parked run; A selected reply; A reply not selected yet, of an open wait; No
+/// request or another type; and No open wait. `at` gives a main entry's time, `open_wait` the wait the run is parked
+/// in, and `selected_reply` the reply once its wait closed.
+#[tokio::test(start_paused = true)]
+async fn the_state_gives_an_entrys_time_its_open_wait_and_the_reply_its_wait_selected() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    let t0 = test.now();
+    let ops = vec![
+        op(|id| Op::Step { id }, "prep"),
+        later("permit", "r1"),
+        wait_op("permitted", "permit"),
+        op(|id| Op::Step { id }, "after"),
+    ];
+    parked(&test, "k", script(ops), "permitted").await;
+    let held = state(&test, "k").await;
+    assert_eq!(held.at("permit"), Some(t0));
+    assert_eq!(held.at("place"), None, "no such entry");
+    let open = held.open_wait().expect("parked");
+    assert_eq!((open.id(), open.at()), ("permitted", Some(t0)), "since when it waits");
+    assert!(held.selected_reply::<String>("permit").is_none(), "its wait is open");
+
+    test.advance_time_by(SECOND * 30).await;
+    let granted = test.now();
+    answer(&test, "r1", json!("granted"), None).await;
+    test.system().run_due_turns(1).await.unwrap(); // the responder
+    test.system().run_due_turns(1).await.unwrap(); // the reply
+    let closed = state(&test, "k").await;
+    assert_eq!(closed.selected_reply::<String>("permit").unwrap().unwrap(), "granted");
+    assert!(closed.selected_reply::<u32>("permit").unwrap().is_err(), "another type");
+    assert!(closed.selected_reply::<Value>("prep").is_none(), "a step is no request");
+    assert!(closed.selected_reply::<Value>("permitted").is_none(), "a wait is no request");
+    assert_eq!(closed.at("permitted"), Some(granted), "the time of its answer");
+    assert_eq!(closed.open_wait(), None, "the last entry is a closed wait");
+
+    test.run_until_idle().await;
+    let done = state(&test, "k").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(done.open_wait(), None, "an ended run");
+    assert_eq!(done.selected_reply::<String>("permit").unwrap().unwrap(), "granted", "it stays");
+
+    // An old entry has no time.
+    let old = restored(script(steps(&["a"])), vec![saved("a", json!("r-a"))]);
+    start_with(&test, "old", old).await;
+    assert_eq!(state(&test, "old").await.at("a"), None, "saved by an earlier release");
+}
+
+/// Scenario: A reply not selected yet, of a reply kept before its wait. A run that keeps a reply to `permit` before its
+/// wait is saved gives `None`; the turn that saves the wait closed selects it.
+#[tokio::test(start_paused = true)]
+async fn a_reply_kept_before_its_wait_is_selected_by_the_wait() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let ops = vec![later("permit", "r1"), wait_op("permitted", "permit")];
+    let journal = vec![saved_request("permit", "r1", "m1")];
+    let early = FlowState { replies: vec![kept("m1", json!("early"))], ..restored(script(ops), journal) };
+    start_with(&test, "k", early).await;
+    let held = state(&test, "k").await;
+    assert!(held.selected_reply::<String>("permit").is_none(), "kept, but no wait selected it");
+    assert_eq!(held.open_wait(), None, "no wait yet");
+
+    let t1 = test.now();
+    test.system().run_due_turns(1).await.unwrap(); // the poke
+    test.system().run_due_turns(1).await.unwrap(); // the new wait, saved closed
+    let closed = state(&test, "k").await;
+    assert_eq!(closed.selected_reply::<String>("permit").unwrap().unwrap(), "early");
+    assert_eq!((closed.at("permitted"), closed.open_wait()), (Some(t1), None), "saved closed in one turn");
+}
+
+/// Scenario: A first wait. A first wait over `a` and `b` selects `b`; the reply to `a`, which comes later, is never
+/// selected.
+#[tokio::test(start_paused = true)]
+async fn a_first_wait_selects_one_reply_and_not_its_losers() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1", "r2"]).await;
+    let ops = vec![later("a", "r1"), later("b", "r2"), first_op("first", &["a", "b"], None)];
+    parked(&test, "k", script(ops), "first").await;
+    answer(&test, "r2", json!("two"), None).await;
+    test.run_until_idle().await;
+    answer(&test, "r1", json!("one"), None).await;
+    test.run_until_idle().await;
+    let done = state(&test, "k").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(done.selected_reply::<String>("b").unwrap().unwrap(), "two");
+    assert!(done.selected_reply::<String>("a").is_none(), "the loser");
+}
+
+/// Scenario: A wait with a deadline. A run that waits out a deadline gives that wait; once it timed out without the
+/// reply, the request has no selected reply.
+#[tokio::test(start_paused = true)]
+async fn a_wait_with_a_deadline_is_open_until_it_times_out_without_a_selected_reply() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    start(&test, "k", script(vec![later("ask", "r1"), timed_op("done", "ask", MINUTE)])).await;
+    let t0 = test.now();
+    test.run_until_idle().await;
+    let held = state(&test, "k").await;
+    let open = held.open_wait().expect("a wait with a deadline that has not come");
+    assert_eq!(open, &held.journal[1]);
+    assert_eq!((open.id(), open.at()), ("done", Some(t0)));
+    assert!(matches!(open, JournalEntry::Wait { until: Some(_), .. }));
+
+    test.advance_time_by(MINUTE).await;
+    let done = state(&test, "k").await;
+    assert_eq!(timed_entry(&test, "k", "done").await.1, Some(WaitOutcome::TimedOut));
+    assert!(done.selected_reply::<Value>("ask").is_none(), "missing from the timed-out wait");
+    assert_eq!(done.open_wait(), None);
+}
+
+/// Scenarios: A cleanup wait selects a main request; and A cancelling run. A run cancelled while its main wait on
+/// `permit` is open parks in its cleanup's wait on `permit`: that is its open wait, not the main one; the answer
+/// `cancelled` closes it and is the selected reply.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_wait_on_a_main_request_is_the_open_wait_and_selects_its_reply() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    let cleanup = vec![main_request("permit"), wait_op("stopped", "permit")];
+    let ops = vec![later("permit", "r1"), wait_op("permitted", "permit"), op(|id| Op::Step { id }, "after")];
+    parked(&test, "k", finalized(ops, cleanup), "permitted").await;
+    test.advance_time_by(SECOND).await;
+    let cancelled = test.now();
+    test.send(&run("k"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let held = state(&test, "k").await;
+    assert_eq!(held.status, FlowStatus::Cancelling);
+    let open = held.open_wait().expect("parked in the cleanup");
+    assert_eq!((open.id(), open.at()), ("stopped", Some(cancelled)), "the cleanup's wait, not the main one");
+    assert!(held.selected_reply::<String>("permit").is_none());
+
+    answer(&test, "r1", json!("cancelled"), None).await;
+    test.run_until_idle().await;
+    let ended = state(&test, "k").await;
+    assert_eq!(ended.status, FlowStatus::Cancelled);
+    assert_eq!(ended.selected_reply::<String>("permit").unwrap().unwrap(), "cancelled");
+    assert_eq!(ended.open_wait(), None, "an ended run, whose main wait stays open");
+    assert!(matches!(ended.journal.last(), Some(JournalEntry::Wait { outcome: None, .. })));
+}

@@ -14,7 +14,7 @@ written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-atte
   entry without `at` reads `None` and is written without it, and that replay ignores `at`; `cargo test -p
   cicada-actors --test flow` with virtual-time tests (`TestActors`, `#[tokio::test(start_paused = true)]`) of every
   scenario of "A journal entry keeps the time of its turn" and of the reply race in `specs/flow-replies`.
-- [ ] 2. **The readers.** Decision 8: `FlowState::at`, `FlowState::selected_reply` and `FlowState::open_wait`, each with
+- [x] 2. **The readers.** Decision 8: `FlowState::at`, `FlowState::selected_reply` and `FlowState::open_wait`, each with
   a rustdoc example. Verify: `cargo test -p cicada-actors --doc flow` and `cargo test -p cicada-actors --test flow`
   with virtual-time tests of every scenario of the three reader requirements: a cleanup wait that selects a main
   request (a probe that answers `cancelled`), a first wait's loser, a reply kept before its wait, a request of the
