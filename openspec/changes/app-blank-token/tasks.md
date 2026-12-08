@@ -2,7 +2,7 @@
 
 Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 is out). Follow `design.md`.
 
-- [ ] 1. **Trim the tokens and skip blank variables in `resolve_or`** (`crates/cicada-app/src/config.rs`, decisions
+- [x] 1. **Trim the tokens and skip blank variables in `resolve_or`** (`crates/cicada-app/src/config.rs`, decisions
   1–4). The token from `--token`, `CICADA_TOKEN` and the chosen context is trimmed, and a blank one counts as none, so
   the next source applies. A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset; non-blank values and the flags
   `--server` and `--context` stay as given. Unit tests next to the existing ones: the scenarios of the `cli` delta

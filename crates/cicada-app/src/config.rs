@@ -152,7 +152,9 @@ pub struct Target {
 }
 
 /// Resolves the target: each of server, context and token from the flag, else the environment, else the file. `bin` is
-/// the binary as it was called, for the hint.
+/// the binary as it was called, for the hint. A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset; the flags
+/// `--server` and `--context` are used as given. Each token is trimmed, and a blank one counts as none, so that the
+/// next source applies.
 pub fn resolve(flags: &Overrides, env: &Env, config: &Config, bin: &str) -> anyhow::Result<Target> {
     resolve_or(flags, env, config, bin, None)
 }
@@ -165,7 +167,7 @@ pub fn resolve_or(
     bin: &str,
     default: Option<&str>,
 ) -> anyhow::Result<Target> {
-    let from_env = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
+    let from_env = |name: &str| env.get(name).filter(|v| !v.trim().is_empty()).cloned();
     let name = flags.context.clone().or_else(|| from_env("CICADA_CONTEXT")).or_else(|| config.current_context.clone());
     let context = match &name {
         Some(name) => Some(config.contexts.get(name).ok_or_else(|| anyhow!("no context '{name}' in the config file"))?),
@@ -183,13 +185,16 @@ pub fn resolve_or(
     Ok(Target {
         context: name,
         server,
-        token: flags
-            .token
-            .clone()
-            .or_else(|| from_env("CICADA_TOKEN"))
-            .or_else(|| context.and_then(|c| c.token.clone())),
+        token: trimmed(flags.token.as_deref())
+            .or_else(|| trimmed(env.get("CICADA_TOKEN").map(String::as_str)))
+            .or_else(|| trimmed(context.and_then(|c| c.token.as_deref()))),
         headers: context.map(|c| c.headers.clone()).unwrap_or_default(),
     })
+}
+
+/// `token` without whitespace at its ends, or `None` when nothing is left: a bearer token never holds whitespace.
+pub(crate) fn trimmed(token: Option<&str>) -> Option<String> {
+    token.map(str::trim).filter(|token| !token.is_empty()).map(str::to_owned)
 }
 
 impl std::fmt::Debug for Target {
@@ -396,6 +401,56 @@ mod tests {
         let flags = Overrides { server: Some("http://flag".into()), token: Some("tf".into()), ..Overrides::default() };
         let target = resolve(&flags, &e, &config(), "cicada").unwrap();
         assert_eq!((target.server.as_str(), target.token.as_deref()), ("http://flag", Some("tf")));
+    }
+
+    /// cli, Scenarios: A blank token variable. A blank token flag. A blank token and no other. A token with whitespace
+    /// at its ends.
+    #[test]
+    fn a_token_is_trimmed_and_a_blank_one_counts_as_none() {
+        let token = |flags: &Overrides, pairs: &[(&str, &str)], context: &str| {
+            let mut config = config();
+            config.current_context = Some(context.into());
+            resolve(flags, &env(pairs), &config, "cicada").unwrap().token
+        };
+        let none = Overrides::default();
+        for blank in ["", "  ", "\n\t"] {
+            assert_eq!(token(&none, &[("CICADA_TOKEN", blank)], "a").as_deref(), Some("ta"), "a blank variable");
+            let flag = Overrides { token: Some(blank.into()), ..Overrides::default() };
+            assert_eq!(token(&flag, &[("CICADA_TOKEN", "t2")], "a").as_deref(), Some("t2"), "a blank flag");
+            assert_eq!(token(&flag, &[], "a").as_deref(), Some("ta"), "a blank flag and no variable");
+            assert_eq!(token(&flag, &[("CICADA_TOKEN", blank)], "b"), None, "a blank token and no other");
+        }
+        assert_eq!(token(&none, &[("CICADA_TOKEN", " ab\n")], "b").as_deref(), Some("ab"), "the variable, trimmed");
+        let flag = Overrides { token: Some("\tab ".into()), ..Overrides::default() };
+        assert_eq!(token(&flag, &[], "b").as_deref(), Some("ab"), "the flag, trimmed");
+
+        let mut blank_context = config();
+        blank_context.contexts.get_mut("a").unwrap().token = Some(" ta\n".into());
+        let target = resolve(&none, &Env::new(), &blank_context, "cicada").unwrap();
+        assert_eq!(target.token.as_deref(), Some("ta"), "the context's token, trimmed");
+        assert_eq!(target.headers().unwrap()[AUTHORIZATION], "Bearer ta");
+        blank_context.contexts.get_mut("a").unwrap().token = Some("  ".into());
+        let target = resolve(&none, &Env::new(), &blank_context, "cicada").unwrap();
+        assert_eq!(target.token, None, "a blank context token is none");
+        assert!(target.headers().unwrap().get(AUTHORIZATION).is_none());
+    }
+
+    /// cli, Scenarios: A blank server variable. A blank context variable.
+    #[test]
+    fn a_blank_server_or_context_variable_counts_as_unset_but_a_flag_is_used_as_given() {
+        let none = Overrides::default();
+        for blank in ["", "  ", "\n"] {
+            let e = env(&[("CICADA_SERVER", blank), ("CICADA_CONTEXT", blank)]);
+            let target = resolve(&none, &e, &config(), "cicada").unwrap();
+            assert_eq!((target.context.as_deref(), target.server.as_str()), (Some("a"), "http://a"));
+        }
+        let e = env(&[("CICADA_SERVER", " http://env ")]);
+        assert_eq!(resolve(&none, &e, &config(), "cicada").unwrap().server, " http://env ", "non-blank: as given");
+        let flags = Overrides { context: Some(" ".into()), ..Overrides::default() };
+        let error = resolve(&flags, &Env::new(), &config(), "cicada").unwrap_err().to_string();
+        assert!(error.contains("no context ' '"), "{error}");
+        let flags = Overrides { server: Some(" ".into()), ..Overrides::default() };
+        assert_eq!(resolve(&flags, &Env::new(), &config(), "cicada").unwrap().server, " ", "the flag as given");
     }
 
     #[test]
