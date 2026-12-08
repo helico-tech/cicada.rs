@@ -18,5 +18,5 @@ None.
 
 ## Status
 
-`cargo doc -p cicada --no-deps`: no warnings. `cargo test -p cicada-examples --test docs` and the finishing checks are
-listed in the builder's report. No prose is proposed or pending.
+`cargo doc -p cicada --no-deps`: no warnings. `cargo test -p cicada-examples --test docs` (11 passed) and `--test skill`
+(18 passed) pass after the version bump to 0.33.1. No prose is proposed or pending.
