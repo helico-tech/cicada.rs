@@ -281,6 +281,55 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.32.0
+
+**Version 0.32.0 changes the contract of every flow type, once for two changes.** The flow state gains `rerun`, the
+mark behind `Step::may_have_run` ([ADR 0092](../adr/0092-a-flow-step-knows-it-may-have-run.md),
+[find or create](../guide/actors.md#find-or-create-in-another-system)), and each journal entry gains `at`, its time
+([ADR 0093](../adr/0093-a-flow-journal-entry-keeps-its-time.md),
+[a run's progress](../guide/actors.md#read-a-runs-progress)). Both are in the state schema, so every flow type's
+contract hash changes; the test flow's becomes
+`sha256:2b4dc7d869f2f5a751468f19f012cb4c142c7f01152def1209b1af94f2d45920`. Move each flow type once, for both changes.
+Stored runs decode as before: a state without `rerun` reads false, an entry without `at` has no time, and both are
+written back that way. The store schema, the HTTP API, the guarantees and the contracts of other types do not change:
+there is no migration, and the store need not be deleted.
+
+A node requires the exact registered hash ([changing a contract](../operations.md#changing-a-contract)):
+
+- A 0.32 host refuses a flow type that an earlier release registered and fails to start with `ContractConflict`. So
+  does a 0.32 worker over HTTP, which registers its contracts when it starts (`PUT /types/{name}`). Once 0.32 has
+  registered the type, an older host or worker fails to start the same way.
+- An old worker over HTTP that still runs after its type's registration was deleted or replaced gets
+  `ContractMismatch` at its next lease request and stops.
+- An old node on the store checks the hash when it starts, not at each claim: one still running keeps claiming runs of
+  the type until it stops. Stop it before 0.32 registers the type, or `may_have_run()` cannot keep its promise.
+
+For each flow type, choose one:
+
+1. **A new type name.** Host the new code under a new name, such as `flows.onboarding-v2`, on 0.32 binaries, and start
+   new runs there. Old binaries keep hosting the old name on the same store until its runs finish; 0.32 clients still
+   read those states, without times. A 0.32 binary must not host the old name.
+2. **A maintenance window.** Stop every host and worker of the type and export the runs you want to keep. Delete its
+   runs (their children go with them), then its registration (`cicada delete type <name>`, refused while runs exist),
+   and start the 0.32 hosts. To keep runs, create them again from their exported state, as in the
+   [0.18.0 restore procedure](#upgrade-flows-to-0180). Create running and cancelling runs with `"rerun": true`: a run
+   created again is a new life, which `may_have_run()` cannot see otherwise. Then send each running run a public
+   `Continue`.
+
+Flow code that drops steps which only recorded the clock, now that entries keep their time, keeps those steps while a
+restored run holds them: changed flow code cannot replay a run. Runs under a new type name never saved them.
+
+In Rust, a `FlowState` literal with all its fields adds `rerun: false`, a `JournalEntry` literal adds `at: None`, and a
+pattern that names every field of an entry adds `..`. A test that compares an entry the runner wrote with a literal
+includes its time.
+
+**`App` commands.** From 0.32.0 a host adds [commands of its own](../guide/app.md#commands-of-the-host). From now on, a
+built-in command or global flag that a release adds is a breaking change for a host that uses its name, as that binary
+then exits with code 2 on every command line; the changelog lists it.
+
+The rest of 0.32.0 is additive: `ActorClient::wait_state`, `FolderOutputStore`, and `App::node_help`,
+`App::tokens_with` and `App::log_default`.
+
 ## Upgrade to 0.31.0
 
 **Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`.** So that a flow run can hold a

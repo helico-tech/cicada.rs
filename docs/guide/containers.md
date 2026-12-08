@@ -663,7 +663,7 @@ use std::sync::Arc;
 
 use cicada_containers::{ContainerActor, ContainerSettings, FakeRuntime, MemoryOutputStore, OutputStore};
 
-let store: Arc<dyn OutputStore> = Arc::new(MemoryOutputStore::new()); // your own store in production
+let store: Arc<dyn OutputStore> = Arc::new(MemoryOutputStore::new()); // FolderOutputStore in production
 let runtime = Arc::new(FakeRuntime::new());
 let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).with_store(store.clone());
 ```
@@ -745,9 +745,48 @@ let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
 Mind these limits:
 
 - An actor deleted before its due time leaves its outputs: call `OutputStore::remove` with the container's name
-  (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; list your own store.
+  (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; `FolderOutputStore`
+  expires them, as below, and a store of your own lists them itself.
 - A container removed before 0.23.0, or by an actor without a store or a retention, gets no due time.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
+
+**Folders whose actor is gone.** From 0.32.0 give a `FolderOutputStore` a retention in days and call `expire()` from
+an [app task](app.md#run-it-as-a-binary) in the process that writes the root, such as hourly. It removes each container
+folder whose last write (the newest change of `logs.ndjson` or `files.json`, else of the folder) is at least that many
+days old, and gives the count. The task logs an error and goes on, as a task that returns stops the node:
+
+<!-- doctest
+# use std::num::NonZeroU32;
+# use std::time::Duration;
+# use cicada_app::App;
+# use cicada_containers::FolderOutputStore;
+# fn app(app: App) -> App {
+@@14
+# app
+# }
+-->
+```rust
+let days = NonZeroU32::new(30).expect("not zero");
+let store = FolderOutputStore::new("/var/lib/myapp/outputs").with_retention_days(days);
+let app = app.task("expire-outputs", move |_system, stopping| async move {
+    loop {
+        tokio::select! {
+            () = stopping.wait() => return Ok(()),
+            () = tokio::time::sleep(Duration::from_secs(3600)) => {
+                if let Err(error) = store.expire().await {
+                    eprintln!("cannot expire outputs: {error}"); // a real host logs with tracing
+                }
+            }
+        }
+    }
+});
+```
+
+Give the same store, or a clone, to the container actors and the `LogArchiver`. A running container whose log and
+files stay quiet for the retention's days loses its stored outputs: choose more days than the longest quiet run.
+`expire` touches only real folders (no links) with a name the store makes; other entries of `containers/`, and anything
+beside it, stay. It tries every folder, then fails with the first error. Without a retention, or without
+`<root>/containers`, it gives 0.
 
 ### Rules for hosts
 
@@ -779,10 +818,12 @@ Mind these limits:
 
 ## Keep outputs
 
-A host keeps each container's log lines, log cursor and output files outside the container, in a store it
-implements: `OutputStore` (from 0.22.1), keyed by the container's name, so one store serves every job, such as a
-folder per run or a database table. Use it as `Arc<dyn OutputStore>`. A [`LogArchiver`](#archive-the-logs) fills it
-with the logs of a job's containers.
+A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore` (from
+0.22.1), keyed by the container's name, so one store serves every job. Use it as `Arc<dyn OutputStore>`. A
+[`LogArchiver`](#archive-the-logs) fills it with the logs of a job's containers. From 0.32.0 use
+[`FolderOutputStore`](#keep-outputs-in-a-folder) in production: files under a folder, one folder per container. A
+store of your own, such as a database table, follows the rules of [one write](#one-write-for-lines-and-cursor) and
+[names and paths](#names-and-paths), and is [tested](#test-a-store) like Cicada's.
 
 | Method | What it does |
 | --- | --- |
@@ -823,6 +864,56 @@ assert_eq!(store.read_logs("job-1", 1, 10).await?[0].line.text, "world");
 
 check_output_store(&store).await; // the rules of the trait hold
 ```
+
+### Keep outputs in a folder
+
+`FolderOutputStore` (from 0.32.0, no feature needed) keeps the outputs in files under a root folder.
+`FolderOutputStore::new(root)` touches no disk and cannot fail: the first write makes the folders, and a read of a
+missing root or container gives nothing stored. Clones, and other values on the same root in one process, share their
+outputs and locks. This keeps a file and finds the container's folder:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = tempfile::tempdir()?;
+# let root = dir.path();
+@@5
+# Ok(())
+# }
+-->
+```rust
+use cicada_containers::{CopyFile, FolderOutputStore, OutputStore};
+
+let store = FolderOutputStore::new(root); // such as /var/lib/myapp/outputs
+store.put_file("Job", &CopyFile::new("/out/report.txt", "done")).await?;
+assert!(store.folder("Job")?.ends_with("containers/job-ad617a0fdd57e3f4"));
+```
+
+`folder(container)` is `<root>/containers/<safe name>`, whether it exists or not, and `Invalid` for a bad name. The
+safe name is the container name's first 64 characters in lower case, `-`, and the first 16 hex digits of the SHA-256 of
+the whole name: `Job` is `job-ad617a0fdd57e3f4` and `job` is `job-5e8c9902207afaeb`, so the two stay apart on a
+case-insensitive file system. The layout is stable, as later versions keep reading it:
+
+```text
+<root>/containers/<safe name>/
+  logs.ndjson      one line per append: {"next":"<cursor>","lines":[<LogLine>, ...]}
+  files.json       {"<cleaned path>":{"size":<u64>,"mode":<u32>,"sha256":"<64 hex>"}, ...}
+  blobs/<sha256>   the contents of the files, once per distinct contents
+  tmp/             temp files before their rename
+```
+
+- **Whole writes.** Every write is on disk when the call returns. An append is one synced line; a log that ends in a
+  cut-off line, after a crash, is read up to it, and the next append drops it. Files and `files.json` are written to
+  `tmp/` and renamed into place. A replaced file's old blob stays until the container's folder goes.
+- **The folder is the store's.** `remove` and [`expire`](#retention) delete a container's folder whole: keep nothing of
+  your own in it.
+- **One process writes a root.** The locks are shared within the process, not between processes. Run one node with
+  the root, or pin every writer of the root to the node that has it: the container actors of the job types that use
+  it, and the `LogArchiver`. A root on a mount shared by several nodes is not supported: there the append guard of
+  [one write](#one-write-for-lines-and-cursor) does not hold across nodes. Other processes may read a root.
+- **Errors.** A failed file operation is `Unavailable`; a damaged `files.json` (not JSON, or a bad hash) and a missing
+  blob are `Other`. Messages name the container, never a path on the host.
+- **Size.** Each call reads the container's whole log file: fine up to tens of MB per log.
 
 ### Archive the logs
 

@@ -139,6 +139,8 @@ Version 0.25.0 changes the contract of `cicada.placement`, whose fixed type name
 the [0.25.0 procedure](how-to/upgrading.md#upgrade-to-0250).
 Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`, whose fixed type names need one
 maintenance window; follow the [0.31.0 procedure](how-to/upgrading.md#upgrade-to-0310).
+Version 0.32.0 changes the contract of every flow type once; move each type to a new type name or through a
+maintenance window, following the [0.32.0 procedure](how-to/upgrading.md#upgrade-to-0320).
 
 ## Releasing
 
@@ -214,7 +216,9 @@ explains the host-lifetime limit.
 Every node that can claim a [container actor](guide/containers.md#the-container-actor) must reach the same Docker
 daemon. When only some nodes do, host the job's type only there, or pin its actors to them with
 `CreateOptions::pinned_to`. A node that reaches another daemon sees the container missing and ends it `failed`, or
-creates a second one there; the actor cannot tell.
+creates a second one there; the actor cannot tell. A `FolderOutputStore` root is written by one process: keep it on one
+node, host or pin there the container actors that write it, and run their log archiver there. A root on a mount shared
+by several nodes is not supported ([keep outputs in a folder](guide/containers.md#keep-outputs-in-a-folder)).
 
 An image pull and the stop grace run inside one turn: set the job's `ContainerJob::MAX_TURN` above both. Once a job sets
 one, the node's `--max-turn` does not change that type's limit. Keep the log target

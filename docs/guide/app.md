@@ -45,7 +45,9 @@ Errors stop the node. From 0.29.0 it gets the node as an `Arc<dyn ActorApi>` ([A
 0086](../adr/0086-one-actor-api-for-start-up-code.md), see [the actor API](core.md#the-actor-api-of-start-up-code)):
 `system.create(&r, &state).await?` is `true` when it created the actor and `false` when the actor existed, and a refusal
 such as `NoSuchType` is an error, so `?` stops the start on it. Work beyond the trait's calls takes the node from
-`system.store_node()`. `observe`, `node_config` and `version` configure the host. Use `run_async` from an async main;
+`system.store_node()`. `observe`, `node_config`, `version` and `node_help` configure the host; `node_help(text)` (from
+0.32.0) prints a text after the help of `serve` and `worker`, such as where the host's own config comes from (the last
+call wins). Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
 commands by checking `cicada_app::node_command` before building dependencies.
 
@@ -87,6 +89,57 @@ code 1 and `task <name> ended before the stop`, so the process supervisor restar
 the process. Two tasks with one name refuse `serve` and `worker` with exit code 2; operator commands run no task. A
 task that ignores `Stopping` is aborted at the end of the grace period; one that never yields cannot be aborted.
 
+### Commands of the host
+
+From 0.32.0 a host adds commands of its own with `App::command(name, about, run)`, also in a binary without types: a
+`run` that starts a run and follows it, for example. A `clap::Args` type parses the command's arguments; `run` is async
+and gets them and a `CommandContext`, which finds the server, token and headers as the operator commands do:
+
+```rust,no_run
+use std::time::Duration;
+
+/// Starts a run of a task file and follows it.
+#[derive(clap::Args)]
+struct RunArgs {
+    /// The task file.
+    file: std::path::PathBuf,
+}
+
+fn main() -> std::process::ExitCode {
+    cicada_app::App::new()
+        .command("run", "Run a task file", |args: RunArgs, ctx| async move {
+            let client = ctx.default_server("http://127.0.0.1:8080").client(Duration::from_secs(30))?;
+            anyhow::ensure!(client.health().await?, "the node is not healthy");
+            println!("running {}", args.file.display());
+            Ok(())
+        })
+        .run()
+}
+```
+
+- **Exit codes.** `Ok` exits 0; `Err` exits 1, printed as `error: …`; arguments the type refuses are a usage error, 2,
+  and `run` is not called. A panic propagates.
+- **Help.** `myapp --help` lists the host's commands after the built-in ones and before `help`, in the order of the
+  calls, with the host's `about`. The host's `name` and `about` win over the type's `#[command(name, about)]`; a long
+  help from the type's doc comment stays the long help of `myapp run --help`, which also shows the type's arguments
+  and `--context`, `--server` and `--token`.
+- **Server and token.** The command takes `--context`, `--server` and `--token` before or after its name (the one after
+  it wins) and refuses `-o`. `ctx.server()` and `ctx.client(timeout)` resolve them as in [server and
+  credentials](#server-and-credentials), with `default_server` last; the client sends the token as `Authorization:
+  Bearer <token>` and the context's headers, with the timeout on each request. They resolve on each call, so a command
+  that never calls them never fails for want of a server. With no server at all they fail with the operator commands'
+  hint. The context's `Debug` shows no token and no variable.
+- **Not a node command.** `cicada_app::node_command` answers no for it, so `run` sets up no logging and no signal
+  handler: Ctrl-C ends the process.
+- **Refused names and flags.** Before it reads any command line, help and version included, the binary exits 2,
+  naming the command, for a host command named as a built-in one (`serve`, `worker`, any operator command, `tui`,
+  `help`, whatever the features and the types), two host commands with one name, or a type whose arguments use the id,
+  long or short flag of `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. This
+  fails every command line, `serve` included. For a default server, use `default_server`, not a `--server` of your
+  own. The subcommands of the host's type are not checked.
+- **Later versions.** A built-in command or global flag that a later version adds breaks a host that uses its name:
+  that binary then exits 2 on every command line. Such a version lists it as a breaking change.
+
 ### Authentication
 
 The API can change and delete everything, so from 0.30.0 `serve` starts only with auth ([ADR
@@ -95,14 +148,16 @@ The API can change and delete everything, so from 0.30.0 `serve` starts only wit
 | Choice | Set by | Effect |
 | --- | --- | --- |
 | `App::tokens(lines)` | the host | `serve` checks scoped bearer tokens ([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)) |
+| `App::tokens_with(f)` | the host | as `App::tokens`, with lines that only `serve` asks `f` for |
 | `App::host_auth()` | the host | a layer of the host in `App::http` authenticates; `serve` only starts |
 | `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for local runs and tests on a trusted machine |
 
 Without any of them, `serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
-or `CICADA_NO_AUTH=true` next to `App::tokens` or `App::host_auth()` is refused the same way. `CICADA_NO_AUTH` takes
-`true` or `false` (blank is unset), and the flag wins over the variable. With no auth, `serve` logs a warning at every
-start, on loopback too: anyone who reaches the address, a web page in a browser on this machine included, can use the
-API. `worker` has no `--no-auth`. `serve --token` is refused: a client token does not protect a server.
+or `CICADA_NO_AUTH=true` next to `App::tokens`, `App::tokens_with` or `App::host_auth()` is refused the same way, and
+the function of `App::tokens_with` is then not called. `CICADA_NO_AUTH` takes `true` or `false` (blank is unset), and
+the flag wins over the variable. With no auth, `serve` logs a warning at every start, on loopback too: anyone who
+reaches the address, a web page in a browser on this machine included, can use the API. `worker` has no `--no-auth`.
+`serve --token` is refused: a client token does not protect a server.
 
 **Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
 Each line is `<scope> sha256:<64 hex digits>`, the scope `worker` or `operator`; blank lines and lines starting with
@@ -126,6 +181,26 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
 }
 ```
 
+From 0.32.0 `App::tokens_with(f)` takes the lines from a function that only `serve` calls, so that `worker`, the
+operator commands, the host's commands, the help and the version never read the host's secret store:
+
+```rust,no_run
+use cicada_app::App;
+use cicada_examples::sync::ReportsActor;
+
+fn main() -> std::process::ExitCode {
+    App::new()
+        .host(ReportsActor)
+        .tokens_with(|| Ok(std::fs::read_to_string("/etc/myapp/cicada-tokens")?)) // read only by serve
+        .run()
+}
+```
+
+`serve` calls the function once, synchronously, where it parses the lines of `App::tokens`: after it checks the command
+line, `CICADA_TOKENS_FILE` and the opt-out, and before `App::node_config_for` and the store. Keep it to reading a file,
+a variable or a secret store. Its error fails `serve` with exit code 1 (`error: <its error>`); a panic propagates. Its
+lines are checked as those of `App::tokens`, and an error names `App::tokens_with`.
+
 | Scope | Routes |
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
@@ -142,8 +217,9 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
   Neither answer nor any log line holds the token.
 - **The lines.** `serve` parses them once, before it opens the store: a line that does not parse, a hash given twice
   or lines without a token fail it with exit code 2, naming `App::tokens` and the line number, never quoting the line.
-  The last `App::tokens` call wins. The lines hold unsalted SHA-256 hashes, which are safe for random tokens only. The
-  start log says how the API is protected: the token check with its counts, the host, or the `--no-auth` warning.
+  The last call of `App::tokens` or `App::tokens_with` wins. The lines hold unsalted SHA-256 hashes, which are safe
+  for random tokens only. The start log says how the API is protected: the token check with its counts, the host, or
+  the `--no-auth` warning.
 - **No tokens file.** `--tokens-file` is an unknown flag since 0.30.0, and a non-blank `CICADA_TOKENS_FILE` fails
   `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
 - **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
@@ -220,10 +296,13 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 
 See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options.
 On an unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after
-one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`
-(default `info,sqlx=warn`, also when `RUST_LOG` does not parse). The target `bollard` never logs below `info`, whatever
-`RUST_LOG` says, as its debug lines hold container secrets; `cicada_app::log_filter` is that filter for a host's own
-subscriber (see [containers](containers.md)).
+one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`. When it is
+unset or does not parse, the filter is the host's `App::log_default(directives)` (from 0.32.0, the syntax of
+`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins, a blank one too.
+Directives of `App::log_default` that do not parse fail `serve` and `worker` with exit code 2 before the store opens,
+whatever `RUST_LOG` says, and the error names `App::log_default`; other commands do not check them. The target
+`bollard` never logs below `info`, whatever `RUST_LOG` says, as its debug lines hold container secrets;
+`cicada_app::log_filter` is that filter for a host's own subscriber (see [containers](containers.md)).
 
 `serve` writes `Listening on http://<address>` to stdout once it takes requests. From 0.29.3 a closed stdout does not
 stop it: with a `| head -1`, a log shipper that restarts or a closed terminal, that line and the log lines written to
@@ -380,6 +459,11 @@ Resolve each field independently:
 | Context | `--context`, `CICADA_CONTEXT`, config current context |
 | Token | `--token`, `CICADA_TOKEN`, context token |
 | Config path | `CICADA_CONFIG`, `$XDG_CONFIG_HOME/cicada/config.toml`, `~/.config/cicada/config.toml` |
+
+In a [command of the host](#commands-of-the-host), `CommandContext::default_server(url)` adds a last source for the
+server: it applies only when neither `--server`, `CICADA_SERVER` nor a context (named, or the config's current one)
+gives one. The operator commands have no default. With no server at all, the context fails with the operator
+commands' hint: ``no server: pass --server, set CICADA_SERVER, or add a context with `myapp config set-context` ``.
 
 Context headers/token still apply when its URL is overridden. A missing file is empty; an unreadable file or unknown
 context fails. `config set-context` replaces a context; `config use-context` switches it. Writes replace the file’s

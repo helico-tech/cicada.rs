@@ -704,6 +704,7 @@ dependencies = [
  "cicada-containers",
  "cicada-otel",
  "cicada-test",
+ "clap",
  "futures",
  "reqwest",
  "schemars",

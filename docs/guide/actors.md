@@ -1227,13 +1227,16 @@ makes the next replay miss the journal, and the run fails for good. In `on_cance
 
 Each closure receives `<run address>/<step id>` as an idempotency key. It can run again after an uncommitted turn;
 external effects remain at least once. `step.address()` (from 0.30.1) is the run's address, also in a cleanup: use it
-instead of parsing a key. Never reuse a run key for a different job, even after deletion.
+instead of parsing a key. Never reuse a run key for a different job, even after deletion. A step that finds or creates
+something in another system can ask whether it may have run before: see [find or
+create](#find-or-create-in-another-system).
 
 | Concern | Rule |
 | --- | --- |
 | Errors | `?` propagates the first new step’s suspension/error; catching it cannot continue the turn. A transient error fails the turn until the last attempt of the flow's retry policy; a permanent error, or the last attempt, ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
 | Business decisions | Save a successful value such as `Result<T, String>` and branch on it |
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
+| Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step before you create. Never branch flow code on `may_have_run` itself |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
@@ -1260,6 +1263,77 @@ late wakes proceed immediately. Zero sleep still creates a commit boundary.
 A lost timer is recovered with public Continue; deletion removes the run and timer. Deploy sleep-capable code to every
 host before starting sleeping runs. Sleep ids share the step namespace/1000-entry limit; durations are bounded by
 `MAX_DELAY` and year 9999. Timer continuations start linked traces with [OpenTelemetry](core.md#opentelemetry).
+
+### Find or create in another system
+
+A step that finds or creates something in another system, such as a note on a merge request found by a marker, must
+take care when it runs again: the other system may hold the first create while its list does not show it yet. From
+0.32.0 `step.may_have_run()` says when that can be ([ADR 0092](../adr/0092-a-flow-step-knows-it-may-have-run.md)).
+Look the thing up by a marker, the step's key. When `may_have_run()` is true and nothing is found, save that, sleep the
+call's request timeout plus the other system's list delay, and look again in a new step before you create:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# use serde::{Deserialize, Serialize};
+# async fn find_note(_marker: &str) -> Result<Option<String>, HandlerError> { Ok(None) }
+# async fn create_note(_marker: &str) -> Result<String, HandlerError> { Ok("note-1".to_owned()) }
+@@11
+# async fn run(step: &mut Step) -> Result<String, HandlerError> {
+@@23
+# Ok(note)
+# }
+-->
+```rust
+use std::time::Duration;
+
+/// What the first look found.
+#[derive(Serialize, Deserialize)]
+enum Found {
+    Note(String),
+    Unsure, // nothing listed, and an earlier create may be on its way
+}
+
+const SETTLE: Duration = Duration::from_secs(40); // the call's timeout (30 s) plus the list's delay (10 s)
+
+let marker = format!("{}/note", step.address()); // the key of the step "note"
+let unsure = step.may_have_run(); // read before the step: its closure cannot reach the Step
+let found: Found = step.run("note", |key| async move {
+    if let Some(note) = find_note(&key).await? {
+        return Ok(Found::Note(note));
+    }
+    if unsure {
+        return Ok(Found::Unsure);
+    }
+    Ok(Found::Note(create_note(&key).await?))
+}).await?;
+let note = match found {
+    Found::Note(note) => note,
+    Found::Unsure => {
+        step.sleep("note-settle", SETTLE).await?;
+        step.run("note-again", |_key| async move {
+            match find_note(&marker).await? {
+                Some(note) => Ok(note),
+                None => create_note(&marker).await,
+            }
+        }).await?
+    }
+};
+```
+
+- **Sleep in the flow, not in the closure.** A sleep inside the closure counts against the turn's lease and its
+  [maximum duration](core.md#configuration); `step.sleep` is durable and holds no turn.
+- **Never branch on it.** Branch on the saved result, as above, never on `may_have_run()` itself: as with
+  `replaying()`, a helper called on one side only makes the next replay miss the journal, and the run fails for good.
+- **When it is true.** On every new claim of the same `Continue`, whatever made the step run again (an error, a panic,
+  a turn cut off at its maximum duration, a lost claim, a lease given back), and after a re-arm that replaced an armed
+  `Continue`: a public `Continue` or `Start`, an operator retry or a dead-letter redrive. A host that pokes its running
+  runs at every boot thus marks each run's next new step. It is false on the first claim of a `Continue` armed by
+  progress. A `true` when nothing ran costs only the slower path.
+- **What it cannot see.** A new life of a run, deleted and created again as a supervisor restart does (an empty journal
+  and the same keys), and a run created with saved progress, unless that state sets `"rerun": true`.
+- **Still at least once.** The step runs at least once ([G4](../guarantees.md)), and so does `note-again`: a retry of
+  it waits the flow's backoff, not another settle time. Exactly once in the other system is still the step's work.
 
 ### Sending to actors
 
@@ -1605,6 +1679,56 @@ From 0.30.1 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route 
 `FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. A client that reads a
 run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
 Output>` to get a typed output.
+
+### Read a run's progress
+
+From 0.32.0 each journal entry keeps the time of the turn that saved it
+([ADR 0093](../adr/0093-a-flow-journal-entry-keeps-its-time.md)), so a host shows a run's progress from its state,
+without steps that only record the clock. This reads a run of [flow_resources.rs](../../examples/src/flow_resources.rs)
+over HTTP:
+
+<!-- doctest
+# use cicada_actors::FlowRun;
+# use cicada_client::ActorClient;
+# use cicada_examples::flow_resources::{Capacity, SandboxJob};
+@@3
+# async fn progress<C: Capacity>(client: &ActorClient, run: &FlowRun<SandboxJob<C>>) -> anyhow::Result<()> {
+@@9
+# let _ = (reserved, finished);
+# Ok(()) }
+-->
+```rust,no_run
+use cicada_actors::FlowState;
+use cicada_examples::flow_resources::{Finished, JobInput};
+
+let state: FlowState<JobInput> = client.state(run).await?.ok_or_else(|| anyhow::anyhow!("no run {}", run.key))?;
+let reserved = state.at("reserve"); // when the turn of the step "reserve" was claimed
+let finished = state.at("finished"); // when the reply that closed the wait "finished" came
+if let Some(Ok(reply)) = state.selected_reply::<Finished>("start") {
+    println!("the workload gave {}", reply.output);
+}
+if let Some(wait) = state.open_wait() {
+    println!("waiting in {} since {:?}", wait.id(), wait.at());
+}
+```
+
+| Reader | Gives |
+| --- | --- |
+| `state.at(id)` | The time of the main entry `id`, of any kind. `None` for no such entry, or one saved before 0.32.0; `state.journal` tells the two apart |
+| `state.selected_reply::<T>(id)` | The kept reply to the main request `id`, once a closed wait of either journal selected it (a cleanup wait on a main request counts). `Some(Err(..))` when it does not decode as a `T`. `None` for an id that is no main request, and while no closed wait selected it: no wait yet, an open wait, a reply kept before its wait, a first wait's loser, a reply a timed-out wait did not get |
+| `state.open_wait()` | The wait the run is parked in or waits out: the last main entry while running, or the last cleanup entry while cancelling, when it is a wait without an outcome. `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its `id()` and `at()` say which wait and since when |
+
+- **Which time.** The store time at the claim of the turn, the same `turn.now()` that sleeps and deadlines count
+  from. A step's time is when its turn was claimed, before its closure ran, so a long step ends later than its `at`.
+  The turn that closes a wait sets the wait's time again: an open wait's time says since when the run waits, a closed
+  wait's when its answer came. A wait saved closed, as its reply came first, has the time of its one turn. Cleanup
+  entries follow the same rules.
+- **Older entries.** An entry saved before 0.32.0 has no time and is written back without one; an old open wait gets a
+  time when it closes. A run created with a journal keeps the times it was given, or none.
+- **Order.** A store clock that steps back can give a later entry an earlier time: the journal's order stays the order
+  of the run.
+- **Flow code.** Replay never reads the times, and `Step` shows none: flow code still reads clocks only inside steps.
+  A reply turn still decides without the clock; it only records its claim time.
 
 ### Cancelling a run
 

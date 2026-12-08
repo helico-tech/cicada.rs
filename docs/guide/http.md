@@ -117,6 +117,51 @@ async fn create_on_host(client: &ActorClient, reports: &Reports) -> anyhow::Resu
 and `created`, so read the actor to see its actual placement. [Core placement](core.md#pin-an-actor-to-an-executor)
 explains stable ids, waiting work and moving an actor.
 
+From 0.32.0, `ActorClient::wait_state(&r, every, until)` polls an actor's state until `until` returns `Some`: it reads
+at once, then every `every`, and returns what `until` gave. This waits for a run of the
+[onboarding flow](../../examples/src/flow_onboarding.rs) to end, done, cancelled or failed, then reads its outcome:
+
+<!-- doctest
+# use cicada_actors::FlowRun;
+# use cicada_examples::flow_onboarding::{OnboardingFlow, OnboardingInput};
+# use cicada_examples::steps::OnboardingServices;
+@@6
+# async fn example<S: OnboardingServices>(client: &ActorClient, run: &FlowRun<OnboardingFlow<S>>) -> anyhow::Result<()> {
+@@8
+# let _ = outcome;
+# Ok(()) }
+-->
+```rust,no_run
+use std::time::Duration;
+
+use cicada::ActorRef;
+use cicada_actors::{FlowState, FlowStatus};
+use cicada_client::ActorClient;
+
+let every = Duration::from_secs(1);
+let ended = |s: FlowState<OnboardingInput, String>| {
+    (!matches!(s.status, FlowStatus::Running | FlowStatus::Cancelling)).then_some(s)
+};
+// Err(Elapsed): time ran out; Err(ClientError): the wait failed.
+let ended = tokio::time::timeout(Duration::from_secs(600), client.wait_state(run, every, ended)).await??;
+let Some(state) = ended else { anyhow::bail!("run {} was deleted", run.key) };
+let outcome = state.outcome(&run.address()?); // FlowDone with the workspace id, FlowCancelled or FlowFailed
+```
+
+- **Wait for any end.** A closure that waits for `done` only keeps a failed run's wait going until the timeout. Return
+  the state from the closure and call `outcome` on it afterwards: `outcome` borrows the state, which a closure that
+  returns `s.outcome(..)` would drop.
+- **`None`.** The actor does not exist at a read, the first or a later one, for example because someone deleted the
+  run. The wait does not wait for an actor to appear; say what `None` means for your program.
+- **Errors.** A transport error, such as a refused connection or a body that breaks off, and `408`, `429`, `502`,
+  `503` or `504`, is asked again after `every`, without limit, and dropped. Any other error ends the wait: another status, `500` included, a state that does not decode as the
+  closure's type (`ClientError::Body`), an invalid ref or a base URL that is not http or https. An `every` of zero is
+  `ClientError::Invalid`, before any request.
+- **No deadline.** Bound the wait with `tokio::time::timeout`; it only reads, so dropping it leaves nothing behind. A
+  wrong host or port looks like a node that restarts, so such a wait ends only at the timeout, which says only that
+  time ran out. A caller that must say why polls `client.state(&r)` in its own loop.
+- **Load.** Each read is a `GET /actors/{path}`: pick `every` with the server's load in mind.
+
 Sends retry I/O failures and 503 responses with the **same id** (3 attempts by default). This is distinct from
 [handler retry](core.md#retry). Lease operations have their own rules below.
 
