@@ -32,7 +32,7 @@ by the owner on 2026-12-08 (L1, L2 A, L3, K1). Everything is in `crates/cicada-a
   tree's aliases. The two rustdoc lines of decision 11. `nodes_types_and_health` in `tests/cli.rs` waits for the node
   row before it reads it. Verify: `host_commands_that_shadow_a_built_in_one_are_refused` in `src/command.rs` with
   every alias kind and every scenario of the MODIFIED "A host command never shadows a built-in one".
-- [ ] 5. **Reference, changelog and handoffs.** `cargo test -p cicada-app --features tui cli_reference` passes with
+- [x] 5. **Reference, changelog and handoffs.** `cargo test -p cicada-app --features tui cli_reference` passes with
   `docs/reference/cli.md` unchanged; if it changes, regenerate it with `CICADA_UPDATE_CLI=true`, commit it and say why
   in the report. Bump the workspace version to 0.32.1 as builder.md says, and add a `## 0.32.1 — unreleased` section
   to `CHANGELOG.md` with two Added lines (`default_token`, `Exit`) and two Fixed lines that name the behaviour changes

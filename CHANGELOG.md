@@ -7,6 +7,45 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.32.1 — unreleased
+
+A host command can give a default token for its server and exit with a code of its own without an error line; an empty
+`RUST_LOG` no longer silences a node, and the check of host commands also covers their aliases.
+
+### Added
+
+- `cicada-app`: `CommandContext::default_token(token)`, next to `default_server`: the token of a host command's requests
+  when no `--token`, `CICADA_TOKEN` or context gives one. A context that gives a server but no token takes it; a context
+  whose headers hold `Authorization` keeps that header. It does not change the server, and goes to whatever server
+  resolves, so a host whose token belongs to one server checks `server()` first. A blank token (empty after trimming)
+  counts as none; `Debug` shows it as `***`. Covered by
+  `the_host_s_default_token_comes_after_the_flag_the_variable_and_the_context` in `crates/cicada-app/src/config.rs`
+  and `a_host_command_sends_the_host_s_default_token_only_when_no_other_token_is_given` in
+  `crates/cicada-app/tests/cli.rs`.
+- `cicada-app`: `cicada_app::Exit(pub u8)`, an error a host command of `App::command` returns
+  (`Err(Exit(1).into())` or `Err(Exit(1))?`) to end the binary with that code and no `error:` line, after it printed
+  its outcome. Only the outermost error counts: under `.context(…)`, in a `source()` chain, wrapped by
+  `anyhow::Error::msg` or from a start hook, a task, `tokens_with` or `node_config_for`, it is an ordinary error
+  (`error: …`, exit code 1). `run_with` gives `Err(AppError::Failed(_))` whose `exit_code()` is the code. Covered by
+  `a_host_command_s_exit_gives_its_code_only_when_it_is_the_outermost_error` and
+  `an_exit_from_other_host_code_is_an_ordinary_error` in `crates/cicada-app/tests/cli.rs` and
+  `run_prints_no_error_line_for_a_host_command_s_exit_only` in `crates/cicada-app/src/lib.rs`.
+
+### Fixed
+
+- `cicada-app`: an empty or blank `RUST_LOG` counts as unset for the logging of `serve` and `worker`: the host's
+  directives of `App::log_default` apply, else `info,sqlx=warn`. Before, `RUST_LOG=` made a filter that let nothing
+  through, so the node logged nothing at all. A node that should log nothing sets `RUST_LOG=off`. Blank directives of
+  `App::log_default("")` count as none too. Covered by
+  `the_run_filter_takes_rust_log_else_the_host_s_directives_else_the_default` in `crates/cicada-app/src/logging.rs`.
+- `cicada-app`: the check of host commands covers aliases. A host command whose alias (hidden or visible) is a built-in
+  command's name or alias or another host command's name or alias, whose own `short_flag`, `long_flag` or their aliases
+  is a reserved flag, or whose arguments have an alias of a reserved flag (`--context`, `--server`, `--token`,
+  `-o`/`--output`, `-h`/`--help`, `-V`/`--version`) now fails every command line with exit code 2, naming the command
+  and the alias or flag. Covered by `host_commands_that_shadow_a_built_in_one_are_refused` and
+  `the_built_in_names_hold_the_aliases_of_the_tree` in `crates/cicada-app/src/command.rs` and
+  `a_host_command_that_shadows_a_built_in_one_fails_every_command_line` in `crates/cicada-app/tests/cli.rs`.
+
 ## 0.32.0 — 2026-12-08
 
 A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder, and
