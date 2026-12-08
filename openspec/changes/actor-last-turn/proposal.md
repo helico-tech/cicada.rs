@@ -26,7 +26,7 @@ Chosen in the design (ADR 0094): the time of an actor's last turn, kept on the a
 
 ## Order
 
-After `app-command-aliases`. Before `poll-helper`.
+After `app-command-aliases`. Before `give-back-check`.
 
 ## Impact
 
