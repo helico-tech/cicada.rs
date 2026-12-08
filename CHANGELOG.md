@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.32.0 — unreleased
+## 0.32.0 — 2026-12-08
 
 A flow step can tell that its delivery may have run it before, so a find-or-create effect knows when to look harder, and
 each journal entry keeps the time of its turn, so a host shows a run's progress without steps that record the clock; a
@@ -131,22 +131,25 @@ its fields adds `rerun: false`, and code that builds a `JournalEntry` by its fie
   `--server`, `--token`, `-o`, `-h`/`--help` or `-V`/`--version` fail every command line with exit code 2. From now
   on, a new built-in command or global flag is a breaking change for hosts that use its name. Covered by the host
   command tests of `crates/cicada-app/tests/cli.rs` and the unit tests of `src/command.rs` and `src/config.rs`.
-- `cicada-app`: three hooks for the start of a node. `App::node_help(text)` prints a text after the help of `serve`
-  and `worker`. `App::tokens_with(f)` acts as `App::tokens` with lines that only `serve` asks `f` for, once, before the
-  store opens; no other command calls it, an error of `f` exits 1, a bad line 2 naming `App::tokens_with`, and the
-  last call of `tokens` or `tokens_with` wins. `App::log_default(directives)` replaces `info,sqlx=warn` when `RUST_LOG`
-  is unset or does not parse; directives that do not parse fail `serve` and `worker` with exit code 2 before anything
-  starts. Covered by `crates/cicada-app/tests/app.rs` (from `serve_asks_the_token_function_once_and_checks_its_tokens`
-  to `bad_log_directives_fail_serve_and_worker_before_the_store_opens`), `tests/cli.rs` and `src/logging.rs`.
+- `cicada-app`: three hooks for the start of a node. `App::node_help(text)` prints a text after the help of `serve` and
+  `worker`. `App::tokens_with(f)` acts as `App::tokens` with lines that only `serve` asks `f` for, once, before the
+  store opens; no other command calls it, an error of `f` exits 1, a bad line 2 naming `App::tokens_with`, and the last
+  call of `tokens` or `tokens_with` wins. With `tokens` or `tokens_with` and `--no-auth` or `CICADA_NO_AUTH=true`, the
+  conflict is now reported before a bad line, which is no longer parsed. `App::log_default(directives)` replaces
+  `info,sqlx=warn` when `RUST_LOG` is unset or does not parse; directives that do not parse fail `serve` and `worker`
+  with exit code 2 before anything starts. Covered by `crates/cicada-app/tests/app.rs` (from
+  `serve_asks_the_token_function_once_and_checks_its_tokens` to
+  `bad_log_directives_fail_serve_and_worker_before_the_store_opens`), `tests/cli.rs` and `src/logging.rs`.
 - `cicada-client`: `ActorClient::wait_state(&r, every, until)` reads the state of `r` at once and then every `every`
   until `until(state)` returns `Some(t)`, and returns `Ok(Some(t))`. It returns `Ok(None)` when the actor does not
   exist at a read, the first or a later one. A read that fails with a transport error (not one of a request the client
   cannot build) or with `408`, `429`, `502`, `503` or `504` is asked again after `every`, with no limit, and the error
   is dropped; any other error, `500` and a state that does not decode included, ends the wait and is returned. It has
   no deadline: wrap it in `tokio::time::timeout`; it only reads, so dropping it leaves nothing behind. An `every` of
-  zero is `ClientError::Invalid`, before any request. The turn source, `HttpActorApi` and the retries of a send share
-  one crate-private rule for what is unavailable; their classification is unchanged. Covered by the `wait_state_`
-  tests of `crates/cicada-client/tests/client.rs`.
+  zero is `ClientError::Invalid`, before any request. The turn source and `HttpActorApi` share one crate-private rule
+  for what is unavailable, and the retries of a send its transport half: a send still retries only `503` among the
+  statuses, and no classification changes. Covered by the `wait_state_` tests of
+  `crates/cicada-client/tests/client.rs`.
 - `cicada-containers`: `FolderOutputStore`, an `OutputStore` on files under a folder, exported without a feature.
   `FolderOutputStore::new(root)` touches no disk; `folder(container)` gives a container's folder,
   `<root>/containers/<safe name>`, where the safe name is the name's first 64 characters in lower case, `-` and 16 hex
