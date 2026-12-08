@@ -12,16 +12,16 @@ behaviour and needs nothing; this is for consistency.
 
 ## What Changes
 
-- A token from `--token`, `CICADA_TOKEN` or a context is trimmed. A blank one counts as none, so the next source
-  applies: the variable, then the context, then the host's `default_token`. A bearer token never holds whitespace
-  (RFC 6750), so trimming changes no valid token.
+- A token from `--token`, `CICADA_TOKEN`, a context or a host command's `default_token` is trimmed. A blank one counts
+  as none, so the next source applies: the variable, then the context, then the host's `default_token`. A bearer token
+  never holds whitespace (RFC 6750), so trimming changes no valid token. `config set-context` stores no blank token.
+- A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for every command, as it already does for `worker`.
 
-## To decide
+## Decided
 
-- Whether a blank `--token` counts as none, or is refused (exit code 2) as a mistake.
-- Whether `CICADA_SERVER` and `CICADA_CONTEXT` take the same rule (blank counts as unset), for one rule for every
-  variable.
-- Whether a context file's blank token is refused when written (`config set-context`) or only skipped when read.
+The owner approved building it (B1, 2026-12-08) and left the picks to the loop; `design.md` has them: a blank
+`--token` counts as none (not refused); the server and context variables take the same rule, their flags do not; a
+context's blank token is skipped when read, and `set-context` stores none.
 
 ## Out of scope
 
