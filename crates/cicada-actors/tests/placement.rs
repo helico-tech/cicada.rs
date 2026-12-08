@@ -23,7 +23,8 @@
 //! And answers sent in later turns carry the headers and correlation id of the ask they answer, with `CopyHeaders`.
 //! And a flow run as the caller (ADR 0091): one answer per route, no `queued`, `cancelled` in the commit of a `Cancel`,
 //! a grant that crossed the cancel, and `gone` only to a run not yet told of its grant. And the pool steps of a flow:
-//! `Step::take_place`, `Step::release` and `Cleanup::give_back`.
+//! `Step::take_place`, `Step::release` and `Cleanup::give_back`. And `Placement::ensure`: a create, new settings that
+//! keep the nodes and the alert target, and a lost check armed again.
 
 mod common;
 
@@ -31,14 +32,14 @@ use std::time::Duration;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
-use cicada::runtime::RetryResult;
+use cicada::runtime::{ActorApi, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, Timestamp};
 use cicada::{Failed, FailureCause, StopCause, Stopped};
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, Placement,
-    PlacementActor, PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg, PlacementNodeStatus,
-    PlacementNotice, PlacementNoticeKind, PlacementRefusal, PlacementState, Step,
+    PlacementActor, PlacementAlerts, PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg,
+    PlacementNodeStatus, PlacementNotice, PlacementNoticeKind, PlacementRefusal, PlacementState, Step,
 };
 use cicada_test::TestActors;
 use common::*;
@@ -169,6 +170,15 @@ impl Actor for RunActor {
 /// pool `runners` created with a silence of `silence` seconds, at most `max_nodes` nodes, at most `max_waiting` waiting
 /// asks and `max_holders` holders, and its notices going to `ops/pager`.
 async fn node_limits(silence: u64, max_nodes: u32, max_waiting: u32, max_holders: u32) -> TestActors {
+    let test = hosts().await;
+    let state = PlacementState::new(secs(silence), max_nodes, max_waiting, max_holders).unwrap();
+    test.create(&pool(), &state).await;
+    send(&test, PlacementMsg::alerts(&ops(), "Placement").unwrap()).await;
+    test
+}
+
+/// A node with the pool type, `ops/pager`, the run type, the forger and the witness, and no pool yet.
+async fn hosts() -> TestActors {
     let test = TestActors::builder()
         .start_at("2026-01-01T00:00:00Z".parse().unwrap())
         .with(|node| {
@@ -186,9 +196,6 @@ async fn node_limits(silence: u64, max_nodes: u32, max_waiting: u32, max_holders
     test.create(&ops(), &Notices::default()).await;
     test.create(&Forger, &NoState {}).await;
     witness(&test, "cicada.placement").await;
-    let state = PlacementState::new(secs(silence), max_nodes, max_waiting, max_holders).unwrap();
-    test.create(&pool(), &state).await;
-    send(&test, PlacementMsg::alerts(&ops(), "Placement").unwrap()).await;
     test
 }
 
@@ -2663,4 +2670,72 @@ async fn give_back_after_a_gone_place_sends_nothing() {
     let cancelled = placer_state(&test, "p2").await;
     assert_eq!((cancelled.status, cancelled.cleanup.len()), (FlowStatus::Cancelled, 0));
     assert_eq!(pool_handled(&test).await, handled);
+}
+
+// Ensure: set a pool up from start-up code.
+
+/// Scenario: A new pool. `ensure` creates it with the state, its alert target included, and arms no check.
+#[tokio::test(start_paused = true)]
+async fn ensure_creates_a_new_pool_with_its_state_and_no_check() {
+    let test = hosts().await;
+    let start = test.now();
+    let mut state = PlacementState::new(secs(60), 10, 10, 10).unwrap();
+    state.alerts = Some(PlacementAlerts { to: addr(&ops()), message_type: "Placement".into() });
+    let api: &dyn ActorApi = test.system();
+    assert!(pool().ensure(api, state.clone()).await.unwrap(), "created");
+    test.run_until_idle().await;
+    assert_eq!(held(&test).await, state);
+    assert!(checks(&test, start).await.is_empty());
+    assert!(failed(&test).await.is_empty());
+}
+
+/// Scenario: New settings. A shorter silence arms the check at the new earliest end; the node and the alert target stay.
+#[tokio::test(start_paused = true)]
+async fn ensure_of_an_existing_pool_configures_it_and_keeps_its_nodes_and_target() {
+    let test = node().await;
+    let start = test.now();
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    let api: &dyn ActorApi = test.system();
+    let state = PlacementState::new(secs(30), 20, 5, 8).unwrap();
+    assert!(!pool().ensure(api, state).await.unwrap(), "existed");
+    test.run_until_idle().await;
+    let state = held(&test).await;
+    assert_eq!((state.silence, state.max_nodes, state.max_waiting, state.max_holders), (secs(30), 20, 5, 8));
+    assert_eq!(state.armed, time::add(start, secs(30)).ok(), "the new earliest end");
+    assert_eq!(checks(&test, start).await, [secs(30)], "one check armed");
+    assert_eq!(status_of(&state, "mac-1"), PlacementNodeStatus::Live);
+    assert_eq!(state.alerts.map(|a| a.to), Some(addr(&ops())));
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(notices(&test).await, [("mac-1".to_owned(), PlacementNoticeKind::Silent)]);
+    assert!(failed(&test).await.is_empty());
+}
+
+/// Scenario: A lost check. With the pool's own settings, `ensure` arms a purged check again at its old time.
+#[tokio::test(start_paused = true)]
+async fn ensure_arms_a_purged_check_again_at_its_old_time() {
+    let test = node().await;
+    let start = test.now();
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    test.system().purge_mailbox(&addr(&pool())).await.unwrap();
+    assert!(checks(&test, start).await.is_empty(), "purged");
+    let api: &dyn ActorApi = test.system();
+    assert!(!pool().ensure(api, PlacementState::new(secs(60), 10, 10, 10).unwrap()).await.unwrap());
+    test.run_until_idle().await;
+    assert_eq!(checks(&test, start).await, [secs(60)]);
+    armed_check(&test).await;
+    test.advance_time_by(secs(60)).await;
+    assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Silent);
+}
+
+/// Scenario: Another alert target in the state. The pool keeps the target it has.
+#[tokio::test(start_paused = true)]
+async fn ensure_keeps_the_alert_target_of_an_existing_pool() {
+    let test = node().await;
+    let mut state = PlacementState::new(secs(60), 10, 10, 10).unwrap();
+    let other = Ops { id: "other".into() };
+    state.alerts = Some(PlacementAlerts { to: addr(&other), message_type: "Placement".into() });
+    let api: &dyn ActorApi = test.system();
+    assert!(!pool().ensure(api, state).await.unwrap());
+    test.run_until_idle().await;
+    assert_eq!(held(&test).await.alerts.map(|a| a.to), Some(addr(&ops())));
 }

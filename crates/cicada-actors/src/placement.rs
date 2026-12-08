@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
+use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::time::{self, MAX_INSTANT, Timestamp, format_duration, serde_duration};
 use cicada::turn::TurnError;
 use cicada::{Failed, Stopped};
@@ -57,6 +58,45 @@ impl Placement {
     /// The pool named `pool`.
     pub fn named(pool: impl Into<String>) -> Self {
         Self { pool: pool.into() }
+    }
+
+    /// Sets this pool up from start-up code or a client of the node: creates it with `state`, or, when it exists,
+    /// sends it a `Configure` with the silence, node limit, line limit and holder limit of `state`; then sends
+    /// `Rearm`. `true` when this call created it. Build `state` with [`PlacementState::new`]. The `Configure` follows
+    /// its rule: an unchanged setting changes nothing, a new silence re-arms the check, and a lower limit removes
+    /// nothing. The `Rearm` repairs a check that was lost to a purge, a cancel or a failure, and does nothing on a pool
+    /// with no live node, no contest and no `full` mark. An existing pool keeps the rest of its state: its alert target,
+    /// nodes, holders and line. A state's `alerts` counts only when this call creates the pool; to change the target
+    /// later, send [`PlacementMsg::alerts`].
+    ///
+    /// Every call resets the four settings, also ones an operator set: a rolling deploy undoes a `Configure`. Give
+    /// every node the same settings: when two calls with different ones meet, the last one the pool handles wins. Safe
+    /// to repeat: one check stays armed. A refusal is the [`ActorApiError`] of the create or of a send.
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use cicada::runtime::ActorApi;
+    /// use cicada_actors::{Placement, PlacementState};
+    ///
+    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    ///     let state = PlacementState::new(Duration::from_secs(60), 1000, 100, 1000)?;
+    ///     Placement::named("gpu").ensure(api, state).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn ensure(&self, api: &dyn ActorApi, state: PlacementState) -> Result<bool, ActorApiError> {
+        let created = api.create(self, &state).await?;
+        if !created {
+            let configure = PlacementMsg::Configure {
+                silence: Some(state.silence),
+                max_nodes: Some(state.max_nodes),
+                max_waiting: Some(state.max_waiting),
+                max_holders: Some(state.max_holders),
+            };
+            api.send(self, configure).await?;
+        }
+        api.send(self, PlacementMsg::Rearm).await?;
+        Ok(created)
     }
 }
 

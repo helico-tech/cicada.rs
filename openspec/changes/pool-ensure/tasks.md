@@ -12,7 +12,7 @@ From Factory's ask of 2026-12-08 (owner: J7, J8; Q1 and the design review's note
   operator's `Resize { capacity: 0 }` pause), give every node the same settings, safe to repeat. Verify: virtual-time
   tests with `TestActors` in `tests/permits.rs` for every scenario of `specs/permit-pool` (two calls joined at once
   give one `true`); `cargo test -p cicada-actors --test permits` and `--doc permits`.
-- [ ] 2. **`Placement::ensure`.** Decisions 1, 2, 4 and 5 in `crates/cicada-actors/src/placement.rs`: create, else
+- [x] 2. **`Placement::ensure`.** Decisions 1, 2, 4 and 5 in `crates/cicada-actors/src/placement.rs`: create, else
   `Configure` with all four settings of the state, then always `Rearm`; `true` when created; no `Alerts`. Rustdoc with
   an example: every node start resets the four settings (a rolling deploy undoes an operator's `Configure`), a state's
   `alerts` counts only when `ensure` creates the pool (change it later with `PlacementMsg::alerts`), `Rearm` repairs a
