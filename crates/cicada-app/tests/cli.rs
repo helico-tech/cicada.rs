@@ -727,6 +727,28 @@ async fn contexts_come_from_the_config_file_and_carry_the_token() {
     assert!(cicada_in(&env, &["--context", "nope", "health"]).await.unwrap_err().contains("'nope'"));
 }
 
+/// cli, Scenarios: A blank token stored by set-context. A blank token variable, over HTTP.
+#[tokio::test]
+async fn a_blank_token_is_stored_as_none_and_a_blank_variable_gives_way_to_the_context() {
+    let s = server_with(|app| app.layer(middleware::from_fn(require_token))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let mut env = Env::from([("CICADA_CONFIG".to_owned(), file.display().to_string())]);
+
+    cicada_in(&env, &["config", "set-context", "dev", "--server", "http://dev", "--token", "  "]).await.unwrap();
+    cicada_in(&env, &["config", "set-context", "local", "--server", &s, "--token", " t1\n"]).await.unwrap();
+    let config: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    let token = |name: &str| config["contexts"][name].get("token").map(|t| t.as_str().unwrap().to_owned());
+    assert_eq!(token("dev"), None, "a blank token is not stored");
+    assert_eq!(token("local").as_deref(), Some("t1"), "stored trimmed");
+
+    env.insert("CICADA_CONTEXT".into(), "local".into());
+    env.insert("CICADA_TOKEN".into(), "  ".into());
+    assert_eq!(cicada_in(&env, &["health"]).await.unwrap(), format!("{s} is healthy\n"), "the context's token");
+    env.insert("CICADA_TOKEN".into(), " t1\n".into());
+    assert_eq!(cicada_in(&env, &["--token", "", "health"]).await.unwrap(), format!("{s} is healthy\n"), "trimmed");
+}
+
 /// Scenario: The name in a hint. The help and the usage errors name it too.
 #[tokio::test]
 async fn the_hints_the_help_and_the_usage_errors_name_the_binary_as_it_was_called() {

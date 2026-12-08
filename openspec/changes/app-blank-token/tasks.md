@@ -16,7 +16,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.1 if 0.33.0 
   calls `resolve` with the environment as it is; its rustdoc still says a blank variable counts as unset. The worker's
   mode check (`worker_mode`) does not change (decision 2). Verify: the existing worker tests stay green unchanged,
   `cargo test -p cicada-app --test worker_http` and `cargo test -p cicada-app --lib settings`.
-- [ ] 4. **`config set-context` stores the token trimmed**, and no token when it is blank (decision 5,
+- [x] 4. **`config set-context` stores the token trimmed**, and no token when it is blank (decision 5,
   `crates/cicada-app/src/operator.rs`). Test in `crates/cicada-app/tests/cli.rs`: `set-context dev --server
   http://dev --token "  "` writes a context without a token; one over HTTP: `CICADA_TOKEN="  "` with a context token
   `t1` reaches a server that requires `t1`. Verify: `cargo test -p cicada-app --test cli`.

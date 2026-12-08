@@ -294,6 +294,8 @@ fn config_command(
         }
         ConfigCommand::SetContext { name, headers } => {
             let server = server.context("set-context needs --server")?;
+            // Stored trimmed, and not at all when blank, as a token is read.
+            let token = config::trimmed(token.as_deref());
             let context = config::Context { server, token, headers: headers.into_iter().collect() };
             config.contexts.insert(name.clone(), context);
             config.current_context.get_or_insert_with(|| name.clone());
