@@ -525,6 +525,10 @@ pub enum JournalEntry {
         id: String,
         /// The JSON result of its closure, `null` included.
         result: Value,
+        /// The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);
+        /// absent: none, as on an entry saved before 0.32.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
     },
     /// A durable sleep of [`Step::sleep`] until a store time: the flow goes on in the first turn at or after it.
     Sleep {
@@ -533,6 +537,10 @@ pub enum JournalEntry {
         id: String,
         /// When the sleep ends; at most `MAX_INSTANT`.
         until: Timestamp,
+        /// The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);
+        /// absent: none, as on an entry saved before 0.32.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
     },
     /// A message of [`Step::send`], enqueued in the commit that saved this entry, after the create of its target if
     /// any. Neither the message nor the initial state is saved.
@@ -551,6 +559,10 @@ pub enum JournalEntry {
         /// Whether the message is a request of [`Step::request`] that a reply answers; absent: false.
         #[serde(default)]
         reply: bool,
+        /// The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);
+        /// absent: none, as on an entry saved before 0.32.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
     },
     /// A wait for the replies of earlier requests: one request, or a join of several or of mode first, without or
     /// with a deadline. Its saved selection, not the replies kept later, is what replay returns.
@@ -574,6 +586,10 @@ pub enum JournalEntry {
         #[serde(default)]
         #[schemars(length(max = 100))]
         received: Vec<MessageId>,
+        /// The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);
+        /// absent: none, as on an entry saved before 0.32.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
     },
 }
 
@@ -585,6 +601,27 @@ impl JournalEntry {
             | JournalEntry::Sleep { id, .. }
             | JournalEntry::Send { id, .. }
             | JournalEntry::Wait { id, .. } => id,
+        }
+    }
+
+    /// The store time at the claim of the turn that saved the entry, or, for a closed wait, of the turn that closed it
+    /// (ADR 0093): `None` for an entry saved before 0.32.0, or built without one.
+    pub fn at(&self) -> Option<Timestamp> {
+        match self {
+            JournalEntry::Step { at, .. }
+            | JournalEntry::Sleep { at, .. }
+            | JournalEntry::Send { at, .. }
+            | JournalEntry::Wait { at, .. } => *at,
+        }
+    }
+
+    /// Sets the time of the entry: the claim time of the turn that saves or closes it.
+    fn stamp(&mut self, time: Timestamp) {
+        match self {
+            JournalEntry::Step { at, .. }
+            | JournalEntry::Sleep { at, .. }
+            | JournalEntry::Send { at, .. }
+            | JournalEntry::Wait { at, .. } => *at = Some(time),
         }
     }
 
@@ -610,15 +647,18 @@ impl JournalEntry {
 /// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
-/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. A decoded
-/// state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and deadlines end
-/// at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name earlier requests
-/// consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run has
-/// an output, only a failed run, which always has one, or a cancelling run has a reason, only a run with a route has
-/// replied, and an ended run has an armed `Continue` only while its route waits for the outcome. The schema describes
-/// field types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A
-/// journal given at the create is trusted as progress: replay checks its order and result types against the flow's
-/// code, not whether its effects happened.
+/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. Each entry of
+/// both journals holds `at`, the store time of the turn that saved it, or that closed it for a wait, such as
+/// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
+/// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
+/// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
+/// deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name
+/// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
+/// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
+/// with a route has replied, and an ended run has an armed `Continue` only while its route waits for the outcome. The
+/// schema describes field types, presence, lengths, patterns and names; the checks across fields are typed checks, not
+/// part of it. A journal given at the create is trusted as progress: replay checks its order and result types against
+/// the flow's code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
@@ -781,7 +821,7 @@ impl<I, O> FlowState<I, O> {
     /// ```
     pub fn result<T: DeserializeOwned>(&self, id: &str) -> Option<Result<T, serde_json::Error>> {
         self.journal.iter().find_map(|entry| match entry {
-            JournalEntry::Step { id: saved, result } if saved == id => Some(T::deserialize(result)),
+            JournalEntry::Step { id: saved, result, .. } if saved == id => Some(T::deserialize(result)),
             _ => None,
         })
     }
@@ -913,7 +953,7 @@ fn check_entries<'s>(
             return Err(format!("{phase} holds the id `{}` twice", entry.id()));
         }
         match entry {
-            JournalEntry::Sleep { id, until } if *until > MAX_INSTANT => return Err(late("sleep", id)),
+            JournalEntry::Sleep { id, until, .. } if *until > MAX_INSTANT => return Err(late("sleep", id)),
             JournalEntry::Wait { id, until: Some(until), .. } if *until > MAX_INSTANT => return Err(late("wait", id)),
             JournalEntry::Send { id, message, reply, .. } => {
                 if !messages.insert(message) {
@@ -946,7 +986,7 @@ fn check_waits<'s>(
                 entry.id()
             ));
         }
-        let JournalEntry::Wait { id, requests, mode, until, outcome, received } = entry else {
+        let JournalEntry::Wait { id, requests, mode, until, outcome, received, .. } = entry else {
             continue;
         };
         let refuse = |problem: String| Err(format!("wait `{id}` of {phase} {problem}"));
@@ -1598,7 +1638,7 @@ impl Step {
         let latch = match outcome {
             Err(e) => Latch::Failed(e),
             Ok(value) => match encode(id, &value) {
-                Ok(result) => Latch::New(JournalEntry::Step { id: id.to_owned(), result }, None),
+                Ok(result) => Latch::New(JournalEntry::Step { id: id.to_owned(), result, at: None }, None),
                 Err(reason) => Latch::Permanent(reason),
             },
         };
@@ -1653,7 +1693,7 @@ impl Step {
             Ok(Some(JournalEntry::Sleep { until, .. })) => Latch::Waiting(until),
             Ok(Some(_)) => unreachable!("replay matches the kind"),
             Ok(None) => match self.room(id, "sleep").and_then(|()| wake_time("sleep", id, self.now, duration)) {
-                Ok(until) => Latch::New(JournalEntry::Sleep { id: id.to_owned(), until }, None),
+                Ok(until) => Latch::New(JournalEntry::Sleep { id: id.to_owned(), until, at: None }, None),
                 Err(reason) => Latch::Permanent(reason),
             },
         };
@@ -2372,6 +2412,7 @@ impl Step {
             until,
             outcome: selected.is_some().then_some(WaitOutcome::Received),
             received: selected.unwrap_or_default(),
+            at: None,
         })
     }
 
@@ -2468,6 +2509,7 @@ impl Step {
             message,
             create: target.create.map(|(_, kind)| kind),
             reply: kind == "request",
+            at: None,
         };
         let pin = target.pin;
         Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state, pin }))
@@ -2881,14 +2923,15 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher is told and the run
 /// ends failed after its cleanup. The runner installs no watch.
 ///
-/// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of the run, comes
-/// from the address the request went to, and its request has no kept reply and no closed wait; only then is its value
-/// checked (no NUL, at most 61 levels deep, or it fails for good) and kept, after the replies kept before it. When the
-/// open wait at the end of the journal names its request and now has enough replies, the same commit closes that wait
-/// as received with its selection (every request in request order, or the listed request accepted earliest), deadline
-/// or not and without reading the clock, cancels the armed continuation, if any (a deadline's), and arms a fresh one
-/// due now with `F::retry()` and the reply's correlation id; otherwise `armed` stays, also for a partial reply of a
-/// join. A done, cancelled or failed run ignores every `Reply`.
+/// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of
+/// the run, comes from the address the request went to, and its request has no kept reply and no closed wait; only then
+/// is its value checked (no NUL, at most 61 levels deep, or it fails for good) and kept, after the replies kept before
+/// it. When the open wait at the end of the journal names its request and now has enough replies, the same commit
+/// closes that wait as received with its selection (every request in request order, or the listed request accepted
+/// earliest), deadline or not: it decides without the clock and only records its claim time as the wait's `at` (ADR
+/// 0093). It cancels the armed continuation, if any (a deadline's), and arms a fresh one due now with `F::retry()` and
+/// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A done, cancelled or failed
+/// run ignores every `Reply`.
 ///
 /// A `Cancel` runs no flow code either. To a running run it cancels the armed continuation, unless that is the `Cancel`
 /// itself, marks the run cancelling and arms a cleanup `Continue` due now with `F::retry()` and its own correlation id,
@@ -3022,7 +3065,8 @@ async fn settle<F: Flow>(
         ))),
         Some(Latch::Failed(e)) => fail(turn, phase, e),
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
-        Some(Latch::New(entry, outbox)) => {
+        Some(Latch::New(mut entry, outbox)) => {
+            entry.stamp(turn.now());
             let (wake, park) = match &entry {
                 JournalEntry::Sleep { until, .. } => (Some(*until), false),
                 JournalEntry::Wait { outcome: None, until, .. } => (*until, until.is_none()),
@@ -3046,8 +3090,9 @@ async fn settle<F: Flow>(
             arm(turn, Some(until))
         }
         Some(Latch::Close(index, outcome, selected)) => {
+            let now = turn.now();
             let state = turn.state_mut();
-            close(&mut active(state, phase)[index], outcome, selected);
+            close(&mut active(state, phase)[index], outcome, selected, now);
             state.rerun = false;
             arm(turn, None)
         }
@@ -3219,6 +3264,7 @@ fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: Message
         HandlerError::permanent(format!("the reply to request {request} cannot be kept: {problem}"))
     })?;
     let current = turn.message().id.clone();
+    let now = turn.now();
     let state = turn.state_mut();
     state.replies.push(FlowReply { request: request.clone(), value });
     let accepted: Vec<&MessageId> = state.replies.iter().map(|r| &r.request).collect();
@@ -3235,7 +3281,7 @@ fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: Message
     let Some(selected) = selected else {
         return Ok(());
     };
-    close(active(state, phase).last_mut().expect("the open wait"), WaitOutcome::Received, selected);
+    close(active(state, phase).last_mut().expect("the open wait"), WaitOutcome::Received, selected, now);
     state.rerun = false;
     if let Some(old) = state.armed.clone().filter(|old| *old != current) {
         turn.cancel(&old)?;
@@ -3256,11 +3302,13 @@ fn cancel<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     arm(turn, None)
 }
 
-/// Closes an open wait with `decided` and the replies it selected.
-fn close(entry: &mut JournalEntry, decided: WaitOutcome, selected: Vec<MessageId>) {
-    if let JournalEntry::Wait { outcome, received, .. } = entry {
+/// Closes an open wait with `decided` and the replies it selected, at `now`, the claim time of the closing turn, which
+/// replaces the time the wait was saved at (ADR 0093).
+fn close(entry: &mut JournalEntry, decided: WaitOutcome, selected: Vec<MessageId>, now: Timestamp) {
+    if let JournalEntry::Wait { outcome, received, at, .. } = entry {
         *outcome = Some(decided);
         *received = selected;
+        *at = Some(now);
     }
 }
 
@@ -3551,6 +3599,36 @@ mod state_tests {
         json!({"request": request, "value": null})
     }
 
+    /// Scenario: An old journal, on the wire (ADR 0093): an entry without `at` reads `None` and writes back without it;
+    /// one with `at` round-trips, and the checks accept times in any order.
+    #[test]
+    fn an_entry_without_a_time_reads_none_and_is_written_without_it() {
+        let old = json!({"input": null, "journal": [step("a"), request("ask", "m1"), open("done", &["m1"], "all")],
+            "status": "running", "armed": null, "replies": [], "cleanup": []});
+        let state = accepted(old.clone());
+        assert!(state.journal.iter().all(|entry| entry.at().is_none()), "{state:?}");
+        let written = serde_json::to_value(&state).unwrap();
+        assert!(written["journal"].as_array().unwrap().iter().all(|entry| entry.get("at").is_none()), "{written}");
+        assert_eq!(accepted(written.clone()), state, "an old state writes back to the same state");
+
+        let mut late = step("b");
+        late["at"] = json!("2026-12-08T10:00:00Z");
+        let mut early = step("c");
+        early["at"] = json!("2026-12-08T09:00:00Z");
+        let state = accepted(json!({"input": null, "journal": [late, early]}));
+        assert_eq!(state.journal[0].at(), Some(time::parse_instant("2026-12-08T10:00:00Z").unwrap()));
+        assert_eq!(
+            state.journal[1].at(),
+            Some(time::parse_instant("2026-12-08T09:00:00Z").unwrap()),
+            "times may step back"
+        );
+        let written = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            written["journal"][0],
+            json!({"kind": "step", "id": "b", "result": null, "at": "2026-12-08T10:00:00Z"})
+        );
+    }
+
     fn running(journal: Vec<Value>, replies: Vec<Value>) -> Value {
         json!({"input": 1, "journal": journal, "replies": replies})
     }
@@ -3581,6 +3659,7 @@ mod state_tests {
                 message: MessageId::new("m1").unwrap(),
                 create: None,
                 reply: false,
+                at: None,
             }
         );
         let written = serde_json::to_value(&state).unwrap();
@@ -4029,6 +4108,7 @@ mod send_tests {
             message: MessageId::new("m-saved").unwrap(),
             create: None,
             reply,
+            at: None,
         }
     }
 
@@ -4061,7 +4141,9 @@ mod send_tests {
         let mut step = execution(vec![]);
         assert!(send(&mut step, "start", &counters), "a new send suspends");
         assert_eq!(counters.hits(), POINTS, "each conversion once, in order");
-        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply }, Some(outbox))) = &step.latch else {
+        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply, at: None }, Some(outbox))) =
+            &step.latch
+        else {
             panic!("{}", latched(&step));
         };
         assert_eq!((id.as_str(), to.as_str(), *create, *reply), ("start", "jobs/j1", Some(CreateKind::Child), false));
@@ -4221,10 +4303,14 @@ mod send_tests {
     #[test]
     fn ids_kinds_requests_and_capacity_are_checked_before_any_conversion() {
         let journal_full: Vec<JournalEntry> =
-            (0..1000).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+            (0..1000).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
         let cases: Vec<(Vec<JournalEntry>, &str, &str)> = vec![
             (vec![], "a b", "a step id is"),
-            (vec![JournalEntry::Step { id: "start".into(), result: Value::Null }], "start", "journal holds step"),
+            (
+                vec![JournalEntry::Step { id: "start".into(), result: Value::Null, at: None }],
+                "start",
+                "journal holds step",
+            ),
             (vec![saved_send("other", false)], "start", "calls send `start` where its journal holds send `other`"),
             (vec![saved_send("start", true)], "start", "holds request `start` at entry 1: changed flow code"),
         ];
@@ -4273,7 +4359,9 @@ mod send_tests {
         let mut step = execution(vec![]);
         assert!(request(&mut step, "ask", &counters).is_none(), "a new request suspends");
         assert_eq!(counters.hits(), REQUEST_POINTS, "each conversion once, in order");
-        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply }, Some(outbox))) = &step.latch else {
+        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply, at: None }, Some(outbox))) =
+            &step.latch
+        else {
             panic!("{}", latched(&step));
         };
         assert_eq!((id.as_str(), to.as_str(), *create, *reply), ("ask", "jobs/j1", Some(CreateKind::Child), true));
@@ -4396,7 +4484,7 @@ mod send_tests {
 
         let cases: Vec<(Vec<JournalEntry>, &str, &str)> = vec![
             (vec![], "a b", "a step id is"),
-            (vec![JournalEntry::Step { id: "ask".into(), result: Value::Null }], "ask", "journal holds step"),
+            (vec![JournalEntry::Step { id: "ask".into(), result: Value::Null, at: None }], "ask", "journal holds step"),
             (vec![saved_send("other", true)], "ask", "calls request `ask` where its journal holds request `other`"),
         ];
         for (journal, id, why) in cases {
@@ -4412,7 +4500,7 @@ mod send_tests {
         assert!(latched(&step).contains("calls the id `ask` twice"), "{}", latched(&step));
 
         let mut journal: Vec<JournalEntry> =
-            (0..999).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+            (0..999).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
         journal.push(saved_send("last", true));
         let mut step = execution(journal);
         for i in 0..999 {
@@ -4504,11 +4592,11 @@ mod sleep_tests {
     }
 
     fn saved_sleep(id: &str, until: &str) -> JournalEntry {
-        JournalEntry::Sleep { id: id.to_owned(), until: at(until) }
+        JournalEntry::Sleep { id: id.to_owned(), until: at(until), at: None }
     }
 
     fn saved_step(id: &str) -> JournalEntry {
-        JournalEntry::Step { id: id.to_owned(), result: Value::Null }
+        JournalEntry::Step { id: id.to_owned(), result: Value::Null, at: None }
     }
 
     /// What the execution latched, as text.
@@ -4712,13 +4800,14 @@ mod wait_tests {
             message: id(message),
             create: None,
             reply: true,
+            at: None,
         }
     }
 
     fn wait(name: &str, requests: &[&str], outcome: Option<WaitOutcome>) -> JournalEntry {
         let requests: Vec<MessageId> = requests.iter().map(|r| id(r)).collect();
         let received = if outcome.is_some() { requests.clone() } else { Vec::new() };
-        JournalEntry::Wait { id: name.into(), requests, mode: WaitMode::All, until: None, outcome, received }
+        JournalEntry::Wait { id: name.into(), requests, mode: WaitMode::All, until: None, outcome, received, at: None }
     }
 
     fn latched(step: &Step) -> String {
@@ -4780,6 +4869,42 @@ mod wait_tests {
         assert!(replay_and_wait::<Value>(&mut step, "ask", "done").is_err(), "a closed new wait suspends too");
         let closed = r#"{"kind":"wait","id":"done","requests":["m1"],"mode":"all","until":null,"outcome":"received","received":["m1"]}"#;
         assert_eq!(latched(&step), format!("new {closed} false"));
+    }
+
+    /// Replay never reads `at` (ADR 0093): a journal with times replays as the same journal without them.
+    #[test]
+    fn replay_ignores_the_time_of_an_entry() {
+        let time = time::parse_instant("2026-11-13T00:00:00Z").unwrap();
+        let journal = |stamp: bool, outcome: Option<WaitOutcome>| {
+            let mut entries = vec![
+                JournalEntry::Step { id: "s".into(), result: json!(3), at: None },
+                JournalEntry::Sleep { id: "nap".into(), until: time, at: None },
+                request("ask", "m1"),
+                wait("done", &["m1"], outcome),
+            ];
+            if stamp {
+                entries.iter_mut().for_each(|entry| entry.stamp(time));
+            }
+            entries
+        };
+        let replay = |entries: Vec<JournalEntry>| {
+            let mut step = execution(entries, &[("m1", json!(7))]);
+            let result = block_on(step.run("s", |_key| async { Ok(0) })).unwrap();
+            block_on(step.sleep("nap", Duration::from_secs(60))).unwrap();
+            let waited = replay_and_wait::<u32>(&mut step, "ask", "done").ok();
+            (result, waited, latched(&step), step.cursor)
+        };
+        for outcome in [Some(WaitOutcome::Received), None] {
+            let plain = replay(journal(false, outcome));
+            assert_eq!(replay(journal(true, outcome)), plain, "{outcome:?}");
+            assert_eq!(plain.0, 3, "the saved result, not the closure's");
+        }
+        assert_eq!(replay(journal(true, Some(WaitOutcome::Received))), (3, Some(7), "none".to_owned(), 4));
+        assert_eq!(
+            replay(journal(true, None)).2,
+            "close 3 Received [m1]",
+            "an open wait with a time closes as without"
+        );
     }
 
     /// Scenario: Supplied open wait with a reply; Public Continue while parked; and Reply before wait, on replay.
@@ -4847,6 +4972,7 @@ mod wait_tests {
             until: Some(time::parse_instant("2026-11-15T00:00:00Z").unwrap()),
             outcome: None,
             received: vec![],
+            at: None,
         };
         let mut first = wait("done", &["m1"], None);
         if let JournalEntry::Wait { mode, .. } = &mut first {
@@ -4857,7 +4983,10 @@ mod wait_tests {
             (saved(first), "wait `done` is saved for the first of the requests m1, not for the request m1"),
             (saved(deadline), "wait `done` is saved with a deadline, which Step::wait cannot replay"),
             (saved(wait("done", &["m2"], None)), "wait `done` is saved for the request m2, not for the request m1"),
-            (saved(JournalEntry::Step { id: "done".into(), result: Value::Null }), "where its journal holds step"),
+            (
+                saved(JournalEntry::Step { id: "done".into(), result: Value::Null, at: None }),
+                "where its journal holds step",
+            ),
             (saved(wait("later", &["m1"], None)), "calls wait `done` where its journal holds wait `later`"),
         ] {
             let mut step = execution(journal, &[]);
@@ -4898,7 +5027,7 @@ mod wait_tests {
         assert!(latched(&step).contains("calls the id `ask` twice"), "{}", latched(&step));
 
         let mut journal: Vec<JournalEntry> =
-            (0..999).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+            (0..999).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
         journal.push(request("ask", "m1"));
         let mut step = execution(journal, &[]);
         for i in 0..999 {
@@ -4909,7 +5038,7 @@ mod wait_tests {
         assert!(latched(&step).contains("wait `done` would be entry 1001"), "{}", latched(&step));
 
         let mut journal: Vec<JournalEntry> =
-            (0..998).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+            (0..998).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
         journal.push(request("ask", "m1"));
         let mut step = execution(journal, &[]);
         for i in 0..998 {
@@ -4982,6 +5111,7 @@ mod wait_timeout_tests {
             message: id(message),
             create: None,
             reply: true,
+            at: None,
         }
     }
 
@@ -4995,6 +5125,7 @@ mod wait_timeout_tests {
             until: until.map(at),
             outcome,
             received,
+            at: None,
         }
     }
 
@@ -5167,7 +5298,10 @@ mod wait_timeout_tests {
             (saved(join), "wait `done` is saved for all of the requests m1, m2, not for the request m1"),
             (saved(first), "wait `done` is saved for the first of the requests m1, not for the request m1"),
             (saved(other), "wait `done` is saved for the request m2, not for the request m1"),
-            (saved(JournalEntry::Step { id: "done".into(), result: Value::Null }), "where its journal holds step"),
+            (
+                saved(JournalEntry::Step { id: "done".into(), result: Value::Null, at: None }),
+                "where its journal holds step",
+            ),
         ] {
             let mut step = execution(journal, &[], at(NOW));
             let handle = ask::<Value>(&mut step);
@@ -5199,7 +5333,7 @@ mod wait_timeout_tests {
         // Entry 1000 fits, 1001 does not; an invalid or a repeated id.
         for (count, fits) in [(998, true), (999, false)] {
             let mut journal: Vec<JournalEntry> =
-                (0..count).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+                (0..count).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
             journal.push(request("ask", "m1"));
             let mut step = execution(journal, &[], at(NOW));
             for i in 0..count {
@@ -5346,6 +5480,7 @@ mod join_tests {
             message: id(&format!("m{n}")),
             create: None,
             reply: true,
+            at: None,
         }
     }
 
@@ -5377,6 +5512,7 @@ mod join_tests {
             until: until.map(at),
             outcome,
             received: ids(received),
+            at: None,
         }
     }
 
@@ -5514,7 +5650,7 @@ mod join_tests {
     fn a_join_of_100_requests_is_one_entry_and_entry_1001_does_not_fit() {
         for (steps, fits) in [(899, true), (900, false)] {
             let mut journal: Vec<JournalEntry> =
-                (0..steps).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null }).collect();
+                (0..steps).map(|i| JournalEntry::Step { id: format!("s{i}"), result: Value::Null, at: None }).collect();
             journal.extend(requests(100));
             let mut step = execution(journal, &[], at(NOW));
             for i in 0..steps {
@@ -5903,12 +6039,12 @@ mod cleanup_tests {
     }
 
     fn step(name: &str, result: Value) -> JournalEntry {
-        JournalEntry::Step { id: name.into(), result }
+        JournalEntry::Step { id: name.into(), result, at: None }
     }
 
     fn send(name: &str, message: &str, reply: bool) -> JournalEntry {
         let to = ActorAddress::parse("jobs/j1").unwrap();
-        JournalEntry::Send { id: name.into(), to, message: id(message), create: None, reply }
+        JournalEntry::Send { id: name.into(), to, message: id(message), create: None, reply, at: None }
     }
 
     fn wait(
@@ -5925,6 +6061,7 @@ mod cleanup_tests {
             until: None,
             outcome,
             received: received.iter().map(|r| id(r)).collect(),
+            at: None,
         }
     }
 
@@ -5934,7 +6071,11 @@ mod cleanup_tests {
     fn main() -> Vec<JournalEntry> {
         vec![
             step("a", json!("r-a")),
-            JournalEntry::Sleep { id: "nap".into(), until: time::parse_instant("2026-11-14T01:00:00Z").unwrap() },
+            JournalEntry::Sleep {
+                id: "nap".into(),
+                until: time::parse_instant("2026-11-14T01:00:00Z").unwrap(),
+                at: None,
+            },
             send("ask", "m1", true),
             send("lost", "m2", true),
             send("note", "m9", false),
@@ -5947,6 +6088,7 @@ mod cleanup_tests {
                 until: Some(time::parse_instant("2026-11-14T00:00:00Z").unwrap()),
                 outcome: Some(WaitOutcome::TimedOut),
                 received: vec![],
+                at: None,
             },
             send("never", "m5", true),
             send("open", "m4", true),

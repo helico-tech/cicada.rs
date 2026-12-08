@@ -1127,7 +1127,18 @@ async fn journal(test: &TestActors, key: &str) -> Vec<String> {
 }
 
 fn saved(id: &str, result: Value) -> JournalEntry {
-    JournalEntry::Step { id: id.to_owned(), result }
+    JournalEntry::Step { id: id.to_owned(), result, at: None }
+}
+
+/// `entry` with the time `time`, as the runner saves it (ADR 0093).
+fn timed(mut entry: JournalEntry, time: Timestamp) -> JournalEntry {
+    match &mut entry {
+        JournalEntry::Step { at, .. }
+        | JournalEntry::Sleep { at, .. }
+        | JournalEntry::Send { at, .. }
+        | JournalEntry::Wait { at, .. } => *at = Some(time),
+    }
+    entry
 }
 
 /// A running state of `script` that has saved `journal`.
@@ -1251,7 +1262,7 @@ async fn restored_progress_replays_saved_values_without_calling_their_closures()
 async fn changed_flow_code_fails_for_good_without_progress() {
     let probe = Probe::default();
     let test = node(&probe).await;
-    let sleep = JournalEntry::Sleep { id: "w".into(), until: "2026-11-14T00:00:00Z".parse().unwrap() };
+    let sleep = JournalEntry::Sleep { id: "w".into(), until: "2026-11-14T00:00:00Z".parse().unwrap(), at: None };
     let cases = [
         (
             "order",
@@ -1530,11 +1541,12 @@ async fn a_swallowed_step_failure_still_fails_the_turn_with_its_own_retryability
 async fn a_business_error_is_saved_as_data_and_branches_on_replay() {
     let probe = Probe::default();
     let test = node(&probe).await;
+    let t0 = test.now();
     start(&test, "k", script(vec![op(|id| Op::Charge { id }, "charge")])).await;
     test.run_until_idle().await;
     let done = state(&test, "k").await;
     assert_eq!(done.status, FlowStatus::Done);
-    assert_eq!(done.journal[0], saved("charge", json!({"Err": "declined"})));
+    assert_eq!(done.journal[0], timed(saved("charge", json!({"Err": "declined"})), t0));
     assert_eq!(done.result::<Result<String, String>>("charge").unwrap().unwrap(), Err("declined".into()));
     assert_eq!(probe.ids(), ["charge", "notify"]);
 }
@@ -1676,7 +1688,8 @@ async fn a_unit_result_is_saved_as_null() {
     test.send(&plain, FlowMsg::Continue).await;
     test.run_until_idle().await;
     let done = test.state_json(&plain).await.unwrap();
-    assert_eq!(done["journal"], json!([{"kind": "step", "id": "only", "result": null}]));
+    let at = time::format_instant(test.now());
+    assert_eq!(done["journal"], json!([{"kind": "step", "id": "only", "result": null, "at": at}]));
     assert_eq!((done["status"].clone(), done["armed"].clone()), (json!("done"), Value::Null));
 }
 
@@ -1687,7 +1700,7 @@ fn sleep(id: &str, duration: Duration) -> Op {
 }
 
 fn saved_sleep(id: &str, until: Timestamp) -> JournalEntry {
-    JournalEntry::Sleep { id: id.to_owned(), until }
+    JournalEntry::Sleep { id: id.to_owned(), until, at: None }
 }
 
 fn after(instant: Timestamp, duration: Duration) -> Timestamp {
@@ -1713,7 +1726,7 @@ async fn a_sleep_commits_its_wake_time_with_a_continuation_due_then() {
     let t0 = test.now();
     assert_eq!(test.run_until_idle().await, 3, "the start, step a, and the sleep");
     let until = after(t0, MINUTE);
-    let journal = [saved("a", json!("r-a")), saved_sleep("w", until)];
+    let journal = [timed(saved("a", json!("r-a")), t0), timed(saved_sleep("w", until), t0)];
     let timer = sleeping(&test, "k", &journal, until).await;
     assert_eq!((timer.retry, timer.from), (Some(three_attempts()), Some(addr(&run("k")))));
     assert_eq!(probe.ids(), ["a"], "no closure after the sleep in its turn");
@@ -1725,7 +1738,8 @@ async fn a_sleep_commits_its_wake_time_with_a_continuation_due_then() {
     assert_eq!(probe.ids(), ["a", "b"]);
     let done = state(&test, "k").await;
     assert_eq!(done.status, FlowStatus::Done);
-    assert_eq!(done.journal, [journal[0].clone(), journal[1].clone(), saved("b", json!("r-b"))]);
+    let b = timed(saved("b", json!("r-b")), until);
+    assert_eq!(done.journal, [journal[0].clone(), journal[1].clone(), b], "b at its wake time");
     assert_eq!(outcome(&test, &timer.id).await.unwrap().status, OutcomeStatus::Done);
 }
 
@@ -1740,7 +1754,7 @@ async fn a_zero_or_sub_microsecond_sleep_still_ends_its_turn_with_a_commit() {
         let (t0, version) = (test.now(), test.version(&run("k")).await);
         test.system().run_due_turns(1).await.unwrap();
         assert_eq!(test.version(&run("k")).await, version + 1, "{duration:?}: the sleep commits");
-        sleeping(&test, "k", &[saved_sleep("w", after(t0, wait))], after(t0, wait)).await;
+        sleeping(&test, "k", &[timed(saved_sleep("w", after(t0, wait)), t0)], after(t0, wait)).await;
         assert!(probe.ids().is_empty(), "{duration:?}: b waits for the next turn");
 
         test.advance_time_by(wait).await;
@@ -1777,6 +1791,7 @@ async fn a_replayed_sleep_keeps_its_saved_wake_time_when_the_code_changes_its_du
 async fn an_early_public_continue_rearms_the_sleep_at_its_saved_wake_time() {
     let probe = Probe::default();
     let test = node(&probe).await;
+    let t0 = test.now();
     start(&test, "k", script(vec![sleep("w", MINUTE), op(|id| Op::Step { id }, "b")])).await;
     test.run_until_idle().await;
     let timer = armed(&test, "k").await;
@@ -1788,7 +1803,7 @@ async fn an_early_public_continue_rearms_the_sleep_at_its_saved_wake_time() {
     assert_eq!(outcome(&test, &timer.id).await.unwrap().status, OutcomeStatus::Cancelled, "the timer is replaced");
     assert_eq!(armed(&test, "k").await.deliver_at, test.now(), "the normalization arms a continuation due now");
     assert_eq!(test.run_until_idle().await, 1, "it replays the sleep");
-    let rearmed = sleeping(&test, "k", &[saved_sleep("w", until)], until).await;
+    let rearmed = sleeping(&test, "k", &[timed(saved_sleep("w", until), t0)], until).await;
     assert!(rearmed.id != timer.id);
     assert!(probe.ids().is_empty(), "nothing after the sleep runs early");
 
@@ -1802,6 +1817,7 @@ async fn an_early_public_continue_rearms_the_sleep_at_its_saved_wake_time() {
 async fn a_sleep_timer_delivered_now_rearms_at_the_same_time() {
     let probe = Probe::default();
     let test = node(&probe).await;
+    let t0 = test.now();
     start(&test, "k", script(vec![sleep("w", MINUTE), op(|id| Op::Step { id }, "b")])).await;
     test.run_until_idle().await;
     let timer = armed(&test, "k").await;
@@ -1811,7 +1827,7 @@ async fn a_sleep_timer_delivered_now_rearms_at_the_same_time() {
     };
     assert_eq!(test.run_until_idle().await, 1);
     assert_eq!(outcome(&test, &timer.id).await.unwrap().status, OutcomeStatus::Done, "not cancelled by itself");
-    let rearmed = sleeping(&test, "k", &[saved_sleep("w", until)], until).await;
+    let rearmed = sleeping(&test, "k", &[timed(saved_sleep("w", until), t0)], until).await;
     assert!(rearmed.id != timer.id);
     assert!(probe.ids().is_empty());
     test.advance_time_by(MINUTE).await;
@@ -1825,7 +1841,8 @@ async fn a_redrive_or_retry_before_the_wake_time_rearms_at_the_same_time() {
     probe.plan("g", &[Act::Fail]);
     let test = node(&probe).await;
     start(&test, "redrive", script(vec![sleep("w", MINUTE), op(|id| Op::Step { id }, "b")])).await;
-    let until = after(test.now(), MINUTE);
+    let t0 = test.now();
+    let until = after(t0, MINUTE);
     let code = script(vec![op(|id| Op::Glitch { id }, "g"), sleep("w", MINUTE), op(|id| Op::Step { id }, "b")]);
     start_with(&test, "retry", restored(code, vec![saved_sleep("w", until)])).await;
     test.run_until_idle().await;
@@ -1837,7 +1854,7 @@ async fn a_redrive_or_retry_before_the_wake_time_rearms_at_the_same_time() {
     };
     assert_eq!(test.run_until_idle().await, 2, "the redrive normalizes, its continuation replays");
     assert_eq!(outcome(&test, &redriven.id).await.unwrap().status, OutcomeStatus::Done);
-    sleeping(&test, "redrive", &[saved_sleep("w", until)], until).await;
+    sleeping(&test, "redrive", &[timed(saved_sleep("w", until), t0)], until).await;
 
     let failing = armed(&test, "retry").await;
     assert_eq!((failing.failures, failing.last_error.as_deref()), (1, Some("the flow glitched")));
@@ -1857,6 +1874,7 @@ async fn a_lost_sleep_timer_stalls_the_run_until_a_public_continue() {
     for how in ["cancel", "purge"] {
         let probe = Probe::default();
         let test = node(&probe).await;
+        let t0 = test.now();
         start(&test, "k", script(vec![sleep("w", MINUTE), op(|id| Op::Step { id }, "b")])).await;
         test.run_until_idle().await;
         let timer = armed(&test, "k").await;
@@ -1866,7 +1884,11 @@ async fn a_lost_sleep_timer_stalls_the_run_until_a_public_continue() {
         }
         assert_eq!(test.advance_time_by(MINUTE * 2).await, 0, "{how}: stalled past the wake time");
         let held = state(&test, "k").await;
-        assert_eq!((held.journal, held.armed), (vec![saved_sleep("w", timer.deliver_at)], Some(timer.id)), "{how}");
+        assert_eq!(
+            (held.journal, held.armed),
+            (vec![timed(saved_sleep("w", timer.deliver_at), t0)], Some(timer.id)),
+            "{how}"
+        );
         assert!(probe.ids().is_empty(), "{how}");
 
         test.send(&run("k"), FlowMsg::Continue).await;
@@ -1881,6 +1903,7 @@ async fn a_lost_sleep_timer_stalls_the_run_until_a_public_continue() {
 async fn a_run_paused_past_its_wake_time_continues_when_resumed_without_sleeping_again() {
     let probe = Probe::default();
     let test = node(&probe).await;
+    let t0 = test.now();
     start(&test, "k", script(vec![sleep("w", MINUTE), op(|id| Op::Step { id }, "b")])).await;
     test.run_until_idle().await;
     let until = armed(&test, "k").await.deliver_at;
@@ -1888,9 +1911,11 @@ async fn a_run_paused_past_its_wake_time_continues_when_resumed_without_sleeping
     assert_eq!(test.advance_time_by(MINUTE * 2).await, 0);
     assert!(probe.ids().is_empty());
     assert!(test.system().resume_mailbox(&addr(&run("k"))).await.unwrap());
+    let resumed = test.now();
     assert_eq!(test.run_until_idle().await, 2, "step b, then the completion, at once");
     let done = state(&test, "k").await;
-    assert_eq!(done.journal, [saved_sleep("w", until), saved("b", json!("r-b"))]);
+    let b = timed(saved("b", json!("r-b")), resumed);
+    assert_eq!(done.journal, [timed(saved_sleep("w", until), t0), b], "b at the resume, after its wake time");
     assert_eq!(done.status, FlowStatus::Done);
 }
 
@@ -1914,6 +1939,7 @@ async fn a_failing_step_after_a_sleep_retries_without_sleeping_again() {
     let probe = Probe::default();
     probe.plan("b", &[Act::Fail]);
     let test = node(&probe).await;
+    let t0 = test.now();
     start(&test, "k", script(vec![op(|id| Op::Step { id }, "a"), sleep("w", MINUTE), op(|id| Op::Step { id }, "b")]))
         .await;
     test.run_until_idle().await;
@@ -1924,7 +1950,9 @@ async fn a_failing_step_after_a_sleep_retries_without_sleeping_again() {
     assert_eq!(test.advance_time_by(BACKOFF).await, 2, "the retry and the completion");
     assert_eq!(probe.ids(), ["a", "b", "b"], "a is replayed, not run");
     let done = state(&test, "k").await;
-    assert_eq!(done.journal, [saved("a", json!("r-a")), saved_sleep("w", until), saved("b", json!("r-b"))]);
+    let (a, w) = (timed(saved("a", json!("r-a")), t0), timed(saved_sleep("w", until), t0));
+    let b = timed(saved("b", json!("r-b")), after(until, BACKOFF));
+    assert_eq!(done.journal, [a, w, b], "b at its retry");
 }
 
 /// Scenario: Sleep after an abandoned step.
@@ -1952,7 +1980,7 @@ async fn a_swallowed_sleep_suspension_still_controls_the_turn() {
     start_with(&test, "replay", restored(code(End::Ok), vec![saved_sleep("w", until)])).await;
     test.run_until_idle().await;
     for key in ["ok", "fail"] {
-        sleeping(&test, key, &[saved_sleep("w", after(t0, MINUTE))], after(t0, MINUTE)).await;
+        sleeping(&test, key, &[timed(saved_sleep("w", after(t0, MINUTE)), t0)], after(t0, MINUTE)).await;
     }
     sleeping(&test, "replay", &[saved_sleep("w", until)], until).await;
     assert!(probe.ids().is_empty(), "b is not invoked after a caught suspension");
@@ -2417,6 +2445,7 @@ fn saved_request(id: &str, to: &str, message: &str) -> JournalEntry {
         message: MessageId::new(message).unwrap(),
         create: None,
         reply: true,
+        at: None,
     }
 }
 
@@ -2428,6 +2457,7 @@ fn open_wait(id: &str, requests: &[&str], mode: WaitMode, until: Option<&str>) -
         until: until.map(|u| time::parse_instant(u).unwrap()),
         outcome: None,
         received: vec![],
+        at: None,
     }
 }
 
@@ -4645,13 +4675,14 @@ async fn queued_continues_keep_mailbox_order_around_a_cancel_and_a_cancel_after_
     assert!(test.pending(&run("queued")).await.is_empty(), "and arms nothing");
     assert!(probe.ids().is_empty(), "the step after the sleep never ran");
 
+    let last = test.now();
     start(&test, "last", script(steps(&["a"]))).await;
     assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poke arms the execution");
     test.send(&run("last"), FlowMsg::Cancel).await;
     assert_eq!(test.run_until_idle().await, 3, "the last step, the cancel before the completion, the cleanup");
     assert_eq!(probe.ids(), ["a"], "its effect ran");
     let held = state(&test, "last").await;
-    assert_eq!((held.status, held.journal), (FlowStatus::Cancelled, vec![saved("a", json!("r-a"))]));
+    assert_eq!((held.status, held.journal), (FlowStatus::Cancelled, vec![timed(saved("a", json!("r-a")), last)]));
 
     start(&test, "done", script(steps(&["a"]))).await;
     test.run_until_idle().await;
@@ -5212,7 +5243,8 @@ async fn a_cleanup_saves_one_entry_per_turn_under_its_own_keys_and_a_last_turn_m
     assert_eq!(test.version(&run("k")).await, version + 4);
     assert_eq!(probe.keys(), ["test.flow/k/a", "test.flow/k/cancel/a", "test.flow/k/cancel/b"]);
     assert_eq!(main_json(&test, "k").await, main, "the main journal never changes");
-    assert_eq!(held.cleanup, [saved("a", json!("r-a")), saved("b", json!("r-b"))]);
+    let now = test.now();
+    assert_eq!(held.cleanup, [timed(saved("a", json!("r-a")), now), timed(saved("b", json!("r-b")), now)]);
     assert!(test.pending(&run("k")).await.is_empty() && test.failures().await.is_empty());
 }
 
@@ -6168,7 +6200,7 @@ async fn a_continue_without_a_retry_policy_ends_the_main_code_on_its_first_failu
     probe.plan("work", &[Act::Fail]);
     let test = node(&probe).await;
     let id = MessageId::new("operator-retry").unwrap();
-    let reserved = JournalEntry::Step { id: "reserve".into(), result: json!("r-reserve") };
+    let reserved = JournalEntry::Step { id: "reserve".into(), result: json!("r-reserve"), at: None };
     let state = FlowState {
         journal: vec![reserved],
         armed: Some(id.clone()),
@@ -6358,7 +6390,7 @@ async fn helped_state(test: &TestActors, key: &str) -> FlowState<Helped, String>
 /// What the cleanup's step `seen` saved.
 fn seen(state: &FlowState<Helped, String>) -> Value {
     match state.cleanup.as_slice() {
-        [JournalEntry::Step { id, result }] if id == "seen" => result.clone(),
+        [JournalEntry::Step { id, result, .. }] if id == "seen" => result.clone(),
         other => panic!("not the cleanup's one step: {other:?}"),
     }
 }
@@ -6658,4 +6690,160 @@ async fn a_run_created_marked_with_progress_sees_true_at_its_first_new_step() {
     test.run_until_idle().await;
     assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
     assert_eq!(probe.seen("k"), saw(&[("b", true), ("c", false)]));
+}
+
+// Journal times (flow-journal-time, ADR 0093).
+
+/// The id and time of each entry of `journal`.
+fn times(journal: &[JournalEntry]) -> Vec<(&str, Option<Timestamp>)> {
+    journal.iter().map(|entry| (entry.id(), entry.at())).collect()
+}
+
+/// Scenarios: A new step; A new sleep; A continuation before the deadline; and A wait that times out. Each new entry
+/// has the claim time of the turn that saved it; a poke before the deadline saves nothing, so the wait keeps its time,
+/// and the turn that times it out sets its own, at its deadline.
+#[tokio::test(start_paused = true)]
+async fn each_new_entry_keeps_the_claim_time_of_its_turn_and_a_timeout_sets_its_own() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    let ops = vec![
+        op(|id| Op::Step { id }, "a"),
+        sleep("nap", MINUTE),
+        later("ask", "r1"),
+        timed_op("done", "ask", MINUTE),
+        op(|id| Op::Step { id }, "after"),
+    ];
+    let t0 = test.now();
+    start(&test, "k", script(ops)).await;
+    test.run_until_idle().await;
+    let held = state(&test, "k").await;
+    assert_eq!(times(&held.journal), [("a", Some(t0)), ("nap", Some(t0))]);
+    assert_eq!(held.journal[1], timed(saved_sleep("nap", after(t0, MINUTE)), t0), "until is at plus 60 seconds");
+
+    test.advance_time_by(MINUTE).await;
+    let t1 = after(t0, MINUTE);
+    let until = after(t1, MINUTE);
+    waiting(&test, "k", "done", until).await;
+    let held = state(&test, "k").await;
+    assert_eq!(&times(&held.journal)[2..], [("ask", Some(t1)), ("done", Some(t1))], "saved open at its turn");
+
+    test.advance_time_by(SECOND * 10).await;
+    let version = test.version(&run("k")).await;
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(test.version(&run("k")).await, version + 2, "the poke and the replay, which saves no entry");
+    waiting(&test, "k", "done", until).await;
+    assert_eq!(state(&test, "k").await.journal[3].at(), Some(t1), "the wait keeps its time before the deadline");
+
+    test.advance_time_by(MINUTE).await;
+    let done = state(&test, "k").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(timed_entry(&test, "k", "done").await.1, Some(WaitOutcome::TimedOut));
+    let closed = done.journal[3].at().unwrap();
+    assert!(closed >= until, "timed out at or after its deadline: {closed}");
+    assert_eq!(&times(&done.journal)[3..], [("done", Some(closed)), ("after", Some(closed))]);
+}
+
+/// Scenario: A wait closed by a reply. A wait saved open at T1 takes the claim time T2 of the reply turn that closes
+/// it; the request keeps T1.
+#[tokio::test(start_paused = true)]
+async fn a_wait_closed_by_a_reply_takes_the_time_of_the_reply_turn() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    let t1 = test.now();
+    let ops = vec![later("ask", "r1"), wait_op("done", "ask"), op(|id| Op::Step { id }, "after")];
+    parked(&test, "k", script(ops), "done").await;
+    assert_eq!(times(&state(&test, "k").await.journal), [("ask", Some(t1)), ("done", Some(t1))]);
+
+    test.advance_time_by(SECOND * 30).await;
+    let t2 = test.now();
+    assert_eq!(t2, after(t1, SECOND * 30));
+    answer(&test, "r1", json!("v"), None).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the responder");
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the reply");
+    assert_eq!(wait_entry(&test, "k", "done").await.0, Some(WaitOutcome::Received));
+    assert_eq!(times(&state(&test, "k").await.journal), [("ask", Some(t1)), ("done", Some(t2))]);
+    test.run_until_idle().await;
+    let done = state(&test, "k").await;
+    assert_eq!(times(&done.journal), [("ask", Some(t1)), ("done", Some(t2)), ("after", Some(t2))]);
+}
+
+/// Scenario: Reply after deadline with no timer, of the time. A reply handled after the deadline of a wait whose timer
+/// was cancelled closes it received, and its time is the reply turn's claim, after the deadline.
+#[tokio::test(start_paused = true)]
+async fn a_reply_after_the_deadline_without_a_timer_records_its_own_time() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    start(&test, "k", script(vec![later("ask", "r1"), timed_op("done", "ask", MINUTE)])).await;
+    let until = after(test.now(), MINUTE);
+    test.run_until_idle().await;
+    let timer = waiting(&test, "k", "done", until).await;
+    test.system().cancel(&timer.id).await.unwrap();
+    test.advance_time_by(MINUTE * 2).await;
+    answer(&test, "r1", json!("late"), None).await;
+    test.system().run_due_turns(1).await.unwrap(); // the target
+    let replied = test.now();
+    test.system().run_due_turns(1).await.unwrap(); // the reply
+    assert_eq!(timed_entry(&test, "k", "done").await.1, Some(WaitOutcome::Received));
+    let at = state(&test, "k").await.journal[1].at().unwrap();
+    assert_eq!(at, replied);
+    assert!(at > until, "after its deadline: {at}");
+}
+
+/// Scenario: The cleanup. A cancelling run's cleanup entries have the times of their turns, a reply that closes a
+/// cleanup wait sets that wait's, and the interrupted main wait keeps its own.
+#[tokio::test(start_paused = true)]
+async fn cleanup_entries_keep_the_times_of_their_turns_and_the_interrupted_main_wait_keeps_its_own() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    responders(&test, &["r1"]).await;
+    let note = op(|id| Op::Step { id }, "note");
+    let cleanup = vec![note, main_request("ask"), wait_op("stopped", "ask"), op(|id| Op::Step { id }, "undo")];
+    let t0 = test.now();
+    parked(&test, "k", finalized(vec![later("ask", "r1"), wait_op("done", "ask")], cleanup), "done").await;
+
+    test.advance_time_by(SECOND * 5).await;
+    let tc = test.now();
+    test.send(&run("k"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    let held = state(&test, "k").await;
+    assert_eq!(times(&held.cleanup), [("note", Some(tc)), ("stopped", Some(tc))]);
+
+    test.advance_time_by(SECOND * 5).await;
+    let tr = test.now();
+    answer(&test, "r1", json!("cancelled"), None).await;
+    test.run_until_idle().await;
+    let ended = state(&test, "k").await;
+    assert_eq!(ended.status, FlowStatus::Cancelled);
+    assert_eq!(times(&ended.cleanup), [("note", Some(tc)), ("stopped", Some(tr)), ("undo", Some(tr))]);
+    assert_eq!(times(&ended.journal), [("ask", Some(t0)), ("done", Some(t0))], "the interrupted main wait keeps its");
+}
+
+/// Scenario: An old journal. A state saved before 0.32.0, without times, runs on: its entries keep no time and are
+/// written without `at`, and its old open wait takes the time of the turn that closes it.
+#[tokio::test(start_paused = true)]
+async fn an_old_journal_keeps_no_times_and_its_open_wait_takes_the_time_of_its_close() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let asked = MessageId::new("m1").unwrap();
+    test.create(&responder("r1"), &ResponderState { routes: vec![route(&asked)], asked: 1 }).await;
+    let ops = vec![later("ask", "r1"), wait_op("done", "ask"), op(|id| Op::Step { id }, "after")];
+    let journal = vec![saved_request("ask", "r1", "m1"), open_wait("done", &["m1"], WaitMode::All, None)];
+    start_with(&test, "k", restored(script(ops), journal)).await;
+    test.run_until_idle().await;
+    assert_parked(&test, "k", "done").await;
+    let written = main_json(&test, "k").await;
+    assert!(written.as_array().unwrap().iter().all(|entry| entry.get("at").is_none()), "{written}");
+
+    test.advance_time_by(MINUTE).await;
+    let closed = test.now();
+    answer(&test, "r1", json!("v"), None).await;
+    test.run_until_idle().await;
+    let done = state(&test, "k").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(times(&done.journal), [("ask", None), ("done", Some(closed)), ("after", Some(closed))]);
+    assert!(main_json(&test, "k").await[0].get("at").is_none(), "the old request is still written without `at`");
 }

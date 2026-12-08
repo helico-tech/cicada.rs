@@ -187,7 +187,7 @@ async fn a_flow_wait_receives_the_ports_reply() {
     let done: FlowState<()> = test.state(&run).await;
     assert_eq!(done.status, FlowStatus::Done);
     assert!(
-        matches!(done.journal.last(), Some(JournalEntry::Step { id, result }) if id == "record" && *result == json!(5))
+        matches!(done.journal.last(), Some(JournalEntry::Step { id, result, .. }) if id == "record" && *result == json!(5))
     );
     assert!(test.failures().await.is_empty());
 }

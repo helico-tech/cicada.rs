@@ -132,8 +132,8 @@ fn flow_onboarding() {
     let dir = dir("flow-onboarding");
     let state = FlowState {
         journal: vec![
-            JournalEntry::Step { id: "create-account".into(), result: json!("acc-1") },
-            JournalEntry::Step { id: "send-welcome".into(), result: json!(null) },
+            JournalEntry::Step { id: "create-account".into(), result: json!("acc-1"), at: None },
+            JournalEntry::Step { id: "send-welcome".into(), result: json!(null), at: None },
         ],
         armed: Some(MessageId::new("0b9f6a52-5c1e-4a55-9d0c-3f1f8f0f2a13").unwrap()),
         ..FlowState::<_, String>::new(OnboardingInput { email: "bob@example.test".into() })
@@ -141,7 +141,7 @@ fn flow_onboarding() {
     record_state_sample(&dir, "two-steps-saved", &state);
     let mut sleeping = state.clone();
     let until = "2026-11-14T00:01:00Z".parse().unwrap();
-    sleeping.journal.push(JournalEntry::Sleep { id: "cool-off".into(), until });
+    sleeping.journal.push(JournalEntry::Sleep { id: "cool-off".into(), until, at: None });
     record_state_sample(&dir, "sleeping", &sleeping);
     // The wire of 0.18.0 (ADR 0044): a send, a request answered with a null value, and the wait that selected it.
     // The two samples above, written by 0.17, have neither `replies` nor `cleanup`, and still decode.
@@ -154,6 +154,7 @@ fn flow_onboarding() {
             message: MessageId::new("7e2d3c9f-2a1b-4f7c-8b8d-3c4e5f6a7b8c").unwrap(),
             create: Some(CreateKind::Child),
             reply: false,
+            at: None,
         },
         JournalEntry::Send {
             id: "review".into(),
@@ -161,6 +162,7 @@ fn flow_onboarding() {
             message: request.clone(),
             create: None,
             reply: true,
+            at: None,
         },
         JournalEntry::Wait {
             id: "reviewed".into(),
@@ -169,13 +171,14 @@ fn flow_onboarding() {
             until: None,
             outcome: Some(WaitOutcome::Received),
             received: vec![request.clone()],
+            at: None,
         },
     ]);
     replied.replies.push(FlowReply { request, value: json!(null) });
     record_state_sample(&dir, "sent-and-replied", &replied);
     // The ends of 0.27.0 (ADR 0080): a done run with the workspace id as its output, and a failed run with its reason.
     let mut done = sleeping.clone();
-    done.journal.push(JournalEntry::Step { id: "provision-workspace".into(), result: json!("ws-1") });
+    done.journal.push(JournalEntry::Step { id: "provision-workspace".into(), result: json!("ws-1"), at: None });
     (done.status, done.armed, done.output) = (FlowStatus::Done, None, Some("ws-1".into()));
     record_state_sample(&dir, "done", &done);
     let mut failed = sleeping.clone();

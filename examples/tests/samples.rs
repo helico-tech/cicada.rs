@@ -192,11 +192,12 @@ fn batching() {
 fn flow_onboarding() {
     messages([FlowMsg::Continue]);
     let initial = FlowState::<_>::new(OnboardingInput { email: "bob@example.test".into() });
-    let account = JournalEntry::Step { id: "create-account".into(), result: serde_json::json!("acc-1") };
-    let welcome = JournalEntry::Step { id: "send-welcome".into(), result: serde_json::Value::Null };
-    let workspace = JournalEntry::Step { id: "provision-workspace".into(), result: serde_json::json!("ws-1") };
+    let account = JournalEntry::Step { id: "create-account".into(), result: serde_json::json!("acc-1"), at: None };
+    let welcome = JournalEntry::Step { id: "send-welcome".into(), result: serde_json::Value::Null, at: None };
+    let workspace =
+        JournalEntry::Step { id: "provision-workspace".into(), result: serde_json::json!("ws-1"), at: None };
     let progress = FlowState { journal: vec![account.clone()], armed: Some(id()), ..initial.clone() };
-    let sleep = JournalEntry::Sleep { id: "cool-off".into(), until: t() };
+    let sleep = JournalEntry::Sleep { id: "cool-off".into(), until: t(), at: None };
     let journal = vec![account.clone(), welcome.clone(), sleep.clone()];
     let sleeping = FlowState { journal, armed: Some(id()), ..initial.clone() };
     let journal = vec![account, welcome, sleep, workspace];
@@ -207,7 +208,7 @@ fn flow_onboarding() {
 #[test]
 fn flow_events() {
     let placed = PlacedOrder { order: "o-1".into(), email: "ann@example.test".into(), cents: 1250 };
-    let shipped = JournalEntry::Step { id: "ship".into(), result: serde_json::json!("t-1") };
+    let shipped = JournalEntry::Step { id: "ship".into(), result: serde_json::json!("t-1"), at: None };
     let done = FlowState { journal: vec![shipped], status: FlowStatus::Done, ..FlowState::<_>::new(placed.clone()) };
     states([FlowState::<_>::new(placed.clone()), done]);
     states([FlowState::<_>::new(Digest { items: vec![] }), FlowState::<_>::new(Digest { items: vec![placed] })]);

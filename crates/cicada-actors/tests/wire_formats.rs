@@ -2023,7 +2023,7 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
     assert_state_sample::<State>(&slept);
     let decoded: State = serde_json::from_value(slept.clone()).unwrap();
     let until = "2026-11-14T00:00:00Z".parse().unwrap();
-    assert_eq!(decoded.journal[1], JournalEntry::Sleep { id: "wait".into(), until });
+    assert_eq!(decoded.journal[1], JournalEntry::Sleep { id: "wait".into(), until, at: None });
     let written = json!({"input": input, "journal": slept["journal"], "status": "running", "armed": null,
         "replies": [], "cleanup": []});
     assert_eq!(json_of(&decoded), written, "the sleep round-trips");
@@ -2103,8 +2103,9 @@ async fn the_states_a_flow_writes_pass_their_samples() {
         test.system().run_due_turns(1).await.unwrap();
         assert_state_sample::<FlowState<SignUp>>(&test.state_json(&run).await.unwrap());
     }
-    let account = json!({"kind": "step", "id": "account", "result": "u1@test.sign-up/u1/account"});
-    let sleep = json!({"kind": "sleep", "id": "cool-off", "until": "2026-01-01T00:01:00Z"});
+    let at = "2026-01-01T00:00:00Z";
+    let account = json!({"kind": "step", "id": "account", "result": "u1@test.sign-up/u1/account", "at": at});
+    let sleep = json!({"kind": "sleep", "id": "cool-off", "until": "2026-01-01T00:01:00Z", "at": at});
     assert_eq!(test.state_json(&run).await.unwrap()["journal"], json!([account, sleep]));
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     for _ in 0..2 {
@@ -2113,7 +2114,10 @@ async fn the_states_a_flow_writes_pass_their_samples() {
     }
     let written = test.state_json(&run).await.unwrap();
     assert_eq!(written["status"], "done");
-    assert_eq!(written["journal"], json!([account, sleep, {"kind": "step", "id": "welcome", "result": 26}]));
+    assert_eq!(
+        written["journal"],
+        json!([account, sleep, {"kind": "step", "id": "welcome", "result": 26, "at": "2026-01-01T00:01:00Z"}])
+    );
 }
 
 /// The result a job replies with.

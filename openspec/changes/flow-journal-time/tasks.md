@@ -4,7 +4,7 @@ Normal lane. Version: 0.32.0. Follow `design.md`; the specs are `specs/flows` an
 written. From Factory's ask of 2026-12-08 (owner: J4). Builds on `flow-step-attempt` (`FlowState::rerun`,
 `FLOW_HASH_OF_0_32_0`), which lands first.
 
-- [ ] 1. **The field.** Decisions 1 to 7 in `crates/cicada-actors/src/flow.rs`: `at: Option<Timestamp>` on each
+- [x] 1. **The field.** Decisions 1 to 7 in `crates/cicada-actors/src/flow.rs`: `at: Option<Timestamp>` on each
   `JournalEntry` variant, `#[serde(default, skip_serializing_if = "Option::is_none")]`, with rustdoc;
   `pub fn at(&self) -> Option<Timestamp>` next to `id()`. Set `at` to `turn.now()` at the push of `Latch::New` in
   `settle` and in `close` (a time argument, from `settle`'s `Latch::Close` and from `accept`). The wire paragraph of
