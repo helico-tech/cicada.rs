@@ -140,9 +140,10 @@ fn main() -> std::process::ExitCode {
 - **Default token.** From 0.32.1 `ctx.default_token(token)` gives the token when no `--token`, `CICADA_TOKEN` or
   context gives one, such as the token of a local node. A context with a server and no token takes it; a context whose
   headers hold `Authorization` keeps that header. It does not change the server. A blank token counts as none, so the
-  requests carry no `Authorization`, and the context's `Debug` shows it as `***`. The token goes to whatever server
-  resolves, and a flag, a variable or a context can name another host than the one it belongs to: check
-  `ctx.server()` first, as in the example below.
+  requests carry no `Authorization`, and the context's `Debug` shows it as `***`. From 0.33.1 it is trimmed like every
+  other token, so `ctx.default_token(std::fs::read_to_string(path)?)` needs no `trim()`, and a context whose token is
+  blank takes it too. The token goes to whatever server resolves, and a flag, a variable or a context can name another
+  host than the one it belongs to: check `ctx.server()` first, as in the example below.
 - **Not a node command.** `cicada_app::node_command` answers no for it, so `run` sets up no logging and no signal
   handler: Ctrl-C ends the process.
 - **Refused names and flags.** Before it reads any command line, help and version included, the binary exits 2 and
@@ -523,6 +524,13 @@ Resolve each field independently:
 | Context | `--context`, `CICADA_CONTEXT`, config current context |
 | Token | `--token`, `CICADA_TOKEN`, context token |
 | Config path | `CICADA_CONFIG`, `$XDG_CONFIG_HOME/cicada/config.toml`, `~/.config/cicada/config.toml` |
+
+From 0.33.1 every token is trimmed, and a blank one (empty or only whitespace) counts as none, so the next source
+applies: `--token "$T"` with `T` unset falls through to `CICADA_TOKEN`, and in `myapp --token X run --token ""` the
+blank flag after the command wins over `X`, so the token comes from `CICADA_TOKEN` or the context. `config set-context`
+stores its token trimmed, and none when it is blank. A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for
+every command, not only `worker`; a non-blank one, and the flags `--server` and `--context`, are used as given, so a
+blank flag fails (`no context ' '`, or an invalid URL). The context's headers are sent as they are.
 
 In a [command of the host](#commands-of-the-host), `CommandContext::default_server(url)` adds a last source for the
 server: it applies only when neither `--server`, `CICADA_SERVER` nor a context (named, or the config's current one)

@@ -281,6 +281,16 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.33.1
+
+Version 0.33.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. Every
+token of the command line (`--token`, `CICADA_TOKEN`, a context's token, a host's `default_token`) is trimmed, and a
+blank one counts as none, so the next source applies; a blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for
+every command ([server and credentials](../guide/app.md#server-and-credentials)). A script that set
+`CICADA_TOKEN="  "` while a context or the host gives a token now sends that token; before, it sent `Bearer   `, which
+no server accepts. A token with whitespace at an end, such as the `\r` that `$(cat file)` keeps from a file with CRLF
+line ends, now works; before, it failed with "invalid token".
+
 ## Upgrade to 0.33.0
 
 **Version 0.33.0 breaks Rust code that builds `ActorRecord`, `ActorSnapshot` or `ActorView` by all their fields.**
