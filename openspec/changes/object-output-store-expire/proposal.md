@@ -25,7 +25,7 @@ builds both, and both are archived together. The owner took it on 2026-12-09 (F1
 
 ## Order
 
-After `object-store-e2e-rustfs`. Before nothing.
+After `object-output-store-cache`. Before `object-store-e2e-rustfs`.
 
 ## Impact
 

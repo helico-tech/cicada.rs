@@ -24,7 +24,7 @@ Lane: fast
 
 ## Order
 
-After `object-output-store-cache`. Before `object-output-store-expire`.
+After `object-output-store-expire`. Before nothing.
 
 ## Impact
 

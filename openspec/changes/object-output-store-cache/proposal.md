@@ -31,7 +31,7 @@ This is part of the ask the owner took (E1); the picks are the loop's.
 
 ## Order
 
-After `object-output-store-azure`. Before `object-store-e2e-rustfs`.
+After `object-output-store-azure`. Before `object-output-store-expire`.
 
 ## Impact
 
