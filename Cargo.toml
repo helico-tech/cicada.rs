@@ -46,13 +46,16 @@ clap = { version = "4.6.7", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures = "0.3.34"
 futures-core = "0.3.34"
+# The Shared Key signature of the one request that creates Azurite's blob container in the E2E suite.
+hmac = "0.13.0"
 http = "1"
 http-body = "1.1.0"
 jsonschema = { version = "0.61.1", default-features = false }
 libsqlite3-sys = { version = ">=0.39", default-features = false }
 log = "0.4.35"
-# `ObjectOutputStore` of cicada-containers (feature `objects`): its default `fs` gives `LocalFileSystem` and `InMemory`;
-# no cloud backend, so no HTTP or TLS library.
+# `ObjectOutputStore` of cicada-containers (feature `objects`): its default `fs` gives `LocalFileSystem` and `InMemory`,
+# with no HTTP or TLS library; the features `objects-aws` and `objects-azure` add its S3 and Azure Blob backends, on
+# reqwest's rustls with aws-lc-rs.
 object_store = "0.14.2"
 opentelemetry = "0.33.0"
 opentelemetry_sdk = "0.33.0"

@@ -36,7 +36,7 @@ pub const EXECUTOR_CONTAINERS: [&str; 3] =
 pub const EXECUTOR_NETWORK: &str = "cicada-rs-e2e-executor";
 
 /// The label `key=value` on every container, network and volume of the container class (`cicada-containers`'
-/// Docker backend); the teardown removes what carries it.
+/// Docker backend) and on the emulators of the object store class; the teardown removes what carries it.
 pub const CONTAINER_LABEL: (&str, &str) = ("cicada-rs-e2e", "containers");
 
 /// A bound for every test (and every hook), so a hung fault scenario cannot stall the run.

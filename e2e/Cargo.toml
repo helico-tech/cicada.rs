@@ -9,17 +9,27 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The Azurite account key the object store class makes up, and the signature of its container create.
+base64.workspace = true
 chrono.workspace = true
 cicada.workspace = true
 # The flow messages and states of the sample's test flow.
 cicada-actors.workspace = true
 cicada-client.workspace = true
-# The Docker backend under test in the container class (ADR 0056 allows it in a test crate).
-cicada-containers = { path = "../crates/cicada-containers", features = ["docker"] }
+# The Docker backend under test in the container class (ADR 0056 allows it in a test crate), and `ObjectOutputStore`
+# on S3 and Azure Blob with `check_output_store` in the object store class.
+cicada-containers = { path = "../crates/cicada-containers", features = [
+    "docker",
+    "objects-aws",
+    "objects-azure",
+    "testing",
+] }
 cicada-examples.workspace = true
 # The refs, messages and states of the E2E actors that the tests send and read.
 cicada-sample-service = { path = "../sample-service" }
 futures.workspace = true
+# The Shared Key signature of the request that creates Azurite's blob container.
+hmac.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

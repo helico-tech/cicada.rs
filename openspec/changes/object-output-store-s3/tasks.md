@@ -17,14 +17,14 @@ archived together. Version: the unreleased one `python3 scripts/status.py` names
   While there, the rustdoc of `ObjectOutputStore` names a file replaced between its header reads among the causes of a
   restart. Tests on `InMemory` (passes, nothing left under `probes/`), on a wrapper whose `Create` overwrites, on one
   whose second create fails, and on one failing the delete. Verify: as task 1.
-- [ ] 3. **The E2E class with MinIO** (design: The E2E class). `ObjectStoreDockerTest` in `e2e/`, with
+- [x] 3. **The E2E class with MinIO** (design: The E2E class). `ObjectStoreDockerTest` in `e2e/`, with
   `bitnamilegacy/minio` pinned by tag and digest, on a port Docker picks, labelled for the suite's teardown, ready when
   a request on its bucket succeeds. Steps: `check_output_store` twice under two prefixes; 8 stores appending after one
   cursor (one `Ok`, 7 `Conflict`, lines once); `check_create_only`, leaving nothing under `probes/`; `remove`, then a
   fresh container; a wrong secret gives `Other`; a file whose header is over 4 KiB is listed by `files`, so the backend
   honours `If-Match` on a ranged GET (code review of `object-output-store`). Verify: `CICADA_E2E=1
   CICADA_E2E_ONLY=ObjectStoreDockerTest cargo test -p cicada-e2e -- --nocapture`.
-- [ ] 4. **Azurite in the class.** `mcr.microsoft.com/azure-storage/azurite` pinned by tag and digest, with an account
+- [x] 4. **Azurite in the class.** `mcr.microsoft.com/azure-storage/azurite` pinned by tag and digest, with an account
   and key the class makes up through `AZURITE_ACCOUNTS` (no well-known key in the repository), its blob container
   created with one Shared Key signed request, and the steps of task 3. `e2e/README.md` gets the class's entry. Verify:
   as task 3.

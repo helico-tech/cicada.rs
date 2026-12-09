@@ -6,6 +6,7 @@ mod cluster_examples;
 mod cluster_restart;
 mod container_docker;
 mod node_fault;
+mod object_store_docker;
 mod ordering;
 mod outcomes_under_fault;
 mod sample_executor;
@@ -40,5 +41,6 @@ fn e2e() {
         sqlite_node::class(),          // @Order(8)
         sample_executor::class(),      // @Order(9)
         container_docker::class(),     // @Order(10)
+        object_store_docker::class(),  // @Order(11)
     ]);
 }

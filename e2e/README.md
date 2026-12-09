@@ -33,6 +33,18 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `registry:2` with basic auth for the private pull, so it needs registry access. Everything it makes is named
   `cicada-rs-e2e-ctr-*` and labelled `cicada-rs-e2e=containers`; its hooks sweep that label and the suite's teardown
   removes it. Run only this class with `CICADA_E2E_ONLY=ContainerDockerTest` (the stack still comes up first).
+- `ObjectStoreDockerTest` runs eleventh: `ObjectOutputStore` of `cicada-containers` (features `objects-aws` and
+  `objects-azure`) against MinIO, `bitnamilegacy/minio:2025.7.23-debian-12-r5`, and Azurite,
+  `mcr.microsoft.com/azure-storage/azurite:3.38.0`, each run by tag and digest, so it needs Docker Hub and MCR. Its
+  containers `cicada-rs-e2e-obj-minio` and `cicada-rs-e2e-obj-azurite` publish 9000 and 10000 on local ports Docker
+  picks (read with `docker port`) and carry `cicada-rs-e2e=containers`; its hooks remove them and the suite's teardown
+  removes the label. The class makes up its credentials for each run: a MinIO root password, and an Azurite account and
+  key in `AZURITE_ACCOUNTS` (no well-known key), whose blob container it creates with one Shared Key signed request.
+  On each backend: `check_output_store` under two prefixes; eight stores, each with its own client, appending after one
+  cursor (one `Ok`, seven `Conflict`, every line once); `check_create_only`, leaving nothing under `probes/`; `remove`,
+  then a fresh container; a wrong secret gives `Other`; a file whose header is over 4 KiB is listed, so the backend
+  honours `If-Match` on a ranged read. About 20 s on top of the stack. Run only this class with
+  `CICADA_E2E_ONLY=ObjectStoreDockerTest`.
 
 ## Run the suite
 
@@ -48,7 +60,7 @@ Without `CICADA_E2E=1` the suite's one test returns at once, so `cargo test --wo
 The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`), removes leftovers of
 an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering under
 load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again, full
-cluster restart, SQLite node, sample HTTP executor, Docker containers), and always removes every container and volume afterwards:
+cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores), and always removes every container and volume afterwards:
 at the end of the run, while unwinding from a panic, and on Ctrl-C. Every test is bounded by 4 minutes. A run takes about 3 minutes (170–180 s; plus the
 first image build, which compiles the workspace in Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it
 the output appears only when the suite fails.
@@ -56,7 +68,7 @@ the output appears only when the suite fails.
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
 `sqlite-<time>.log`, `executor-<time>.log`).
 
-To remove what an aborted container class left by hand:
+To remove what an aborted container or object store class left by hand:
 
 ```sh
 docker rm -f -v $(docker ps -aq --filter label=cicada-rs-e2e=containers)

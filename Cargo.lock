@@ -676,6 +676,7 @@ name = "cicada-e2e"
 version = "0.33.2"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "cicada",
  "cicada-actors",
@@ -684,6 +685,7 @@ dependencies = [
  "cicada-examples",
  "cicada-sample-service",
  "futures",
+ "hmac",
  "reqwest",
  "serde",
  "serde_json",
