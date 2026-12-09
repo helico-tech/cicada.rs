@@ -42,4 +42,7 @@ After `rustdoc-touchups`. Before `object-output-store-s3`.
 
 ## Impact
 
-Crates: cicada-containers.
+Crates: cicada-containers, cicada-examples.
+
+`cicada-examples` only gains the `objects` feature of `cicada-containers` in its `Cargo.toml`, for the guide's
+doctest.
