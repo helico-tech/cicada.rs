@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.33.3 — unreleased
+## 0.33.3 — 2026-12-09
 
 Fewer requests and an expiry for `ObjectOutputStore`: a value remembers each log's end on its node, so the log
 archiver's idle round costs 2 requests and no list instead of 4 with 2 lists, and `expire` with `with_retention_days`
