@@ -10,7 +10,7 @@ Fast lane, tests only. Version: the unreleased one `python3 scripts/status.py` n
   ready when a request on its bucket succeeds. Every S3 step of the class stays as it is, including `check_create_only`
   and the header over 4 KiB. Verify: `CICADA_E2E=1 CICADA_E2E_ONLY=ObjectStoreDockerTest cargo test -p cicada-e2e --
   --nocapture`, twice, with no container left after.
-- [ ] 2. **README, changelog and handoff.** `e2e/README.md` names RustFS and why (MinIO archived, no images). A Changed
+- [x] 2. **README, changelog and handoff.** `e2e/README.md` names RustFS and why (MinIO archived, no images). A Changed
   line (tests only) under the unreleased version in `CHANGELOG.md` (see builder.md, Version). `docs-handoff.md`: the
   guide's sentence that names the emulators, if any, now names RustFS. Verify: `cargo test -p cicada-examples --test
   docs`.

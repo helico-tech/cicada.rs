@@ -34,12 +34,14 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `cicada-rs-e2e-ctr-*` and labelled `cicada-rs-e2e=containers`; its hooks sweep that label and the suite's teardown
   removes it. Run only this class with `CICADA_E2E_ONLY=ContainerDockerTest` (the stack still comes up first).
 - `ObjectStoreDockerTest` runs eleventh: `ObjectOutputStore` of `cicada-containers` (features `objects-aws` and
-  `objects-azure`) against MinIO, `bitnamilegacy/minio:2025.7.23-debian-12-r5`, and Azurite,
-  `mcr.microsoft.com/azure-storage/azurite:3.38.0`, each run by tag and digest, so it needs Docker Hub and MCR. Its
-  containers `cicada-rs-e2e-obj-minio` and `cicada-rs-e2e-obj-azurite` publish 9000 and 10000 on local ports Docker
-  picks (read with `docker port`) and carry `cicada-rs-e2e=containers`; its hooks remove them and the suite's teardown
-  removes the label. The class makes up its credentials for each run: a MinIO root password, and an Azurite account and
-  key in `AZURITE_ACCOUNTS` (no well-known key), whose blob container it creates with one Shared Key signed request.
+  `objects-azure`) against RustFS, `rustfs/rustfs:1.0.4`, and Azurite, `mcr.microsoft.com/azure-storage/azurite:3.38.0`,
+  each run by tag and digest, so it needs Docker Hub and MCR. RustFS replaced MinIO in 0.33.3: MinIO's repository is
+  archived and publishes no images, and the Bitnami legacy builds get no updates and may be removed. Its containers
+  `cicada-rs-e2e-obj-rustfs` and `cicada-rs-e2e-obj-azurite` publish 9000 and 10000 on local ports Docker picks (read
+  with `docker port`) and carry `cicada-rs-e2e=containers`; its hooks remove them and the suite's teardown removes the
+  label. The class makes up its credentials for each run: a RustFS access key and secret, whose bucket it creates with
+  a `PUT` signed by object_store's `signed_url`, and an Azurite account and key in `AZURITE_ACCOUNTS` (no well-known
+  key), whose blob container it creates with one Shared Key signed request.
   On each backend: `check_output_store` under two prefixes; eight stores, each with its own client, appending after one
   cursor (one `Ok`, seven `Conflict`, every line once); `check_create_only`, leaving nothing under `probes/`; `remove`,
   then a fresh container; a wrong secret gives `Other`; a file whose header is over 4 KiB is listed, so the backend

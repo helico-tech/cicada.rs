@@ -46,6 +46,12 @@ nodes can share a prefix.
   `expire_keeps_a_container_written_before_its_second_look_and_skips_one_removed` and
   `a_failed_removal_lets_expire_remove_the_rest_and_names_no_key` in the same file.
 
+### Changed
+
+- E2E (tests only): the S3 part of `ObjectStoreDockerTest` runs against RustFS (`rustfs/rustfs:1.0.4`, pinned by
+  digest) instead of `bitnamilegacy/minio`, whose upstream is archived and publishes no images. The class makes up the
+  access key and secret and creates the bucket with a `PUT` signed by `AmazonS3::signed_url`; every step is unchanged.
+
 ## 0.33.2 — 2026-12-09
 
 Container outputs on a shared object store: `ObjectOutputStore`, behind the new feature `objects` of
