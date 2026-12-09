@@ -34,7 +34,7 @@ archived together. Version: the unreleased one `python3 scripts/status.py` names
   `check_create_only`, the off-cloud credential fallback and its delay, what another S3-compatible store must give,
   managed identity on Azure, the architecture row and the `AGENTS.md` map). Verify: `cargo test -p cicada-examples
   --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers -p
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers -p
   cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features`; `cargo
   check -p cicada-containers` with each of `testing`, `docker`, `objects`, `objects-aws` and `objects-azure` alone and
   with none; `cargo test -p cicada-examples --doc` and `--test docs`; `cargo deny check advisories`; `python3 -m

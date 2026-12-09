@@ -129,6 +129,10 @@ None. No doctest, link, guarantee row or skill route breaks.
 
 ## Status
 
-Checks run: see the change's tasks and the builder's report. The two Rust blocks above are proposed text; they were
+Checks run, all passing: `cargo fmt --all --check`; clippy of `cicada-containers` and `cicada-e2e` with all features;
+`cargo test -p cicada-containers --all-features`; `cargo check -p cicada-containers` with no feature and with each of
+`testing`, `docker`, `objects`, `objects-aws` and `objects-azure` alone; `cargo test -p cicada-examples --doc`,
+`--test docs` and `--test skill`; `bash scripts/ci/dependency-trees.sh`; `cargo deny check advisories`; the script
+tests; `openspec validate object-output-store-s3 --strict`; and `ObjectStoreDockerTest` alone (12 passed). The two Rust blocks above are proposed text; they were
 compiled in a scratch file of `cicada-examples` with the features this change turns on, then the file was removed. No
 prose in protected files is written yet.
