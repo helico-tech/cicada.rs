@@ -7,6 +7,29 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.33.2 — unreleased
+
+Container outputs on a shared object store: `ObjectOutputStore`, behind the new feature `objects` of
+`cicada-containers`, keeps a container's log and output files on a host's `object_store` so that every node reads them.
+
+### Added
+
+- `cicada-containers`: the feature `objects` with `ObjectOutputStore::new(store, prefix)`, an `OutputStore` on a host's
+  `Arc<dyn object_store::ObjectStore>` under a prefix, and the re-export `cicada_containers::object_store` (0.14.2, with
+  `LocalFileSystem` and `InMemory`; no cloud backend yet). The host builds the object store, so Cicada holds no
+  credential. The layout of ADR 0095 needs only `PutMode::Create` and `PutMode::Overwrite`: one object per log page,
+  created only if absent under a key that the page before fixes, so two writers after one cursor give one `Ok` and one
+  `Conflict`, also on two nodes, and a `Conflict` stores nothing; a `gen` object whose delete makes `remove` one write,
+  the old objects deleted after; files under the SHA-256 of their path with a header line of path and mode, so names
+  and paths that differ by case stay apart on a case-insensitive disk. A backend without `PutMode::Create` fails appends
+  and first writes with `Other`; only a transient I/O error is `Unavailable`. There is no `expire`: outputs stay until
+  `remove`. `log_end` costs 4 requests and `append_logs` 6. Covered by
+  `it_passes_the_check_twice_in_memory_under_a_prefix_beside_other_data`,
+  `it_passes_the_check_on_the_local_file_system`, `eight_appends_after_one_cursor_store_one_page`,
+  `an_append_that_overlaps_a_remove_runs_again_and_conflicts`, `a_retried_write_that_landed_counts_as_stored`,
+  `names_and_paths_that_differ_by_case_stay_apart_on_the_local_file_system`, `errors_map_by_cause` and
+  `each_call_makes_the_requests_of_the_table` in `crates/cicada-containers/src/outputs/objects/tests.rs`.
+
 ## 0.33.1 — 2026-12-08
 
 Every token of the command line is trimmed and a blank one counts as none, and a blank `CICADA_SERVER` or
