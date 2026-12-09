@@ -8,7 +8,8 @@ Tests only; no public item and no behaviour changes. The S3 part of the E2E clas
 (`e2e/tests/suite/object_store_docker.rs`) runs against RustFS 1.0.4 (`rustfs/rustfs:1.0.4`, pinned by digest) instead
 of MinIO (`bitnamilegacy/minio`). The class makes up the access key and secret for each run and creates its bucket with
 a `PUT` signed by object_store's `AmazonS3::signed_url`. Its steps are the same, renamed `rustfs_*` from `minio_*`.
-`e2e/README.md` (not protected) is updated in this change.
+`e2e/README.md` (not protected) and the rustdoc of `ObjectOutputStore` (it passes the check "on RustFS and Azurite")
+are updated in this change.
 
 The guide names MinIO as a store that passes the class; that sentence now names RustFS.
 
