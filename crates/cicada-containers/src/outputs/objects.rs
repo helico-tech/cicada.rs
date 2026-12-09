@@ -52,7 +52,7 @@ const REMEMBERED: usize = 1024;
 /// would lose lines without an error: call [`check_create_only`](Self::check_create_only) once at start. It also needs
 /// read-after-write and lists that show every completed write, as `InMemory`, `LocalFileSystem`, S3, Azure and GCS
 /// give. The features `objects-aws` and `objects-azure` turn on object_store's S3 and Azure Blob backends; the store
-/// passes `check_output_store` on MinIO and Azurite in the E2E suite. On `LocalFileSystem`, turn on
+/// passes `check_output_store` on RustFS and Azurite in the E2E suite. On `LocalFileSystem`, turn on
 /// `with_fsync(true)`, so a write is on disk when the call returns, and `with_automatic_cleanup(true)`, so `remove`
 /// leaves no empty folders.
 ///

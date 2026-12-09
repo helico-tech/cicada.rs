@@ -28,6 +28,6 @@ After `object-output-store-expire`. Before nothing.
 
 ## Impact
 
-Crates: cicada-e2e.
+Crates: cicada-e2e, cicada-containers.
 
 Tests only.
