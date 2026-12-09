@@ -7,6 +7,44 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.33.3 — unreleased
+
+Fewer requests and an expiry for `ObjectOutputStore`: a value remembers each log's end on its node, so the log
+archiver's idle round costs 2 requests and no list instead of 4 with 2 lists, and `expire` with `with_retention_days`
+removes old containers as `FolderOutputStore::expire` does. The layout of ADR 0095 is unchanged, so 0.33.2 and 0.33.3
+nodes can share a prefix.
+
+### Added
+
+- `cicada-containers`: `ObjectOutputStore` remembers in memory, per value and its clones and for up to 1024 containers
+  (the one used longest ago goes first), the end of each log that a call learned after reading the generation. An
+  `append_logs` after the remembered cursor creates the next page without listing: 3 requests instead of 6. `log_end`
+  reads the generation and makes a `head` of the remembered next page: 2 requests while it is absent, and a listing (5
+  in all) when another value appended. A stale end only ever gives `Conflict`, which stores nothing; a collision, a
+  restart, an error, a generation gone or changed, `remove` and `expire` drop the entry. A new value, as after a
+  restart of the node, starts cold at the old costs, so give one value to the archiver and the container actors of a
+  node. An archiver round with new lines costs 5 requests instead of 10, and one of a new value 7. Covered by
+  `each_call_makes_the_requests_of_the_table`, `two_values_as_two_nodes_keep_each_line_once`,
+  `a_remove_by_another_value_makes_a_remembered_append_a_conflict_that_writes_nothing`,
+  `a_generation_changed_during_a_remembered_append_lists_and_conflicts`,
+  `more_containers_than_the_bound_drop_the_one_used_longest_ago`,
+  `archiver_rounds_cost_fewer_requests_with_a_remembered_end` and
+  `two_archivers_with_two_values_store_every_line_once` in `crates/cicada-containers/src/outputs/objects/tests.rs`.
+- `cicada-containers`: `ObjectOutputStore::with_retention_days(NonZeroU32)` and `ObjectOutputStore::expire()`, with
+  the meaning of `FolderOutputStore::expire`: it removes, as `remove` does, each container under
+  `<prefix>/containers/` with a name the store makes whose newest object, by the `last_modified` the object store
+  lists, is at least that many days old, and gives how many it removed; without a retention it gives 0 and makes no
+  request. It reads no object: one list of `<prefix>/containers/` per run (a request per 1000 objects), and per old
+  container a second list just before its removal, which keeps a container written meanwhile and skips, uncounted, one
+  already gone; then 3 requests and the deletes. It tries every container and fails with the first error, which names
+  the container by its safe name, never a key, the prefix or a host path. There is no lock: a write that lands between
+  the second list and the removal is lost, so choose days longer than the longest quiet run, and run it on one node per
+  prefix or at a longer period. Covered by `expire_removes_containers_past_the_retention`,
+  `expire_keeps_a_long_live_log`,
+  `expire_removes_a_container_of_dead_objects_and_leaves_what_is_not_a_container`,
+  `expire_keeps_a_container_written_before_its_second_look_and_skips_one_removed` and
+  `a_failed_removal_lets_expire_remove_the_rest_and_names_no_key` in the same file.
+
 ## 0.33.2 — 2026-12-09
 
 Container outputs on a shared object store: `ObjectOutputStore`, behind the new feature `objects` of

@@ -22,7 +22,7 @@ Follow `design.md`, ADR 0095 and ADR 0096.
   tests of the design (31 and 29 days with 30, a log with an old and a new page, dead objects only, other objects that
   stay, no retention, a write before the second look, a failed delete, the expiring value's entry, request counts, no
   key, prefix or path in a message). Verify: as task 1.
-- [ ] 4. **Rustdoc, changelog and handoff.** The rustdoc of `ObjectOutputStore`: the cache per value (give one value
+- [x] 4. **Rustdoc, changelog and handoff.** The rustdoc of `ObjectOutputStore`: the cache per value (give one value
   per node), the new request table, the two facts the cache's safety rests on, `expire` and its race with a writer
   on another node. An Added entry under the unreleased version in `CHANGELOG.md` (see builder.md, Version).
   `docs-handoff.md` as the design's Docs handoff section lists it (the guide's Requests and Expire bullets, Retention,

@@ -76,15 +76,32 @@ const REMEMBERED: usize = 1024;
 /// listing named, or a file replaced between the reads of its header, runs again, and fails with
 /// [`Unavailable`](OutputErrorKind::Unavailable) after 3 tries.
 ///
-/// **Requests.** `log_end` 4 (1 for nothing stored), `append_logs` 6 (5 for the first), `read_logs` 3 and one per page
-/// it reads and 1 list per block of 1000 pages crossed, `put_file` 2 (3 for the first write), `files` 2 and one per
-/// file (more for a header over 4 KiB: each next read is twice as long), `read_file` 2, `remove` 3 and the deletes (2
-/// for nothing stored). A list costs one request per 1000 keys. There is no cache: an idle container followed by the
-/// [`LogArchiver`](crate::LogArchiver) costs 4 requests per round.
+/// **Remembered ends.** A value and its clones remember in memory, for up to 1024 containers (a new one past that drops
+/// the one used longest ago), the end of each log that a call learned after reading `C/gen`: the generation, the
+/// cursor, the line count and the next page's key. A new value, as after a restart of the node, remembers nothing, so
+/// give one value to the log archiver and the container actors of a node. An `append_logs` whose `after` is the
+/// remembered cursor of the generation it reads creates the next page without listing; a `log_end` gives the
+/// remembered end while a `head` of the next page finds nothing, and lists otherwise. Both rest on two facts of the
+/// layout: the remembered page exists while its generation is current, as ids never return and `remove` never deletes
+/// a current generation's objects; and every page key follows an existing page, so the next key is free only while
+/// the remembered page is the last. A stale end thus gives `Conflict` and stores nothing, never a lost or repeated
+/// line, and `log_end` is as exact as a listing. A collision with another call's page, a restart, an error, and a
+/// generation that is gone or another drop the entry, and so do `remove` and `expire` of the container.
 ///
-/// **No expiry.** Unlike [`FolderOutputStore::expire`](crate::FolderOutputStore::expire), nothing removes the outputs
-/// of a container whose actor was deleted: they stay until [`remove`](OutputStore::remove). A lifecycle rule by age on
-/// the bucket also deletes old pages of a long, live log.
+/// **Requests.** `log_end` 4 (1 for nothing stored), 2 with a remembered end, 5 when another value appended after it;
+/// `append_logs` 6 (5 for the first), 3 with a remembered end, and 1 more for a write the object store retried after
+/// it landed; `read_logs` 3 and one per page it reads and 1 list per block of 1000 pages crossed, `put_file` 2 (3 for
+/// the first write), `files` 2 and one per file (more for a header over 4 KiB: each next read is twice as long),
+/// `read_file` 2, `remove` 3 and the deletes (2 for nothing stored). A list costs one request per 1000 keys. With a
+/// remembered end an idle container followed by the [`LogArchiver`](crate::LogArchiver) costs 2 requests per round and
+/// no list, and a round that stores a page 5; a round of a new value that stores a page costs 7, as its `log_end`
+/// remembers the end.
+///
+/// **Expiry.** With [`with_retention_days`](Self::with_retention_days), [`expire`](Self::expire) removes the
+/// containers whose newest object, as the object store lists it, is that many days old, as
+/// [`FolderOutputStore::expire`](crate::FolderOutputStore::expire) does for folders. It takes no lock, so a write that
+/// overlaps a removal can be lost, on any node: choose days longer than the longest quiet run. A lifecycle rule by age
+/// on the bucket is no substitute, as it also deletes old pages of a long, live log.
 ///
 /// **Errors.** A refused `Create` (`NotImplemented` or `NotSupported`) is `Other`, its message naming create-only
 /// writes. A failure whose cause holds an I/O error of a transient kind (a timeout, an interruption, a busy or full
