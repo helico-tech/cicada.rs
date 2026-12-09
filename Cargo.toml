@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.33.1"
+version = "0.33.2"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
@@ -51,6 +51,9 @@ http-body = "1.1.0"
 jsonschema = { version = "0.61.1", default-features = false }
 libsqlite3-sys = { version = ">=0.39", default-features = false }
 log = "0.4.35"
+# `ObjectOutputStore` of cicada-containers (feature `objects`): its default `fs` gives `LocalFileSystem` and `InMemory`;
+# no cloud backend, so no HTTP or TLS library.
+object_store = "0.14.2"
 opentelemetry = "0.33.0"
 opentelemetry_sdk = "0.33.0"
 peak_alloc = "0.3.0"

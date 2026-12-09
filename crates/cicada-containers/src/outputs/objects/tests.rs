@@ -1,0 +1,810 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use futures::future::BoxFuture;
+use futures::stream::BoxStream;
+use object_store::local::LocalFileSystem;
+use object_store::memory::InMemory;
+use object_store::{
+    CopyOptions, GetResult, ListResult, MultipartUpload, PutMultipartOptions, PutOptions, PutResult, Result as OsResult,
+};
+use tempfile::TempDir;
+
+use super::*;
+use crate::{LogStream, check_output_store};
+
+const PREFIX: &str = "outputs";
+
+fn cursor(text: &str) -> LogCursor {
+    text.parse().unwrap()
+}
+
+fn line(text: &str) -> LogLine {
+    LogLine::new(cicada::time::from_micros(1_764_000_000_000_000), LogStream::Out, text)
+}
+
+fn page(texts: &[&str], next: &str) -> LogPage {
+    LogPage::new(texts.iter().map(|t| line(t)).collect(), cursor(next))
+}
+
+fn memory() -> Arc<dyn ObjectStore> {
+    Arc::new(InMemory::new())
+}
+
+fn local() -> (TempDir, Arc<dyn ObjectStore>) {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalFileSystem::new_with_prefix(root.path()).unwrap();
+    (root, Arc::new(store))
+}
+
+/// Every key under the object store, sorted, with each generation id written `<gen>`.
+async fn keys(store: &Arc<dyn ObjectStore>) -> Vec<String> {
+    let listed: Vec<ObjectMeta> = store.list(None).try_collect().await.unwrap();
+    let mut keys: Vec<String> = listed
+        .into_iter()
+        .map(|meta| {
+            meta.location
+                .parts()
+                .map(|p| if is_id(p.as_ref()) { "<gen>".to_owned() } else { p.as_ref().to_owned() })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+
+async fn get(store: &Arc<dyn ObjectStore>, key: &str) -> Vec<u8> {
+    store.get(&Path::from(key)).await.unwrap().bytes().await.unwrap().to_vec()
+}
+
+/// The texts of `read_logs(container, from, limit)`.
+async fn texts(store: &ObjectOutputStore, container: &str, from: u64, limit: u32) -> Vec<(u64, String)> {
+    let lines = store.read_logs(container, from, limit).await.unwrap();
+    lines.into_iter().map(|stored| (stored.number, stored.line.text)).collect()
+}
+
+/// The root key of `container` under [`PREFIX`].
+fn root(container: &str) -> String {
+    format!("{PREFIX}/containers/{}", safe_name(container))
+}
+
+/// A request to the object store, as [`Wrapped`] records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Get,
+    Create,
+    Overwrite,
+    List,
+    Delete,
+}
+
+/// What a hook does: runs before or after the call, given the request, its key and the inner store; an error it gives
+/// is the call's result (after the inner call, when it runs after).
+type Hook = Arc<dyn Fn(Op, String, Arc<dyn ObjectStore>) -> BoxFuture<'static, Option<Error>> + Send + Sync>;
+
+/// An object store that records each request and runs hooks around them.
+#[derive(Debug)]
+struct Wrapped {
+    inner: Arc<dyn ObjectStore>,
+    log: Arc<Mutex<Vec<(Op, String)>>>,
+    before: Hooks,
+    after: Hooks,
+}
+
+#[derive(Default)]
+struct Hooks(Mutex<Option<Hook>>);
+
+impl fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hooks")
+    }
+}
+
+impl Hooks {
+    fn set(&self, hook: Hook) {
+        *self.0.lock().unwrap() = Some(hook);
+    }
+
+    fn get(&self) -> Option<Hook> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Wrapped {
+    fn new(inner: Arc<dyn ObjectStore>) -> Arc<Self> {
+        Arc::new(Self { inner, log: Arc::default(), before: Hooks::default(), after: Hooks::default() })
+    }
+
+    /// The requests since the last call.
+    fn take(&self) -> Vec<(Op, String)> {
+        std::mem::take(&mut self.log.lock().unwrap())
+    }
+
+    /// How many requests since the last call.
+    fn count(&self) -> usize {
+        self.take().len()
+    }
+
+    async fn call<T>(&self, op: Op, key: &Path, run: impl Future<Output = OsResult<T>>) -> OsResult<T> {
+        self.log.lock().unwrap().push((op, key.to_string()));
+        if let Some(hook) = self.before.get()
+            && let Some(error) = hook(op, key.to_string(), Arc::clone(&self.inner)).await
+        {
+            return Err(error);
+        }
+        let result = run.await?;
+        if let Some(hook) = self.after.get()
+            && let Some(error) = hook(op, key.to_string(), Arc::clone(&self.inner)).await
+        {
+            return Err(error);
+        }
+        Ok(result)
+    }
+}
+
+impl fmt::Display for Wrapped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Wrapped({})", self.inner)
+    }
+}
+
+#[async_trait]
+impl ObjectStore for Wrapped {
+    async fn put_opts(&self, location: &Path, payload: PutPayload, opts: PutOptions) -> OsResult<PutResult> {
+        let op = if opts.mode == PutMode::Create { Op::Create } else { Op::Overwrite };
+        self.call(op, location, self.inner.put_opts(location, payload, opts)).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> OsResult<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(&self, location: &Path, options: GetOptions) -> OsResult<GetResult> {
+        self.call(Op::Get, location, self.inner.get_opts(location, options)).await
+    }
+
+    fn delete_stream(&self, locations: BoxStream<'static, OsResult<Path>>) -> BoxStream<'static, OsResult<Path>> {
+        let log = Arc::clone(&self.log);
+        let locations = locations.inspect(move |location| {
+            if let Ok(location) = location {
+                log.lock().unwrap().push((Op::Delete, location.to_string()));
+            }
+        });
+        self.inner.delete_stream(locations.boxed())
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, OsResult<ObjectMeta>> {
+        self.log.lock().unwrap().push((Op::List, prefix.map(Path::to_string).unwrap_or_default()));
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> OsResult<ListResult> {
+        let key = prefix.cloned().unwrap_or_default();
+        self.call(Op::List, &key, self.inner.list_with_delimiter(prefix)).await
+    }
+
+    async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> OsResult<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+/// A hook that runs `act` once, for the first request of `op` whose key holds `part`.
+fn once<F>(op: Op, part: &'static str, act: F) -> Hook
+where
+    F: Fn(String, Arc<dyn ObjectStore>) -> BoxFuture<'static, Option<Error>> + Send + Sync + 'static,
+{
+    let fired = AtomicUsize::new(0);
+    Arc::new(move |seen, key, inner| {
+        if seen == op && key.contains(part) && fired.fetch_add(1, Ordering::SeqCst) == 0 {
+            act(key, inner)
+        } else {
+            Box::pin(async { None })
+        }
+    })
+}
+
+fn already_exists(key: &str) -> Error {
+    Error::AlreadyExists { path: key.to_owned(), source: "exists".into() }
+}
+
+fn wrapped() -> (Arc<Wrapped>, ObjectOutputStore) {
+    let wrapped = Wrapped::new(memory());
+    let store = ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
+    (wrapped, store)
+}
+
+// ---- Task 1: keys, layout and errors ----
+
+#[tokio::test]
+async fn a_small_state_has_the_pinned_layout() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    assert_eq!(store.append_logs("Job", None, &page(&["one", "two"], "1:2")).await.unwrap(), 2);
+    assert_eq!(store.append_logs("Job", Some(&cursor("1:2")), &page(&["three"], "2:1")).await.unwrap(), 3);
+    let mut file = CopyFile::new("/out/a", "x");
+    file.mode = 0o600;
+    store.put_file("Job", &file).await.unwrap();
+
+    let c = "outputs/containers/job-ad617a0fdd57e3f4";
+    let block = "log/00000000000000000000.00000000000000000000";
+    let path_hash = hex(b"/out/a");
+    assert_eq!(
+        keys(&inner).await,
+        [
+            format!("{c}/<gen>/files/{path_hash}"),
+            format!("{c}/<gen>/{block}/00000000000000000000.00000000000000000000"),
+            format!("{c}/<gen>/{block}/00000000000000000001.00000000000000000002"),
+            format!("{c}/gen"),
+        ]
+    );
+    let id = String::from_utf8(get(&inner, &format!("{c}/gen")).await).unwrap();
+    assert!(is_id(&id), "{id}");
+    let first: serde_json::Value = serde_json::from_slice(
+        &get(&inner, &format!("{c}/{id}/{block}/00000000000000000000.00000000000000000000")).await,
+    )
+    .unwrap();
+    assert!(is_id(first["call"].as_str().unwrap()));
+    assert_eq!(first["next"], "1:2");
+    assert_eq!(first["lines"][1], serde_json::json!({"time": "2025-11-24T16:00:00Z", "stream": "out", "text": "two"}));
+    assert_eq!(get(&inner, &format!("{c}/{id}/files/{path_hash}")).await, b"{\"path\":\"/out/a\",\"mode\":384}\nx");
+}
+
+#[tokio::test]
+async fn a_page_rolls_into_the_next_block_after_1000_pages() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    let mut after = None;
+    for i in 0..1002u64 {
+        // Every third page is empty: its cursor moves alone.
+        let texts: Vec<String> = if i % 3 == 2 { Vec::new() } else { vec![format!("l{i}")] };
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let next = format!("{}:0", i + 1);
+        store.append_logs("Job", after.as_ref(), &page(&texts, &next)).await.unwrap();
+        after = Some(cursor(&next));
+    }
+    let lines = (0..1002u64).filter(|i| i % 3 != 2).count() as u64;
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(after, lines));
+    let blocks: Vec<String> =
+        keys(&inner).await.iter().filter_map(|k| k.split('/').nth(5).map(str::to_owned)).collect();
+    // Pages 0 to 999 hold 667 lines, so block 1 starts after them.
+    assert!(blocks.contains(&"00000000000000000001.00000000000000000667".to_owned()), "{:?}", blocks.last());
+    let all: Vec<(u64, String)> =
+        (0..1002u64).filter(|i| i % 3 != 2).map(|i| format!("l{i}")).enumerate().map(|(n, t)| (n as u64, t)).collect();
+    assert_eq!(texts(&store, "Job", 664, 5).await, all[664..], "a read across the blocks");
+    assert_eq!(texts(&store, "Job", 0, 1000).await, all);
+    assert_eq!(texts(&store, "Job", lines, 5).await, []);
+}
+
+#[test]
+fn a_part_parses_only_as_written() {
+    assert_eq!(part(1, 22), "00000000000000000001.00000000000000000022");
+    assert_eq!(parse_part(&part(u64::MAX, 0)), Some((u64::MAX, 0)));
+    for bad in [
+        "1.2",
+        "00000000000000000001",
+        "00000000000000000001.0000000000000000002x",
+        "99999999999999999999.00000000000000000000",
+    ] {
+        assert_eq!(parse_part(bad), None, "{bad}");
+    }
+    assert_eq!(PageAt::FIRST.after(3), PageAt { seq: 1, first: 3, block_first: 0 });
+    let last = PageAt { seq: 999, first: 50, block_first: 0 };
+    assert_eq!(last.after(2), PageAt { seq: 1000, first: 52, block_first: 52 });
+    assert_eq!(last.after(2).after(1), PageAt { seq: 1001, first: 53, block_first: 52 });
+}
+
+fn generic(source: impl StdError + Send + Sync + 'static) -> Error {
+    Error::Generic { store: "test", source: Box::new(source) }
+}
+
+/// An error that wraps another, as a client's error wraps the I/O error under it.
+#[derive(Debug, thiserror::Error)]
+#[error("wrapped at /secret/host/path")]
+struct Wrapper(#[source] io::Error);
+
+#[test]
+fn errors_map_by_cause() {
+    let c = Keys { name: "Job", root: Path::from("outputs/containers/job") };
+    let timed_out = c.failed("reading", Call::Get, generic(io::Error::from(io::ErrorKind::TimedOut)));
+    assert_eq!(timed_out.kind, OutputErrorKind::Unavailable);
+    assert_eq!(timed_out.message, "outputs of Job: reading: the object store is unavailable: timed out");
+    let deep = c.failed("reading", Call::Get, generic(Wrapper(io::Error::from(io::ErrorKind::ConnectionReset))));
+    assert_eq!(deep.kind, OutputErrorKind::Unavailable, "an I/O error deeper in the chain counts");
+    let denied = c.failed("reading", Call::Get, generic(io::Error::from(io::ErrorKind::PermissionDenied)));
+    assert_eq!(denied.kind, OutputErrorKind::Other);
+    assert_eq!(denied.message, "outputs of Job: reading: the object store failed: permission denied");
+    let unsupported = c.failed("writing", Call::Overwrite, generic(io::Error::from(io::ErrorKind::Unsupported)));
+    assert_eq!(unsupported.kind, OutputErrorKind::Other, "a file system without hard links");
+    let none = c.failed("reading", Call::Get, generic(std::fmt::Error));
+    assert_eq!(none.kind, OutputErrorKind::Other, "no I/O error: the store cannot tell");
+
+    let not_implemented = || Error::NotImplemented { operation: "put".into(), implementer: "Http".into() };
+    let create = c.failed("writing a log page", Call::Create, not_implemented());
+    assert_eq!(create.kind, OutputErrorKind::Other);
+    assert!(create.message.ends_with("does not support create-only writes (PutMode::Create)"), "{create}");
+    let read = c.failed("reading", Call::Get, Error::NotSupported { source: "no".into() });
+    assert_eq!(read.kind, OutputErrorKind::Other);
+    assert!(read.message.ends_with("does not support reads"), "{read}");
+    let list = c.failed("listing", Call::List, not_implemented());
+    assert!(list.message.ends_with("does not support lists"), "{list}");
+
+    let with_paths = [
+        generic(Wrapper(io::Error::other("at /secret/host/path"))),
+        Error::NotFound { path: "/secret/host/path".into(), source: "/secret/host/path".into() },
+        Error::PermissionDenied { path: "/secret/host/path".into(), source: "/secret/host/path".into() },
+        Error::Precondition { path: "/secret/host/path".into(), source: "/secret/host/path".into() },
+    ];
+    for error in with_paths {
+        let mapped = c.failed("reading", Call::Get, error);
+        assert_eq!(mapped.kind, OutputErrorKind::Other);
+        assert!(!mapped.message.contains("secret"), "{mapped}");
+        assert!(!mapped.message.contains("outputs/containers"), "{mapped}");
+    }
+}
+
+#[tokio::test]
+async fn a_failing_file_system_names_no_host_path() {
+    let (root, inner) = local();
+    let store = ObjectOutputStore::new(inner, PREFIX);
+    // A file where the container's folder goes: every call under it fails.
+    let containers = root.path().join(PREFIX).join("containers");
+    std::fs::create_dir_all(&containers).unwrap();
+    std::fs::write(containers.join(safe_name("Job")), "not a folder").unwrap();
+    let error = store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap_err();
+    let shown = root.path().to_string_lossy();
+    assert!(!error.message.contains(shown.as_ref()), "{error}");
+    assert!(!error.message.contains("containers/"), "{error}");
+    assert!(error.message.starts_with("outputs of Job: "), "{error}");
+}
+
+#[tokio::test]
+async fn a_store_without_create_only_writes_fails_with_other_and_stores_nothing() {
+    let (wrapped, store) = wrapped();
+    wrapped.before.set(Arc::new(|op, _, _| {
+        Box::pin(async move {
+            (op == Op::Create).then(|| Error::NotImplemented { operation: "put".into(), implementer: "Http".into() })
+        })
+    }));
+    for error in [
+        store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap_err(),
+        store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap_err(),
+    ] {
+        assert_eq!(error.kind, OutputErrorKind::Other);
+        assert!(error.message.contains("create-only writes (PutMode::Create)"), "{error}");
+    }
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new(), "nothing stored");
+
+    // With a generation there already, the page's write is the one refused.
+    let id = new_id();
+    wrapped.inner.put(&Path::from(format!("{}/gen", root("Job"))), PutPayload::from(id)).await.unwrap();
+    let error = store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap_err();
+    assert!(error.message.contains("writing a log page: the object store does not support create-only"), "{error}");
+    assert_eq!(keys(&wrapped.inner).await.len(), 1, "no page stored");
+}
+
+#[tokio::test]
+async fn a_refused_read_names_the_call() {
+    let (wrapped, store) = wrapped();
+    wrapped.before.set(Arc::new(|op, _, _| {
+        Box::pin(async move {
+            (op == Op::Get).then(|| Error::NotImplemented { operation: "get".into(), implementer: "Test".into() })
+        })
+    }));
+    let error = store.log_end("Job").await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Other);
+    assert_eq!(error.message, "outputs of Job: reading the generation: the object store does not support reads");
+}
+
+#[tokio::test]
+async fn a_transient_error_is_unavailable() {
+    let (wrapped, store) = wrapped();
+    wrapped.before.set(Arc::new(|_, _, _| Box::pin(async { Some(generic(io::Error::from(io::ErrorKind::TimedOut))) })));
+    assert_eq!(store.log_end("Job").await.unwrap_err().kind, OutputErrorKind::Unavailable);
+    assert!(store.files("Job").await.unwrap_err().is_retryable());
+}
+
+// ---- Task 2: the log ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eight_appends_after_one_cursor_store_one_page() {
+    let inner = memory();
+    let first = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    first.append_logs("Job", None, &page(&["start"], "1:1")).await.unwrap();
+    let tasks: Vec<_> = (0..8)
+        .map(|i| {
+            let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX); // eight stores, as on eight nodes
+            tokio::spawn(async move {
+                let texts = [format!("a{i}"), format!("b{i}")];
+                let page = page(&[&texts[0], &texts[1]], &format!("{}:2", 10 + i));
+                (page.next, store.append_logs("Job", Some(&cursor("1:1")), &page).await)
+            })
+        })
+        .collect();
+    let mut won = Vec::new();
+    for task in tasks {
+        match task.await.unwrap() {
+            (next, Ok(lines)) => won.push((next, lines)),
+            (_, Err(error)) => assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}"),
+        }
+    }
+    assert_eq!(won.len(), 1, "{won:?}");
+    let (next, lines) = won[0];
+    assert_eq!(lines, 3);
+    assert_eq!(first.log_end("Job").await.unwrap(), LogEnd::new(Some(next), 3));
+    assert_eq!(first.read_logs("Job", 0, 100).await.unwrap().len(), 3, "the lines are stored once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_first_writers_start_one_generation() {
+    for _ in 0..20 {
+        let inner = memory();
+        let tasks: Vec<_> = (0..2)
+            .map(|i| {
+                let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+                tokio::spawn(async move { store.append_logs("Job", None, &page(&["x"], &format!("{i}:1"))).await })
+            })
+            .collect();
+        let mut results = Vec::new();
+        for task in tasks {
+            results.push(task.await.unwrap());
+        }
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+        assert!(results.iter().any(|r| r.as_ref().is_err_and(|e| e.kind == OutputErrorKind::Conflict)));
+        let keys = keys(&inner).await;
+        assert_eq!(keys.iter().filter(|k| k.ends_with("/gen")).count(), 1, "{keys:?}");
+        assert_eq!(keys.len(), 2, "one generation, one page: {keys:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_retried_write_that_landed_counts_as_stored() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    // The page is stored, then the answer says it exists: a 5xx that object_store retried.
+    wrapped.after.set(once(Op::Create, "/log/", |key, _| Box::pin(async move { Some(already_exists(&key)) })));
+    assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b", "c"], "2:2")).await.unwrap(), 3);
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3));
+}
+
+#[tokio::test]
+async fn a_racers_page_under_the_same_key_is_a_conflict() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    let racer = ObjectOutputStore::new(Arc::clone(&wrapped.inner), PREFIX);
+    wrapped.before.set(once(Op::Create, "/log/", move |_, _| {
+        let racer = racer.clone();
+        Box::pin(async move {
+            racer.append_logs("Job", Some(&cursor("1:1")), &page(&["racer"], "5:1")).await.unwrap();
+            None
+        })
+    }));
+    let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 2));
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "racer".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_cursor_on_a_fresh_container_is_a_conflict_that_writes_nothing() {
+    let (wrapped, store) = wrapped();
+    let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["x"], "2:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict);
+    assert_eq!(error.message, "logs of Job: the stored cursor is none, not 1:1");
+    assert_eq!(wrapped.take(), [(Op::Get, format!("{}/gen", root("Job")))], "one read, no write");
+}
+
+#[tokio::test]
+async fn an_append_that_overlaps_a_remove_runs_again_and_conflicts() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap();
+    // A remove on another node runs between the page's write and the append's second read of the generation.
+    wrapped.after.set(once(Op::Create, "/log/", |_, inner| {
+        Box::pin(async move {
+            ObjectOutputStore::new(inner, PREFIX).remove("Job").await.unwrap();
+            None
+        })
+    }));
+    wrapped.take();
+    let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
+    let creates = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Create && key.contains("/log/")).count();
+    assert_eq!(creates, 1, "the second try stops at the missing generation");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::default(), "the container reads as fresh");
+    assert_eq!(store.files("Job").await.unwrap(), []);
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_generation_that_keeps_changing_fails_with_unavailable() {
+    let (wrapped, store) = wrapped();
+    let gen_key = Path::from(format!("{}/gen", root("Job")));
+    let changes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&changes);
+    wrapped.after.set(Arc::new(move |op, key, inner| {
+        let gen_key = gen_key.clone();
+        let counted = Arc::clone(&counted);
+        Box::pin(async move {
+            if op == Op::Create && key.contains("/log/") {
+                counted.fetch_add(1, Ordering::SeqCst);
+                inner.put(&gen_key, PutPayload::from(new_id())).await.unwrap();
+            }
+            None
+        })
+    }));
+    let error = store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Unavailable, "{error}");
+    assert!(error.message.contains("changed under each of 3 tries"), "{error}");
+    assert_eq!(changes.load(Ordering::SeqCst), 3, "the third change fails it");
+}
+
+#[tokio::test]
+async fn a_page_gone_after_already_exists_restarts_the_call() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    // The page is written, then deleted before its GET, and the write answers that it exists.
+    wrapped.after.set(once(Op::Create, "/log/", |key, inner| {
+        Box::pin(async move {
+            inner.delete(&Path::from(key.as_str())).await.unwrap();
+            Some(already_exists(&key))
+        })
+    }));
+    wrapped.take();
+    assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap(), 2);
+    let creates = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Create && key.contains("/log/")).count();
+    assert_eq!(creates, 2, "the call ran again");
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "b".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_page_gone_between_list_and_get_restarts_the_call() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap();
+    let gets = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&gets);
+    // The first GET of the last page finds nothing, as a `remove` deleted it meanwhile.
+    wrapped.before.set(Arc::new(move |op, key, _| {
+        let first = op == Op::Get
+            && key.ends_with("00000000000000000001.00000000000000000001")
+            && seen.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move { first.then(|| Error::NotFound { path: key, source: "gone".into() }) })
+    }));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(gets.load(Ordering::SeqCst), 2, "the call ran again");
+}
+
+#[tokio::test]
+async fn a_gap_in_the_pages_ends_read_logs() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    store.append_logs("Job", None, &page(&["a", "b"], "1:2")).await.unwrap();
+    store.append_logs("Job", Some(&cursor("1:2")), &page(&["c"], "2:1")).await.unwrap();
+    store.append_logs("Job", Some(&cursor("2:1")), &page(&["d"], "3:1")).await.unwrap();
+    let id = String::from_utf8(get(&inner, &format!("{}/gen", root("Job"))).await).unwrap();
+    let middle = format!("{}/{id}/log/{}/{}", root("Job"), part(0, 0), part(1, 2));
+    inner.delete(&Path::from(middle)).await.unwrap();
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "b".to_owned())]);
+    assert_eq!(texts(&store, "Job", 3, 10).await, [(3, "d".to_owned())], "a read after the gap starts at its page");
+}
+
+// ---- Task 3: the files ----
+
+/// Whether the folder of `root` keeps case: it writes `a` and looks for `A`.
+fn case_insensitive(root: &std::path::Path) -> bool {
+    std::fs::write(root.join("case-probe-a"), "").unwrap();
+    let insensitive = root.join("CASE-PROBE-A").exists();
+    std::fs::remove_file(root.join("case-probe-a")).unwrap();
+    insensitive
+}
+
+#[tokio::test]
+async fn names_and_paths_that_differ_by_case_stay_apart_on_the_local_file_system() {
+    let (root, inner) = local();
+    let insensitive = case_insensitive(root.path());
+    println!("the temp folder is case-{}sensitive", if insensitive { "in" } else { "" });
+    let store = ObjectOutputStore::new(inner, PREFIX);
+    store.put_file("Job", &CopyFile::new("/out/A", "upper")).await.unwrap();
+    store.put_file("Job", &CopyFile::new("/out/a", "lower")).await.unwrap();
+    store.put_file("job", &CopyFile::new("/out/a", "other container")).await.unwrap();
+    store.append_logs("Job", None, &page(&["Job"], "1:1")).await.unwrap();
+    store.append_logs("job", None, &page(&["job"], "1:1")).await.unwrap();
+    let read = |c: &'static str, p: &'static str| {
+        let store = store.clone();
+        async move { store.read_file(c, p).await.unwrap().unwrap().contents }
+    };
+    assert_eq!(read("Job", "/out/A").await, b"upper");
+    assert_eq!(read("Job", "/out/a").await, b"lower");
+    assert_eq!(read("job", "/out/a").await, b"other container");
+    assert_eq!(store.files("Job").await.unwrap().len(), 2);
+    assert_eq!(texts(&store, "job", 0, 10).await, [(0, "job".to_owned())]);
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "Job".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_mode_and_long_paths_are_kept_on_the_local_file_system() {
+    let (_root, inner) = local();
+    let store = ObjectOutputStore::new(inner, PREFIX);
+    let long = format!("/{}", "a".repeat(4999));
+    let quoted = format!("/out/{}", "\"\\".repeat(1500)); // its JSON escapes take 6000 bytes
+    let mut file = CopyFile::new(long.clone(), "contents");
+    file.mode = 0o600;
+    store.put_file("Job", &file).await.unwrap();
+    store.put_file("Job", &CopyFile::new(quoted.clone(), "")).await.unwrap();
+    store.put_file("Job", &CopyFile::new("/short", vec![b'\n'; 3])).await.unwrap();
+    let mut expected = vec![
+        StoredFile::new(long.clone(), 8, 0o600),
+        StoredFile::new(quoted, 0, 0o644),
+        StoredFile::new("/short", 3, 0o644),
+    ];
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(store.files("Job").await.unwrap(), expected);
+    let read = store.read_file("Job", &long).await.unwrap().unwrap();
+    assert_eq!((read.path, read.contents, read.mode), (long, b"contents".to_vec(), 0o600));
+    assert_eq!(store.read_file("Job", "/short").await.unwrap().unwrap().contents, b"\n\n\n");
+}
+
+#[tokio::test]
+async fn a_file_without_a_header_line_is_damaged() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap();
+    let id = String::from_utf8(get(&inner, &format!("{}/gen", root("Job"))).await).unwrap();
+    let key = Path::from(format!("{}/{id}/files/{}", root("Job"), hex(b"/out/a")));
+    inner.put(&key, PutPayload::from_static(b"{\"path\":\"/out/a\"")).await.unwrap();
+    for error in [store.files("Job").await.unwrap_err(), store.read_file("Job", "/out/a").await.unwrap_err()] {
+        assert_eq!(error.kind, OutputErrorKind::Other);
+        assert_eq!(error.message, "outputs of Job are damaged: a file has no header line");
+    }
+}
+
+// ---- Task 4: remove ----
+
+#[tokio::test]
+async fn objects_of_a_dead_generation_are_ignored_and_deleted_by_the_next_remove() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    store.append_logs("Job", None, &page(&["live"], "1:1")).await.unwrap();
+    // A late writer's page and file in a generation that a `remove` already switched away from.
+    let dead = new_id();
+    let page_key = format!("{}/{dead}/log/{}/{}", root("Job"), part(0, 0), part(0, 0));
+    let object =
+        serde_json::to_vec(&PageOut { call: &new_id(), next: &cursor("9:1"), lines: &[line("dead")] }).unwrap();
+    inner.put(&Path::from(page_key), PutPayload::from(object)).await.unwrap();
+    let file_key = format!("{}/{dead}/files/{}", root("Job"), hex(b"/out/a"));
+    inner.put(&Path::from(file_key), PutPayload::from_static(b"{\"path\":\"/out/a\",\"mode\":420}\nx")).await.unwrap();
+
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.files("Job").await.unwrap(), []);
+    assert_eq!(store.read_file("Job", "/out/a").await.unwrap(), None);
+    store.remove("Job").await.unwrap();
+    assert_eq!(keys(&inner).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_crash_after_the_generation_is_deleted_leaves_a_fresh_container() {
+    let inner = memory();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap();
+    inner.delete(&Path::from(format!("{}/gen", root("Job")))).await.unwrap(); // the remove stops here
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::default());
+    assert_eq!(store.files("Job").await.unwrap(), []);
+    assert_eq!(texts(&store, "Job", 0, 10).await, []);
+    assert_eq!(keys(&inner).await.len(), 2, "the old page and file are left");
+    // A new write starts a new generation; the next remove deletes the old one too.
+    assert_eq!(store.append_logs("Job", None, &page(&["fresh"], "5:1")).await.unwrap(), 1);
+    store.remove("Job").await.unwrap();
+    assert_eq!(keys(&inner).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_cleanup_keeps_a_generation_started_after_the_switch() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["old"], "1:1")).await.unwrap();
+    // Between the remove's listing and its read of the generation, another node writes to a fresh container.
+    wrapped.before.set(once(Op::Get, "/gen", |_, inner| {
+        Box::pin(async move {
+            ObjectOutputStore::new(inner, PREFIX).append_logs("Job", None, &page(&["new"], "1:1")).await.unwrap();
+            None
+        })
+    }));
+    store.remove("Job").await.unwrap();
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "new".to_owned())]);
+    assert_eq!(keys(&wrapped.inner).await.len(), 2, "the new generation and its page");
+}
+
+#[tokio::test]
+async fn an_empty_block_folder_and_a_staged_file_on_disk_are_skipped() {
+    let (root, inner) = local();
+    let store = ObjectOutputStore::new(inner, PREFIX);
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    let container = root.path().join(PREFIX).join("containers").join(safe_name("Job"));
+    let id = std::fs::read_to_string(container.join("gen")).unwrap();
+    let log = container.join(&id).join("log");
+    // A crashed write of page 1 left its staged file; an empty folder sorts after the block.
+    std::fs::write(log.join(part(0, 0)).join(format!("{}#1", part(1, 1))), "partial").unwrap();
+    std::fs::create_dir(log.join(part(7, 9))).unwrap();
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap(), 2);
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "b".to_owned())]);
+    store.remove("Job").await.unwrap();
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::default());
+}
+
+// ---- Task 5: conformance and cost ----
+
+#[tokio::test]
+async fn it_passes_the_check_twice_in_memory_under_a_prefix_beside_other_data() {
+    let inner = memory();
+    inner.put(&Path::from("elsewhere/kept"), PutPayload::from_static(b"x")).await.unwrap();
+    let store = ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    store.put_file("other", &CopyFile::new("/kept", "x")).await.unwrap();
+    check_output_store(&store).await;
+    check_output_store(&store).await;
+    assert_eq!(store.files("other").await.unwrap(), [StoredFile::new("/kept", 1, 0o644)]);
+    assert_eq!(get(&inner, "elsewhere/kept").await, b"x");
+    check_output_store(&ObjectOutputStore::new(memory(), Path::default())).await; // at the root
+}
+
+#[tokio::test]
+async fn it_passes_the_check_on_the_local_file_system() {
+    for (fsync, cleanup) in [(false, false), (true, true), (true, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let local =
+            LocalFileSystem::new_with_prefix(root.path()).unwrap().with_fsync(fsync).with_automatic_cleanup(cleanup);
+        check_output_store(&ObjectOutputStore::new(Arc::new(local), PREFIX)).await;
+    }
+}
+
+#[tokio::test]
+async fn each_call_makes_the_requests_of_the_table() {
+    let (wrapped, store) = wrapped();
+    assert_eq!((store.log_end("Job").await.unwrap(), wrapped.count()), (LogEnd::default(), 1), "log_end of nothing");
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    assert_eq!(wrapped.count(), 5, "the first append");
+    store.append_logs("Job", Some(&cursor("1:1")), &page(&["b", "c"], "2:2")).await.unwrap();
+    assert_eq!(wrapped.count(), 6, "an append");
+    store.log_end("Job").await.unwrap();
+    assert_eq!(wrapped.count(), 4, "log_end");
+    assert_eq!(store.read_logs("Job", 0, 10).await.unwrap().len(), 3);
+    assert_eq!(wrapped.count(), 3 + 2, "read_logs of two pages");
+    assert_eq!(store.read_logs("Job", 1, 1).await.unwrap().len(), 1);
+    assert_eq!(wrapped.count(), 3 + 1, "read_logs of one page");
+    store.read_logs("Job", 0, 0).await.unwrap();
+    assert_eq!(wrapped.count(), 0, "read_logs with limit 0");
+
+    store.put_file("Files", &CopyFile::new("/out/a", "x")).await.unwrap();
+    assert_eq!(wrapped.count(), 3, "the first put_file");
+    store.put_file("Files", &CopyFile::new("/out/b", "y")).await.unwrap();
+    assert_eq!(wrapped.count(), 2, "put_file");
+    assert_eq!(store.files("Files").await.unwrap().len(), 2);
+    assert_eq!(wrapped.count(), 2 + 2, "files of two");
+    store.read_file("Files", "/out/a").await.unwrap().unwrap();
+    assert_eq!(wrapped.count(), 2, "read_file");
+    store.remove("Files").await.unwrap();
+    let ops: Vec<Op> = wrapped.take().into_iter().map(|(op, _)| op).collect();
+    assert_eq!(ops, [Op::Delete, Op::List, Op::Get, Op::Delete, Op::Delete], "remove: 3 and the deletes");
+    store.remove("Files").await.unwrap();
+    assert_eq!(wrapped.count(), 2, "remove of nothing");
+
+    let file = CopyFile::new("/out/a", "x");
+    let bad_page = page(&["x"], "1:1");
+    for name in ["../x", ""] {
+        assert!(store.log_end(name).await.is_err());
+        assert!(store.append_logs(name, None, &bad_page).await.is_err());
+        assert!(store.read_logs(name, 0, 10).await.is_err());
+        assert!(store.put_file(name, &file).await.is_err());
+        assert!(store.files(name).await.is_err());
+        assert!(store.read_file(name, "/out/a").await.is_err());
+        assert!(store.remove(name).await.is_err());
+    }
+    assert!(store.put_file("Job", &CopyFile::new("../x", "x")).await.is_err());
+    assert!(store.read_file("Job", "/out/../../x").await.is_err());
+    assert_eq!(wrapped.count(), 0, "invalid input makes no request");
+}

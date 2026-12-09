@@ -12,6 +12,8 @@ publish.workspace = true
 testing = []
 # `DockerRuntime`, the backend over the Docker Engine API (bollard).
 docker = ["dep:base64", "dep:bollard", "dep:futures", "dep:tar", "dep:tokio-util"]
+# `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
+objects = ["dep:futures", "dep:object_store", "dep:uuid"]
 
 [dependencies]
 async-trait.workspace = true
@@ -23,6 +25,7 @@ cicada.workspace = true
 # `ReplyTo`, the route of a flow that starts a container with `StartWithReply` (ADR 0085).
 cicada-actors.workspace = true
 futures = { workspace = true, optional = true }
+object_store = { workspace = true, optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -36,11 +39,13 @@ tokio.workspace = true
 tokio-util = { workspace = true, optional = true, features = ["io", "io-util"] }
 # What the log archiver logs: it keeps going through every error.
 tracing.workspace = true
+# The generation ids and call ids of `ObjectOutputStore`.
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The actor's tests: `TestActors` on virtual time, the fake runtime, and the sample checks of the HTTP door.
 cicada-axum.workspace = true
-cicada-containers = { path = ".", features = ["testing"] }
+cicada-containers = { path = ".", features = ["testing", "objects"] }
 cicada-test.workspace = true
 # The config folders and credential helper scripts of the Docker backend's tests.
 tempfile.workspace = true

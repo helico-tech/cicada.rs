@@ -9,6 +9,7 @@
 #   both ring and aws-lc-rs, every caller that leaves the choice to rustls panics.
 # - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
+# - cicada-containers builds object_store only with objects, and then no TLS library.
 set -euo pipefail
 trees=$(mktemp -d)
 trap 'rm -rf "$trees"' EXIT
@@ -46,3 +47,9 @@ cargo tree -p cicada-containers -e normal --target all --features docker > "$tre
 grep -q 'bollard v' "$trees/containers-docker.txt" || { echo "docker does not build bollard"; exit 1; }
 if grep -q bollard "$trees/containers.txt"; then echo "cicada-containers without docker builds bollard"; exit 1; fi
 if grep -qE 'rustls|native-tls' "$trees/containers-docker.txt"; then echo "cicada-containers with docker builds a TLS library"; exit 1; fi
+cargo tree -p cicada-containers -e normal --target all --features objects > "$trees/containers-objects.txt"
+grep -q 'object_store v' "$trees/containers-objects.txt" || { echo "objects does not build object_store"; exit 1; }
+if grep -q object_store "$trees/containers.txt" "$trees/containers-docker.txt"; then
+    echo "cicada-containers without objects builds object_store"; exit 1
+fi
+if grep -qE 'rustls|native-tls' "$trees/containers-objects.txt"; then echo "cicada-containers with objects builds a TLS library"; exit 1; fi

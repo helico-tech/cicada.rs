@@ -1,24 +1,30 @@
 //! A store for container outputs that the host provides: [`OutputStore`], keyed by container name, holds a container's
 //! log lines with their log cursor and its output files, outside the container. With it, its types, its error
 //! [`OutputError`] and the input rules every store applies, [`check_container_name`] and [`clean_output_path`]. The
-//! store on files, [`FolderOutputStore`], for production. Behind the feature `testing`, the in-memory
-//! `MemoryOutputStore` and the conformance check `check_output_store`.
+//! store on files, [`FolderOutputStore`], for production; behind the feature `objects`, `ObjectOutputStore`, the store
+//! on a host's object store that several nodes share. Behind the feature `testing`, the in-memory `MemoryOutputStore`
+//! and the conformance check `check_output_store`.
 
 #[cfg(any(test, feature = "testing"))]
 mod check;
 mod folder;
 #[cfg(any(test, feature = "testing"))]
 mod memory;
+#[cfg(feature = "objects")]
+mod objects;
 
 use std::fmt;
 
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 
 #[cfg(any(test, feature = "testing"))]
 pub use check::check_output_store;
 pub use folder::FolderOutputStore;
 #[cfg(any(test, feature = "testing"))]
 pub use memory::MemoryOutputStore;
+#[cfg(feature = "objects")]
+pub use objects::ObjectOutputStore;
 
 use crate::actor::MAX_NAME_LENGTH;
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
@@ -240,6 +246,25 @@ pub fn clean_output_path(path: &str) -> Result<String, OutputError> {
         clean.push_str(part);
         clean
     }))
+}
+
+/// How many characters of the container name a safe name keeps, and how many hex digits of its hash follow.
+const NAME_PREFIX: usize = 64;
+const NAME_HASH: usize = 16;
+
+/// The name a store keys a valid container name by, a folder name or a part of an object key: the name's first 64
+/// characters in lower case, `-`, and 16 hex digits of the SHA-256 of the whole name. So `Job` and `job` stay apart
+/// where case is not kept.
+fn safe_name(container: &str) -> String {
+    let mut name: String = container.chars().take(NAME_PREFIX).collect::<String>().to_ascii_lowercase();
+    name.push('-');
+    name.push_str(&hex(container.as_bytes())[..NAME_HASH]);
+    name
+}
+
+/// The SHA-256 of `bytes` in lower-case hex.
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

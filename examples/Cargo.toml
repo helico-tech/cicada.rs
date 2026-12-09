@@ -34,7 +34,7 @@ cicada-axum.workspace = true
 # The app guide's host command parses its arguments with a clap::Args type.
 clap.workspace = true
 # The guide of the container runtime builds jobs on the fake and connects to Docker (no_run blocks).
-cicada-containers = { path = "../crates/cicada-containers", features = ["testing", "docker"] }
+cicada-containers = { path = "../crates/cicada-containers", features = ["testing", "docker", "objects"] }
 cicada-otel.workspace = true
 cicada-test.workspace = true
 # tests/docs.rs writes small trees of Markdown files.

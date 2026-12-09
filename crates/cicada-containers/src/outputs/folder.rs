@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
-    LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
+    LogEnd, NAME_HASH, NAME_PREFIX, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine,
+    check_container_name, clean_output_path, hex, safe_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -25,9 +25,6 @@ const LOGS: &str = "logs.ndjson";
 const FILES: &str = "files.json";
 const BLOBS: &str = "blobs";
 const TMP: &str = "tmp";
-/// How many characters of the container name a folder name keeps, and how many hex digits of its hash follow.
-const NAME_PREFIX: usize = 64;
-const NAME_HASH: usize = 16;
 
 /// The process-wide locks of every store value: one per container folder, picked by a hash of its path.
 static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
@@ -454,15 +451,6 @@ fn is_old(folder: &Path, max_age: Duration) -> io::Result<bool> {
     Ok(SystemTime::now().duration_since(last).is_ok_and(|age| age >= max_age))
 }
 
-/// The folder name of a valid container name: its first 64 characters in lower case, `-`, and 16 hex digits of the
-/// SHA-256 of the whole name.
-fn safe_name(container: &str) -> String {
-    let mut name: String = container.chars().take(NAME_PREFIX).collect::<String>().to_ascii_lowercase();
-    name.push('-');
-    name.push_str(&hex(container.as_bytes())[..NAME_HASH]);
-    name
-}
-
 /// Whether `name` is one [`safe_name`] can make: `[a-z0-9][a-z0-9_.-]{0,63}-[0-9a-f]{16}`.
 fn is_safe_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -473,11 +461,6 @@ fn is_safe_name(name: &str) -> bool {
         && prefix.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
         && suffix[0] == b'-'
         && suffix[1..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// The SHA-256 of `bytes` in lower-case hex.
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The lock of a container folder, shared by every store value in the process.
