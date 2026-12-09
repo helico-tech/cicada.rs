@@ -65,8 +65,9 @@ const HEADER_READS: usize = 16;
 /// that a listing named, runs again, and fails with [`Unavailable`](OutputErrorKind::Unavailable) after 3 tries.
 ///
 /// **Requests.** `log_end` 4 (1 for nothing stored), `append_logs` 6 (5 for the first), `read_logs` 3 and one per page
-/// it reads, `put_file` 2 (3 for the first write), `files` 2 and one per file, `read_file` 2, `remove` 3 and the
-/// deletes. A list costs one request per 1000 keys. There is no cache: an idle container followed by the
+/// it reads and 1 list per block of 1000 pages crossed, `put_file` 2 (3 for the first write), `files` 2 and one per
+/// file (more for a header over 4 KiB: each next read is twice as long), `read_file` 2, `remove` 3 and the deletes (2
+/// for nothing stored). A list costs one request per 1000 keys. There is no cache: an idle container followed by the
 /// [`LogArchiver`](crate::LogArchiver) costs 4 requests per round.
 ///
 /// **No expiry.** Unlike [`FolderOutputStore::expire`](crate::FolderOutputStore::expire), nothing removes the outputs
@@ -292,24 +293,30 @@ impl ObjectOutputStore {
         Ok(files)
     }
 
-    /// The path, size and mode of a listed file, from ranges of its header that stop at the object's size.
+    /// The path, size and mode of a listed file, from ranges of its header that stop at the object's size. The later
+    /// ranges must come from the version of the first: a `put_file` in between restarts the call.
     async fn read_header(&self, c: &Keys<'_>, meta: ObjectMeta) -> Step<StoredFile> {
         let what = "reading a file's header";
         let mut size = meta.size;
         let mut bytes = Vec::new();
         let mut length = HEADER_READ;
+        let mut e_tag: Option<String> = None;
         loop {
             let start = bytes.len() as u64;
             if start >= size {
                 return Err(c.damaged("a file has no header line").into());
             }
             let range = start..start.saturating_add(length).min(size);
-            let got = match self.store.get_opts(&meta.location, GetOptions::new().with_range(Some(range))).await {
+            let options = GetOptions::new().with_range(Some(range)).with_if_match(e_tag.clone());
+            let got = match self.store.get_opts(&meta.location, options).await {
                 Ok(got) => got,
-                Err(Error::NotFound { .. }) => return Err(Fail::Restart),
+                Err(Error::NotFound { .. } | Error::Precondition { .. }) => return Err(Fail::Restart),
                 Err(error) => return Err(c.failed(what, Call::Get, error).into()),
             };
             size = got.meta.size;
+            if e_tag.is_none() {
+                e_tag = got.meta.e_tag.clone();
+            }
             let chunk = got.bytes().await.map_err(|e| c.failed(what, Call::Get, e))?;
             if chunk.is_empty() {
                 return Err(c.damaged("a file has no header line").into());

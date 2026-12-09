@@ -30,11 +30,12 @@ value on the same object store and prefix shares the outputs, and the guard of `
 writers after one cursor give one `Ok` and one `Conflict`. On `LocalFileSystem` (one machine, or a test) use
 `LocalFileSystem::new_with_prefix(folder)?.with_fsync(true).with_automatic_cleanup(true)`: fsync puts each write on
 disk before the call returns, cleanup removes the empty folders that `remove` leaves. Requests per call: `log_end` 4
-(1 when nothing is stored), `append_logs` 6 (5 for the first), `read_logs` 3 and one per page it reads, `put_file` 2
-(3 for a container's first write), `files` 2 and one per file, `read_file` 2, `remove` 3 and the deletes; there is no
-cache, so a running container followed by the `LogArchiver` costs about 4 requests per round of 2 s. A doctest, the
-rustdoc example of `ObjectOutputStore` (`crates/cicada-containers/src/outputs/objects.rs`), which compiles in
-`cicada-examples` now that it turns on `objects`:
+(1 when nothing is stored), `append_logs` 6 (5 for the first), `read_logs` 3 and one per page it reads and 1 list per
+block of 1000 pages crossed, `put_file` 2 (3 for a container's first write), `files` 2 and one per file (more for a
+header over 4 KiB), `read_file` 2, `remove` 3 and the deletes (2 when nothing is stored); there is no cache, so a
+running container followed by the `LogArchiver` costs about 4 requests per round of 2 s. A doctest, the rustdoc example
+of `ObjectOutputStore` (`crates/cicada-containers/src/outputs/objects.rs`), which compiles in `cicada-examples` now that
+it turns on `objects`:
 
 ```rust
 use std::sync::Arc;

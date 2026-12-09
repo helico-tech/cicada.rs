@@ -808,3 +808,61 @@ async fn each_call_makes_the_requests_of_the_table() {
     assert!(store.read_file("Job", "/out/../../x").await.is_err());
     assert_eq!(wrapped.count(), 0, "invalid input makes no request");
 }
+
+// ---- Review round 1 ----
+
+#[tokio::test]
+async fn a_header_replaced_between_its_reads_restarts_the_call() {
+    let (wrapped, store) = wrapped();
+    let long = format!("/{}", "a".repeat(5000)); // a header over 4 KiB: two ranged reads
+    let mut first = CopyFile::new(long.clone(), "one");
+    first.mode = 0o600;
+    store.put_file("Job", &first).await.unwrap();
+    // A `put_file` of the same path with another mode lands between the header's first and second read.
+    let replaced = store.clone();
+    let path = long.clone();
+    wrapped.after.set(once(Op::Get, "/files/", move |_, _| {
+        let (store, path) = (replaced.clone(), path.clone());
+        Box::pin(async move {
+            let mut second = CopyFile::new(path, "second");
+            second.mode = 0o755;
+            store.put_file("Job", &second).await.unwrap();
+            None
+        })
+    }));
+    wrapped.take();
+    assert_eq!(store.files("Job").await.unwrap(), [StoredFile::new(long, 6, 0o755)], "the new version, whole");
+    let reads = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Get && key.contains("/files/")).count();
+    assert_eq!(reads, 2 + 2, "the second read failed its precondition, and the call ran again");
+}
+
+#[tokio::test]
+async fn a_first_writer_that_loses_the_race_for_the_generation_takes_the_winners() {
+    let (wrapped, store) = wrapped();
+    let winner = new_id();
+    let gen_key = format!("{}/gen", root("Job"));
+    let id = winner.clone();
+    // Another node creates `gen` just before this store's own create.
+    wrapped.before.set(once(Op::Create, "/gen", move |key, inner| {
+        let id = id.clone();
+        Box::pin(async move {
+            inner.put_opts(&Path::from(key.as_str()), PutPayload::from(id), PutMode::Create.into()).await.unwrap();
+            None
+        })
+    }));
+    assert_eq!(store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap(), 1);
+    assert_eq!(String::from_utf8(get(&wrapped.inner, &gen_key).await).unwrap(), winner);
+    let keys = keys(&wrapped.inner).await;
+    assert_eq!(keys.len(), 2, "one generation, the winner's, and its page: {keys:?}");
+}
+
+#[tokio::test]
+async fn a_generation_gone_after_already_exists_restarts_the_call() {
+    let (wrapped, store) = wrapped();
+    // The create answers that `gen` exists, but a `remove` deleted it before the GET that follows.
+    wrapped.before.set(once(Op::Create, "/gen", |key, _| Box::pin(async move { Some(already_exists(&key)) })));
+    assert_eq!(store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap(), 1);
+    let gen_creates = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Create && key.ends_with("/gen")).count();
+    assert_eq!(gen_creates, 2, "the call ran again and started the generation");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+}
