@@ -358,11 +358,11 @@ redirect resends a POST and is not `Fatal`, and too many redirects come out as `
 classify these statuses under `actorApi` in `status.json`.
 
 For a worker implementation in another language, test against the portable fixtures shipped from 0.18.12 onward.
-Download the archive matching your server version; for 0.33.2:
+Download the archive matching your server version; for 0.33.3:
 
 ```sh
-gh release download v0.33.2 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
-tar -xzf cicada-fixtures-v0.33.2.tar.gz
+gh release download v0.33.3 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
+tar -xzf cicada-fixtures-v0.33.3.tar.gz
 ```
 
 `cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`
