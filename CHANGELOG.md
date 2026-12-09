@@ -10,13 +10,15 @@ moves: a correction is a new version.
 ## 0.33.2 — unreleased
 
 Container outputs on a shared object store: `ObjectOutputStore`, behind the new feature `objects` of
-`cicada-containers`, keeps a container's log and output files on a host's `object_store` so that every node reads them.
+`cicada-containers`, keeps a container's log and output files on a host's `object_store` so that every node reads them,
+on S3 with `objects-aws` and on Azure Blob with `objects-azure`; `check_create_only` lets a host find at start a store
+that would lose the guard of `append_logs`.
 
 ### Added
 
 - `cicada-containers`: the feature `objects` with `ObjectOutputStore::new(store, prefix)`, an `OutputStore` on a host's
   `Arc<dyn object_store::ObjectStore>` under a prefix, and the re-export `cicada_containers::object_store` (0.14.2, with
-  `LocalFileSystem` and `InMemory`; no cloud backend yet). The host builds the object store, so Cicada holds no
+  `LocalFileSystem` and `InMemory`). The host builds the object store, so Cicada holds no
   credential. The layout of ADR 0095 needs only `PutMode::Create` and `PutMode::Overwrite`: one object per log page,
   created only if absent under a key that the page before fixes, so two writers after one cursor give one `Ok` and one
   `Conflict`, also on two nodes, and a `Conflict` stores nothing; a `gen` object whose delete makes `remove` one write,
@@ -29,6 +31,24 @@ Container outputs on a shared object store: `ObjectOutputStore`, behind the new 
   `an_append_that_overlaps_a_remove_runs_again_and_conflicts`, `a_retried_write_that_landed_counts_as_stored`,
   `names_and_paths_that_differ_by_case_stay_apart_on_the_local_file_system`, `errors_map_by_cause` and
   `each_call_makes_the_requests_of_the_table` in `crates/cicada-containers/src/outputs/objects/tests.rs`.
+- `cicada-containers`: the features `objects-aws` and `objects-azure`, which turn on `object_store`'s S3 and Azure Blob
+  backends on the rustls and aws-lc-rs the workspace already builds (no native-tls or OpenSSL). With either, a failure
+  whose cause holds an `object_store::client::HttpError` of kind `Connect`, `Request`, `Timeout` or `Interrupted` is
+  `Unavailable`; a 401, a 403 and an HTTP status left after `object_store`'s own retries stay `Other`. With no
+  credential off the cloud, S3 tries instance metadata and Azure a managed identity, so a call fails with `Unavailable`
+  only after about 3 minutes of retries. Covered by `an_http_error_maps_by_its_kind`,
+  `no_server_behind_an_s3_store_is_unavailable`, `no_server_behind_an_azure_store_is_unavailable` and
+  `s3_without_conditional_writes_fails_with_other_before_any_request`.
+- `cicada-containers`: `ObjectOutputStore::check_create_only` (ADR 0096), which a host calls once at start: it creates
+  one object under `<prefix>/probes/` twice with `PutMode::Create` and deletes it in any case, 3 requests, and fails
+  with `Other` when the second create succeeds or `Create` is refused, so an S3-compatible store that ignores
+  `If-None-Match` is found before it loses lines. The store never calls it on its own. Covered by the
+  `check_create_only_*` tests in `crates/cicada-containers/src/outputs/objects/tests.rs`.
+- E2E: the class `ObjectStoreDockerTest`, eleventh, runs `ObjectOutputStore` against MinIO
+  (`bitnamilegacy/minio:2025.7.23-debian-12-r5`) and Azurite (`mcr.microsoft.com/azure-storage/azurite:3.38.0`), both
+  pinned by digest, with credentials it makes up: `check_output_store` under two prefixes, eight stores with their own
+  clients racing after one cursor (one `Ok`, seven `Conflict`, every line once), `check_create_only`, `remove`, a wrong
+  secret (`Other`) and a file header over 4 KiB (a ranged read with `If-Match`). The suite now also pulls from MCR.
 
 ## 0.33.1 — 2026-12-08
 

@@ -28,7 +28,7 @@ archived together. Version: the unreleased one `python3 scripts/status.py` names
   and key the class makes up through `AZURITE_ACCOUNTS` (no well-known key in the repository), its blob container
   created with one Shared Key signed request, and the steps of task 3. `e2e/README.md` gets the class's entry. Verify:
   as task 3.
-- [ ] 5. **Changelog and handoff.** An Added entry under the unreleased version in `CHANGELOG.md` (see builder.md,
+- [x] 5. **Changelog and handoff.** An Added entry under the unreleased version in `CHANGELOG.md` (see builder.md,
   Version), naming ADR 0096, both features and the tests. `docs-handoff.md` for the docs session as the design's Docs
   section lists it (S3 and Azure examples as `no_run` doctests, the conditional-write warning and the call to
   `check_create_only`, the off-cloud credential fallback and its delay, what another S3-compatible store must give,
