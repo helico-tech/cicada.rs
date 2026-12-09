@@ -25,4 +25,4 @@ After `object-output-store`. Before `object-output-store-azure`.
 
 ## Impact
 
-Crates: cicada-containers.
+Crates: cicada-containers, cicada-e2e, cicada-examples.
