@@ -747,12 +747,12 @@ let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
 Mind these limits:
 
 - An actor deleted before its due time leaves its outputs: call `OutputStore::remove` with the container's name
-  (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; `FolderOutputStore`
-  expires them, as below, `ObjectOutputStore` keeps them until `remove`, and a store of your own lists them itself.
+  (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; `FolderOutputStore` and,
+  from 0.33.3, `ObjectOutputStore` expire them, as below, and a store of your own lists them itself.
 - A container removed before 0.23.0, or by an actor without a store or a retention, gets no due time.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
 
-**Folders whose actor is gone.** From 0.32.0 give a `FolderOutputStore` a retention in days and call `expire()` from
+**Outputs whose actor is gone.** From 0.32.0 give a `FolderOutputStore` a retention in days and call `expire()` from
 an [app task](app.md#run-it-as-a-binary) in the process that writes the root, such as hourly. It removes each container
 folder whose last write (the newest change of `logs.ndjson` or `files.json`, else of the folder) is at least that many
 days old, and gives the count. The task logs an error and goes on, as a task that returns stops the node:
@@ -789,6 +789,11 @@ files stay quiet for the retention's days loses its stored outputs: choose more 
 `expire` touches only real folders (no links) with a name the store makes; other entries of `containers/`, and anything
 beside it, stay. It tries every folder, then fails with the first error. Without a retention, or without
 `<root>/containers`, it gives 0.
+
+From 0.33.3 an `ObjectOutputStore` expires the same way: build it with
+`ObjectOutputStore::new(Arc::new(store), "outputs").with_retention_days(days)` and run the same task, on one node per
+prefix. A container's last write is then the newest `last_modified` of its objects, as the object store lists them.
+Its costs and limits are under [share outputs between nodes](#share-outputs-between-nodes).
 
 ### Rules for hosts
 
@@ -964,17 +969,37 @@ file under the SHA-256 of its path.
   error: [check it at start](#keep-outputs-on-s3-or-azure-blob).
 - **Reads see every write.** The backend must give read-after-write and lists that show every completed write, as
   `InMemory`, `LocalFileSystem`, S3, Azure Blob and GCS do.
-- **Two folders are the store's.** `remove` deletes every object under the container's folder in
+- **Two folders are the store's.** `remove` and `expire` delete every object under the container's folder in
   `<prefix>/containers/`, and `<prefix>/probes/` holds the check's probe: keep nothing of your own there. Other data
   under the prefix stays.
-- **No expire.** Unlike [`expire`](#retention) of `FolderOutputStore`, the outputs of a container whose actor was
-  deleted stay until `remove`: call it when you delete the actor. A lifecycle rule by age on the bucket deletes each
-  object at that age, old pages of a live log included: give it more days than the longest run.
-- **Requests.** `log_end` 4 (1 when nothing is stored), `append_logs` 6 (5 for the first), `read_logs` 3, one per page
-  it reads and one list per block of 1000 pages crossed, `put_file` 2 (3 for a container's first write), `files` 2 and
-  one per file (more for a header over 4 KiB), `read_file` 2, `remove` 3 and the deletes (2 when nothing is stored).
-  There is no cache: a running container costs 4 requests per round of the `LogArchiver` (2 s), and 6 more per page of
-  new lines.
+- **One value per node.** From 0.33.3 a value remembers each log's end in memory, for up to 1024 containers, and its
+  clones share what it remembers. A new value, as after a restart of the node, starts cold. So give one value, or its
+  clones, to the `LogArchiver` and the container actors of a node. Memory is per process: after a restart each node
+  pays one cold round per container. An end that another value made stale costs a listing, or a `Conflict` that stores
+  nothing; a line is never lost or repeated.
+- **Requests.** `log_end` 4 (1 when nothing is stored), 2 with a remembered end, 5 when another value appended after
+  it; `append_logs` 6 (5 for the first), 3 with a remembered end; `read_logs` 3, one per page it reads and one list per
+  block of 1000 pages crossed; `put_file` 2 (3 for a container's first write); `files` 2 and one per file (more for a
+  header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored). A running container costs
+  2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a round that stores a page, and 3 for each
+  further page in that round; the first round of a new value that stores a page costs 7. In 0.33.2 an idle round cost
+  4 with 2 lists, and each page 6 more.
+- **Expire.** From 0.33.3 give the store a retention with `with_retention_days(days)` and call `expire()` from an app
+  task, as for [`FolderOutputStore`](#retention). It removes, as `remove` does, each container under
+  `<prefix>/containers/` whose newest object, by the `last_modified` the object store lists, is at least that many
+  days old, and gives the count; without a retention it gives 0 and makes no request. It reads no object: one list of
+  `<prefix>/containers/` per run (a request per 1000 objects), and per old container a second list just before its
+  removal, then 3 requests and the deletes. A long, live log stays, as its newest page is new. A container written
+  between the two lists stays, and one already gone is not counted. Keys under `containers/` that the store does not
+  make stay, and so do `probes/` and other data. It tries every container, then fails with the first error, which
+  names the container by its safe name. A lifecycle rule by age on the bucket is no substitute: it deletes old pages of
+  a live log too.
+- **Expire takes no lock.** A write that lands between the second list and the removal is lost, and so are the outputs
+  of a running container that stays quiet for the days: choose more days than the longest quiet run. An append that
+  overlaps the removal gets `Conflict` and writes nothing, on any node; the archiver then stores the running
+  container's log again from its start. Every node that runs the task lists the whole prefix, so run it on one node,
+  or at a longer period. Several at once are safe, but their counts may include a container another one removed. The
+  times are the object store's, compared with the node's clock; a time in the future keeps the container.
 - **Errors.** Only an I/O error of a transient kind (a timeout, an interruption, a busy or full disk, a lost
   connection), and with `objects-aws` or `objects-azure` the [HTTP failures](#keep-outputs-on-s3-or-azure-blob) below,
   is `Unavailable`; every other error is `Other`. A call that finds the container changed under it, such as by a
@@ -1045,7 +1070,8 @@ container, such as Storage Blob Data Contributor. This is object_store's own pat
 - **Another S3-compatible store** must answer `If-None-Match: *` on a PUT atomically (one of racing writers wins, the
   others get 412 or 409), give read-after-write and list-after-write, and support `DeleteObjects`.
   `check_create_only` proves only that the condition is honoured once, not under a race; the rest rests on the store's
-  documents. MinIO and Azurite pass the E2E class `ObjectStoreDockerTest`; AWS S3 and Azure Blob document all three.
+  documents. RustFS and Azurite pass the E2E class `ObjectStoreDockerTest`; AWS S3 and Azure Blob document all three.
+  MinIO passed it in 0.33.2; from 0.33.3 the class no longer runs it.
   S3 Express One Zone directory buckets and Azure accounts with a hierarchical namespace are not tested.
 - **The check's probe.** `check_create_only` creates `<prefix>/probes/<32 hex digits>` twice with `PutMode::Create`
   and deletes it: 3 requests, no container touched, with the put and delete rights that `append_logs` and `remove`
@@ -1061,8 +1087,8 @@ container, such as Storage Blob Data Contributor. This is object_store's own pat
 - **TLS.** The host's image needs CA certificates, such as `ca-certificates` on Debian: the TLS client verifies with
   the platform's store.
 - **Versioned buckets.** Removed outputs stay as old versions until a lifecycle rule ends them.
-- **Emulators.** Never use their well-known keys (Azurite's default account, MinIO's default credentials) outside
-  tests.
+- **Emulators.** Never use their well-known keys (Azurite's default account, RustFS's or MinIO's default credentials)
+  outside tests.
 
 ### Archive the logs
 

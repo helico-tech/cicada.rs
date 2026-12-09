@@ -281,6 +281,16 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.33.3
+
+Version 0.33.3 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change.
+`ObjectOutputStore` makes fewer requests, as a value remembers each log's end, and gains `with_retention_days` and
+`expire` ([share outputs between nodes](../guide/containers.md#share-outputs-between-nodes)). Give one store value, or
+its clones, to the `LogArchiver` and the container actors of a node: a new value starts cold. The layout of
+[ADR 0095](../adr/0095-an-object-store-layout-for-container-outputs.md) does not change, so 0.33.2 and 0.33.3 nodes can
+share a prefix, the old ones at the old costs. An `expire` on a new node also removes old containers that old nodes
+left.
+
 ## Upgrade to 0.33.2
 
 Version 0.33.2 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change.
