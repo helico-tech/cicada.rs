@@ -366,7 +366,7 @@ Messages SHALL name the container, never a key or a host path.
 
 #### Scenario: A wrong secret
 
-- **WHEN** an S3 store on MinIO, or an Azure store on Azurite, signs with a wrong secret and gets a 403
+- **WHEN** an S3 store on RustFS, or an Azure store on Azurite, signs with a wrong secret and gets a 403
 - **THEN** `log_end` fails with `Other`
 
 ### Requirement: S3 and Azure Blob backends behind their own features
@@ -394,7 +394,7 @@ refused `Create`, SHALL give `Other`, naming create-only writes. It SHALL touch 
 
 #### Scenario: A store that keeps create-only writes
 
-- **WHEN** a host calls `check_create_only` on a store over `InMemory`, MinIO or Azurite
+- **WHEN** a host calls `check_create_only` on a store over `InMemory`, RustFS or Azurite
 - **THEN** it succeeds and leaves no object under `<prefix>/probes/`
 
 #### Scenario: A store that ignores the condition
@@ -406,22 +406,6 @@ refused `Create`, SHALL give `Other`, naming create-only writes. It SHALL touch 
 
 - **WHEN** the host built the S3 store with `S3ConditionalPut::Disabled`
 - **THEN** `check_create_only` and `append_logs` fail with `Other`, naming create-only writes
-
-### Requirement: The store passes the conformance check on MinIO and Azurite
-
-`ObjectOutputStore` SHALL pass `check_output_store` against MinIO and against Azurite, each started in Docker from an
-image pinned by version, by the E2E suite. On each, eight stores with their own clients that append after one cursor
-at once SHALL store one page, and `remove` SHALL leave a fresh container.
-
-#### Scenario: Racing nodes on MinIO and Azurite
-
-- **WHEN** eight stores, each with its own client, append after one cursor at once
-- **THEN** one succeeds, seven fail with `Conflict`, and every line is stored once
-
-#### Scenario: Remove on a cloud backend
-
-- **WHEN** a host removes a container with pages and files on MinIO or Azurite
-- **THEN** `log_end` gives no cursor and 0 lines, and `files` is empty
 
 ### Requirement: An object store remembers each log's end on its node
 
@@ -498,3 +482,19 @@ old containers without reading any object's contents, and without a retention SH
 
 - **WHEN** a store without `with_retention_days` runs `expire`
 - **THEN** it gives 0 and makes no request
+
+### Requirement: The store passes the conformance check on RustFS and Azurite
+
+`ObjectOutputStore` SHALL pass `check_output_store` against RustFS and against Azurite, each started in Docker from an
+image pinned by version, by the E2E suite. On each, eight stores with their own clients that append after one cursor
+at once SHALL store one page, and `remove` SHALL leave a fresh container.
+
+#### Scenario: Racing nodes on RustFS and Azurite
+
+- **WHEN** eight stores, each with its own client, append after one cursor at once
+- **THEN** one succeeds, seven fail with `Conflict`, and every line is stored once
+
+#### Scenario: Remove on a cloud backend
+
+- **WHEN** a host removes a container with pages and files on RustFS or Azurite
+- **THEN** `log_end` gives no cursor and 0 lines, and `files` is empty
