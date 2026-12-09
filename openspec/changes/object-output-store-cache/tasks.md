@@ -28,7 +28,7 @@ Follow `design.md`, ADR 0095 and ADR 0096.
   `docs-handoff.md` as the design's Docs handoff section lists it (the guide's Requests and Expire bullets, Retention,
   an upgrade section saying that 0.33.2 and newer nodes can share a prefix, the architecture row). Verify: `cargo
   test -p cicada-examples --test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features`; `cargo check -p
   cicada-containers` with each of `testing`, `docker`, `objects`, `objects-aws` and `objects-azure` alone and with
   none; `cargo test --workspace`; `cargo test -p cicada-examples --doc` and `--test docs`; `openspec validate

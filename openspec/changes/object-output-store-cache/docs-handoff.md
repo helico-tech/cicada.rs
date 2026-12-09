@@ -96,5 +96,9 @@ None. No doc block, link, anchor, guarantee row or skill route breaks: the API i
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` (passes). All the text above is proposed; no prose is written yet. ADR
+Ran: `cargo fmt --all --check`; `cargo clippy -p cicada-containers --all-targets --all-features -- -D warnings`;
+`cargo test -p cicada-containers --all-features` (441 passed); `cargo check -p cicada-containers` with none and with
+each of `testing`, `docker`, `objects`, `objects-aws`, `objects-azure` alone; `cargo test --workspace` (4400 passed,
+0 failed, without `CICADA_PG_URL`); `cargo test -p cicada-examples --doc` (81) and `--test docs` (11);
+`openspec validate object-output-store-cache --strict`. All pass. All the text above is proposed; no prose is written yet. ADR
 0095 keeps its 0.33.2 costs and its "no expire" as history (design, open question 1: no status note).
