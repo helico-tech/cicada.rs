@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.33.2 — unreleased
+## 0.33.2 — 2026-12-09
 
 Container outputs on a shared object store: `ObjectOutputStore`, behind the new feature `objects` of
 `cicada-containers`, keeps a container's log and output files on a host's `object_store` so that every node reads them,
