@@ -85,8 +85,9 @@ const REMEMBERED: usize = 1024;
 /// layout: the remembered page exists while its generation is current, as ids never return and `remove` never deletes
 /// a current generation's objects; and every page key follows an existing page, so the next key is free only while
 /// the remembered page is the last. A stale end thus gives `Conflict` and stores nothing, never a lost or repeated
-/// line, and `log_end` is as exact as a listing. A collision with another call's page, a restart, an error, and a
-/// generation that is gone or another drop the entry, and so do `remove` and `expire` of the container.
+/// line, and `log_end` is as exact as a listing. A collision with another call's page, a restart, an error other than
+/// a `Conflict` found by a listing, and a generation that is gone or another drop the entry, and so do `remove` and
+/// `expire` of the container; a `Conflict` found by a listing keeps the end the listing learned.
 ///
 /// **Requests.** `log_end` 4 (1 for nothing stored), 2 with a remembered end, 5 when another value appended after it;
 /// `append_logs` 6 (5 for the first), 3 with a remembered end, and 1 more for a write the object store retried after

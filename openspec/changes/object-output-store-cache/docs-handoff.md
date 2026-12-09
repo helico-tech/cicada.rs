@@ -17,8 +17,9 @@ Version: 0.33.3. Refresh the dependency pins of `docs/how-to/install.md` once it
     another value appended there, it lists as before (5 in all) and remembers the new end.
   - Safety, for users: a stale end only ever gives `Conflict`, which stores nothing; a line is never lost or repeated.
     `log_end` is as exact as before.
-  - The entry goes on a collision with another call's page, a restart, any error, a generation that is gone or another,
-    and on `remove` and `expire` of that container by this value.
+  - The entry goes on a collision with another call's page, a restart, an error other than a `Conflict` found by a
+    listing, a generation that is gone or another, and on `remove` and `expire` of that container by this value. A
+    `Conflict` found by a listing keeps the end the listing learned.
 - `ObjectOutputStore::with_retention_days(NonZeroU32) -> Self` and `ObjectOutputStore::expire(&self) -> Result<u64,
   OutputError>`, as on `FolderOutputStore`. A store method, not a trait method.
 

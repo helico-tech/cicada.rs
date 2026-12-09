@@ -21,7 +21,8 @@ nodes can share a prefix.
   `append_logs` after the remembered cursor creates the next page without listing: 3 requests instead of 6. `log_end`
   reads the generation and makes a `head` of the remembered next page: 2 requests while it is absent, and a listing (5
   in all) when another value appended. A stale end only ever gives `Conflict`, which stores nothing; a collision, a
-  restart, an error, a generation gone or changed, `remove` and `expire` drop the entry. A new value, as after a
+  restart, an error other than a `Conflict` found by a listing, a generation gone or changed, `remove` and `expire`
+  drop the entry, and such a `Conflict` keeps the end the listing learned. A new value, as after a
   restart of the node, starts cold at the old costs, so give one value to the archiver and the container actors of a
   node. An archiver round with new lines costs 5 requests instead of 10, and one of a new value 7. Covered by
   `each_call_makes_the_requests_of_the_table`, `two_values_as_two_nodes_keep_each_line_once`,
