@@ -169,10 +169,18 @@ impl ObjectStore for Wrapped {
     }
 
     fn delete_stream(&self, locations: BoxStream<'static, OsResult<Path>>) -> BoxStream<'static, OsResult<Path>> {
-        let log = Arc::clone(&self.log);
-        let locations = locations.inspect(move |location| {
-            if let Ok(location) = location {
+        let (log, before, inner) = (Arc::clone(&self.log), self.before.get(), Arc::clone(&self.inner));
+        let locations = locations.then(move |location| {
+            let (log, before, inner) = (Arc::clone(&log), before.clone(), Arc::clone(&inner));
+            async move {
+                let location = location?;
                 log.lock().unwrap().push((Op::Delete, location.to_string()));
+                if let Some(hook) = before
+                    && let Some(error) = hook(Op::Delete, location.to_string(), inner).await
+                {
+                    return Err(error);
+                }
+                Ok(location)
             }
         });
         self.inner.delete_stream(locations.boxed())
@@ -867,6 +875,101 @@ async fn a_generation_gone_after_already_exists_restarts_the_call() {
     assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
 }
 
+// ---- check_create_only ----
+
+/// The requests since the last call, which must all be on one probe under `probes/`.
+fn probe_requests(wrapped: &Wrapped) -> Vec<Op> {
+    let requests = wrapped.take();
+    assert!(requests.iter().all(|(_, key)| key.starts_with(&format!("{PREFIX}/probes/"))), "{requests:?}");
+    let keys: std::collections::BTreeSet<&String> = requests.iter().map(|(_, key)| key).collect();
+    assert_eq!(keys.len(), 1, "one probe: {requests:?}");
+    let probe = keys.into_iter().next().unwrap().rsplit('/').next().unwrap();
+    assert!(is_id(probe), "{probe}");
+    requests.into_iter().map(|(op, _)| op).collect()
+}
+
+#[tokio::test]
+async fn check_create_only_passes_in_memory_and_leaves_nothing() {
+    let (wrapped, store) = wrapped();
+    store.check_create_only().await.unwrap();
+    assert_eq!(probe_requests(&wrapped), [Op::Create, Op::Create, Op::Delete], "3 requests");
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new());
+    store.check_create_only().await.unwrap();
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new(), "it runs again");
+}
+
+#[tokio::test]
+async fn check_create_only_finds_a_create_that_overwrites_and_deletes_the_probe() {
+    let (wrapped, store) = wrapped();
+    // A store that ignores the condition: each create replaces what is there.
+    wrapped.before.set(Arc::new(|op, key, inner| {
+        Box::pin(async move {
+            if op == Op::Create {
+                inner.delete(&Path::from(key)).await.unwrap();
+            }
+            None
+        })
+    }));
+    let error = store.check_create_only().await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Other);
+    assert_eq!(
+        error.message,
+        "the create-only check of the object store: the object store overwrote an object on a create-only write \
+         (PutMode::Create)"
+    );
+    assert_eq!(probe_requests(&wrapped), [Op::Create, Op::Create, Op::Delete]);
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new(), "the probe is deleted");
+}
+
+#[tokio::test]
+async fn check_create_only_deletes_the_probe_when_the_second_create_fails() {
+    let (wrapped, store) = wrapped();
+    let creates = AtomicUsize::new(0);
+    wrapped.before.set(Arc::new(move |op, _, _| {
+        let second = op == Op::Create && creates.fetch_add(1, Ordering::SeqCst) == 1;
+        Box::pin(async move { second.then(|| generic(io::Error::from(io::ErrorKind::TimedOut))) })
+    }));
+    let error = store.check_create_only().await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Unavailable);
+    assert_eq!(
+        error.message,
+        "the create-only check of the object store: creating the probe again: the object store is unavailable: timed out"
+    );
+    assert_eq!(probe_requests(&wrapped), [Op::Create, Op::Create, Op::Delete]);
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new(), "the probe is deleted");
+}
+
+#[tokio::test]
+async fn check_create_only_gives_the_error_of_a_failed_delete() {
+    let (wrapped, store) = wrapped();
+    wrapped.before.set(Arc::new(|op, key, _| {
+        Box::pin(async move { (op == Op::Delete).then(|| Error::PermissionDenied { path: key, source: "no".into() }) })
+    }));
+    let error = store.check_create_only().await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Other);
+    assert_eq!(error.message, "the create-only check of the object store: deleting the probe: permission denied");
+    assert_eq!(keys(&wrapped.inner).await.len(), 1, "the probe stays");
+}
+
+#[tokio::test]
+async fn check_create_only_on_a_store_without_create_only_writes_is_other() {
+    let (wrapped, store) = wrapped();
+    wrapped.before.set(Arc::new(|op, _, _| {
+        Box::pin(async move {
+            (op == Op::Create).then(|| Error::NotImplemented { operation: "put".into(), implementer: "Http".into() })
+        })
+    }));
+    let error = store.check_create_only().await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Other);
+    assert!(
+        error
+            .message
+            .ends_with("creating a probe: the object store does not support create-only writes (PutMode::Create)"),
+        "{error}"
+    );
+    assert_eq!(probe_requests(&wrapped), [Op::Create], "nothing to delete");
+}
+
 // ---- S3 and Azure: the cloud errors ----
 
 #[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
@@ -972,5 +1075,10 @@ mod cloud {
         assert_eq!(error.kind, OutputErrorKind::Other, "{error}");
         assert!(error.message.contains("create-only writes (PutMode::Create)"), "{error}");
         assert_eq!(wrapped.take().iter().map(|(op, _)| *op).collect::<Vec<_>>(), [Op::Get, Op::Create]);
+
+        let error = store.check_create_only().await.unwrap_err();
+        assert_eq!(error.kind, OutputErrorKind::Other, "{error}");
+        assert!(error.message.contains("create-only writes (PutMode::Create)"), "{error}");
+        assert_eq!(wrapped.take().iter().map(|(op, _)| *op).collect::<Vec<_>>(), [Op::Create]);
     }
 }

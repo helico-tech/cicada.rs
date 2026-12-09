@@ -4,7 +4,7 @@ Siblings grouped by ADR 0083: these tasks build `object-output-store-s3` and `ob
 archived together. Version: the unreleased one `python3 scripts/status.py` names (0.33.2 if 0.33.1 is out). Follow
 `design.md`, ADR 0095 and ADR 0096. Start after `object-output-store` has landed on `main`.
 
-- [ ] 1. **Features and cloud errors** (design: Decisions 1 and 3, Dependencies and checks). The features `objects-aws`
+- [x] 1. **Features and cloud errors** (design: Decisions 1 and 3, Dependencies and checks). The features `objects-aws`
   and `objects-azure` of `cicada-containers`, `examples/Cargo.toml` turning both on, `scripts/ci/feature-builds.sh` and
   `dependency-trees.sh` as the design lists them, and the cloud error mapping through the public `HttpError` (either
   rule is enough; a 401 or 403 is `Other`). Unit tests: each `HttpError` kind inside `Generic`, a `Decode` one holding a
@@ -12,7 +12,7 @@ archived together. Version: the unreleased one `python3 scripts/status.py` names
   `S3ConditionalPut::Disabled` giving `Other` naming create-only writes before any request. Verify: `cargo test -p
   cicada-containers --features objects-aws,objects-azure,testing --lib outputs`; `cargo check -p cicada-containers
   --features objects-aws` and `--features objects-azure`; `bash scripts/ci/dependency-trees.sh`.
-- [ ] 2. **`check_create_only`** (Decision 2, ADR 0096). Under `objects`: create the probe under `<prefix>/probes/`
+- [x] 2. **`check_create_only`** (Decision 2, ADR 0096). Under `objects`: create the probe under `<prefix>/probes/`
   twice, delete it whatever the second create gave, then return the first error. Rustdoc says to call it once at start.
   While there, the rustdoc of `ObjectOutputStore` names a file replaced between its header reads among the causes of a
   restart. Tests on `InMemory` (passes, nothing left under `probes/`), on a wrapper whose `Create` overwrites, on one

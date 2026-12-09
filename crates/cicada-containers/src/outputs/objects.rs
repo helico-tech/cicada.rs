@@ -19,6 +19,8 @@ use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
 /// The folder under the prefix that holds one folder per container.
 const CONTAINERS: &str = "containers";
+/// The folder under the prefix that holds the objects of [`ObjectOutputStore::check_create_only`] (ADR 0096).
+const PROBES: &str = "probes";
 /// The object that names a container's current generation.
 const GEN: &str = "gen";
 const LOG: &str = "log";
@@ -41,8 +43,11 @@ const HEADER_READS: usize = 16;
 /// The host builds and configures the object store, so this store holds no credential. It writes with
 /// `PutMode::Create` (create only if absent) and `PutMode::Overwrite`, and needs no object attributes. A backend that
 /// refuses `Create`, such as `HttpStore` or S3 with conditional writes disabled, fails every append, and every first
-/// write of a container, with [`Other`](OutputErrorKind::Other). It also needs read-after-write and lists that show
-/// every completed write, as `InMemory`, `LocalFileSystem`, S3, Azure and GCS give. On `LocalFileSystem`, turn on
+/// write of a container, with [`Other`](OutputErrorKind::Other). A backend that ignores the condition and overwrites
+/// would lose lines without an error: call [`check_create_only`](Self::check_create_only) once at start. It also needs
+/// read-after-write and lists that show every completed write, as `InMemory`, `LocalFileSystem`, S3, Azure and GCS
+/// give. The features `objects-aws` and `objects-azure` turn on object_store's S3 and Azure Blob backends; the store
+/// passes `check_output_store` on MinIO and Azurite in the E2E suite. On `LocalFileSystem`, turn on
 /// `with_fsync(true)`, so a write is on disk when the call returns, and `with_automatic_cleanup(true)`, so `remove`
 /// leaves no empty folders.
 ///
@@ -54,6 +59,7 @@ const HEADER_READS: usize = 16;
 /// C/gen                                      the current generation: 32 hex digits; absent = nothing stored
 /// C/<gen>/log/<block>.<first>/<seq>.<first>  a page, created only if absent: {"call":"…","next":"…","lines":[…]}
 /// C/<gen>/files/<sha256 of cleaned path>     a file: {"path":"<cleaned path>","mode":<u32>}, a newline, the contents
+/// <prefix>/probes/<32 hex digits>            the object of check_create_only while it runs (ADR 0096)
 /// ```
 ///
 /// A page's `seq` counts pages from 0 and `first` is the number of lines before it; its block is `seq / 1000` and the
@@ -61,8 +67,9 @@ const HEADER_READS: usize = 16;
 /// `Create` lets one win: the others get [`Conflict`](OutputErrorKind::Conflict). `call` is the id of the
 /// `append_logs` call, so a write the object store retried after it had landed counts as stored. `remove` deletes
 /// `C/gen` first, which makes the container fresh in one write, then the old generation's objects; the next write
-/// starts a generation with a new random id. A call that finds the generation changed under it, or an object gone
-/// that a listing named, runs again, and fails with [`Unavailable`](OutputErrorKind::Unavailable) after 3 tries.
+/// starts a generation with a new random id. A call that finds the generation changed under it, an object gone that a
+/// listing named, or a file replaced between the reads of its header, runs again, and fails with
+/// [`Unavailable`](OutputErrorKind::Unavailable) after 3 tries.
 ///
 /// **Requests.** `log_end` 4 (1 for nothing stored), `append_logs` 6 (5 for the first), `read_logs` 3 and one per page
 /// it reads and 1 list per block of 1000 pages crossed, `put_file` 2 (3 for the first write), `files` 2 and one per
@@ -79,8 +86,8 @@ const HEADER_READS: usize = 16;
 /// disk, a lost connection) is `Unavailable`, and so, with `objects-aws` or `objects-azure`, is one whose cause holds
 /// an `object_store::client::HttpError` of kind `Connect`, `Request`, `Timeout` or `Interrupted`. Every other error,
 /// a 401 or 403 and an HTTP status left after object_store's own retries included, and any the store cannot tell, is
-/// `Other`. Messages
-/// name the container and the cause, never a key or a host path; the full error goes to `tracing` at debug level.
+/// `Other`. Messages name the container and the cause, never a key or a host path; the full error goes to `tracing` at
+/// debug level.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -109,6 +116,39 @@ impl ObjectOutputStore {
     /// until a call.
     pub fn new(store: Arc<dyn ObjectStore>, prefix: impl Into<Path>) -> Self {
         Self { store, prefix: prefix.into() }
+    }
+
+    /// Checks that the object store keeps create-only writes, on which the guard of
+    /// [`append_logs`](OutputStore::append_logs) rests (ADR 0096): an S3-compatible store that ignores `If-None-Match`
+    /// answers `Ok` to every writer, so two nodes after one cursor would both store a page and lines would be lost
+    /// without an error. Call it once at start and stop on an error; the store never calls it on its own.
+    ///
+    /// It creates `<prefix>/probes/<32 hex digits>` with `PutMode::Create`, creates it again, and deletes it: 3
+    /// requests, touching no container. It succeeds only when the second create fails with `AlreadyExists`. A second
+    /// create that succeeds, and a refused `Create`, are [`Other`](OutputErrorKind::Other), naming create-only writes;
+    /// other errors map as the store's calls do. After a first create that succeeded it deletes the probe whatever the
+    /// second gave, and returns the first error. It proves only that the condition is honoured once, not that racing
+    /// writers get one winner or that reads see every completed write: those rest on the backend's documents. A crash
+    /// between the creates and the delete, or a first create that timed out after it landed, leaves one small object
+    /// under `probes/`, which nothing reads.
+    pub async fn check_create_only(&self) -> Result<(), OutputError> {
+        let key = self.prefix.clone().join(PROBES).join(new_id());
+        let probe = || PutPayload::from_static(b"cicada create-only check");
+        let created = self.store.put_opts(&key, probe(), PutMode::Create.into()).await;
+        created.map_err(|e| probe_failed("creating a probe", Call::Create, e))?;
+        let again = match self.store.put_opts(&key, probe(), PutMode::Create.into()).await {
+            Err(Error::AlreadyExists { .. }) => Ok(()),
+            Ok(_) => Err(OutputError::new(
+                OutputErrorKind::Other,
+                format!("{CHECK}: the object store overwrote an object on a create-only write (PutMode::Create)"),
+            )),
+            Err(error) => Err(probe_failed("creating the probe again", Call::Create, error)),
+        };
+        let deleted = match self.store.delete(&key).await {
+            Ok(()) | Err(Error::NotFound { .. }) => Ok(()),
+            Err(error) => Err(probe_failed("deleting the probe", Call::Delete, error)),
+        };
+        again.and(deleted)
     }
 
     /// The keys of `container`, or `Invalid` for a name outside [`check_container_name`].
@@ -521,45 +561,58 @@ impl Keys<'_> {
     /// the full error goes to `tracing`.
     fn failed(&self, what: &str, call: Call, error: Error) -> OutputError {
         tracing::debug!(container = self.name, what, error = %error, "a call to the object store failed");
-        let (kind, cause) = match &error {
-            Error::NotImplemented { .. } | Error::NotSupported { .. } => match call {
-                Call::Create => {
-                    (OutputErrorKind::Other, "the object store does not support create-only writes (PutMode::Create)")
+        map_error(&format!("outputs of {}", self.name), what, call, &error)
+    }
+}
+
+/// What [`ObjectOutputStore::check_create_only`] calls itself in its errors.
+const CHECK: &str = "the create-only check of the object store";
+
+/// The error of a failed call of [`ObjectOutputStore::check_create_only`], as [`map_error`] gives it.
+fn probe_failed(what: &str, call: Call, error: Error) -> OutputError {
+    tracing::debug!(what, error = %error, "a call to the object store failed in the create-only check");
+    map_error(CHECK, what, call, &error)
+}
+
+/// The error of a failed call to the object store, by its cause (ADR 0095), in a message that starts with `subject`
+/// and holds no key or host path.
+fn map_error(subject: &str, what: &str, call: Call, error: &Error) -> OutputError {
+    let (kind, cause) = match error {
+        Error::NotImplemented { .. } | Error::NotSupported { .. } => match call {
+            Call::Create => {
+                (OutputErrorKind::Other, "the object store does not support create-only writes (PutMode::Create)")
+            }
+            _ => (OutputErrorKind::Other, call.unsupported()),
+        },
+        Error::Generic { source, .. } => {
+            let kinds = io_kinds(source.as_ref());
+            let transient = kinds.iter().find(|kind| is_transient(**kind)).map(ToString::to_string);
+            #[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
+            let transient = transient.or_else(|| transient_http(source.as_ref()).map(str::to_owned));
+            match transient {
+                Some(kind) => {
+                    let message = format!("{subject}: {what}: the object store is unavailable: {kind}");
+                    return OutputError::new(OutputErrorKind::Unavailable, message);
                 }
-                _ => (OutputErrorKind::Other, call.unsupported()),
-            },
-            Error::Generic { source, .. } => {
-                let kinds = io_kinds(source.as_ref());
-                let transient = kinds.iter().find(|kind| is_transient(**kind)).map(ToString::to_string);
-                #[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
-                let transient = transient.or_else(|| transient_http(source.as_ref()).map(str::to_owned));
-                match transient {
-                    Some(kind) => {
-                        let message =
-                            format!("outputs of {}: {what}: the object store is unavailable: {kind}", self.name);
-                        return OutputError::new(OutputErrorKind::Unavailable, message);
-                    }
-                    None => {
-                        let cause =
-                            kinds.first().map_or_else(|| "an error it does not name".to_owned(), |k| k.to_string());
-                        let message = format!("outputs of {}: {what}: the object store failed: {cause}", self.name);
-                        return OutputError::new(OutputErrorKind::Other, message);
-                    }
+                None => {
+                    let cause = kinds.first().map_or_else(|| "an error it does not name".to_owned(), |k| k.to_string());
+                    let message = format!("{subject}: {what}: the object store failed: {cause}");
+                    return OutputError::new(OutputErrorKind::Other, message);
                 }
             }
-            Error::NotFound { .. } => (OutputErrorKind::Other, "not found"),
-            Error::AlreadyExists { .. } => (OutputErrorKind::Other, "already exists"),
-            Error::Precondition { .. } => (OutputErrorKind::Other, "a precondition failed"),
-            Error::NotModified { .. } => (OutputErrorKind::Other, "not modified"),
-            Error::PermissionDenied { .. } => (OutputErrorKind::Other, "permission denied"),
-            Error::Unauthenticated { .. } => (OutputErrorKind::Other, "not authenticated"),
-            Error::InvalidPath { .. } => (OutputErrorKind::Other, "an invalid path"),
-            Error::JoinError { .. } => (OutputErrorKind::Other, "a task failed"),
-            Error::UnknownConfigurationKey { .. } => (OutputErrorKind::Other, "an unknown configuration key"),
-            _ => (OutputErrorKind::Other, "an error it does not name"),
-        };
-        OutputError::new(kind, format!("outputs of {}: {what}: {cause}", self.name))
-    }
+        }
+        Error::NotFound { .. } => (OutputErrorKind::Other, "not found"),
+        Error::AlreadyExists { .. } => (OutputErrorKind::Other, "already exists"),
+        Error::Precondition { .. } => (OutputErrorKind::Other, "a precondition failed"),
+        Error::NotModified { .. } => (OutputErrorKind::Other, "not modified"),
+        Error::PermissionDenied { .. } => (OutputErrorKind::Other, "permission denied"),
+        Error::Unauthenticated { .. } => (OutputErrorKind::Other, "not authenticated"),
+        Error::InvalidPath { .. } => (OutputErrorKind::Other, "an invalid path"),
+        Error::JoinError { .. } => (OutputErrorKind::Other, "a task failed"),
+        Error::UnknownConfigurationKey { .. } => (OutputErrorKind::Other, "an unknown configuration key"),
+        _ => (OutputErrorKind::Other, "an error it does not name"),
+    };
+    OutputError::new(kind, format!("{subject}: {what}: {cause}"))
 }
 
 /// The kind of call to the object store that failed.
