@@ -1,4 +1,4 @@
-//! `ObjectOutputStore` of `cicada-containers` on MinIO (S3) and Azurite (Azure Blob) in Docker: the conformance check
+//! `ObjectOutputStore` of `cicada-containers` on RustFS (S3) and Azurite (Azure Blob) in Docker: the conformance check
 //! under two prefixes, eight racing stores after one cursor, the create-only check, `remove`, a wrong secret and a file
 //! header over 4 KiB. Both emulators run from images pinned by tag and digest, on ports Docker picks, with credentials
 //! the class makes up for the run. Their containers are named `cicada-rs-e2e-obj-*` and carry `CONTAINER_LABEL`; the
@@ -10,9 +10,10 @@ use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use cicada_containers::object_store::aws::AmazonS3Builder;
+use cicada_containers::object_store::aws::{AmazonS3, AmazonS3Builder};
 use cicada_containers::object_store::azure::MicrosoftAzureBuilder;
 use cicada_containers::object_store::path::Path;
+use cicada_containers::object_store::signer::Signer;
 use cicada_containers::object_store::{ObjectMeta, ObjectStore, RetryConfig};
 use cicada_containers::{
     CopyFile, LogCursor, LogEnd, LogLine, LogPage, LogStream, ObjectOutputStore, OutputErrorKind, OutputStore,
@@ -23,24 +24,23 @@ use cicada_e2e::docker::docker;
 use cicada_e2e::{CONTAINER_LABEL, Class, step};
 use futures::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
+use reqwest::Method;
 use sha2::Sha256;
 
 use crate::secs;
 
-/// MinIO 2025-07-23 in Bitnami's frozen legacy build, which creates its bucket from `MINIO_DEFAULT_BUCKETS`.
-const MINIO_IMAGE: &str = concat!(
-    "bitnamilegacy/minio:2025.7.23-debian-12-r5",
-    "@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20",
-);
+/// RustFS 1.0.4, which answers a second `If-None-Match: *` write with 412 as S3 does; the class creates its bucket.
+const RUSTFS_IMAGE: &str =
+    "rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2";
 const AZURITE_IMAGE: &str = concat!(
     "mcr.microsoft.com/azure-storage/azurite:3.38.0",
     "@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec",
 );
-const MINIO: &str = "cicada-rs-e2e-obj-minio";
+const RUSTFS: &str = "cicada-rs-e2e-obj-rustfs";
 const AZURITE: &str = "cicada-rs-e2e-obj-azurite";
 /// The S3 bucket and the Azure blob container.
 const BUCKET: &str = "outputs";
-const MINIO_USER: &str = "cicada-e2e";
+const RUSTFS_ACCESS_KEY: &str = "cicada-e2e";
 /// The Azurite account; `AZURITE_ACCOUNTS` also turns off its well-known default account.
 const ACCOUNT: &str = "cicadae2e";
 /// The service version of the container create.
@@ -53,12 +53,12 @@ pub fn class() -> Class {
         ..Class::new(
             "ObjectStoreDockerTest",
             vec![
-                step!(minio_passes_the_check_twice_under_two_prefixes),
-                step!(minio_eight_appends_after_one_cursor_store_one_page),
-                step!(minio_check_create_only_passes_and_leaves_no_probe),
-                step!(minio_remove_leaves_a_fresh_container),
-                step!(minio_a_wrong_secret_is_other),
-                step!(minio_lists_a_file_whose_header_is_over_4_kib),
+                step!(rustfs_passes_the_check_twice_under_two_prefixes),
+                step!(rustfs_eight_appends_after_one_cursor_store_one_page),
+                step!(rustfs_check_create_only_passes_and_leaves_no_probe),
+                step!(rustfs_remove_leaves_a_fresh_container),
+                step!(rustfs_a_wrong_secret_is_other),
+                step!(rustfs_lists_a_file_whose_header_is_over_4_kib),
                 step!(azurite_passes_the_check_twice_under_two_prefixes),
                 step!(azurite_eight_appends_after_one_cursor_store_one_page),
                 step!(azurite_check_create_only_passes_and_leaves_no_probe),
@@ -72,8 +72,8 @@ pub fn class() -> Class {
 
 /// The running emulators and the credentials of this run.
 struct Emulators {
-    minio_port: u16,
-    minio_password: String,
+    rustfs_port: u16,
+    rustfs_secret: String,
     azurite_port: u16,
     /// The account key, base64.
     azurite_key: String,
@@ -100,7 +100,7 @@ fn random_hex() -> String {
 
 /// `docker rm -f -v` of both emulators; a missing one is fine.
 async fn remove_emulators() {
-    for name in [MINIO, AZURITE] {
+    for name in [RUSTFS, AZURITE] {
         docker(&["rm", "-f", "-v", name], secs(60), false).await.unwrap();
     }
 }
@@ -125,25 +125,33 @@ async fn run(name: &str, image: &str, port: u16, env: &[(&str, String)], args: &
 
 async fn start_emulators() {
     remove_emulators().await;
-    let minio_password = random_hex();
+    let rustfs_secret = random_hex();
     let azurite_key = STANDARD.encode([random_bytes(), random_bytes()].concat());
-    let minio_env = [
-        ("MINIO_ROOT_USER", MINIO_USER.to_owned()),
-        ("MINIO_ROOT_PASSWORD", minio_password.clone()),
-        ("MINIO_DEFAULT_BUCKETS", BUCKET.to_owned()),
-    ];
-    let minio_port = run(MINIO, MINIO_IMAGE, 9000, &minio_env, &[]).await;
+    let rustfs_env =
+        [("RUSTFS_ACCESS_KEY", RUSTFS_ACCESS_KEY.to_owned()), ("RUSTFS_SECRET_KEY", rustfs_secret.clone())];
+    let rustfs_port = run(RUSTFS, RUSTFS_IMAGE, 9000, &rustfs_env, &[]).await;
     let azurite_env = [("AZURITE_ACCOUNTS", format!("{ACCOUNT}:{azurite_key}"))];
     let azurite_args = ["azurite-blob", "--blobHost", "0.0.0.0", "--skipApiVersionCheck"];
     let azurite_port = run(AZURITE, AZURITE_IMAGE, 10000, &azurite_env, &azurite_args).await;
-    let emulators = Emulators { minio_port, minio_password, azurite_port, azurite_key };
+    let emulators = Emulators { rustfs_port, rustfs_secret, azurite_port, azurite_key };
     assert!(EMULATORS.set(emulators).is_ok(), "the emulators start once per run");
 
-    // MinIO is ready when a request on its bucket succeeds, which `/minio/health/live` does not say.
-    let probe = Backend::Minio.object_store(Secret::Right, RetryConfig { max_retries: 0, ..RetryConfig::default() });
-    eventually("MinIO's bucket", secs(90), async || Ok(probe.list_with_delimiter(None).await.is_ok().then_some(())))
-        .await;
+    // RustFS is ready when a request on its bucket succeeds.
+    eventually("RustFS's bucket", secs(90), async || create_s3_bucket().await).await;
     eventually("Azurite's blob container", secs(90), async || create_azure_container().await).await;
+}
+
+/// Creates RustFS's bucket with a `PUT` of the bucket root, signed by object_store's `signed_url`; `Some` once a
+/// request on the bucket succeeds.
+async fn create_s3_bucket() -> anyhow::Result<Option<()>> {
+    let s3 = Backend::Rustfs.s3(Secret::Right, RetryConfig { max_retries: 0, ..RetryConfig::default() });
+    let url = s3.signed_url(Method::PUT, &Path::from(""), secs(60)).await?;
+    let response = reqwest::Client::new().put(url).header("Content-Length", "0").send().await?;
+    // 200 once created; 409 `BucketAlreadyOwnedByYou` when an earlier try created it.
+    if !matches!(response.status().as_u16(), 200 | 409) {
+        anyhow::bail!("bucket create: {}: {}", response.status(), response.text().await.unwrap_or_default());
+    }
+    Ok(s3.list_with_delimiter(None).await.is_ok().then_some(()))
 }
 
 /// Creates Azurite's blob container with one request signed with Shared Key, which object_store cannot send;
@@ -177,7 +185,7 @@ async fn create_azure_container() -> anyhow::Result<Option<()>> {
 
 #[derive(Clone, Copy, Debug)]
 enum Backend {
-    Minio,
+    Rustfs,
     Azurite,
 }
 
@@ -192,18 +200,7 @@ impl Backend {
     fn object_store(self, secret: Secret, retry: RetryConfig) -> Arc<dyn ObjectStore> {
         let emulators = emulators();
         match self {
-            Self::Minio => {
-                let password = if secret == Secret::Right { emulators.minio_password.clone() } else { random_hex() };
-                let s3 = AmazonS3Builder::new()
-                    .with_endpoint(format!("http://127.0.0.1:{}", emulators.minio_port))
-                    .with_bucket_name(BUCKET)
-                    .with_region("us-east-1")
-                    .with_access_key_id(MINIO_USER)
-                    .with_secret_access_key(password)
-                    .with_allow_http(true)
-                    .with_retry(retry);
-                Arc::new(s3.build().unwrap())
-            }
+            Self::Rustfs => Arc::new(self.s3(secret, retry)),
             Self::Azurite => {
                 let key = if secret == Secret::Right {
                     emulators.azurite_key.clone()
@@ -220,6 +217,22 @@ impl Backend {
                 Arc::new(azure.build().unwrap())
             }
         }
+    }
+
+    /// A new S3 client of RustFS.
+    fn s3(self, secret: Secret, retry: RetryConfig) -> AmazonS3 {
+        let emulators = emulators();
+        let secret = if secret == Secret::Right { emulators.rustfs_secret.clone() } else { random_hex() };
+        AmazonS3Builder::new()
+            .with_endpoint(format!("http://127.0.0.1:{}", emulators.rustfs_port))
+            .with_bucket_name(BUCKET)
+            .with_region("us-east-1")
+            .with_access_key_id(RUSTFS_ACCESS_KEY)
+            .with_secret_access_key(secret)
+            .with_allow_http(true)
+            .with_retry(retry)
+            .build()
+            .unwrap()
     }
 
     /// A new object store with its own client and the right secret, retrying for at most 30 s.
@@ -329,28 +342,28 @@ async fn lists_a_file_whose_header_is_over_4_kib(backend: Backend) {
     store.remove("job").await.unwrap();
 }
 
-async fn minio_passes_the_check_twice_under_two_prefixes() {
-    passes_the_check_twice_under_two_prefixes(Backend::Minio).await;
+async fn rustfs_passes_the_check_twice_under_two_prefixes() {
+    passes_the_check_twice_under_two_prefixes(Backend::Rustfs).await;
 }
 
-async fn minio_eight_appends_after_one_cursor_store_one_page() {
-    eight_appends_after_one_cursor_store_one_page(Backend::Minio).await;
+async fn rustfs_eight_appends_after_one_cursor_store_one_page() {
+    eight_appends_after_one_cursor_store_one_page(Backend::Rustfs).await;
 }
 
-async fn minio_check_create_only_passes_and_leaves_no_probe() {
-    check_create_only_passes_and_leaves_no_probe(Backend::Minio).await;
+async fn rustfs_check_create_only_passes_and_leaves_no_probe() {
+    check_create_only_passes_and_leaves_no_probe(Backend::Rustfs).await;
 }
 
-async fn minio_remove_leaves_a_fresh_container() {
-    remove_leaves_a_fresh_container(Backend::Minio).await;
+async fn rustfs_remove_leaves_a_fresh_container() {
+    remove_leaves_a_fresh_container(Backend::Rustfs).await;
 }
 
-async fn minio_a_wrong_secret_is_other() {
-    a_wrong_secret_is_other(Backend::Minio).await;
+async fn rustfs_a_wrong_secret_is_other() {
+    a_wrong_secret_is_other(Backend::Rustfs).await;
 }
 
-async fn minio_lists_a_file_whose_header_is_over_4_kib() {
-    lists_a_file_whose_header_is_over_4_kib(Backend::Minio).await;
+async fn rustfs_lists_a_file_whose_header_is_over_4_kib() {
+    lists_a_file_whose_header_is_over_4_kib(Backend::Rustfs).await;
 }
 
 async fn azurite_passes_the_check_twice_under_two_prefixes() {

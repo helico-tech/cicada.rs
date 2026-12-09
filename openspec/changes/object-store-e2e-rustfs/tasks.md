@@ -2,7 +2,7 @@
 
 Fast lane, tests only. Version: the unreleased one `python3 scripts/status.py` names. Follow `proposal.md`.
 
-- [ ] 1. **RustFS in the class.** In `e2e/tests/suite/object_store_docker.rs`, replace `bitnamilegacy/minio` with RustFS
+- [x] 1. **RustFS in the class.** In `e2e/tests/suite/object_store_docker.rs`, replace `bitnamilegacy/minio` with RustFS
   (`rustfs/rustfs:1.0.4`, which the design of `object-output-store-s3` saw pass; pinned by tag and digest), with an
   access key and secret the class makes up, on a port Docker picks, labelled as today. Create its bucket from the class:
   first try `AmazonS3::signed_url` for a `PUT` of the bucket root, as the design of `object-output-store-s3` noted
