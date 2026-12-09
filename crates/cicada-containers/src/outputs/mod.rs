@@ -262,6 +262,18 @@ fn safe_name(container: &str) -> String {
     name
 }
 
+/// Whether `name` is one [`safe_name`] can make: `[a-z0-9][a-z0-9_.-]{0,63}-[0-9a-f]{16}`.
+fn is_safe_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(split) = bytes.len().checked_sub(NAME_HASH + 1) else { return false };
+    let (prefix, suffix) = bytes.split_at(split);
+    (1..=NAME_PREFIX).contains(&prefix.len())
+        && matches!(prefix[0], b'a'..=b'z' | b'0'..=b'9')
+        && prefix.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
+        && suffix[0] == b'-'
+        && suffix[1..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The SHA-256 of `bytes` in lower-case hex.
 fn hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()

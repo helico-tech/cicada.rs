@@ -1,9 +1,12 @@
 //! [`ObjectOutputStore`]: an [`OutputStore`] on a host's object store (feature `objects`, ADR 0095).
 
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
-use std::sync::Arc;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, stream};
@@ -13,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
-    hex, safe_name,
+    hex, is_safe_name, safe_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -33,6 +36,8 @@ const TRIES: u32 = 3;
 const HEADER_READ: u64 = 4096;
 /// How many headers `files` reads at once.
 const HEADER_READS: usize = 16;
+/// How many containers' log ends a value remembers; a new one past it drops the one used longest ago.
+const REMEMBERED: usize = 1024;
 
 /// An [`OutputStore`] on a host's object store (Apache Arrow's `object_store`, re-exported by this crate), under a
 /// prefix, so the nodes that share the object store share container outputs (feature `objects`, ADR 0095). It passes
@@ -109,13 +114,114 @@ const HEADER_READS: usize = 16;
 pub struct ObjectOutputStore {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
+    /// The log ends this value and its clones remember.
+    ends: Arc<Mutex<Ends>>,
+    retention: Option<NonZeroU32>,
 }
 
 impl ObjectOutputStore {
-    /// A store on `store` under `prefix`, such as `"outputs"` or `Path::default()` for the root. It touches nothing
-    /// until a call.
+    /// A store on `store` under `prefix`, such as `"outputs"` or `Path::default()` for the root; without a retention,
+    /// and remembering no log's end. It touches nothing until a call.
     pub fn new(store: Arc<dyn ObjectStore>, prefix: impl Into<Path>) -> Self {
-        Self { store, prefix: prefix.into() }
+        Self { store, prefix: prefix.into(), ends: Arc::default(), retention: None }
+    }
+
+    /// The store with a retention of `days`, for [`expire`](Self::expire).
+    pub fn with_retention_days(self, days: NonZeroU32) -> Self {
+        Self { retention: Some(days), ..self }
+    }
+
+    /// Removes, as [`remove`](OutputStore::remove) does, each container under `<prefix>/containers/` with a name the
+    /// store makes whose last write, the newest `last_modified` of its objects as the object store lists them, is at
+    /// least the retention's days old, and gives how many it removed. Without a retention it gives 0 and makes no
+    /// request. It reads no object: one list of `<prefix>/containers/` (a request per 1000 objects) finds the old
+    /// containers, and each is listed again just before its removal, which skips it, uncounted, when it was written
+    /// meanwhile or is empty, as when another node removed it. Each removal costs that list, 3 requests and the
+    /// deletes. Objects elsewhere, and keys under `containers/` that the store does not make, stay. It tries every
+    /// container, then fails with the first error, which names the container by its safe name.
+    ///
+    /// It is for outputs the container actor's `output_retention` never removes: those of an actor that was deleted
+    /// or is gone. Call it from an `App::task`, such as hourly. The times are the object store's, against this node's
+    /// clock; one in the future keeps the container. There is no lock: a write that lands after the second list and
+    /// before the removal is lost, and so are the outputs of a running container that stays quiet for the days, so
+    /// choose days longer than the longest quiet run. An append on any node that overlaps the removal fails with
+    /// `Conflict` and writes nothing; the log archiver then stores a running container's log again from its start.
+    /// Every node that runs it lists the prefix, so run it on one node, or at a longer period; several at once are
+    /// safe, and their counts may then include a container another removed.
+    pub async fn expire(&self) -> Result<u64, OutputError> {
+        let Some(days) = self.retention else { return Ok(0) };
+        let max_age = Duration::from_secs(u64::from(days.get()) * 24 * 60 * 60);
+        let containers = self.prefix.clone().join(CONTAINERS);
+        let listed = self.store.list(Some(&containers)).try_collect::<Vec<ObjectMeta>>().await;
+        let listed = listed.map_err(|e| expire_failed("listing the containers", e))?;
+        // The newest time of each container folder whose name the store makes; an object right under `containers/`
+        // is not one.
+        let mut newest: BTreeMap<String, SystemTime> = BTreeMap::new();
+        for meta in listed {
+            let Some(mut parts) = meta.location.prefix_match(&containers) else { continue };
+            let Some(name) = parts.next() else { continue };
+            if parts.next().is_none() || !is_safe_name(name.as_ref()) {
+                continue;
+            }
+            let time = SystemTime::from(meta.last_modified);
+            newest.entry(name.as_ref().to_owned()).and_modify(|last| *last = time.max(*last)).or_insert(time);
+        }
+        let mut removed = 0;
+        let mut first_error = None;
+        for (name, last) in newest {
+            if !is_old(last, max_age) {
+                continue;
+            }
+            let c = Keys { name: &name, root: containers.clone().join(name.as_str()) };
+            match self.expire_container(&c, max_age).await {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    first_error
+                        .get_or_insert_with(|| OutputError::new(error.kind, format!("expire: {}", error.message)));
+                }
+            }
+        }
+        first_error.map_or(Ok(removed), Err)
+    }
+
+    /// Lists the old container `c` again and removes it when it is still old; whether it did.
+    async fn expire_container(&self, c: &Keys<'_>, max_age: Duration) -> Result<bool, OutputError> {
+        let listed = self.store.list(Some(&c.root)).try_collect::<Vec<ObjectMeta>>().await;
+        let listed = listed.map_err(|e| c.failed("listing the container", Call::List, e))?;
+        let Some(last) = listed.iter().map(|meta| SystemTime::from(meta.last_modified)).max() else { return Ok(false) };
+        if !is_old(last, max_age) {
+            return Ok(false);
+        }
+        self.remove_container(c).await?;
+        Ok(true)
+    }
+
+    /// The log ends this value remembers.
+    fn ends(&self) -> MutexGuard<'_, Ends> {
+        self.ends.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The remembered end of `c`'s log in generation `id`; an entry of another generation goes.
+    fn remembered(&self, c: &Keys<'_>, id: &str) -> Option<End> {
+        self.ends().get(c.root.as_ref(), id)
+    }
+
+    fn remember(&self, c: &Keys<'_>, id: &str, end: End) {
+        self.ends().put(c.root.as_ref(), id, end);
+    }
+
+    fn forget(&self, c: &Keys<'_>) {
+        self.ends().forget(c.root.as_ref());
+    }
+
+    /// Forgets `c`'s log end after a failed try, but not after a `Conflict` that a listing found: that end is true.
+    fn forget_after<T>(&self, c: &Keys<'_>, step: &Step<T>) {
+        match step {
+            Err(Fail::Restart) => self.forget(c),
+            Err(Fail::Stop(error)) if error.kind != OutputErrorKind::Conflict => self.forget(c),
+            _ => {}
+        }
     }
 
     /// Checks that the object store keeps create-only writes, on which the guard of
@@ -239,34 +345,71 @@ impl ObjectOutputStore {
     }
 
     async fn log_end_once(&self, c: &Keys<'_>) -> Step<LogEnd> {
-        let Some(id) = self.read_gen(c).await? else { return Ok(LogEnd::default()) };
+        let step = self.log_end_try(c).await;
+        self.forget_after(c, &step);
+        step
+    }
+
+    async fn log_end_try(&self, c: &Keys<'_>) -> Step<LogEnd> {
+        let Some(id) = self.read_gen(c).await? else {
+            self.forget(c);
+            return Ok(LogEnd::default());
+        };
+        // A remembered end is still the end while its next page is absent: see the type's Remembered ends.
+        if let Some(end) = self.remembered(c, &id) {
+            match self.store.head(&c.page(&id, end.next)).await {
+                Err(Error::NotFound { .. }) => return Ok(LogEnd::new(end.cursor, end.lines)),
+                Ok(_) => {} // another value appended
+                Err(error) => return Err(c.failed("reading a log page", Call::Get, error).into()),
+            }
+        }
         let end = self.find_end(c, &id).await?;
+        self.remember(c, &id, end);
         Ok(LogEnd::new(end.cursor, end.lines))
     }
 
-    /// One try of `append_logs`: the steps of ADR 0095.
+    /// One try of `append_logs`: the steps of ADR 0095, without the listing when the remembered end applies.
     async fn append_once(
         &self,
         c: &Keys<'_>,
         after: Option<LogCursor>,
-        call: &str,
-        page: &[u8],
-        lines: u64,
+        page: &PageOut<'_>,
+        object: &[u8],
     ) -> Step<u64> {
+        let step = self.append_try(c, after, page, object).await;
+        self.forget_after(c, &step);
+        step
+    }
+
+    async fn append_try(&self, c: &Keys<'_>, after: Option<LogCursor>, page: &PageOut<'_>, object: &[u8]) -> Step<u64> {
         let id = match self.read_gen(c).await? {
             Some(id) => id,
-            None if after.is_some() => return Err(c.conflict(None, after).into()),
-            None => self.create_gen(c).await?,
+            None => {
+                self.forget(c);
+                if after.is_some() {
+                    return Err(c.conflict(None, after).into());
+                }
+                self.create_gen(c).await?
+            }
         };
-        let end = self.find_end(c, &id).await?;
-        if end.cursor != after {
-            return Err(c.conflict(end.cursor, after).into());
-        }
+        // The remembered end of this generation at `after` gives the next page's key; a listing gives it otherwise.
+        let end = match self.remembered(c, &id) {
+            Some(end) if end.cursor == after => end,
+            _ => {
+                let end = self.find_end(c, &id).await?;
+                self.remember(c, &id, end);
+                if end.cursor != after {
+                    return Err(c.conflict(end.cursor, after).into());
+                }
+                end
+            }
+        };
         let options = PutMode::Create.into();
-        match self.store.put_opts(&c.page(&id, end.next), PutPayload::from(page.to_vec()), options).await {
+        match self.store.put_opts(&c.page(&id, end.next), PutPayload::from(object.to_vec()), options).await {
             Ok(_) => {}
             Err(Error::AlreadyExists { .. }) => {
-                if self.read_page(c, &id, end.next).await?.call != call {
+                if self.read_page(c, &id, end.next).await?.call != page.call {
+                    self.forget(c);
                     let message =
                         format!("logs of {}: another append stored the page after {} first", c.name, show(after));
                     return Err(OutputError::new(OutputErrorKind::Conflict, message).into());
@@ -277,7 +420,10 @@ impl ObjectOutputStore {
         if self.read_gen(c).await?.as_deref() != Some(id.as_str()) {
             return Err(Fail::Restart);
         }
-        Ok(end.lines + lines)
+        let lines = page.lines.len() as u64;
+        let stored = End { cursor: Some(*page.next), lines: end.lines + lines, next: end.next.after(lines) };
+        self.remember(c, &id, stored);
+        Ok(stored.lines)
     }
 
     /// One try of `read_logs`, from the block of `from` on, up to the first gap.
@@ -423,9 +569,9 @@ impl OutputStore for ObjectOutputStore {
     ) -> Result<u64, OutputError> {
         let c = self.container(container)?;
         let call = new_id();
-        let object = PageOut { call: &call, next: &page.next, lines: &page.lines };
-        let object = serde_json::to_vec(&object).map_err(|e| c.other(format!("a page is not JSON: {e}")))?;
-        tries!(c, self.append_once(&c, after.copied(), &call, &object, page.lines.len() as u64))
+        let page = PageOut { call: &call, next: &page.next, lines: &page.lines };
+        let object = serde_json::to_vec(&page).map_err(|e| c.other(format!("a page is not JSON: {e}")))?;
+        tries!(c, self.append_once(&c, after.copied(), &page, &object))
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
@@ -459,6 +605,14 @@ impl OutputStore for ObjectOutputStore {
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
         let c = self.container(container)?;
+        self.remove_container(&c).await
+    }
+}
+
+impl ObjectOutputStore {
+    /// `remove` of `c`: forgets its log end, deletes `gen`, then the objects of every other generation.
+    async fn remove_container(&self, c: &Keys<'_>) -> Result<(), OutputError> {
+        self.forget(c);
         match self.store.delete(&c.gen_key()).await {
             Ok(()) | Err(Error::NotFound { .. }) => {}
             Err(error) => return Err(c.failed("deleting the generation", Call::Delete, error)),
@@ -469,7 +623,7 @@ impl OutputStore for ObjectOutputStore {
         if listed.is_empty() {
             return Ok(());
         }
-        let live = self.read_gen(&c).await?.map(|id| c.generation(&id));
+        let live = self.read_gen(c).await?.map(|id| c.generation(&id));
         let gen_key = c.gen_key();
         let dead: Vec<Path> = (listed.into_iter())
             .filter(|key| *key != gen_key && live.as_ref().is_none_or(|live| !key.prefix_matches(live)))
@@ -567,6 +721,68 @@ impl Keys<'_> {
 
 /// What [`ObjectOutputStore::check_create_only`] calls itself in its errors.
 const CHECK: &str = "the create-only check of the object store";
+
+/// The error of the list of [`ObjectOutputStore::expire`], as [`map_error`] gives it.
+fn expire_failed(what: &str, error: Error) -> OutputError {
+    tracing::debug!(what, error = %error, "a call to the object store failed in expire");
+    map_error("expire", what, Call::List, &error)
+}
+
+/// Whether `last` is at least `max_age` before now; a time in the future is not.
+fn is_old(last: SystemTime, max_age: Duration) -> bool {
+    SystemTime::now().duration_since(last).is_ok_and(|age| age >= max_age)
+}
+
+/// The log ends a value and its clones remember, by container root (decisions in the type's Remembered ends).
+#[derive(Default)]
+struct Ends {
+    entries: HashMap<String, Remembered>,
+    /// The uses so far: an entry's `used` is the count at its last use.
+    uses: u64,
+}
+
+/// What a value remembers of one container: the end of its log in a generation.
+struct Remembered {
+    id: String,
+    end: End,
+    used: u64,
+}
+
+impl fmt::Debug for Ends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Ends({} remembered)", self.entries.len())
+    }
+}
+
+impl Ends {
+    /// The remembered end of the container at `root` in generation `id`; an entry of another generation goes.
+    fn get(&mut self, root: &str, id: &str) -> Option<End> {
+        if self.entries.get(root)?.id != id {
+            self.entries.remove(root);
+            return None;
+        }
+        self.uses += 1;
+        let entry = self.entries.get_mut(root)?;
+        entry.used = self.uses;
+        Some(entry.end)
+    }
+
+    /// Remembers `end` in generation `id`; a new container in a full memory drops the one used longest ago.
+    fn put(&mut self, root: &str, id: &str, end: End) {
+        if self.entries.len() >= REMEMBERED && !self.entries.contains_key(root) {
+            let oldest = self.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(root, _)| root.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.uses += 1;
+        self.entries.insert(root.to_owned(), Remembered { id: id.to_owned(), end, used: self.uses });
+    }
+
+    fn forget(&mut self, root: &str) {
+        self.entries.remove(root);
+    }
+}
 
 /// The error of a failed call of [`ObjectOutputStore::check_create_only`], as [`map_error`] gives it.
 fn probe_failed(what: &str, call: Call, error: Error) -> OutputError {
@@ -740,6 +956,7 @@ impl PageAt {
 }
 
 /// The end of a generation's log, and where its next page goes.
+#[derive(Clone, Copy, Debug)]
 struct End {
     cursor: Option<LogCursor>,
     lines: u64,

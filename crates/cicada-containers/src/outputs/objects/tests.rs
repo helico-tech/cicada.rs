@@ -9,11 +9,17 @@ use object_store::{
     CopyOptions, GetResult, ListResult, MultipartUpload, PutMultipartOptions, PutOptions, PutResult, Result as OsResult,
 };
 use tempfile::TempDir;
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 
 use super::*;
-use crate::{LogStream, check_output_store};
+use crate::{
+    ArchiveSettings, ContainerRuntime, ContainerSpec, FakeRuntime, LogArchiver, LogStream, PREFIX_LABEL,
+    check_output_store,
+};
 
 const PREFIX: &str = "outputs";
+const SECOND: Duration = Duration::from_secs(1);
 
 fn cursor(text: &str) -> LogCursor {
     text.parse().unwrap()
@@ -187,8 +193,19 @@ impl ObjectStore for Wrapped {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, OsResult<ObjectMeta>> {
-        self.log.lock().unwrap().push((Op::List, prefix.map(Path::to_string).unwrap_or_default()));
-        self.inner.list(prefix)
+        let key = prefix.map(Path::to_string).unwrap_or_default();
+        self.log.lock().unwrap().push((Op::List, key.clone()));
+        let (before, inner, prefix) = (self.before.get(), Arc::clone(&self.inner), prefix.cloned());
+        stream::once(async move {
+            if let Some(hook) = before
+                && let Some(error) = hook(Op::List, key, Arc::clone(&inner)).await
+            {
+                return stream::iter([Err(error)]).boxed();
+            }
+            inner.list(prefix.as_ref())
+        })
+        .flatten()
+        .boxed()
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> OsResult<ListResult> {
@@ -519,10 +536,13 @@ async fn an_append_that_overlaps_a_remove_runs_again_and_conflicts() {
         })
     }));
     wrapped.take();
+    // The store remembers the end of its first append, so the first try lists nothing.
     let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
     assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
-    let creates = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Create && key.contains("/log/")).count();
-    assert_eq!(creates, 1, "the second try stops at the missing generation");
+    let requests = wrapped.take();
+    let ops: Vec<Op> = requests.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, [Op::Get, Op::Create, Op::Get, Op::Get], "the second try stops at the missing generation");
+    assert!(requests[1].1.contains("/log/"), "{requests:?}");
     assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::default(), "the container reads as fresh");
     assert_eq!(store.files("Job").await.unwrap(), []);
     assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new());
@@ -571,9 +591,11 @@ async fn a_page_gone_after_already_exists_restarts_the_call() {
 
 #[tokio::test]
 async fn a_page_gone_between_list_and_get_restarts_the_call() {
-    let (wrapped, store) = wrapped();
-    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
-    store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap();
+    let (wrapped, writer) = wrapped();
+    writer.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    writer.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap();
+    // A new value remembers no end, so its `log_end` lists and reads the last page.
+    let store = ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
     let gets = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&gets);
     // The first GET of the last page finds nothing, as a `remove` deleted it meanwhile.
@@ -730,14 +752,14 @@ async fn the_cleanup_keeps_a_generation_started_after_the_switch() {
 #[tokio::test]
 async fn an_empty_block_folder_and_a_staged_file_on_disk_are_skipped() {
     let (root, inner) = local();
-    let store = ObjectOutputStore::new(inner, PREFIX);
-    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    ObjectOutputStore::new(Arc::clone(&inner), PREFIX).append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
     let container = root.path().join(PREFIX).join("containers").join(safe_name("Job"));
     let id = std::fs::read_to_string(container.join("gen")).unwrap();
     let log = container.join(&id).join("log");
     // A crashed write of page 1 left its staged file; an empty folder sorts after the block.
     std::fs::write(log.join(part(0, 0)).join(format!("{}#1", part(1, 1))), "partial").unwrap();
     std::fs::create_dir(log.join(part(7, 9))).unwrap();
+    let store = ObjectOutputStore::new(inner, PREFIX); // remembers no end: it lists
     assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
     assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap(), 2);
     assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "b".to_owned())]);
@@ -777,15 +799,38 @@ async fn each_call_makes_the_requests_of_the_table() {
     store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
     assert_eq!(wrapped.count(), 5, "the first append");
     store.append_logs("Job", Some(&cursor("1:1")), &page(&["b", "c"], "2:2")).await.unwrap();
-    assert_eq!(wrapped.count(), 6, "an append");
+    let ops: Vec<Op> = wrapped.take().into_iter().map(|(op, _)| op).collect();
+    assert_eq!(ops, [Op::Get, Op::Create, Op::Get], "a remembered append: no list");
     store.log_end("Job").await.unwrap();
-    assert_eq!(wrapped.count(), 4, "log_end");
+    let ops: Vec<Op> = wrapped.take().into_iter().map(|(op, _)| op).collect();
+    assert_eq!(ops, [Op::Get, Op::Get], "a remembered log_end: the generation and a head of the next page");
     assert_eq!(store.read_logs("Job", 0, 10).await.unwrap().len(), 3);
     assert_eq!(wrapped.count(), 3 + 2, "read_logs of two pages");
     assert_eq!(store.read_logs("Job", 1, 1).await.unwrap().len(), 1);
     assert_eq!(wrapped.count(), 3 + 1, "read_logs of one page");
     store.read_logs("Job", 0, 0).await.unwrap();
     assert_eq!(wrapped.count(), 0, "read_logs with limit 0");
+
+    // New values on the same store remember nothing: a cold `log_end`, and a cold append.
+    let cold = || ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
+    assert_eq!(cold().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3));
+    assert_eq!(wrapped.count(), 4, "a cold log_end");
+    assert_eq!(cold().append_logs("Job", Some(&cursor("2:2")), &page(&["d"], "3:1")).await.unwrap(), 4);
+    assert_eq!(wrapped.count(), 6, "a cold append");
+    let warmed = cold();
+    warmed.log_end("Job").await.unwrap();
+    wrapped.take();
+    assert_eq!(warmed.append_logs("Job", Some(&cursor("3:1")), &page(&[], "4:0")).await.unwrap(), 4);
+    assert_eq!(wrapped.count(), 3, "a cold log_end writes the end the next append uses; an empty page too");
+    assert_eq!(warmed.append_logs("Job", Some(&cursor("4:0")), &page(&["e"], "5:1")).await.unwrap(), 5);
+    assert_eq!(wrapped.count(), 3, "after an empty page");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5));
+    assert_eq!(wrapped.count(), 2 + 3, "a remembered log_end that finds another value's page lists");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5));
+    assert_eq!(wrapped.count(), 2, "and remembers the new end");
+    let texts: Vec<String> = store.read_logs("Job", 0, 10).await.unwrap().into_iter().map(|s| s.line.text).collect();
+    assert_eq!(texts, ["a", "b", "c", "d", "e"]);
+    wrapped.take();
 
     store.put_file("Files", &CopyFile::new("/out/a", "x")).await.unwrap();
     assert_eq!(wrapped.count(), 3, "the first put_file");
@@ -815,6 +860,388 @@ async fn each_call_makes_the_requests_of_the_table() {
     assert!(store.put_file("Job", &CopyFile::new("../x", "x")).await.is_err());
     assert!(store.read_file("Job", "/out/../../x").await.is_err());
     assert_eq!(wrapped.count(), 0, "invalid input makes no request");
+}
+
+// ---- The remembered end ----
+
+/// The kinds of the requests since the last call.
+fn ops(wrapped: &Wrapped) -> Vec<Op> {
+    wrapped.take().into_iter().map(|(op, _)| op).collect()
+}
+
+#[tokio::test]
+async fn two_values_as_two_nodes_keep_each_line_once() {
+    let (wrapped, a) = wrapped();
+    let b = ObjectOutputStore::new(Arc::clone(&wrapped.inner), PREFIX);
+    a.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    b.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap();
+    let before = keys(&wrapped.inner).await;
+    wrapped.take();
+    // A remembers the end after its own page, which B's page follows now.
+    let error = a.append_logs("Job", Some(&cursor("1:1")), &page(&["stale"], "9:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
+    assert_eq!(ops(&wrapped), [Op::Get, Op::Create, Op::Get], "the generation, the create, the page found there");
+    assert_eq!(keys(&wrapped.inner).await, before, "nothing stored");
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(wrapped.count(), 4, "the collision dropped A's end");
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(wrapped.count(), 2, "and the cold log_end remembered B's");
+
+    // With no collision first, A's log_end finds B's page and lists.
+    b.append_logs("Job", Some(&cursor("2:1")), &page(&["c"], "3:1")).await.unwrap();
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("3:1")), 3));
+    assert_eq!(wrapped.count(), 5);
+    assert_eq!(a.append_logs("Job", Some(&cursor("3:1")), &page(&["d"], "4:1")).await.unwrap(), 4);
+    assert_eq!(wrapped.count(), 3);
+    assert_eq!(b.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("4:1")), 4));
+    assert_eq!(
+        texts(&a, "Job", 0, 10).await,
+        [(0, "a".to_owned()), (1, "b".to_owned()), (2, "c".to_owned()), (3, "d".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_remove_by_another_value_makes_a_remembered_append_a_conflict_that_writes_nothing() {
+    let (wrapped, a) = wrapped();
+    a.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    ObjectOutputStore::new(Arc::clone(&wrapped.inner), PREFIX).remove("Job").await.unwrap();
+    wrapped.take();
+    let error = a.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
+    assert_eq!(ops(&wrapped), [Op::Get], "the generation is gone: no write");
+    assert_eq!(keys(&wrapped.inner).await, Vec::<String>::new());
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::default());
+    assert_eq!(wrapped.count(), 1);
+    assert_eq!(a.append_logs("Job", None, &page(&["new"], "1:1")).await.unwrap(), 1);
+    assert_eq!(wrapped.count(), 5, "a first append in a new generation");
+}
+
+#[tokio::test]
+async fn a_generation_changed_during_a_remembered_append_lists_and_conflicts() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    // Between the page's create and the second read of `gen`, another node removes the container and writes afresh.
+    wrapped.after.set(once(Op::Create, "/log/", |_, inner| {
+        Box::pin(async move {
+            let other = ObjectOutputStore::new(inner, PREFIX);
+            other.remove("Job").await.unwrap();
+            other.append_logs("Job", None, &page(&["fresh"], "7:1")).await.unwrap();
+            None
+        })
+    }));
+    wrapped.take();
+    let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
+    assert_eq!(error.message, "logs of Job: the stored cursor is 7:1, not 1:1");
+    let tries = [Op::Get, Op::Create, Op::Get, Op::Get, Op::List, Op::List, Op::Get];
+    assert_eq!(ops(&wrapped), tries, "the remembered try, then a try that lists");
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("7:1")), 1));
+    assert_eq!(wrapped.count(), 2, "a Conflict that a listing found keeps the end it found");
+    assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "fresh".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_error_drops_the_remembered_end() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    let timed_out = |_, _| Box::pin(async { Some(generic(io::Error::from(io::ErrorKind::TimedOut))) }) as BoxFuture<_>;
+    wrapped.before.set(once(Op::Get, "/log/", timed_out));
+    assert_eq!(store.log_end("Job").await.unwrap_err().kind, OutputErrorKind::Unavailable);
+    wrapped.take();
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(wrapped.count(), 4, "cold");
+}
+
+#[tokio::test]
+async fn more_containers_than_the_bound_drop_the_one_used_longest_ago() {
+    let (wrapped, store) = wrapped();
+    for i in 0..=REMEMBERED {
+        store.append_logs(&format!("c{i}"), None, &page(&["x"], "1:1")).await.unwrap();
+    }
+    assert_eq!(store.ends().entries.len(), REMEMBERED);
+    wrapped.take();
+    store.append_logs("c0", Some(&cursor("1:1")), &page(&["y"], "2:1")).await.unwrap();
+    assert_eq!(wrapped.count(), 6, "the first container is cold again");
+    store.append_logs(&format!("c{REMEMBERED}"), Some(&cursor("1:1")), &page(&["y"], "2:1")).await.unwrap();
+    assert_eq!(wrapped.count(), 3, "the last is remembered");
+    assert_eq!(store.ends().entries.len(), REMEMBERED);
+}
+
+#[tokio::test]
+async fn clones_share_the_remembered_ends() {
+    let (wrapped, store) = wrapped();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    wrapped.take();
+    assert_eq!(store.clone().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(wrapped.count(), 2);
+}
+
+/// Creates and starts the container `name` with the label of the archiver's prefix `ci-`.
+async fn labelled(fake: &FakeRuntime, name: &str) {
+    let mut spec = ContainerSpec::new(name, "alpine:3");
+    spec.labels.insert(PREFIX_LABEL.into(), "ci-".into());
+    fake.create(&spec).await.unwrap();
+    fake.start(name).await.unwrap();
+}
+
+/// Adds lines `texts` to the log of `name`, stamped at the Unix second `second`.
+fn push(fake: &FakeRuntime, name: &str, second: i64, texts: &[String]) {
+    for text in texts {
+        fake.push_log(name, LogLine::new(cicada::time::from_micros(second * 1_000_000), LogStream::Out, text));
+    }
+}
+
+/// A running archiver of the prefix `ci-` into `store`; send to stop it, then await the handle.
+fn archiver(fake: &FakeRuntime, store: &ObjectOutputStore) -> (tokio::sync::oneshot::Sender<()>, JoinHandle<()>) {
+    let archiver =
+        LogArchiver::new(Arc::new(fake.clone()), Arc::new(store.clone()), "ci-", ArchiveSettings::new()).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(archiver.run(async move {
+        let _ = stopped.await;
+    }));
+    (stop, handle)
+}
+
+fn strings(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|t| (*t).to_owned()).collect()
+}
+
+/// Rounds run at 0 s, 2 s, 4 s and so on; the test looks at odd seconds.
+#[tokio::test(start_paused = true)]
+async fn archiver_rounds_cost_fewer_requests_with_a_remembered_end() {
+    let fake = FakeRuntime::new();
+    labelled(&fake, "ci-1").await;
+    push(&fake, "ci-1", 100, &strings(&["a", "b"]));
+    let (wrapped, store) = wrapped();
+    let (stop, handle) = archiver(&fake, &store);
+    sleep(SECOND).await;
+    assert_eq!(wrapped.count(), 1 + 5, "nothing stored, then a first append");
+    sleep(2 * SECOND).await;
+    assert_eq!(ops(&wrapped), [Op::Get, Op::Get], "an idle round: no list");
+    push(&fake, "ci-1", 101, &strings(&["c"]));
+    sleep(2 * SECOND).await;
+    assert_eq!(wrapped.count(), 2 + 3, "a round with new lines");
+    stop.send(()).unwrap();
+    handle.await.unwrap();
+
+    // A new value, as after a restart of the node.
+    push(&fake, "ci-1", 102, &strings(&["d"]));
+    let restarted = ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
+    let (stop, handle) = archiver(&fake, &restarted);
+    sleep(SECOND).await;
+    assert_eq!(wrapped.count(), 4 + 3, "a cold round with one page: its log_end remembers the end");
+    sleep(2 * SECOND).await;
+    assert_eq!(wrapped.count(), 2, "then an idle round");
+    stop.send(()).unwrap();
+    handle.await.unwrap();
+    let all = [(0, "a"), (1, "b"), (2, "c"), (3, "d")].map(|(n, t)| (n, t.to_owned()));
+    assert_eq!(texts(&store, "ci-1", 0, 10).await, all);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_archivers_with_two_values_store_every_line_once() {
+    let fake = FakeRuntime::new();
+    labelled(&fake, "ci-1").await;
+    labelled(&fake, "ci-2").await;
+    let inner = memory();
+    let (one, two) = (ObjectOutputStore::new(Arc::clone(&inner), PREFIX), ObjectOutputStore::new(inner, PREFIX));
+    let (stop_one, one_handle) = archiver(&fake, &one);
+    let (stop_two, two_handle) = archiver(&fake, &two);
+    let mut expected = Vec::new();
+    for second in 0..10 {
+        let texts: Vec<String> = (0..3).map(|i| format!("{second}-{i}")).collect();
+        push(&fake, "ci-1", 100 + second, &texts);
+        push(&fake, "ci-2", 100 + second, &texts);
+        expected.extend(texts);
+        sleep(2 * SECOND).await;
+    }
+    sleep(6 * SECOND).await;
+    for name in ["ci-1", "ci-2"] {
+        let stored: Vec<String> = texts(&one, name, 0, 1000).await.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(stored, expected, "{name}");
+        assert_eq!(one.log_end(name).await.unwrap(), two.log_end(name).await.unwrap());
+    }
+    stop_one.send(()).unwrap();
+    stop_two.send(()).unwrap();
+    one_handle.await.unwrap();
+    two_handle.await.unwrap();
+}
+
+// ---- expire ----
+
+/// The prefix of the expire tests: not a word their messages hold.
+const TENANT: &str = "tenant";
+
+fn days(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+/// Sets the modification time of the file at `path`, or of every file under the folder at `path`, to `days` ago.
+fn age(path: &std::path::Path, days: u64) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            age(&entry.unwrap().path(), days);
+        }
+    } else {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+    }
+}
+
+/// The folder of `container` on disk under [`TENANT`].
+fn folder(root: &TempDir, container: &str) -> std::path::PathBuf {
+    root.path().join(TENANT).join("containers").join(safe_name(container))
+}
+
+/// A store with a retention of 30 days under [`TENANT`] on a wrapped `LocalFileSystem`, and one without a retention.
+fn expiring() -> (TempDir, Arc<Wrapped>, ObjectOutputStore, ObjectOutputStore) {
+    let (root, inner) = local();
+    let wrapped = Wrapped::new(inner);
+    let plain = ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, TENANT);
+    let store = plain.clone().with_retention_days(days(30));
+    (root, wrapped, store, plain)
+}
+
+/// Stores a page and a file of `container`.
+async fn fill(store: &ObjectOutputStore, container: &str) {
+    store.append_logs(container, None, &page(&["x"], "1:1")).await.unwrap();
+    store.put_file(container, &CopyFile::new("/out/a", "x")).await.unwrap();
+}
+
+/// The keys of the object store under the root of `container`.
+async fn keys_of(store: &Arc<dyn ObjectStore>, container: &str) -> Vec<String> {
+    let safe = safe_name(container);
+    keys(store).await.into_iter().filter(|key| key.contains(&format!("/{safe}/"))).collect()
+}
+
+#[tokio::test]
+async fn expire_removes_containers_past_the_retention() {
+    let (root, wrapped, store, plain) = expiring();
+    assert_eq!(store.expire().await.unwrap(), 0, "nothing under containers/");
+    for name in ["Old", "Fresh"] {
+        fill(&store, name).await;
+    }
+    age(&folder(&root, "Old"), 31);
+    age(&folder(&root, "Fresh"), 29);
+    wrapped.take();
+    assert_eq!(plain.expire().await.unwrap(), 0, "no retention removes nothing");
+    assert_eq!(wrapped.count(), 0, "and makes no request");
+    assert!(store.ends().entries.keys().any(|root| root.contains(&safe_name("Old"))), "the store remembers Old");
+
+    assert_eq!(store.expire().await.unwrap(), 1);
+    let one_list_then_a_remove = [Op::List, Op::List, Op::Delete, Op::List, Op::Get, Op::Delete, Op::Delete];
+    assert_eq!(ops(&wrapped), one_list_then_a_remove, "the containers, Old again, its remove and its 2 objects");
+    assert_eq!(keys_of(&wrapped.inner, "Old").await, Vec::<String>::new());
+    assert!(!store.ends().entries.keys().any(|root| root.contains(&safe_name("Old"))), "its end is forgotten");
+    assert_eq!(keys_of(&wrapped.inner, "Fresh").await.len(), 3, "gen, a page and a file");
+    assert_eq!(store.log_end("Fresh").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Old").await.unwrap(), LogEnd::default());
+}
+
+#[tokio::test]
+async fn expire_keeps_a_long_live_log() {
+    let (root, wrapped, store, _) = expiring();
+    store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
+    store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap();
+    age(&folder(&root, "Job"), 40);
+    let id = std::fs::read_to_string(folder(&root, "Job").join("gen")).unwrap();
+    age(&folder(&root, "Job").join(&id).join("log").join(part(0, 0)).join(part(1, 1)), 1);
+    assert_eq!(store.expire().await.unwrap(), 0);
+    assert_eq!(keys_of(&wrapped.inner, "Job").await.len(), 3);
+}
+
+#[tokio::test]
+async fn expire_removes_a_container_of_dead_objects_and_leaves_what_is_not_a_container() {
+    let (root, wrapped, store, _) = expiring();
+    let inner = Arc::clone(&wrapped.inner);
+    let dead = format!("{TENANT}/containers/{}/{}", safe_name("Dead"), new_id());
+    let others = [
+        format!("{TENANT}/containers/notes/kept"),
+        format!("{TENANT}/containers/stray-0123456789abcdef"),
+        format!("{TENANT}/probes/{}", new_id()),
+        "elsewhere/kept".to_owned(),
+        format!("{TENANT}-other/containers/{}/gen", safe_name("Job")),
+    ];
+    let page_key = format!("{dead}/log/{}/{}", part(0, 0), part(0, 0));
+    for key in others.iter().chain([&page_key, &format!("{dead}/files/{}", hex(b"/out/a"))]) {
+        inner.put(&Path::from(key.as_str()), PutPayload::from_static(b"x")).await.unwrap();
+    }
+    age(root.path(), 40);
+    assert_eq!(store.expire().await.unwrap(), 1, "the container without a generation");
+    assert_eq!(keys_of(&inner, "Dead").await, Vec::<String>::new());
+    let kept = [
+        "elsewhere/kept".to_owned(),
+        format!("{TENANT}-other/containers/{}/gen", safe_name("Job")),
+        format!("{TENANT}/containers/notes/kept"),
+        format!("{TENANT}/containers/stray-0123456789abcdef"),
+        format!("{TENANT}/probes/<gen>"), // `keys` writes every id so
+    ];
+    assert_eq!(keys(&inner).await, kept);
+}
+
+#[tokio::test]
+async fn expire_keeps_a_container_written_before_its_second_look_and_skips_one_removed() {
+    let (root, wrapped, store, _) = expiring();
+    fill(&store, "Written").await;
+    fill(&store, "Removed").await;
+    age(root.path(), 31);
+    let written: &'static str = safe_name("Written").leak();
+    let removed: &'static str = safe_name("Removed").leak();
+    let hooks = [
+        once(Op::List, written, |_, inner| {
+            Box::pin(async move {
+                let other = ObjectOutputStore::new(inner, TENANT);
+                other.put_file("Written", &CopyFile::new("/out/b", "late")).await.unwrap();
+                None
+            })
+        }),
+        once(Op::List, removed, |_, inner| {
+            Box::pin(async move {
+                ObjectOutputStore::new(inner, TENANT).remove("Removed").await.unwrap();
+                None
+            })
+        }),
+    ];
+    wrapped.before.set(Arc::new(move |op, key, inner| {
+        let (first, second) = (hooks[0](op, key.clone(), Arc::clone(&inner)), hooks[1](op, key, inner));
+        Box::pin(async move { first.await.or(second.await) })
+    }));
+    assert_eq!(store.expire().await.unwrap(), 0, "one written, one removed by another node: neither counts");
+    assert_eq!(store.files("Written").await.unwrap().len(), 2);
+    assert_eq!(keys_of(&wrapped.inner, "Removed").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_failed_removal_lets_expire_remove_the_rest_and_names_no_key() {
+    let (root, wrapped, store, _) = expiring();
+    fill(&store, "Denied").await;
+    fill(&store, "Gone").await;
+    age(root.path(), 31);
+    let denied: &'static str = safe_name("Denied").leak();
+    let host = root.path().to_string_lossy().into_owned();
+    wrapped.before.set(Arc::new(move |op, key, _| {
+        let refuse = op == Op::Delete && key.contains(denied);
+        let path = format!("{host}/{key}");
+        Box::pin(async move { refuse.then(|| Error::PermissionDenied { path: path.clone(), source: path.into() }) })
+    }));
+    let error = store.expire().await.unwrap_err();
+    assert_eq!(error.kind, OutputErrorKind::Other);
+    assert_eq!(error.message, format!("expire: outputs of {denied}: deleting the generation: permission denied"));
+    assert_eq!(keys_of(&wrapped.inner, "Gone").await, Vec::<String>::new(), "the other old container went");
+    assert_eq!(keys_of(&wrapped.inner, "Denied").await.len(), 3);
+
+    let host = root.path().to_string_lossy().into_owned();
+    wrapped.before.set(once(Op::List, "containers", move |key, _| {
+        let path = format!("{host}/{key}");
+        Box::pin(async move { Some(Error::PermissionDenied { path: path.clone(), source: path.into() }) })
+    }));
+    let listing = store.expire().await.unwrap_err();
+    assert_eq!(listing.message, "expire: listing the containers: permission denied");
+    for message in [error.message, listing.message] {
+        assert!(!message.contains(TENANT), "{message}");
+        assert!(!message.contains("containers/"), "{message}");
+        assert!(!message.contains(root.path().to_string_lossy().as_ref()), "{message}");
+    }
 }
 
 // ---- Review round 1 ----

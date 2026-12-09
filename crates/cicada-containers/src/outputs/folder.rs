@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LogEnd, NAME_HASH, NAME_PREFIX, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine,
-    check_container_name, clean_output_path, hex, safe_name,
+    LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
+    hex, is_safe_name, safe_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -449,18 +449,6 @@ fn is_old(folder: &Path, max_age: Duration) -> io::Result<bool> {
         return Ok(false);
     };
     Ok(SystemTime::now().duration_since(last).is_ok_and(|age| age >= max_age))
-}
-
-/// Whether `name` is one [`safe_name`] can make: `[a-z0-9][a-z0-9_.-]{0,63}-[0-9a-f]{16}`.
-fn is_safe_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    let Some(split) = bytes.len().checked_sub(NAME_HASH + 1) else { return false };
-    let (prefix, suffix) = bytes.split_at(split);
-    (1..=NAME_PREFIX).contains(&prefix.len())
-        && matches!(prefix[0], b'a'..=b'z' | b'0'..=b'9')
-        && prefix.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
-        && suffix[0] == b'-'
-        && suffix[1..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The lock of a container folder, shared by every store value in the process.
