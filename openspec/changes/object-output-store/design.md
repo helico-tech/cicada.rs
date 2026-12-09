@@ -64,7 +64,7 @@ Every method checks the name, and the path, first, and makes no request for inva
 | --- | --- | --- |
 | `log_end` | find the end: `first + lines`, `next` | 4; 1 when nothing is stored |
 | `append_logs` | the steps below | 6; first 5; on a collision +1 |
-| `read_logs` | GET `C/gen`; list blocks; list the block of `from`; GET each page in range | 3 + pages; `limit` 0: 0 |
+| `read_logs` | GET `C/gen`; list blocks; list the range's blocks (below); GET pages | 3 + pages + 1 per block crossed |
 | `put_file` | GET or create `C/gen`; `Overwrite` the file | 2; first write 3 |
 | `files` | GET `C/gen`; list `files/`; ranged GET of each header, 16 at once; sort | 2 + files |
 | `read_file` | GET `C/gen`; GET the file; check its header path | 2 |
@@ -87,9 +87,11 @@ cause counted together: what would start a fourth, such as a third changed `C/ge
 `files` reads each header with a ranged GET of the first 4 KiB; without a newline in it (a long path, or one whose JSON
 escapes make it long) it reads the next ranges, doubling, until the newline. The ranges stop at the object's size from
 the listing, as a range that starts at the end fails. Only an object with no header line at all is damaged (`Other`).
-`read_logs` checks that each page's `first` follows the page before; a gap means a `remove` is deleting pages, and it
-returns the lines up to the gap, a state that once existed. A list costs 1 request per 1000 keys, so the costs stay flat
-up to a million pages. Deletes go through `delete_stream`: 1000 per request on S3, 256 on Azure, one each on disk.
+`read_logs` lists the block of `from`; when `limit` runs past a block's end it goes on into the next block, at 1 extra
+list per block crossed. With `limit` 0 it makes no request. It checks that each page's `first` follows the page before;
+a gap means a `remove` is deleting pages, and it returns the lines up to the gap, a state that once existed. A list
+costs 1 request per 1000 keys, so the costs stay flat up to a million pages. Deletes go through `delete_stream`: 1000
+per request on S3, 256 on Azure, one each on disk.
 
 ## Decisions
 
