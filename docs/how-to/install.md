@@ -23,10 +23,11 @@ schemars = "1.2.3"
 | Mount the API | Add `cicada-axum` from the same tag |
 | Use ready-made actors | Add `cicada-actors` from the same tag |
 | Run containers | Add `cicada-containers` from the same tag with `features = ["docker"]` for `DockerRuntime`; `features = ["testing"]` in dev dependencies for `FakeRuntime` ([guide](../guide/containers.md)) |
+| Share container outputs between nodes | From 0.33.2, enable `objects` on `cicada-containers` for `ObjectOutputStore`, or `objects-aws` or `objects-azure` for S3 or Azure Blob ([guide](../guide/containers.md#share-outputs-between-nodes)) |
 | Test actors | Add `cicada-test` as a dev dependency and `tokio` with `test-util` |
 | Use the terminal UI | Enable `tui` on `cicada-app` |
 
-No store, terminal, Docker or testing feature is enabled by default. An HTTP worker needs no store feature.
+No store, terminal, Docker, object store or testing feature is enabled by default. An HTTP worker needs no store feature.
 In a workspace, place shared entries under `[workspace.dependencies]` and inherit them from each package.
 
 ## Dependencies and lockfiles

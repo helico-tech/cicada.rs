@@ -281,6 +281,18 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.33.2
+
+Version 0.33.2 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change.
+`cicada-containers` gains `ObjectOutputStore` behind the new features `objects`, `objects-aws` and `objects-azure`
+([ADR 0095](../adr/0095-an-object-store-layout-for-container-outputs.md),
+[ADR 0096](../adr/0096-a-create-only-check-for-object-output-stores.md)): container outputs on an object store that
+several nodes share ([share outputs between nodes](../guide/containers.md#share-outputs-between-nodes)). A host that
+turns on none of them builds as before. A host that moves from `FolderOutputStore` copies nothing: the outputs already
+kept stay in the folder, the new store starts empty, and the `LogArchiver` stores each running container's log in it
+from the start. Call `check_create_only` once at start, before the first write. With `objects`, object_store brings in
+`humantime`, which `cargo deny` flags as RUSTSEC-2026-0542 only for wrapping chrono; Cicada's `deny.toml` accepts it.
+
 ## Upgrade to 0.33.1
 
 Version 0.33.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. Every

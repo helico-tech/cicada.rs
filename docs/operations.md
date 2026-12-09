@@ -220,7 +220,9 @@ daemon. When only some nodes do, host the job's type only there, or pin its acto
 `CreateOptions::pinned_to`. A node that reaches another daemon sees the container missing and ends it `failed`, or
 creates a second one there; the actor cannot tell. A `FolderOutputStore` root is written by one process: keep it on one
 node, host or pin there the container actors that write it, and run their log archiver there. A root on a mount shared
-by several nodes is not supported ([keep outputs in a folder](guide/containers.md#keep-outputs-in-a-folder)).
+by several nodes is not supported ([keep outputs in a folder](guide/containers.md#keep-outputs-in-a-folder)). From
+0.33.2 an `ObjectOutputStore` on an object store that every node reaches has no such limit
+([share outputs between nodes](guide/containers.md#share-outputs-between-nodes)).
 
 An image pull and the stop grace run inside one turn: set the job's `ContainerJob::MAX_TURN` above both. Once a job sets
 one, the node's `--max-turn` does not change that type's limit. Keep the log target

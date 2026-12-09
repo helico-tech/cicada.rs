@@ -9,7 +9,9 @@
 
 No other Cicada crate depends on it ([ADR 0056](../adr/0056-shared-external-resource-crates.md)). Add it from the
 same tag as the other crates ([install](../how-to/install.md#choose-the-crates)): `features = ["docker"]` for
-`DockerRuntime`, and `features = ["testing"]` in dev-dependencies for `FakeRuntime`.
+`DockerRuntime`, `features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (from 0.33.2;
+`objects-aws` or `objects-azure` for S3 or Azure Blob), and `features = ["testing"]` in dev-dependencies for
+`FakeRuntime`.
 
 The crate's rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
 and [`tests/actor.rs`](../../crates/cicada-containers/tests/actor.rs) tests the container actor end to end.
@@ -746,7 +748,7 @@ Mind these limits:
 
 - An actor deleted before its due time leaves its outputs: call `OutputStore::remove` with the container's name
   (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; `FolderOutputStore`
-  expires them, as below, and a store of your own lists them itself.
+  expires them, as below, `ObjectOutputStore` keeps them until `remove`, and a store of your own lists them itself.
 - A container removed before 0.23.0, or by an actor without a store or a retention, gets no due time.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
 
@@ -821,8 +823,10 @@ beside it, stay. It tries every folder, then fails with the first error. Without
 A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore` (from
 0.22.1), keyed by the container's name, so one store serves every job. Use it as `Arc<dyn OutputStore>`. A
 [`LogArchiver`](#archive-the-logs) fills it with the logs of a job's containers. From 0.32.0 use
-[`FolderOutputStore`](#keep-outputs-in-a-folder) in production: files under a folder, one folder per container. A
-store of your own, such as a database table, follows the rules of [one write](#one-write-for-lines-and-cursor) and
+[`FolderOutputStore`](#keep-outputs-in-a-folder) in production: files under a folder, one folder per container, on one
+node. From 0.33.2 [`ObjectOutputStore`](#share-outputs-between-nodes) (feature `objects`) keeps them on an object store
+that several nodes share, such as [S3 or Azure Blob](#keep-outputs-on-s3-or-azure-blob). A store of your own, such
+as a database table, follows the rules of [one write](#one-write-for-lines-and-cursor) and
 [names and paths](#names-and-paths), and is [tested](#test-a-store) like Cicada's.
 
 | Method | What it does |
@@ -914,6 +918,151 @@ case-insensitive file system. The layout is stable, as later versions keep readi
 - **Errors.** A failed file operation is `Unavailable`; a damaged `files.json` (not JSON, or a bad hash) and a missing
   blob are `Other`. Messages name the container, never a path on the host.
 - **Size.** Each call reads the container's whole log file: fine up to tens of MB per log.
+
+### Share outputs between nodes
+
+`ObjectOutputStore` (from 0.33.2, feature `objects` of `cicada-containers`) keeps the outputs on an object store that
+every node reaches, so a run placed on another node keeps outputs the first can read. The host builds and configures
+the object store with the re-exported `cicada_containers::object_store` (0.14), so Cicada holds no credential and both
+use one version, and gives it with a prefix: `ObjectOutputStore::new(Arc::new(store), "outputs")` touches nothing until
+a call. Every value on the same object store and prefix, on any node, shares the outputs, and the guard of
+[one write](#one-write-for-lines-and-cursor) holds between nodes: two writers after one cursor give one `Ok` and one
+`Conflict`, and the `Conflict` stores nothing. This keeps a file on object_store's in-memory store and checks the rules:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@10
+# Ok(())
+# }
+-->
+```rust
+use std::sync::Arc;
+
+use cicada_containers::object_store::memory::InMemory;
+use cicada_containers::{CopyFile, ObjectOutputStore, OutputStore, check_output_store};
+
+let store = ObjectOutputStore::new(Arc::new(InMemory::new()), "outputs");
+store.put_file("Job", &CopyFile::new("/out/report.txt", "done")).await?;
+assert_eq!(store.read_file("Job", "/out/report.txt").await?.unwrap().contents, b"done");
+
+check_output_store(&store).await; // the rules of the trait hold
+```
+
+On one machine, or in a test, use
+`LocalFileSystem::new_with_prefix(folder)?.with_fsync(true).with_automatic_cleanup(true)`: fsync puts each write on
+disk before the call returns, and cleanup removes the empty folders that `remove` leaves. Deletes are not synced, so a
+power loss can bring back a deleted object; the trait promises all or nothing after a crash of the process. The
+layout is stable and in the rustdoc of `ObjectOutputStore`
+([ADR 0095](../adr/0095-an-object-store-layout-for-container-outputs.md)): one object per log page, created only if
+absent under a key the page before fixes, a `gen` object whose delete makes `remove` one write, and one object per
+file under the SHA-256 of its path.
+
+- **Create-only writes.** The guard rests on `PutMode::Create` (create only if absent). A backend without it, such as
+  `HttpStore`, fails every append and every first write of a container with `Other`, its message naming create-only
+  writes, so the guard is never lost silently. A backend that ignores it would overwrite and lose lines without an
+  error: [check it at start](#keep-outputs-on-s3-or-azure-blob).
+- **Reads see every write.** The backend must give read-after-write and lists that show every completed write, as
+  `InMemory`, `LocalFileSystem`, S3, Azure Blob and GCS do.
+- **Two folders are the store's.** `remove` deletes every object under the container's folder in
+  `<prefix>/containers/`, and `<prefix>/probes/` holds the check's probe: keep nothing of your own there. Other data
+  under the prefix stays.
+- **No expire.** Unlike [`expire`](#retention) of `FolderOutputStore`, the outputs of a container whose actor was
+  deleted stay until `remove`: call it when you delete the actor. A lifecycle rule by age on the bucket deletes each
+  object at that age, old pages of a live log included: give it more days than the longest run.
+- **Requests.** `log_end` 4 (1 when nothing is stored), `append_logs` 6 (5 for the first), `read_logs` 3, one per page
+  it reads and one list per block of 1000 pages crossed, `put_file` 2 (3 for a container's first write), `files` 2 and
+  one per file (more for a header over 4 KiB), `read_file` 2, `remove` 3 and the deletes (2 when nothing is stored).
+  There is no cache: a running container costs 4 requests per round of the `LogArchiver` (2 s), and 6 more per page of
+  new lines.
+- **Errors.** Only an I/O error of a transient kind (a timeout, an interruption, a busy or full disk, a lost
+  connection), and with `objects-aws` or `objects-azure` the [HTTP failures](#keep-outputs-on-s3-or-azure-blob) below,
+  is `Unavailable`; every other error is `Other`. A call that finds the container changed under it, such as by a
+  `remove`, runs again, and fails with `Unavailable` after 3 tries. Cicada's archiver and container actor retry both
+  kinds. Messages name the container, never a key or a host path; the full error goes to `tracing` at debug level.
+- **Versions.** The public API names `object_store` types, so Cicada moves to a new minor version of object_store only
+  in a minor release of its own.
+
+### Keep outputs on S3 or Azure Blob
+
+From 0.33.2 the features `objects-aws` and `objects-azure` of `cicada-containers` turn on object_store's S3 and Azure
+Blob backends, on the rustls the workspace already builds (no OpenSSL), and map their HTTP failures to `Unavailable`.
+Turn on these features, not `object_store/aws` or `object_store/azure` directly: with only `objects` and
+object_store's own feature the store builds, but an HTTP timeout is `Other` instead of `Unavailable`. The host builds
+the object store from its own configuration (environment, instance role, managed identity), so Cicada holds no
+credential. Call `check_create_only` once at start and stop on an error: it finds a store that would overwrite on a
+create-only write, and so lose lines without an error. On S3:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@9
+# Ok(())
+# }
+-->
+```rust,no_run
+use std::sync::Arc;
+
+use cicada_containers::ObjectOutputStore;
+use cicada_containers::object_store::aws::AmazonS3Builder;
+
+// AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or the instance's role; AWS_CONDITIONAL_PUT stays unset.
+let s3 = AmazonS3Builder::from_env().with_bucket_name("myapp-outputs").build()?;
+let store = ObjectOutputStore::new(Arc::new(s3), "outputs");
+store.check_create_only().await?; // once at start: stop when the bucket loses create-only writes
+```
+
+On Azure Blob:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@9
+# Ok(())
+# }
+-->
+```rust,no_run
+use std::sync::Arc;
+
+use cicada_containers::ObjectOutputStore;
+use cicada_containers::object_store::azure::MicrosoftAzureBuilder;
+
+// AZURE_STORAGE_ACCOUNT_NAME, and a key, a secret or the managed identity (AZURE_CLIENT_ID for a user-assigned one).
+let azure = MicrosoftAzureBuilder::from_env().with_container_name("myapp-outputs").build()?;
+let store = ObjectOutputStore::new(Arc::new(azure), "outputs");
+store.check_create_only().await?;
+```
+
+**Managed identity on Azure.** With no key, token, client secret or SAS, `MicrosoftAzureBuilder` falls back to the
+managed identity of the VM or container; set `AZURE_CLIENT_ID` (or `with_client_id`) for a user-assigned one. On AKS
+with workload identity, `from_env` reads `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`;
+`AZURE_CREDENTIAL_TYPE` can force `managed_identity` or `workload_identity`. The identity needs a data role on the
+container, such as Storage Blob Data Contributor. This is object_store's own path; Cicada's tests do not cover it.
+
+- **Keep conditional writes on S3.** Leave `aws_conditional_put` (`AWS_CONDITIONAL_PUT`) at its default `etag`. With
+  `disabled`, every append, every first write of a container and `check_create_only` fail with `Other` naming
+  create-only writes, before any request: nothing is lost, and nothing is stored.
+- **Another S3-compatible store** must answer `If-None-Match: *` on a PUT atomically (one of racing writers wins, the
+  others get 412 or 409), give read-after-write and list-after-write, and support `DeleteObjects`.
+  `check_create_only` proves only that the condition is honoured once, not under a race; the rest rests on the store's
+  documents. MinIO and Azurite pass the E2E class `ObjectStoreDockerTest`; AWS S3 and Azure Blob document all three.
+  S3 Express One Zone directory buckets and Azure accounts with a hierarchical namespace are not tested.
+- **The check's probe.** `check_create_only` creates `<prefix>/probes/<32 hex digits>` twice with `PutMode::Create`
+  and deletes it: 3 requests, no container touched, with the put and delete rights that `append_logs` and `remove`
+  need anyway. The store never runs it on its own. A crash before the delete, a first create that timed out after it
+  landed, or a failed delete leaves one small object there; nothing reads it and `remove` does not touch it, so delete
+  it or let a lifecycle rule do so.
+- **No credential off the cloud.** Without one, S3 tries the instance metadata endpoint and Azure a managed identity;
+  off AWS or Azure both fail only after about 3 minutes of object_store's retries, and the call is `Unavailable`. Set
+  the credential, or lower the retries: the builder's `with_retry` takes an `object_store::RetryConfig`.
+- **HTTP failures.** A failed connection, a failed request, a timeout or an interrupted request is `Unavailable`. A 401
+  or 403 (a wrong key or a missing right) and an HTTP status left after object_store's own retries (by default it
+  retries 5xx and 429 up to 10 times within 3 minutes) are `Other`. Cicada's archiver and container actor retry both.
+- **TLS.** The host's image needs CA certificates, such as `ca-certificates` on Debian: the TLS client verifies with
+  the platform's store.
+- **Versioned buckets.** Removed outputs stay as old versions until a lifecycle rule ends them.
+- **Emulators.** Never use their well-known keys (Azurite's default account, MinIO's default credentials) outside
+  tests.
 
 ### Archive the logs
 
