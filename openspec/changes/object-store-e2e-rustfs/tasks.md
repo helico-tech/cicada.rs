@@ -14,6 +14,6 @@ Fast lane, tests only. Version: the unreleased one `python3 scripts/status.py` n
   line (tests only) under the unreleased version in `CHANGELOG.md` (see builder.md, Version). `docs-handoff.md`: the
   guide's sentence that names the emulators, if any, now names RustFS. Verify: `cargo test -p cicada-examples --test
   docs`.
-- [ ] 3. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-e2e --all-targets
+- [x] 3. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-e2e --all-targets
   -- -D warnings`; `cargo deny check advisories`; the class alone as in task 1; `openspec validate
   object-store-e2e-rustfs --strict`; commit. E2E: the class `ObjectStoreDockerTest`; the batch gate runs the suite.

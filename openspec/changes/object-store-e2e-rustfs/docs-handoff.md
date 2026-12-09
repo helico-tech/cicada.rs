@@ -32,4 +32,8 @@ None.
 
 ## Status
 
-Checks: see the finishing task in `tasks.md`. All text above is proposed; no protected prose is written.
+Checks run: `CICADA_E2E=1 CICADA_E2E_ONLY=ObjectStoreDockerTest cargo test -p cicada-e2e -- --nocapture` three times,
+12 passed and 0 failed each, no `cicada-rs-e2e` container left; `cargo fmt --all --check`; `cargo clippy -p cicada-e2e
+--all-targets -- -D warnings`; `cargo deny check advisories` (ok); `cargo test -p cicada-examples --test docs` (11
+passed); `openspec validate object-store-e2e-rustfs --strict` (valid). All text above is proposed; no protected prose is
+written.
