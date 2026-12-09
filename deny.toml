@@ -5,4 +5,7 @@ ignore = [
     # chrono is unmaintained, with no fixed version. It is in the public API (timestamps in the store and the wire
     # model) and a dependency of sqlx, and no maintained successor is settled; replacing it is a change of its own.
     { id = "RUSTSEC-2026-0543", reason = "chrono: in the public API and used by sqlx; replacement is its own change" },
+    # humantime is flagged only because it wraps chrono (RUSTSEC-2026-0543 above); it is a required dependency of
+    # object_store 0.14.2, which the feature `objects` uses.
+    { id = "RUSTSEC-2026-0542", reason = "humantime: flagged only for wrapping chrono; required by object_store" },
 ]

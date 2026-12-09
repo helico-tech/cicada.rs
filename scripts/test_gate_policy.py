@@ -155,7 +155,7 @@ class PolicyTests(unittest.TestCase):
         deny = tomllib.loads((ROOT / "deny.toml").read_text())
         self.assertEqual(list(deny), ["advisories"])
         ignored = deny["advisories"]["ignore"]
-        self.assertEqual([entry["id"] for entry in ignored], ["RUSTSEC-2026-0543"])
+        self.assertEqual([entry["id"] for entry in ignored], ["RUSTSEC-2026-0543", "RUSTSEC-2026-0542"])
         self.assertTrue(all(entry["reason"].strip() for entry in ignored))
 
 

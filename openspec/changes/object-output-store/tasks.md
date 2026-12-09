@@ -34,7 +34,7 @@ Version: the unreleased one `python3 scripts/status.py` names (0.33.2 if 0.33.1 
   doctest, the intro of "Keep outputs", no `expire`, the bucket lifecycle warning, `docs/architecture.md`, the
   `AGENTS.md` map). Verify: `cargo test -p cicada-containers --features objects,testing`; `cargo test -p
   cicada-examples --test docs`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy -p cicada-containers
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features`; `cargo check -p
   cicada-containers` with each of `testing`, `docker` and `objects` alone and with none; `cargo test -p
   cicada-examples --doc` and `--test docs`; `cargo deny check advisories`; `python3 -m unittest discover -s scripts -p
