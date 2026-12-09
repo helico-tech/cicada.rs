@@ -33,8 +33,14 @@ cicada-app = { workspace = true, features = ["sqlite", "postgres"] }
 cicada-axum.workspace = true
 # The app guide's host command parses its arguments with a clap::Args type.
 clap.workspace = true
-# The guide of the container runtime builds jobs on the fake and connects to Docker (no_run blocks).
-cicada-containers = { path = "../crates/cicada-containers", features = ["testing", "docker", "objects"] }
+# The guide of the container runtime builds jobs on the fake, connects to Docker and builds S3 and Azure object stores
+# (no_run blocks).
+cicada-containers = { path = "../crates/cicada-containers", features = [
+    "testing",
+    "docker",
+    "objects-aws",
+    "objects-azure",
+] }
 cicada-otel.workspace = true
 cicada-test.workspace = true
 # tests/docs.rs writes small trees of Markdown files.

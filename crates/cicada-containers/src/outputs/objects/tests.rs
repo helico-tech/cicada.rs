@@ -866,3 +866,111 @@ async fn a_generation_gone_after_already_exists_restarts_the_call() {
     assert_eq!(gen_creates, 2, "the call ran again and started the generation");
     assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
 }
+
+// ---- S3 and Azure: the cloud errors ----
+
+#[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
+mod cloud {
+    use object_store::RetryConfig;
+    use object_store::client::{HttpError, HttpErrorKind};
+
+    use super::*;
+
+    /// A local port where nothing listens: one the system gave, then freed.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn no_retries() -> RetryConfig {
+        RetryConfig { max_retries: 0, ..RetryConfig::default() }
+    }
+
+    /// An error over an `HttpError`, as object_store's private `RetryError` is.
+    #[derive(Debug, thiserror::Error)]
+    #[error("request failed")]
+    struct Retry(#[source] HttpError);
+
+    #[test]
+    fn an_http_error_maps_by_its_kind() {
+        let c = Keys { name: "Job", root: Path::from("outputs/containers/job") };
+        let http = |kind| generic(Retry(HttpError::new(kind, std::fmt::Error)));
+        for kind in [HttpErrorKind::Connect, HttpErrorKind::Request, HttpErrorKind::Timeout, HttpErrorKind::Interrupted]
+        {
+            let mapped = c.failed("reading", Call::Get, http(kind));
+            assert_eq!(mapped.kind, OutputErrorKind::Unavailable, "{kind:?}");
+            assert!(
+                mapped.message.starts_with("outputs of Job: reading: the object store is unavailable: "),
+                "{mapped}"
+            );
+        }
+        for kind in [HttpErrorKind::Decode, HttpErrorKind::Unknown] {
+            assert_eq!(c.failed("reading", Call::Get, http(kind)).kind, OutputErrorKind::Other, "{kind:?}");
+        }
+        let decode_over_timeout =
+            generic(HttpError::new(HttpErrorKind::Decode, io::Error::from(io::ErrorKind::TimedOut)));
+        let mapped = c.failed("reading", Call::Get, decode_over_timeout);
+        assert_eq!(mapped.kind, OutputErrorKind::Unavailable, "either rule is enough");
+        for status in [
+            Error::PermissionDenied { path: "k".into(), source: "403".into() },
+            Error::Unauthenticated { path: "k".into(), source: "401".into() },
+        ] {
+            assert_eq!(c.failed("reading", Call::Get, status).kind, OutputErrorKind::Other);
+        }
+    }
+
+    #[cfg(feature = "objects-aws")]
+    fn s3(port: u16) -> object_store::aws::AmazonS3Builder {
+        object_store::aws::AmazonS3Builder::new()
+            .with_endpoint(format!("http://127.0.0.1:{port}"))
+            .with_bucket_name("outputs")
+            .with_region("us-east-1")
+            .with_access_key_id("cicada-test")
+            .with_secret_access_key("not-a-secret")
+            .with_allow_http(true)
+            .with_retry(no_retries())
+    }
+
+    #[cfg(feature = "objects-aws")]
+    #[tokio::test]
+    async fn no_server_behind_an_s3_store_is_unavailable() {
+        let store = ObjectOutputStore::new(Arc::new(s3(closed_port()).build().unwrap()), PREFIX);
+        let error = store.log_end("Job").await.unwrap_err();
+        assert_eq!(error.kind, OutputErrorKind::Unavailable, "{error}");
+    }
+
+    #[cfg(feature = "objects-azure")]
+    #[tokio::test]
+    async fn no_server_behind_an_azure_store_is_unavailable() {
+        let port = closed_port();
+        let azure = object_store::azure::MicrosoftAzureBuilder::new()
+            .with_account("cicadatest")
+            .with_access_key("bm90LWEta2V5")
+            .with_container_name("outputs")
+            .with_endpoint(format!("http://127.0.0.1:{port}/cicadatest"))
+            .with_allow_http(true)
+            .with_retry(no_retries())
+            .build()
+            .unwrap();
+        let store = ObjectOutputStore::new(Arc::new(azure), PREFIX);
+        let error = store.log_end("Job").await.unwrap_err();
+        assert_eq!(error.kind, OutputErrorKind::Unavailable, "{error}");
+    }
+
+    /// S3 with conditional writes disabled refuses `Create` before any request. The reads find nothing here, as on a
+    /// fresh bucket, so the first create-only write is the call that fails.
+    #[cfg(feature = "objects-aws")]
+    #[tokio::test]
+    async fn s3_without_conditional_writes_fails_with_other_before_any_request() {
+        let disabled = s3(closed_port()).with_conditional_put(object_store::aws::S3ConditionalPut::Disabled);
+        let wrapped = Wrapped::new(Arc::new(disabled.build().unwrap()));
+        wrapped.before.set(Arc::new(|op, key, _| {
+            Box::pin(async move { (op == Op::Get).then(|| Error::NotFound { path: key, source: "none".into() }) })
+        }));
+        let store = ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
+        let error = store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap_err();
+        assert_eq!(error.kind, OutputErrorKind::Other, "{error}");
+        assert!(error.message.contains("create-only writes (PutMode::Create)"), "{error}");
+        assert_eq!(wrapped.take().iter().map(|(op, _)| *op).collect::<Vec<_>>(), [Op::Get, Op::Create]);
+    }
+}

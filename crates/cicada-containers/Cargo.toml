@@ -14,6 +14,9 @@ testing = []
 docker = ["dep:base64", "dep:bollard", "dep:futures", "dep:tar", "dep:tokio-util"]
 # `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
 objects = ["dep:futures", "dep:object_store", "dep:uuid"]
+# The S3 and Azure Blob backends of object_store, on the rustls and aws-lc-rs the workspace already builds.
+objects-aws = ["objects", "object_store/aws"]
+objects-azure = ["objects", "object_store/azure"]
 
 [dependencies]
 async-trait.workspace = true

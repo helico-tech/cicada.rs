@@ -74,7 +74,7 @@ pub use error::{ContainerError, ErrorKind};
 pub use fake::{Call, FakeRuntime, Method};
 pub use logs::{LOG_PAGE_MAX, LogCursor, LogLine, LogPage, LogStream};
 /// Apache Arrow's `object_store`, the version [`ObjectOutputStore`] is built on, so a host builds its object store with
-/// the same one (feature `objects`).
+/// the same one (feature `objects`; `objects-aws` adds its S3 backend and `objects-azure` its Azure Blob backend).
 #[cfg(feature = "objects")]
 pub use object_store;
 pub use orphans::{InvalidOrphanWatch, OrphanSettings, OrphanWatch};

@@ -76,7 +76,10 @@ const HEADER_READS: usize = 16;
 ///
 /// **Errors.** A refused `Create` (`NotImplemented` or `NotSupported`) is `Other`, its message naming create-only
 /// writes. A failure whose cause holds an I/O error of a transient kind (a timeout, an interruption, a busy or full
-/// disk, a lost connection) is `Unavailable`; every other error, and any the store cannot tell, is `Other`. Messages
+/// disk, a lost connection) is `Unavailable`, and so, with `objects-aws` or `objects-azure`, is one whose cause holds
+/// an `object_store::client::HttpError` of kind `Connect`, `Request`, `Timeout` or `Interrupted`. Every other error,
+/// a 401 or 403 and an HTTP status left after object_store's own retries included, and any the store cannot tell, is
+/// `Other`. Messages
 /// name the container and the cause, never a key or a host path; the full error goes to `tracing` at debug level.
 ///
 /// ```
@@ -527,7 +530,10 @@ impl Keys<'_> {
             },
             Error::Generic { source, .. } => {
                 let kinds = io_kinds(source.as_ref());
-                match kinds.iter().find(|kind| is_transient(**kind)) {
+                let transient = kinds.iter().find(|kind| is_transient(**kind)).map(ToString::to_string);
+                #[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
+                let transient = transient.or_else(|| transient_http(source.as_ref()).map(str::to_owned));
+                match transient {
                     Some(kind) => {
                         let message =
                             format!("outputs of {}: {what}: the object store is unavailable: {kind}", self.name);
@@ -589,6 +595,27 @@ fn io_kinds(error: &(dyn StdError + 'static)) -> Vec<io::ErrorKind> {
         next = error.source();
     }
     kinds
+}
+
+/// What the first `HttpError` in an error's source chain names, when its kind may pass: a failed connection or
+/// request, a timeout, an interruption. Its other kinds, and an HTTP status after object_store's retries, may not.
+#[cfg(any(feature = "objects-aws", feature = "objects-azure"))]
+fn transient_http(error: &(dyn StdError + 'static)) -> Option<&'static str> {
+    use object_store::client::{HttpError, HttpErrorKind};
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(http) = error.downcast_ref::<HttpError>() {
+            return match http.kind() {
+                HttpErrorKind::Connect => Some("a failed connection"),
+                HttpErrorKind::Request => Some("a failed request"),
+                HttpErrorKind::Timeout => Some("a timeout"),
+                HttpErrorKind::Interrupted => Some("an interrupted request"),
+                _ => None,
+            };
+        }
+        next = error.source();
+    }
+    None
 }
 
 /// Whether an I/O error of `kind` may pass: a timeout, an interruption, a busy or full disk, a lost connection.

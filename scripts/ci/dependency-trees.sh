@@ -9,7 +9,9 @@
 #   both ring and aws-lc-rs, every caller that leaves the choice to rustls panics.
 # - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
-# - cicada-containers builds object_store only with objects, and then no TLS library.
+# - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
+#   objects-azure each build object_store and rustls, and neither native-tls nor openssl (openssl-probe, which only
+#   finds the system's certificates, is allowed).
 set -euo pipefail
 trees=$(mktemp -d)
 trap 'rm -rf "$trees"' EXIT
@@ -52,4 +54,14 @@ grep -q 'object_store v' "$trees/containers-objects.txt" || { echo "objects does
 if grep -q object_store "$trees/containers.txt" "$trees/containers-docker.txt"; then
     echo "cicada-containers without objects builds object_store"; exit 1
 fi
-if grep -qE 'rustls|native-tls' "$trees/containers-objects.txt"; then echo "cicada-containers with objects builds a TLS library"; exit 1; fi
+if grep -qE 'reqwest|rustls|native-tls' "$trees/containers-objects.txt"; then
+    echo "cicada-containers with objects builds an HTTP client or a TLS library"; exit 1
+fi
+for cloud in objects-aws objects-azure; do
+    cargo tree -p cicada-containers -e normal --target all --features "$cloud" > "$trees/containers-$cloud.txt"
+    grep -q 'object_store v' "$trees/containers-$cloud.txt" || { echo "$cloud does not build object_store"; exit 1; }
+    grep -q 'rustls v' "$trees/containers-$cloud.txt" || { echo "$cloud does not build rustls"; exit 1; }
+    if grep -qE 'native-tls|openssl(-sys)? v' "$trees/containers-$cloud.txt"; then
+        echo "cicada-containers with $cloud builds native-tls or openssl"; exit 1
+    fi
+done
