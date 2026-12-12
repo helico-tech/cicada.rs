@@ -35,7 +35,7 @@ for its timeout: find the `id` another way or close the call; (4) `submit_schema
 
 ## Order
 
-After `agent-image`. Before `app-projections`.
+After `agent-image`. Before `projection-store`.
 
 ## Impact
 
