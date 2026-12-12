@@ -4,14 +4,14 @@ Normal lane. Version: 0.34.0 (the batch `actor-labels` opened; **BREAKING** line
 `design.md`; the specs are `specs/type-registry`, `specs/turn-leases` and `specs/store-backends`; ADR 0100 is written.
 Built after `actor-label-filter` landed: migration 13 follows its 12.
 
-- [ ] 1. **Versions in the contract.** Decision 1: `Contract` gains `version` and `base_version` with getters,
+- [x] 1. **Versions in the contract.** Decision 1: `Contract` gains `version` and `base_version` with getters,
   `Contract::versioned(version, base_version)`, the JSON form with `"version"` when not 1 and `"baseVersion"` when not
   0, the hash over that form, and `from_json` reading them (absent as 1 and 0). `Actor` gains `const VERSION: u32 = 1`
   and `const BASE_VERSION: u32 = 0`, which `contract_of` uses. `TypeDef` gains `version` and `base_version`. The bounds
   of decision 1 in one check. `fixtures/contracts.json` gains cases with a version, a base version and both; every
   existing case keeps its hash. Verify: unit tests in `contract.rs` (old hashes unchanged, new ones differ, JSON round
   trip, absent fields); `cargo test -p cicada --test fixtures`. Run `cargo test -p cicada --lib contract`.
-- [ ] 2. **The store: migration 13, the rule and the claim.** Decisions 2, 3 and 5: both SQL stores append migration
+- [x] 2. **The store: migration 13, the rule and the claim.** Decisions 2, 3 and 5: both SQL stores append migration
   13 (`actor_types.version`, `actor_types.base_version`, with defaults; module docs name it additive and say a running
   0.33 node does not check hashes in its claims). `register` applies the rule of decision 2 atomically (row lock or a
   conditional update) and answers `Replaced` with the previous registration, or a conflict whose reason names the

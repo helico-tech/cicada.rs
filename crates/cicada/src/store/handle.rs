@@ -260,7 +260,7 @@ impl Backend for Store {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -276,7 +276,7 @@ impl Backend for Store {
         self.backend.release(address, epoch).await
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         self.backend.next_due_at(types, owner).await
     }
 

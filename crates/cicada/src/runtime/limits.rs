@@ -93,8 +93,9 @@ pub(crate) fn check_depth(what: &str, value: &Value) -> Result<(), String> {
 
 /// Checks a contract that is registered without hosting: the state and each message schema is an object or a boolean,
 /// at most [`MAX_SCHEMA_DEPTH`] deep and free of NUL characters, and each message name obeys the send limits of a type
-/// name. Names the first problem it meets.
+/// name, and its versions are within their bounds. Names the first problem it meets.
 pub(crate) fn check_contract(contract: &crate::contract::Contract) -> Result<(), String> {
+    crate::contract::check_versions(contract.version(), contract.base_version())?;
     check_schema("state schema", contract.state_schema())?;
     for (name, schema) in contract.message_schemas() {
         field("message name", name, MAX_TYPE_LENGTH)?;

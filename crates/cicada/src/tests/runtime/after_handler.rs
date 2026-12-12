@@ -3,7 +3,7 @@
 //! handler fails the message instead of crash-looping it. Faults are injected at each point after the handler: the
 //! typed-effects checks (store reads), encoding the state, the commit, the failure commit, and cancellation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
@@ -431,7 +431,7 @@ impl Faults for HangingClaim {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

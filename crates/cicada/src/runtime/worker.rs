@@ -32,7 +32,9 @@ use super::limits;
 use super::resolver::{Registry, TypeResolver};
 use super::results::{LeaseTurnsResult, RegisterContractResult, TurnLease};
 use super::source::{SourceError, TurnSource};
-use super::system::{MAX_LEASE_BATCH, MAX_LEASE_TYPES, NodeState, StartError, StartProblem};
+use super::system::{
+    MAX_LEASE_BATCH, MAX_LEASE_TYPES, NodeState, StartError, StartProblem, log_replace, start_conflicts,
+};
 use crate::actor::{Actor, ActorType, HostedActor};
 use crate::address::TypeName;
 use crate::observer::{Observers, TurnObserver};
@@ -366,6 +368,23 @@ impl Worker {
         if !problems.is_empty() {
             return Err(StartError { problems });
         }
+        if !types.is_empty() {
+            // Every type is checked before any is registered (ADR 0100).
+            let contracts = types
+                .values()
+                .map(|h| (h.actor.name(), h.actor.contract().expect("a valid type has a contract").as_ref()));
+            match inner.source.list_types().await {
+                Ok(registered) => problems.extend(start_conflicts(&registered, contracts)),
+                Err(e) => {
+                    problems.extend(types.values().map(|h| {
+                        StartProblem::Other(format!("{}: registering the contract failed: {e}", h.actor.name()))
+                    }))
+                }
+            }
+            if !problems.is_empty() {
+                return Err(StartError { problems });
+            }
+        }
         let mut hashes = BTreeMap::new();
         for (name, hosted) in &types {
             let contract = hosted.actor.contract().expect("a valid type has a contract");
@@ -383,14 +402,23 @@ impl Worker {
                 {
                     hashes.insert(name.clone(), contract.hash().to_owned());
                 }
+                Ok(RegisterContractResult::Replaced { registered, previous })
+                    if registered.definition.contract_hash == contract.hash() =>
+                {
+                    log_replace(&previous.definition, &registered.definition);
+                    hashes.insert(name.clone(), contract.hash().to_owned());
+                }
+                Ok(RegisterContractResult::Replaced { registered: stored, .. }) => problems.push(conflict(
+                    stored.definition.contract_hash,
+                    "the source answered the registration with another contract hash",
+                )),
                 Ok(RegisterContractResult::Registered(stored)) => problems.push(conflict(
                     stored.definition.contract_hash,
                     "the source answered the registration with another contract hash",
                 )),
-                Ok(RegisterContractResult::Conflict { existing, .. }) => problems.push(conflict(
-                    existing.definition.contract_hash,
-                    "the contract differs from the one registered under its type name",
-                )),
+                Ok(RegisterContractResult::Conflict { existing, reason, .. }) => {
+                    problems.push(conflict(existing.definition.contract_hash, &reason))
+                }
                 Ok(RegisterContractResult::InvalidContract(why)) => {
                     problems.push(StartProblem::Other(format!("{actor}: the source refused the contract: {why}")))
                 }

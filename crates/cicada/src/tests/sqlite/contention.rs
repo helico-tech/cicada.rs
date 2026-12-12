@@ -2,7 +2,7 @@
 //! and fault injection inside a commit (S2). The "other process" is a raw connection holding the write lock; faults are
 //! injected with a trigger.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ async fn install_poison_trigger(db: &TempDb) {
 
 async fn claim_one(store: &impl Backend) -> Claim {
     let claims = store
-        .claim_due(&BTreeSet::from([type_name()]), &NodeId::new("n").unwrap(), Duration::from_secs(30), 1)
+        .claim_due(&crate::tests::hashed([type_name()], "test"), &NodeId::new("n").unwrap(), Duration::from_secs(30), 1)
         .await
         .unwrap();
     let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");

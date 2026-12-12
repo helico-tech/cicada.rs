@@ -487,6 +487,11 @@ fn held_lease<'a>(s: &'a mut State, address: &ActorAddress, epoch: i64) -> Optio
     s.actors.get_mut(address.as_str()).filter(|r| r.epoch == epoch && r.lease_owner.is_some())
 }
 
+/// True when `types` gives `name` the hash it is registered with (ADR 0100).
+fn admitted(s: &State, types: &BTreeMap<TypeName, String>, name: &TypeName) -> bool {
+    types.get(name).is_some_and(|hash| s.types.get(name.as_str()).is_some_and(|d| &d.contract_hash == hash))
+}
+
 #[async_trait]
 impl Backend for InMemoryStore {
     async fn now(&self) -> StoreResult<Timestamp> {
@@ -496,7 +501,11 @@ impl Backend for InMemoryStore {
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult> {
         self.locked(|s, _| {
             if let Some(existing) = s.types.get(def.name.as_str()) {
-                return Ok(support::register_again(existing.clone(), &def));
+                let result = support::register_again(existing.clone(), &def);
+                if let RegisterResult::Replaced { registered, .. } = &result {
+                    s.types.insert(def.name.as_str().to_owned(), registered.clone());
+                }
+                return Ok(result);
             }
             s.types.insert(def.name.as_str().to_owned(), def.clone());
             Ok(RegisterResult::Registered(def))
@@ -653,7 +662,7 @@ impl Backend for InMemoryStore {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -666,7 +675,7 @@ impl Backend for InMemoryStore {
                 .actors
                 .values()
                 .filter(|r| {
-                    types.contains(r.address.type_name())
+                    admitted(s, types, r.address.type_name())
                         && !r.paused
                         && support::eligible(r.pinned_to.as_ref(), node)
                         && !r.has_valid_lease(now)
@@ -737,12 +746,14 @@ impl Backend for InMemoryStore {
         })
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         self.locked(|s, now| {
             Ok(s.actors
                 .values()
                 .filter(|r| {
-                    types.contains(r.address.type_name()) && !r.paused && support::eligible(r.pinned_to.as_ref(), owner)
+                    admitted(s, types, r.address.type_name())
+                        && !r.paused
+                        && support::eligible(r.pinned_to.as_ref(), owner)
                 })
                 .filter_map(|r| {
                     let head = r.head()?.0;

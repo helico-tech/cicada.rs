@@ -3,7 +3,7 @@
 //! cleanup that cannot reach the store or whose runtime ends, a shorter peer renewal whose answer is lost, a batch lost
 //! after handoff, and the same peer renewal on a shared SQLite file and on PostgreSQL.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
@@ -83,7 +83,7 @@ impl Faults for SlowClaims {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -393,7 +393,7 @@ impl Faults for Both {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

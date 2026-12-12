@@ -68,6 +68,8 @@ pub(crate) fn type_def(row: &SqliteRow) -> StoreResult<TypeDef> {
         name: type_name(&col::<String>(row, "name")?)?,
         contract: parse_json(&col::<String>(row, "contract")?, "contract")?,
         contract_hash: col(row, "contract_hash")?,
+        version: count(col(row, "version")?, "type version")?,
+        base_version: count(col(row, "base_version")?, "type base version")?,
     })
 }
 

@@ -1,6 +1,6 @@
 //! File format, schema versions and closing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,8 +35,8 @@ fn clock_at(seconds: i64) -> Arc<VirtualClock> {
     Arc::new(VirtualClock::new(at_seconds(seconds)))
 }
 
-fn types() -> BTreeSet<TypeName> {
-    BTreeSet::from([type_name()])
+fn types() -> BTreeMap<TypeName, String> {
+    crate::tests::hashed([type_name()], "test")
 }
 
 #[tokio::test]

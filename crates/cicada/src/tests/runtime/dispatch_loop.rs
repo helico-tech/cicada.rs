@@ -1,6 +1,6 @@
 //! The dispatch loop in real time on an in-memory store.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -297,7 +297,7 @@ impl Faults for FailingClaims {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

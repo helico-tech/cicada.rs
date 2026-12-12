@@ -192,6 +192,8 @@ impl From<&RegisteredType> for TypeView {
             hash: t.definition.contract_hash.clone(),
             state: t.contract.state_schema().clone(),
             messages: t.contract.message_schemas().clone(),
+            version: t.definition.version,
+            base_version: t.definition.base_version,
         }
     }
 }

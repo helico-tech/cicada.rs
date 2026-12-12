@@ -148,6 +148,11 @@ fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
 }
 
+/// The version of a type view without one: an older server's, whose types are all at version 1.
+fn version_one() -> u32 {
+    1
+}
+
 /// Body of `POST /actors/{type}/{key}/messages`.
 ///
 /// Delivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],
@@ -572,10 +577,18 @@ pub struct TypeView {
     pub state: Value,
     /// JSON Schema per message type name.
     pub messages: BTreeMap<String, Value>,
+    /// The type's version (ADR 0100); always written, and 1 in a view of a server before 0.34.0.
+    #[serde(default = "version_one")]
+    pub version: u32,
+    /// The version of what Cicada writes into the type, such as a flow's journal; always written, and 0 in a view of
+    /// a server before 0.34.0.
+    #[serde(rename = "baseVersion", default)]
+    pub base_version: u32,
 }
 
-/// Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. Both fields are
-/// required; the name comes from the path and the server computes the hash, so neither is a field.
+/// Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`
+/// are required; the name comes from the path and the server computes the hash, so neither is a field. `version` and
+/// `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterTypeRequest {
@@ -583,6 +596,14 @@ pub struct RegisterTypeRequest {
     pub state: Value,
     /// JSON Schema per message type name, each an object or a boolean; may be empty.
     pub messages: BTreeMap<String, Value>,
+    /// The type's version, 1 to 2147483647; 1 when absent. A higher version than the registered one replaces it.
+    #[schemars(range(min = 1, max = 2147483647))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    /// The version of what Cicada writes into the type, 0 to 2147483647; 0 when absent.
+    #[schemars(range(max = 2147483647))]
+    #[serde(rename = "baseVersion", default, skip_serializing_if = "Option::is_none")]
+    pub base_version: Option<u32>,
 }
 
 /// Response of `GET /types`.

@@ -17,24 +17,52 @@ pub struct ContractError(String);
 /// type name. It holds nothing of the type's ref: a key is one name (ADR 0021).
 ///
 /// Its JSON form ([`Self::to_json`]) is what the TypeRegistry stores and `GET /types` serves:
-/// `{"type": "sync", "state": {...}, "messages": {"FetchPage": {...}, "Run": {...}}}`.
+/// `{"type": "sync", "state": {...}, "messages": {"FetchPage": {...}, "Run": {...}}}`, with `"version"` when the
+/// version is not 1 and `"baseVersion"` when the base version is not 0 (ADR 0100).
 /// It keeps the schemas' `description`s (doc comments). [`Self::hash`] is the SHA-256 of the canonical JSON without
 /// them (ADR 0017), so a doc comment change keeps the hash; two nodes registering the same name must produce the same
-/// hash.
+/// hash. A contract at version 1 and base version 0 keeps the hash it had before versions existed.
 #[derive(Debug, Clone)]
 pub struct Contract {
     type_name: TypeName,
     state_schema: Value,
     message_schemas: BTreeMap<String, Value>,
+    version: u32,
+    base_version: u32,
     hash: String,
 }
 
+/// The highest version and base version, 2³¹−1: a PostgreSQL `integer` holds them.
+pub(crate) const MAX_VERSION: u32 = i32::MAX as u32;
+
+/// Checks a version (1 to [`MAX_VERSION`]) and a base version (0 to [`MAX_VERSION`]); the sentence names the first one
+/// out of bounds.
+pub(crate) fn check_versions(version: u32, base_version: u32) -> Result<(), String> {
+    if !(1..=MAX_VERSION).contains(&version) {
+        return Err(format!("VERSION {version} is out of bounds: it is 1 to {MAX_VERSION}"));
+    }
+    if base_version > MAX_VERSION {
+        return Err(format!("BASE_VERSION {base_version} is out of bounds: it is 0 to {MAX_VERSION}"));
+    }
+    Ok(())
+}
+
 impl Contract {
-    /// A contract of `type_name` with the given schemas.
+    /// A contract of `type_name` with the given schemas, at version 1 and base version 0.
     pub fn new(type_name: TypeName, state_schema: Value, message_schemas: BTreeMap<String, Value>) -> Self {
-        let mut contract = Self { type_name, state_schema, message_schemas, hash: String::new() };
+        let mut contract =
+            Self { type_name, state_schema, message_schemas, version: 1, base_version: 0, hash: String::new() };
         contract.hash = canonical_sha256(&contract.hash_input());
         contract
+    }
+
+    /// This contract at `version` and `base_version`, with the hash of that form (ADR 0100). A node refuses to start
+    /// with a version outside 1 to 2³¹−1 or a base version above 2³¹−1.
+    pub fn versioned(mut self, version: u32, base_version: u32) -> Self {
+        self.version = version;
+        self.base_version = base_version;
+        self.hash = canonical_sha256(&self.hash_input());
+        self
     }
 
     /// [`Self::to_json`] with every `description` keyword removed from the state and message schemas.
@@ -69,6 +97,18 @@ impl Contract {
         self.message_schemas.contains_key(message_type)
     }
 
+    /// The type's version ([`Actor::VERSION`](crate::Actor::VERSION)): a registration with a higher one replaces the
+    /// registered contract (ADR 0100).
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// The version of what Cicada writes into the type, such as a flow's journal
+    /// ([`Actor::BASE_VERSION`](crate::Actor::BASE_VERSION)); 0 for an actor a host writes.
+    pub fn base_version(&self) -> u32 {
+        self.base_version
+    }
+
     /// The stable hash: `sha256:` + hex of the canonical JSON, with the schemas' descriptions left out.
     pub fn hash(&self) -> &str {
         &self.hash
@@ -76,20 +116,35 @@ impl Contract {
 
     /// The contract as JSON.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut json = json!({
             "type": self.type_name.as_str(),
             "state": self.state_schema,
             "messages": Value::Object(self.message_schemas.clone().into_iter().collect::<Map<_, _>>()),
-        })
+        });
+        if self.version != 1 {
+            json["version"] = json!(self.version);
+        }
+        if self.base_version != 0 {
+            json["baseVersion"] = json!(self.base_version);
+        }
+        json
     }
 
     /// The registry entry for this contract.
     pub fn to_type_def(&self) -> TypeDef {
-        TypeDef { name: self.type_name.clone(), contract: self.to_json(), contract_hash: self.hash.clone() }
+        TypeDef {
+            name: self.type_name.clone(),
+            contract: self.to_json(),
+            contract_hash: self.hash.clone(),
+            version: self.version,
+            base_version: self.base_version,
+        }
     }
 
     /// Parses a contract from its JSON form. A contract without a state schema (`state` absent or `null`) is refused.
-    /// A `key` entry, which an earlier version wrote, is ignored, so such a contract reads as the same contract.
+    /// An absent `version` reads as 1 and an absent `baseVersion` as 0; one that is not a whole number from 0 to
+    /// 2³²−1 is refused. A `key` entry, which an earlier version wrote, is ignored, so such a contract reads as the
+    /// same contract.
     pub fn from_json(json: &Value) -> Result<Self, ContractError> {
         let not = |why: &str| ContractError(format!("Not a contract: {why}"));
         let o = json.as_object().ok_or_else(|| not("not an object"))?;
@@ -106,7 +161,12 @@ impl Contract {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        Ok(Self::new(type_name, state_schema, messages))
+        let number = |key: &str, default: u32| match o.get(key) {
+            None => Ok(default),
+            Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| not(&format!("bad {key}"))),
+        };
+        let (version, base_version) = (number("version", 1)?, number("baseVersion", 0)?);
+        Ok(Self::new(type_name, state_schema, messages).versioned(version, base_version))
     }
 
     /// Parses the contract of a registry entry, keeping its registered hash.
@@ -211,6 +271,44 @@ mod tests {
         assert_eq!(parsed.hash(), c.hash());
         assert!(parsed.accepts("Run"));
         assert_eq!(c.to_json()["state"], json!({}));
+    }
+
+    /// type-registry, Scenarios: Existing hashes stay; A new version has a new hash.
+    #[test]
+    fn versions_are_in_the_json_form_and_the_hash_only_when_not_the_defaults() {
+        let c = contract(json!({}), json!({"type": "object"}));
+        assert_eq!((c.version(), c.base_version()), (1, 0));
+        let defaults = c.clone().versioned(1, 0);
+        assert_eq!(defaults.hash(), c.hash(), "the defaults keep the hash");
+        assert_eq!(defaults.to_json(), c.to_json());
+        let hashes: Vec<String> =
+            [(1, 0), (2, 0), (1, 1), (2, 1)].map(|(v, b)| c.clone().versioned(v, b).hash().to_owned()).into();
+        assert_eq!(hashes.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "each has its own hash");
+
+        let both = c.clone().versioned(2, 1);
+        assert_eq!((both.to_json()["version"].clone(), both.to_json()["baseVersion"].clone()), (json!(2), json!(1)));
+        let read = Contract::from_json(&both.to_json()).unwrap();
+        assert_eq!((read.version(), read.base_version(), read.hash()), (2, 1, both.hash()));
+        let def = both.to_type_def();
+        assert_eq!((def.version, def.base_version, def.contract_hash.as_str()), (2, 1, both.hash()));
+        assert_eq!(Contract::of(&def).unwrap().version(), 2);
+
+        let absent = Contract::from_json(&c.to_json()).unwrap();
+        assert_eq!((absent.version(), absent.base_version()), (1, 0));
+        for bad in [json!(-1), json!(1.5), json!("2"), json!(u64::from(u32::MAX) + 1)] {
+            let mut json = c.to_json();
+            json["version"] = bad.clone();
+            assert_eq!(Contract::from_json(&json).unwrap_err().to_string(), "Not a contract: bad version", "{bad}");
+        }
+    }
+
+    #[test]
+    fn versions_are_checked_against_their_bounds() {
+        assert!(check_versions(1, 0).is_ok());
+        assert!(check_versions(MAX_VERSION, MAX_VERSION).is_ok());
+        assert_eq!(check_versions(0, 0).unwrap_err(), "VERSION 0 is out of bounds: it is 1 to 2147483647");
+        assert!(check_versions(MAX_VERSION + 1, 0).unwrap_err().starts_with("VERSION 2147483648"));
+        assert!(check_versions(1, MAX_VERSION + 1).unwrap_err().starts_with("BASE_VERSION 2147483648"));
     }
 
     #[test]

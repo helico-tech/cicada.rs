@@ -6,7 +6,15 @@ use crate::time::Timestamp;
 pub enum RegisterResult {
     /// The type is registered (newly, or it already was with the same contract hash).
     Registered(TypeDef),
-    /// The registration conflicts with `existing`: the same name with a different contract hash.
+    /// A registration with a higher version or base version, and none lower, replaced `previous` (ADR 0100).
+    Replaced {
+        /// The registration it replaced.
+        previous: TypeDef,
+        /// The registration now stored.
+        registered: TypeDef,
+    },
+    /// The registration conflicts with `existing`: the same name with a different contract hash, which does not
+    /// replace it by the version rule.
     Conflict {
         /// The registered type it conflicts with.
         existing: TypeDef,

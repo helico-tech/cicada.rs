@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "about": "Contract hashes (ADRs 0017 and 0047). Each input is a contract's JSON text: type, state and messages. The hash removes the keyword description from the state and message schemas and every subschema under a keyword that holds schemas, never from data (const, enum, default, examples), names (keys of properties, message names) or unknown keywords; keys other than type, state and messages are not part of a contract. canonical is the canonical text of what is hashed, and hash is sha256: and the lowercase hex SHA-256 of its UTF-8 bytes.",
+  "about": "Contract hashes (ADRs 0017 and 0047). Each input is a contract's JSON text: type, state and messages. The hash removes the keyword description from the state and message schemas and every subschema under a keyword that holds schemas, never from data (const, enum, default, examples), names (keys of properties, message names) or unknown keywords; version and baseVersion (ADR 0100) are part of what is hashed only when they are not 1 and 0, so a contract that states the defaults has the hash of one that leaves them out; other keys than type, state, messages, version and baseVersion are not part of a contract. canonical is the canonical text of what is hashed, and hash is sha256: and the lowercase hex SHA-256 of its UTF-8 bytes.",
   "cases": [
     {
       "name": "minimal",
@@ -55,6 +55,30 @@
       "input": "{\"type\":\"counter\",\"key\":\"legacy\",\"description\":\"top level, not a schema\",\"state\":{\"type\":\"object\"},\"messages\":{}}",
       "canonical": "{\"messages\":{},\"state\":{\"type\":\"object\"},\"type\":\"counter\"}",
       "hash": "sha256:40655a29974777f42d225e37266ce2633bf79437c330fa96e0e5aaf25732479f"
+    },
+    {
+      "name": "default-versions-stated",
+      "input": "{\"type\":\"counter\",\"version\":1,\"baseVersion\":0,\"state\":{\"type\":\"object\"},\"messages\":{}}",
+      "canonical": "{\"messages\":{},\"state\":{\"type\":\"object\"},\"type\":\"counter\"}",
+      "hash": "sha256:40655a29974777f42d225e37266ce2633bf79437c330fa96e0e5aaf25732479f"
+    },
+    {
+      "name": "version",
+      "input": "{\"type\":\"counter\",\"version\":2,\"state\":{\"type\":\"object\"},\"messages\":{}}",
+      "canonical": "{\"messages\":{},\"state\":{\"type\":\"object\"},\"type\":\"counter\",\"version\":2}",
+      "hash": "sha256:7bc80a370b1defef027c032f265f0e9bde39929781c48eeef553db33a33f3094"
+    },
+    {
+      "name": "base-version",
+      "input": "{\"type\":\"counter\",\"baseVersion\":1,\"state\":{\"type\":\"object\"},\"messages\":{}}",
+      "canonical": "{\"baseVersion\":1,\"messages\":{},\"state\":{\"type\":\"object\"},\"type\":\"counter\"}",
+      "hash": "sha256:90275a08a2b942636cd673d3dbb4a742c25b5bc7951094405160cfed9b0c4cf6"
+    },
+    {
+      "name": "version-and-base-version",
+      "input": "{\"type\":\"counter\",\"version\":2,\"baseVersion\":1,\"state\":{\"type\":\"object\"},\"messages\":{}}",
+      "canonical": "{\"baseVersion\":1,\"messages\":{},\"state\":{\"type\":\"object\"},\"type\":\"counter\",\"version\":2}",
+      "hash": "sha256:8d509aaa81627150d0320e997ee681da568b47dcee1245b4bf23632fba5cbc41"
     }
   ]
 }

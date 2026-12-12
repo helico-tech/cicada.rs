@@ -1,7 +1,7 @@
 //! The claim limit (spec `claim-limit`, ADR 0025): a message with as many lost claims as the node's limit ends `failed`
 //! without running, through a commit that tells its watchers, and the observers are told after that commit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -173,7 +173,8 @@ async fn claims_that_were_given_back_do_not_count() {
     let (test, runs) = harness(Some(3), vec![]).await;
     let m = test.send(&job("j"), run()).await;
     for _ in 0..5 {
-        let claim = test.store().claim_due(&types(), &NodeId::random(), LEASE, 1).await.unwrap().remove(0);
+        let hashes = crate::tests::hashed(types(), crate::actor::contract_of::<JobActor>().unwrap().hash());
+        let claim = test.store().claim_due(&hashes, &NodeId::random(), LEASE, 1).await.unwrap().remove(0);
         test.store().release(&claim.actor, claim.epoch).await.unwrap();
     }
     test.run_until_idle().await;
@@ -355,7 +356,7 @@ impl Faults for SlowClaims {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

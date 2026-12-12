@@ -1,6 +1,5 @@
 //! The sender's per-message retry policy, enforced by the dispatcher, in virtual time.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -371,7 +370,7 @@ async fn crash_recovery_between_retries_does_not_use_up_an_attempt() {
     h.test.run_until_idle().await; // attempt 1 fails: retried
     tokio::time::sleep(secs(5)).await; // virtual time only; no turn runs
     // Another node claims the message and dies without committing.
-    let types: BTreeSet<_> = [type_name::<Chore>()].into();
+    let types = crate::tests::hashes_of::<ChoreActor>();
     let lost = h.test.store().claim_due(&types, &NodeId::new("crashed").unwrap(), secs(30), 1).await.unwrap();
     assert_eq!(lost.len(), 1);
     let lost = &lost[0];

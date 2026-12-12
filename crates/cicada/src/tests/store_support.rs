@@ -1,6 +1,6 @@
 //! Rules shared by stores: the registry, claim arguments, store time and delivery times.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::address::TypeName;
@@ -10,7 +10,13 @@ use crate::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
 use serde_json::json;
 
 fn type_def(name: &str, hash: &str) -> TypeDef {
-    TypeDef { name: TypeName::parse(name).unwrap(), contract: json!({}), contract_hash: hash.into() }
+    TypeDef {
+        name: TypeName::parse(name).unwrap(),
+        contract: json!({}),
+        contract_hash: hash.into(),
+        version: 1,
+        base_version: 0,
+    }
 }
 
 // ---- registry ----
@@ -25,8 +31,11 @@ fn registering_a_name_again_is_idempotent_for_an_equal_hash_and_a_conflict_for_a
     match support::register_again(first.clone(), &type_def("jobs", "h2")) {
         RegisterResult::Conflict { existing, reason } => {
             assert_eq!(existing, first);
-            assert_eq!(reason, support::hash_conflict_reason(&TypeName::parse("jobs").unwrap()));
-            assert!(reason.contains("jobs"), "{reason}");
+            assert_eq!(
+                reason,
+                "Type jobs is registered with a different contract at the same version: raise VERSION, or give the \
+                 type a new name"
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -34,10 +43,10 @@ fn registering_a_name_again_is_idempotent_for_an_equal_hash_and_a_conflict_for_a
 
 #[test]
 fn claim_arguments_with_nothing_to_claim_are_not_an_error() {
-    let types = BTreeSet::from([TypeName::parse("jobs").unwrap()]);
+    let types = crate::tests::hashed([TypeName::parse("jobs").unwrap()], "h");
     assert!(support::check_claim(&types, Duration::from_secs(1), 1).unwrap());
     assert!(!support::check_claim(&types, Duration::from_secs(1), 0).unwrap());
-    assert!(!support::check_claim(&BTreeSet::new(), Duration::from_secs(1), 1).unwrap());
+    assert!(!support::check_claim(&BTreeMap::new(), Duration::from_secs(1), 1).unwrap());
     assert!(matches!(support::check_claim(&types, Duration::ZERO, 1), Err(StoreError::Invalid(_))));
 }
 

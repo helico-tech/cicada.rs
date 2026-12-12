@@ -282,12 +282,39 @@ fn labels_are_optional_on_a_create_and_always_on_a_view() {
     assert_eq!(serde_json::from_value::<ActorView>(written).unwrap(), labelled, "read back");
 }
 
+/// type-registry, Requirement: Versions on the HTTP API. A request's versions are optional and left out when absent; a
+/// view always writes them, and a view of an older server without them reads as 1 and 0.
+#[test]
+fn versions_are_optional_on_a_registration_and_always_on_a_type_view() {
+    let request: RegisterTypeRequest =
+        serde_json::from_str(r#"{"state": {}, "messages": {}, "version": 2, "baseVersion": 1}"#).unwrap();
+    assert_eq!((request.version, request.base_version), (Some(2), Some(1)));
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!((written["version"].clone(), written["baseVersion"].clone()), (json!(2), json!(1)));
+    let plain: RegisterTypeRequest = serde_json::from_str(r#"{"state": {}, "messages": {}}"#).unwrap();
+    assert_eq!((plain.version, plain.base_version), (None, None));
+    assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"state":{},"messages":{}}"#, "absent stays absent");
+    for bad in [r#""version": -1"#, r#""version": 1.5"#, r#""baseVersion": "1""#, r#""version": 4294967296"#] {
+        let body = format!(r#"{{"state": {{}}, "messages": {{}}, {bad}}}"#);
+        assert!(serde_json::from_str::<RegisterTypeRequest>(&body).is_err(), "{bad}");
+    }
+
+    let older: TypeView = serde_json::from_str(r#"{"name": "n", "hash": "h", "state": {}, "messages": {}}"#).unwrap();
+    assert_eq!((older.version, older.base_version), (1, 0), "a view of an older server");
+    let view = TypeView { version: 2, base_version: 0, ..older };
+    let written = serde_json::to_value(&view).unwrap();
+    assert_eq!((written["version"].clone(), written["baseVersion"].clone()), (json!(2), json!(0)), "always written");
+    assert_eq!(serde_json::from_value::<TypeView>(written).unwrap(), view);
+}
+
 /// type-registry, Scenarios: A registration request, A malformed request and Client-supplied identity fields.
 #[test]
 fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() {
     let request = RegisterTypeRequest {
         state: json!({"type": "object"}),
         messages: BTreeMap::from([("Add".to_owned(), json!(true))]),
+        version: None,
+        base_version: None,
     };
     let text = serde_json::to_string(&request).unwrap();
     assert_eq!(text, r#"{"state":{"type":"object"},"messages":{"Add":true}}"#);

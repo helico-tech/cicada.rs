@@ -13,8 +13,8 @@ use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
 
 /// The types of a single-claim fixture.
-fn typeset() -> BTreeSet<crate::address::TypeName> {
-    type_set(&[&TYPE, &OTHER])
+fn typeset() -> std::collections::BTreeMap<crate::address::TypeName, String> {
+    claim_types(&[&TYPE, &OTHER])
 }
 
 async fn status_of(store: &dyn crate::store::Backend, id: &MessageId) -> Option<OutcomeStatus> {

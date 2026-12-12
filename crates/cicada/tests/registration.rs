@@ -196,13 +196,14 @@ async fn a_conflicting_registration_changes_nothing() {
         if with_actor {
             system.create(&counter(), &CounterState::default()).await.unwrap();
         }
-        let RegisterContractResult::Conflict { existing, requested_hash } =
+        let RegisterContractResult::Conflict { existing, requested_hash, reason } =
             system.register_contract(&other).await.unwrap()
         else {
             panic!("a different hash conflicts")
         };
         assert_eq!(existing.definition, generated().to_type_def());
         assert_eq!(requested_hash, other.hash());
+        assert!(reason.contains("raise VERSION, or give the type a new name"), "{reason}");
         assert_eq!(system.types().await.unwrap()[0].definition, generated().to_type_def(), "{with_actor}");
     }
 }
@@ -249,7 +250,7 @@ async fn concurrent_first_registrations_admit_one_contract() {
     for result in results {
         match result {
             RegisterContractResult::Registered(t) => assert_eq!(t.definition.contract_hash, winner),
-            RegisterContractResult::Conflict { existing, requested_hash } => {
+            RegisterContractResult::Conflict { existing, requested_hash, .. } => {
                 assert_eq!(existing.definition.contract_hash, winner);
                 assert_ne!(requested_hash, winner);
             }

@@ -635,6 +635,9 @@ pub(crate) async fn type_by_name(State(api): Shared, Path(name): Path<String>, r
     .await
 }
 
+/// The highest version and base version of a type (ADR 0100): a PostgreSQL `integer` holds them.
+const MAX_VERSION: u32 = i32::MAX as u32;
+
 pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
@@ -644,14 +647,23 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
                 r#"A registration needs a body with the schemas: {"state": ..., "messages": {...}}"#,
             )
         })?;
-        match api.system.register_contract(&Contract::new(type_name, body.state, body.messages)).await? {
+        let (version, base_version) = (body.version.unwrap_or(1), body.base_version.unwrap_or(0));
+        if version == 0 || version > MAX_VERSION || base_version > MAX_VERSION {
+            return Err(ApiProblem::bad_request(format!(
+                "A version is 1 to {MAX_VERSION} and a base version 0 to {MAX_VERSION}; got {version} and {base_version}"
+            ))
+            .into());
+        }
+        let contract = Contract::new(type_name, body.state, body.messages).versioned(version, base_version);
+        match api.system.register_contract(&contract).await? {
             RegisterContractResult::Registered(stored) => Ok(json(StatusCode::OK, &TypeView::from(&stored))),
-            RegisterContractResult::Conflict { existing, requested_hash } => Err(ApiProblem::new(
+            RegisterContractResult::Replaced { registered, .. } => Ok(json(StatusCode::OK, &TypeView::from(&registered))),
+            RegisterContractResult::Conflict { existing, requested_hash, reason } => Err(ApiProblem::new(
                 StatusCode::CONFLICT,
                 problem_types::CONTRACT_CONFLICT,
                 "Contract conflict",
                 format!(
-                    "Type {name} is registered with contract {}; this request has {requested_hash}",
+                    "{reason}; type {name} is registered with contract {}, this request has {requested_hash}",
                     existing.definition.contract_hash
                 ),
             )

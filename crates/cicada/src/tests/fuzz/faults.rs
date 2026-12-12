@@ -519,7 +519,7 @@ impl FaultStore {
 
     async fn do_claim(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -735,7 +735,7 @@ impl Backend for FaultStore {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -751,7 +751,7 @@ impl Backend for FaultStore {
         self.gate(Method::Release, || self.do_release(address, epoch)).await
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         self.gate(Method::NextDueAt, || self.inner.next_due_at(types, owner)).await
     }
 
@@ -898,6 +898,8 @@ mod tests {
         TypeDef {
             name: TypeName::parse("alpha").unwrap(),
             contract_hash: "hash".to_owned(),
+            version: 1,
+            base_version: 0,
             contract: serde_json::json!({}),
         }
     }
@@ -931,7 +933,8 @@ mod tests {
     }
 
     async fn claim(store: &dyn Backend) -> Claim {
-        store.claim_due(&types(), &node(), Duration::from_secs(30), 1).await.unwrap().remove(0)
+        let hashes = crate::tests::hashed(types(), "hash");
+        store.claim_due(&hashes, &node(), Duration::from_secs(30), 1).await.unwrap().remove(0)
     }
 
     fn done(claim: &Claim) -> CommitRequest {

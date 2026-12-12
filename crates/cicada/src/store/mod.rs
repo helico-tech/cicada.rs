@@ -128,8 +128,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     // ---- type registry ----
 
-    /// Registers `def`. Idempotent for an equal contract hash. A conflict when the name is registered with a different
-    /// hash.
+    /// Registers `def`. Idempotent for an equal contract hash. A different hash replaces the registration when neither
+    /// of its version and base version is lower and one is higher ([`RegisterResult::Replaced`]), and is a conflict
+    /// otherwise (ADR 0100). The rule and the replace are one atomic step: of two concurrent replaces, the higher
+    /// numbers end registered.
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult>;
 
     /// All registered types, ordered by name.
@@ -233,7 +235,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// outcome is a duplicate; a message to an absent instance is refused.
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult>;
 
-    /// Claims up to `limit` instances of `types` that have a due head message and no valid lease, for `node`. Per
+    /// Claims up to `limit` instances of `types` that have a due head message and no valid lease, for `node`. `types`
+    /// maps each type name to the contract hash of the claimer: an instance is claimed only when its type is registered
+    /// with that hash, checked in the claim itself (ADR 0100), so a claimer with an older contract claims nothing of a
+    /// type a newer version replaced. Per
     /// claimed instance, atomically: a new, greater epoch; the lease set to `store now + ttl`; the head message's
     /// `attempt` increased by 1. Paused instances are not claimed, nor are instances pinned to another owner than `node`
     /// (ADR 0052): they are left out before the limit, so they never take the place of an eligible instance, and a
@@ -245,7 +250,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// with the new count. Nothing else changes the count.
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -264,8 +269,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// The earliest store time at which an instance of `types` may become claimable by `owner`: the minimum of their
     /// head's `deliver_at`, or of their lease expiry when that is later. `None` when nothing is pending. Paused
-    /// instances and instances pinned to another owner do not count.
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>>;
+    /// instances, instances pinned to another owner, and instances of a type registered with another hash than the one
+    /// `types` gives it do not count.
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>>;
 
     /// The pending messages of `address` in delivery order `(deliver_at, seq)`, including one being handled. Paging is
     /// a keyset, not a snapshot.

@@ -312,7 +312,11 @@ async fn a_contract_conflict_is_a_problem_of_its_own_with_the_type_name_and_both
     assert_eq!(type_name.as_str(), "counter");
     assert_eq!(registered_hash, registered.hash());
     assert_eq!(node_hash, this_node.hash());
-    assert_eq!(reason, "Type counter is registered with a different contract");
+    assert_eq!(
+        reason,
+        "Type counter is registered with a different contract at the same version: raise VERSION, or give the type a \
+         new name"
+    );
     let line = single(&e);
     assert!(line.starts_with(&format!("{}: ", std::any::type_name::<OtherActor>())), "{line}");
     assert!(line.contains(registered.hash()) && line.contains(this_node.hash()), "{line}");

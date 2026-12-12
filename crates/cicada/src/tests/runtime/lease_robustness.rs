@@ -1,7 +1,7 @@
 //! A turn never outlives its lease (local lease deadline), commits are retried instead of re-running the handler, and
 //! claimed turns are never left behind. Virtual time, two nodes on one store.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
@@ -191,7 +191,7 @@ impl Faults for SlowClaims {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

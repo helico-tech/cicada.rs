@@ -34,7 +34,7 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
     OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult,
-    Store, StoreError, StoreStats, TurnOutcome,
+    Store, StoreError, StoreStats, TurnOutcome, TypeDef, support as store_support,
 };
 use crate::time::{self, MAX_INSTANT, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -210,20 +210,64 @@ pub enum StartProblem {
 }
 
 /// Registers `contract` of the Rust type `actor` on `store` for a start; the problem that stops the start, when there
-/// is one. Used by the node's start-up and by `TestActorsBuilder::register`, which checks the contract first.
+/// is one. A replace (ADR 0100) is logged. Used by the node's start-up and by `TestActorsBuilder::register`, which
+/// checks the contract first.
 pub(crate) async fn register_for_start(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
     let def = contract.to_type_def();
     match store.register(def.clone()).await {
         Ok(RegisterResult::Registered(_)) => None,
-        Ok(RegisterResult::Conflict { existing, reason }) => Some(StartProblem::ContractConflict {
-            actor: actor.to_owned(),
-            type_name: existing.name,
-            registered_hash: existing.contract_hash,
-            node_hash: def.contract_hash,
-            reason,
-        }),
+        Ok(RegisterResult::Replaced { previous, registered }) => {
+            log_replace(&previous, &registered);
+            None
+        }
+        Ok(RegisterResult::Conflict { existing, reason }) => Some(start_conflict(actor, existing, &def, reason)),
         Err(e) => Some(StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))),
     }
+}
+
+/// The conflicts of a start (ADR 0100): each hosted pair of a Rust type name and its contract that `registered`, the
+/// registry read before any write, holds with another hash that the contract does not replace by the version rule. A
+/// start with any registers nothing, so that it cannot leave one type replaced and another refused.
+pub(crate) fn start_conflicts<'a>(
+    registered: &[TypeDef],
+    hosted: impl IntoIterator<Item = (&'a str, &'a Contract)>,
+) -> Vec<StartProblem> {
+    hosted
+        .into_iter()
+        .filter_map(|(actor, contract)| {
+            let def = contract.to_type_def();
+            let existing = registered.iter().find(|d| d.name == def.name)?.clone();
+            match store_support::register_again(existing, &def) {
+                RegisterResult::Conflict { existing, reason } => Some(start_conflict(actor, existing, &def, reason)),
+                RegisterResult::Registered(_) | RegisterResult::Replaced { .. } => None,
+            }
+        })
+        .collect()
+}
+
+fn start_conflict(actor: &str, existing: TypeDef, def: &TypeDef, reason: String) -> StartProblem {
+    StartProblem::ContractConflict {
+        actor: actor.to_owned(),
+        type_name: existing.name,
+        registered_hash: existing.contract_hash,
+        node_hash: def.contract_hash.clone(),
+        reason,
+    }
+}
+
+/// Logs that a start or a registration replaced `previous` with `registered` (ADR 0100).
+pub(crate) fn log_replace(previous: &TypeDef, registered: &TypeDef) {
+    tracing::info!(
+        "Type {} is replaced: version {} base {} ({}) by version {} base {} ({}); older executors claim none of its \
+         turns any more",
+        registered.name,
+        previous.version,
+        previous.base_version,
+        previous.contract_hash,
+        registered.version,
+        registered.base_version,
+        registered.contract_hash,
+    );
 }
 
 /// Life-cycle states of a node.
@@ -441,6 +485,8 @@ impl ActorSystemBuilder {
 struct Initialized {
     executor: Arc<TurnExecutor>,
     types: BTreeSet<TypeName>,
+    /// Each hosted type with the hash of this node's contract: a claim admits only that registration (ADR 0100).
+    hashes: BTreeMap<TypeName, String>,
 }
 
 #[derive(Default)]
@@ -589,14 +635,31 @@ impl ActorSystem {
         if !problems.is_empty() {
             return Err(StartError { problems });
         }
-        for hosted in types.values() {
-            let contract = hosted.actor.contract().expect("a valid type has a contract");
-            problems.extend(register_for_start(&inner.store, hosted.actor.name(), contract).await);
+        let contracts = || {
+            types.values().map(|h| (h.actor.name(), h.actor.contract().expect("a valid type has a contract").as_ref()))
+        };
+        if !types.is_empty() {
+            // Every type is checked before any is registered (ADR 0100).
+            match inner.store.list_types().await {
+                Ok(registered) => problems.extend(start_conflicts(&registered, contracts())),
+                Err(e) => {
+                    problems.extend(contracts().map(|(actor, _)| {
+                        StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))
+                    }))
+                }
+            }
+            if !problems.is_empty() {
+                return Err(StartError { problems });
+            }
+        }
+        for (actor, contract) in contracts() {
+            problems.extend(register_for_start(&inner.store, actor, contract).await);
         }
         if !problems.is_empty() {
             return Err(StartError { problems });
         }
         let names: BTreeSet<TypeName> = types.keys().cloned().collect();
+        let hashes = contracts().map(|(_, c)| (c.type_name().clone(), c.hash().to_owned())).collect();
         let lease = LeaseSettings { ttl: inner.config.lease_ttl, heartbeat: inner.config.heartbeat() };
         let executor = Arc::new(TurnExecutor {
             holder: Holder::Store { store: inner.store.clone(), lease },
@@ -608,7 +671,7 @@ impl ActorSystem {
             wake: inner.wake.clone(),
             owner: inner.config.node_id.clone(),
         });
-        Ok(Arc::new(Initialized { executor, types: names }))
+        Ok(Arc::new(Initialized { executor, types: names, hashes }))
     }
 
     /// Initializes (see [`Self::initialize`]) and starts the dispatch loop, the heartbeat of its node-table row, the
@@ -792,16 +855,16 @@ impl ActorSystem {
     /// its dispatch loop behind), they are released.
     async fn claim(&self, init: &Initialized, limit: usize) -> Result<Vec<(Claim, LeaseTiming)>, StoreError> {
         let timing = LeaseTiming { sent: Instant::now(), ttl: self.inner.config.lease_ttl };
-        let mut batch = self.claim_batch(init.types.clone(), self.inner.config.node_id.clone(), limit).await?;
+        let mut batch = self.claim_batch(init.hashes.clone(), self.inner.config.node_id.clone(), limit).await?;
         Ok(batch.take().into_iter().map(|c| (c, timing)).collect())
     }
 
-    /// Claims up to `limit` turns of `types` for `owner` with this system's TTL, guarded: claims left in the returned
-    /// batch are released when it is dropped. The store call runs in a task of its own; when the caller is gone by the
-    /// time its claims arrive, the batch nobody receives releases them.
+    /// Claims up to `limit` turns of `types`, each with the claimer's contract hash, for `owner` with this system's TTL,
+    /// guarded: claims left in the returned batch are released when it is dropped. The store call runs in a task of
+    /// its own; when the caller is gone by the time its claims arrive, the batch nobody receives releases them.
     async fn claim_batch(
         &self,
-        types: BTreeSet<TypeName>,
+        types: BTreeMap<TypeName, String>,
         owner: NodeId,
         limit: usize,
     ) -> Result<ClaimBatch, StoreError> {
@@ -869,7 +932,7 @@ impl ActorSystem {
     async fn sleep_time(&self, init: &Initialized) -> Duration {
         let poll = self.inner.config.poll_interval;
         let store = &self.inner.store;
-        match store.next_due_at(&init.types, &self.inner.config.node_id).await {
+        match store.next_due_at(&init.hashes, &self.inner.config.node_id).await {
             Ok(None) => poll,
             Ok(Some(next)) => match store.now().await {
                 Ok(now) => time::between(now, next).clamp(MIN_SLEEP, poll),
@@ -894,8 +957,9 @@ impl ActorSystem {
     /// [`NodeConfig`], else [`OpError::Start`] (without validating or registering hosted types); a system that is not
     /// stopping or stopped, else [`StoreError::Unavailable`]; a TTL the local monotonic clock can add, else `Invalid`.
     /// Then one read of the registry compares every hash exactly: the first type in name order that is absent or
-    /// registered with another hash answers [`LeaseTurnsResult::ContractMismatch`] and nothing is claimed. That check is
-    /// not atomic with the claim: stop old executors before replacing a contract.
+    /// registered with another hash answers [`LeaseTurnsResult::ContractMismatch`] and nothing is claimed. The claim
+    /// checks the registered hash again itself (ADR 0100), so a claim that starts after a newer version replaced a
+    /// type admits none of its actors for the old hash.
     ///
     /// The claim uses this system's `lease_ttl`, records `owner` as the lease owner (shown by
     /// [`Self::list_running_turns`], with no node row and no count in [`Self::running_turns`]), and shares the store's
@@ -952,7 +1016,7 @@ impl ActorSystem {
         ttl: Duration,
         deadline: Instant,
     ) -> Result<Vec<TurnLease>, OpError> {
-        let mut batch = self.claim_batch(types.keys().cloned().collect(), owner.clone(), limit).await?;
+        let mut batch = self.claim_batch(types.clone(), owner.clone(), limit).await?;
         if !self.admissible(&batch, deadline)? {
             return Ok(Vec::new());
         }
@@ -1765,9 +1829,11 @@ impl ActorSystem {
     /// Checks the contract first ([`RegisterContractResult::InvalidContract`], before any write): the state and each
     /// message schema is an object or a boolean, at most [`MAX_SCHEMA_DEPTH`](super::limits::MAX_SCHEMA_DEPTH) deep,
     /// with no NUL character, and each message name obeys the send limits. Schemas are not compiled. Then it computes
-    /// the hash from the name and schemas, ignoring a hash `contract` carries (as one made by [`Contract::of`] does),
-    /// and registers it atomically: the first registration wins. An equal hash answers the stored contract, with its
-    /// first descriptions; a different hash answers [`RegisterContractResult::Conflict`] and changes nothing.
+    /// the hash from the name, the versions and the schemas, ignoring a hash `contract` carries (as one made by
+    /// [`Contract::of`] does), and registers it atomically: the first registration wins. An equal hash answers the
+    /// stored contract, with its first descriptions. A different hash with a higher version or base version, and none
+    /// lower, replaces the registration ([`RegisterContractResult::Replaced`], ADR 0100); any other different hash
+    /// answers [`RegisterContractResult::Conflict`] and changes nothing.
     pub async fn register_contract(&self, contract: &Contract) -> Result<RegisterContractResult, OpError> {
         if let Err(why) = limits::check_contract(contract) {
             return Ok(RegisterContractResult::InvalidContract(why));
@@ -1776,13 +1842,22 @@ impl ActorSystem {
             contract.type_name().clone(),
             contract.state_schema().clone(),
             contract.message_schemas().clone(),
-        );
+        )
+        .versioned(contract.version(), contract.base_version());
         let resolver = &self.inner.resolver;
         Ok(match self.inner.store.register(contract.to_type_def()).await? {
             RegisterResult::Registered(stored) => RegisterContractResult::Registered(resolver.registered(stored)?),
-            RegisterResult::Conflict { existing, .. } => RegisterContractResult::Conflict {
+            RegisterResult::Replaced { previous, registered } => {
+                log_replace(&previous, &registered);
+                RegisterContractResult::Replaced {
+                    registered: resolver.registered(registered)?,
+                    previous: resolver.registered(previous)?,
+                }
+            }
+            RegisterResult::Conflict { existing, reason } => RegisterContractResult::Conflict {
                 existing: resolver.registered(existing)?,
                 requested_hash: contract.hash().to_owned(),
+                reason,
             },
         })
     }
@@ -1900,9 +1975,15 @@ impl ActorSystem {
 
     /// The earliest store time at which an instance of a type this node hosts may become claimable by this node: the
     /// delivery time of the head of its mailbox, or the end of its lease when that is later. `None` when no message is
-    /// pending. Paused instances, and instances pinned to another owner than [`NodeConfig::node_id`], do not count.
+    /// pending. Paused instances, instances pinned to another owner than [`NodeConfig::node_id`], and instances of a
+    /// type registered with another contract than this node's (one a newer version replaced, ADR 0100) do not count.
     pub async fn next_due_at(&self) -> Result<Option<Timestamp>, OpError> {
-        let types = self.hosted_types();
+        let types: BTreeMap<TypeName, String> = self
+            .inner
+            .hosted
+            .iter()
+            .filter_map(|h| h.contract().map(|c| (c.type_name().clone(), c.hash().to_owned())))
+            .collect();
         if types.is_empty() {
             return Ok(None);
         }

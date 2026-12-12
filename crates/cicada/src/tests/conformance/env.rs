@@ -1,6 +1,6 @@
 //! Helpers shared by the cases: the per-case [`Env`], constants and assertions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -358,7 +358,7 @@ pub async fn claim_on(
     ttl: Duration,
     limit: usize,
 ) -> Vec<Claim> {
-    store.claim_due(&type_set(types), node, ttl, limit).await.unwrap()
+    store.claim_due(&claim_types(types), node, ttl, limit).await.unwrap()
 }
 
 /// Asserts that `claims` holds exactly one claim and returns it.
@@ -372,12 +372,24 @@ pub fn type_set(types: &[&TypeName]) -> BTreeSet<TypeName> {
     types.iter().map(|t| (*t).clone()).collect()
 }
 
-/// A type definition for `name` with contract hash `hash`.
+/// `types` with the contract hash [`Env::register_type`] registers, as a claimer of the registered contract gives them.
+pub fn claim_types(types: &[&TypeName]) -> BTreeMap<TypeName, String> {
+    types.iter().map(|t| ((*t).clone(), "fixture".to_owned())).collect()
+}
+
+/// A type definition for `name` with contract hash `hash`, at version 1 and base version 0.
 pub fn type_def(name: &TypeName, hash: &str) -> TypeDef {
+    versioned_def(name, hash, 1, 0)
+}
+
+/// A type definition for `name` with contract hash `hash` at `version` and `base_version`.
+pub fn versioned_def(name: &TypeName, hash: &str, version: u32, base_version: u32) -> TypeDef {
     TypeDef {
         name: name.clone(),
         contract: json!({"type": name.as_str(), "hash": hash}),
         contract_hash: hash.to_owned(),
+        version,
+        base_version,
     }
 }
 

@@ -674,12 +674,22 @@ fn type_at(index: usize) -> TypeName {
     TypeName::parse(TYPES[index]).expect("a valid type")
 }
 
-fn types_of(indexes: &[usize]) -> BTreeSet<TypeName> {
-    indexes.iter().map(|i| type_at(*i)).collect()
+/// The types at `indexes` that `store` registers, each with its registered hash: a claim of the registered contracts.
+async fn types_of(store: &dyn Backend, indexes: &[usize]) -> StoreResult<BTreeMap<TypeName, String>> {
+    let wanted: BTreeSet<TypeName> = indexes.iter().map(|i| type_at(*i)).collect();
+    let registered = store.list_types().await?;
+    Ok(registered.into_iter().filter(|d| wanted.contains(&d.name)).map(|d| (d.name, d.contract_hash)).collect())
 }
 
+/// The contract of `variant`, at version `variant + 1`: a later variant replaces an earlier one (ADR 0100).
 fn type_def(ty: usize, variant: u8) -> TypeDef {
-    TypeDef { name: type_at(ty), contract: json!({"v": variant}), contract_hash: format!("hash-{variant}") }
+    TypeDef {
+        name: type_at(ty),
+        contract: json!({"v": variant}),
+        contract_hash: format!("hash-{variant}"),
+        version: u32::from(variant) + 1,
+        base_version: 0,
+    }
 }
 
 // ---- rules ----
@@ -896,7 +906,13 @@ impl Side {
     }
 
     fn type_def(d: &TypeDef) -> Value {
-        json!({"name": d.name.as_str(), "contract": d.contract, "hash": d.contract_hash})
+        json!({
+            "name": d.name.as_str(),
+            "contract": d.contract,
+            "hash": d.contract_hash,
+            "version": d.version,
+            "baseVersion": d.base_version,
+        })
     }
 
     /// The open claim an operation refers to, counted back from the latest, with its epoch moved by `delta`; `None`
@@ -1015,7 +1031,12 @@ impl Side {
             Op::Now => answer(store.now().await, instant),
             Op::Register { ty, variant } => answer(store.register(type_def(*ty, *variant)).await, |r| match r {
                 RegisterResult::Registered(d) => json!({"registered": Self::type_def(&d)}),
-                RegisterResult::Conflict { existing, .. } => json!({"conflict": Self::type_def(&existing)}),
+                RegisterResult::Replaced { previous, registered } => {
+                    json!({"replaced": Self::type_def(&previous), "by": Self::type_def(&registered)})
+                }
+                RegisterResult::Conflict { existing, reason } => {
+                    json!({"conflict": Self::type_def(&existing), "reason": reason})
+                }
             }),
             Op::RemoveType { ty } => answer(store.remove_type(&type_at(*ty)).await, |r| match r {
                 RemoveTypeResult::Removed => json!("removed"),
@@ -1085,7 +1106,11 @@ impl Side {
                 Err(error) => json!({"error": error_kind(&error)}),
             },
             Op::ClaimDue { types, node, ttl, limit } => {
-                match store.claim_due(&types_of(types), &node_at(*node), *ttl, *limit).await {
+                let claimed = match types_of(store, types).await {
+                    Ok(types) => store.claim_due(&types, &node_at(*node), *ttl, *limit).await,
+                    Err(e) => Err(e),
+                };
+                match claimed {
                     Ok(claims) => {
                         let claims = in_address_order(claims);
                         let mut answers = Vec::new();
@@ -1116,7 +1141,11 @@ impl Side {
                 }
             },
             Op::NextDueAt { types, node } => {
-                answer(store.next_due_at(&types_of(types), &node_at(*node)).await, opt_instant)
+                let next = match types_of(store, types).await {
+                    Ok(types) => store.next_due_at(&types, &node_at(*node)).await,
+                    Err(e) => Err(e),
+                };
+                answer(next, opt_instant)
             }
             Op::Pending { to, limit } => {
                 let store_ref = store;

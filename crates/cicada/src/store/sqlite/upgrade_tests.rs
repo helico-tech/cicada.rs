@@ -625,7 +625,7 @@ async fn a_database_of_schema_version_7_is_opened_and_its_actors_are_unpinned() 
     assert_eq!((record.version, record.parent, record.pinned_to), (3, Some(address("notes/p")), None));
     let pending = store.pending(&address("notes/a"), None, 10).await.unwrap().items;
     assert_eq!(pending.iter().map(|m| (m.id.as_str(), m.attempt)).collect::<Vec<_>>(), [("m1", 2)]);
-    let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
+    let types = crate::tests::registered(&*store, [crate::address::TypeName::parse("notes").unwrap()]).await;
     let anyone = crate::store::NodeId::new("anyone").unwrap();
     assert!(store.next_due_at(&types, &anyone).await.unwrap().is_some(), "due for any owner");
     let claims = store.claim_due(&types, &anyone, std::time::Duration::from_secs(30), 10).await.unwrap();
@@ -700,7 +700,7 @@ async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_tu
     assert_eq!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].last_turn_at, None);
     let pending = store.pending(&a, None, 10).await.unwrap().items;
     assert_eq!(pending.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"], "the mailbox is kept");
-    let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+    let types = crate::tests::registered(&*store, [a.type_name().clone()]).await;
     let node = crate::store::NodeId::new("n").unwrap();
     let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
     let done = CommitRequest::new(a.clone(), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
@@ -742,7 +742,7 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
     assert_eq!((record.state, record.version), (json!({"texts": ["kept"]}), 3));
     assert!(record.labels.is_empty(), "an actor made before has none");
     assert!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].labels.is_empty());
-    let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+    let types = crate::tests::registered(&*store, [a.type_name().clone()]).await;
     let node = crate::store::NodeId::new("n").unwrap();
     let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
     assert_eq!(claim.message.id.as_str(), "m1", "the mailbox is kept");
@@ -777,7 +777,7 @@ async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_
     .unwrap();
 
     let store = db.open().await;
-    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, ["12"]);
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
     let filter = crate::store::ActorFilter::new().label("repo", "monorepo").label("finding", "f1");
     assert_eq!(store.list(&filter, None, 10).await.unwrap().items, [address("notes/a")]);
     let repo = crate::store::ActorFilter::prefix("notes/").label("repo", "monorepo");
@@ -785,6 +785,43 @@ async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_
         store.list_records(&repo, None, 10).await.unwrap().items.into_iter().map(|r| r.address).collect();
     assert_eq!(listed, [address("notes/a"), address("notes/b")]);
     assert_eq!(store.list(&"notes/".into(), None, 10).await.unwrap().items.len(), 3, "without labels, all");
+    store.close().await;
+}
+
+/// Migration 13 adds the versions of a type (ADR 0100): a database of schema version 12 opens at 13, its registered
+/// types read as version 1 and base version 0 with their hashes, a node of version 1 still claims their actors, and a
+/// higher version replaces a registration.
+#[tokio::test]
+async fn a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_1() {
+    let db = Db::at_version(12).await;
+    let contract = contract_of::<NotesActor>().unwrap();
+    db.exec(REGISTER, &["notes", &contract.to_json().to_string(), contract.hash()]).await.unwrap();
+    db.exec(
+        "INSERT INTO actors (address, type, state, version, epoch, next_due_at, created_at) \
+         VALUES ('notes/a', 'notes', '{}', 1, 1, 0, 0)",
+        &[],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        r#"INSERT INTO messages (id, actor_address, seq, type, payload, headers, deliver_at)
+            VALUES ('m1', 'notes/a', 1, 'Note', '{"text":"x"}', '{}', 0)"#,
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    assert_eq!(store.list_types().await.unwrap(), [contract.to_type_def()]);
+    let types = std::collections::BTreeMap::from([(contract.type_name().clone(), contract.hash().to_owned())]);
+    let node = crate::store::NodeId::new("n").unwrap();
+    assert!(store.next_due_at(&types, &node).await.unwrap().is_some());
+    let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
+    assert_eq!(claim.message.id.as_str(), "m1");
+    let newer = contract.versioned(2, 0).to_type_def();
+    assert!(matches!(store.register(newer.clone()).await.unwrap(), crate::store::RegisterResult::Replaced { .. }));
+    assert_eq!(store.list_types().await.unwrap(), [newer]);
     store.close().await;
 }
 
@@ -814,7 +851,7 @@ async fn a_watcher_whose_row_was_removed_by_hand_is_skipped_and_its_watch_remove
         crate::store::EnqueueResult::Enqueued(m) => m,
         other => panic!("{other:?}"),
     };
-    let types = std::collections::BTreeSet::from([x.type_name().clone()]);
+    let types = crate::tests::registered(&*store, [x.type_name().clone()]).await;
     let claim = store
         .claim_due(&types, &crate::store::NodeId::new("n").unwrap(), std::time::Duration::from_secs(30), 10)
         .await

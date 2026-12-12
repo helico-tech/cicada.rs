@@ -169,6 +169,10 @@ fn every_contract_case_gives_its_hash_which_hashes_its_stripped_canonical_text()
     assert_eq!(hash("descriptions-removed"), hash("descriptions-absent"));
     assert_eq!(hash("descriptions-at-every-traversed-keyword"), hash("descriptions-at-every-traversed-keyword-absent"));
     assert_eq!(hash("minimal"), hash("unknown-top-level-keys-ignored"));
+    // A contract that states the default versions keeps its hash; a version or a base version gives a new one (ADR 0100).
+    assert_eq!(hash("minimal"), hash("default-versions-stated"));
+    let versioned = ["minimal", "version", "base-version", "version-and-base-version"].map(hash);
+    assert_eq!(BTreeSet::from(versioned.clone()).len(), versioned.len(), "each version has its own hash");
     // Data, names and unknown keywords called description stay in the hash input.
     let kept = contracts.iter().find(|c| c["name"] == "description-in-data-kept").unwrap();
     for data in ["const data", "enum data", "default data", "examples data", "an unknown keyword is not walked"] {

@@ -429,12 +429,13 @@ async fn registration_follows_the_exception_rows_of_the_fixture_and_nothing_else
                 assert_eq!(detail, "d", "{name}: the problem's detail");
                 "invalidContract"
             }
-            Ok(RegisterContractResult::Conflict { existing, requested_hash }) => {
+            Ok(RegisterContractResult::Conflict { existing, requested_hash, .. }) => {
                 assert_eq!(existing.definition.contract_hash, contract.hash(), "{name}");
                 assert_eq!(requested_hash, contract.hash(), "{name}");
                 "conflict"
             }
             Ok(RegisterContractResult::Registered(_)) => "registered",
+            Ok(RegisterContractResult::Replaced { .. }) => "replaced",
             Err(e) => kind(e),
         };
         assert_eq!(found, row["result"], "{name}: {result:?}");
@@ -489,7 +490,8 @@ async fn registration_recomputes_the_requested_hash_and_listing_keeps_served_def
     );
     let stale = Contract::of(&TypeDef { contract_hash: contract.hash().to_owned(), ..other.to_type_def() }).unwrap();
     assert_eq!(stale.hash(), contract.hash());
-    let RegisterContractResult::Conflict { existing, requested_hash } = client.register_contract(&stale).await.unwrap()
+    let RegisterContractResult::Conflict { existing, requested_hash, .. } =
+        client.register_contract(&stale).await.unwrap()
     else {
         panic!("a conflict")
     };

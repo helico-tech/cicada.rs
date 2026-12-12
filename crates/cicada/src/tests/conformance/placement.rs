@@ -70,8 +70,8 @@ pub async fn placement_foreign_pins_never_take_the_place_of_an_eligible_actor<B:
             foreign.push(f);
         }
         assert!(t.claim().await.is_empty(), "only foreign pins are due: an empty batch for node A");
-        assert_eq!(store.next_due_at(&type_set(&[&TYPE]), &NODE_A).await.unwrap(), None, "none due for node A");
-        assert!(store.next_due_at(&type_set(&[&TYPE]), &NODE_B).await.unwrap().is_some(), "due for node B");
+        assert_eq!(store.next_due_at(&claim_types(&[&TYPE]), &NODE_A).await.unwrap(), None, "none due for node A");
+        assert!(store.next_due_at(&claim_types(&[&TYPE]), &NODE_B).await.unwrap().is_some(), "due for node B");
 
         let mine = pinned(t, "mine", Some(&NODE_A)).await;
         let loose = pinned(t, "loose", None).await;
@@ -111,12 +111,12 @@ pub async fn placement_pause_and_expired_leases_apply_to_the_owner_as_to_anyone<
         let m = t.send(&a).await;
         assert!(store.set_paused(&a, true).await.unwrap());
         assert!(t.claim_node(&NODE_B).await.is_empty(), "paused: not even its owner claims it");
-        assert_eq!(store.next_due_at(&type_set(&[&TYPE]), &NODE_B).await.unwrap(), None);
+        assert_eq!(store.next_due_at(&claim_types(&[&TYPE]), &NODE_B).await.unwrap(), None);
         assert!(store.set_paused(&a, false).await.unwrap());
         let first = t.claim_one_node(&NODE_B).await;
         t.expire_lease().await;
         assert!(t.claim().await.is_empty(), "another owner does not take over an expired lease");
-        assert!(store.next_due_at(&type_set(&[&TYPE]), &NODE_A).await.unwrap().is_none());
+        assert!(store.next_due_at(&claim_types(&[&TYPE]), &NODE_A).await.unwrap().is_none());
         let second = t.claim_one_long_node(&NODE_B).await;
         assert_eq!(second.message.id, m.id);
         assert_eq!((second.message.attempt, second.message.lost_claims), (2, 1), "the replaced claim is lost");

@@ -484,7 +484,8 @@ async fn a_database_of_schema_version_6_keeps_its_nodes_and_its_running_old_node
 async fn a_database_of_schema_version_7_is_opened_and_its_actors_are_unpinned() {
     Old::run(7, async |db| {
         db.exec(
-            r#"INSERT INTO {s}.actors (address, type, state, version, epoch, parent, next_due_at, created_at)
+            r#"INSERT INTO {s}.actor_types (name, contract, contract_hash) VALUES ('notes', '{}', 'sha256:notes');
+               INSERT INTO {s}.actors (address, type, state, version, epoch, parent, next_due_at, created_at)
                 VALUES ('notes/p', 'notes', '{}', 0, 0, NULL, NULL, now()),
                        ('notes/a', 'notes', '{"texts":["kept"]}', 3, 9, 'notes/p', now(), now());
                INSERT INTO {s}.messages (id, actor_address, seq, type, payload, headers, deliver_at, attempt)
@@ -501,7 +502,7 @@ async fn a_database_of_schema_version_7_is_opened_and_its_actors_are_unpinned() 
         assert_eq!((record.version, record.parent, record.pinned_to), (3, Some(address("notes/p")), None));
         let pending = store.pending(&address("notes/a"), None, 10).await.unwrap().items;
         assert_eq!(pending.iter().map(|m| (m.id.as_str(), m.attempt)).collect::<Vec<_>>(), [("m1", 2)]);
-        let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
+        let types = crate::tests::registered(&store, [crate::address::TypeName::parse("notes").unwrap()]).await;
         let anyone = NodeId::new("anyone").unwrap();
         assert!(store.next_due_at(&types, &anyone).await.unwrap().is_some(), "due for any owner");
         let claims = store.claim_due(&types, &anyone, std::time::Duration::from_secs(30), 10).await.unwrap();
@@ -555,7 +556,8 @@ async fn a_database_of_schema_version_8_keeps_its_nodes_and_gets_an_empty_worker
 async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_turn() {
     Old::run(9, async |db| {
         db.exec(
-            r#"INSERT INTO {s}.actors (address, type, state, version, epoch, next_due_at, created_at)
+            r#"INSERT INTO {s}.actor_types (name, contract, contract_hash) VALUES ('notes', '{}', 'sha256:notes');
+               INSERT INTO {s}.actors (address, type, state, version, epoch, next_due_at, created_at)
                 VALUES ('notes/a', 'notes', '{"texts":["kept"]}', 3, 9, now(), now());
                INSERT INTO {s}.messages (id, actor_address, seq, type, payload, headers, deliver_at)
                 VALUES ('m1', 'notes/a', 1, 'Note', '{"text":"x"}', '{}', now());
@@ -577,7 +579,7 @@ async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_tu
         assert_eq!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].last_turn_at, None);
         let pending = store.pending(&a, None, 10).await.unwrap().items;
         assert_eq!(pending.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"], "the mailbox is kept");
-        let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+        let types = crate::tests::registered(&store, [a.type_name().clone()]).await;
         let node = NodeId::new("n").unwrap();
         let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
         let done = CommitRequest::new(a.clone(), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
@@ -617,7 +619,7 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
         assert!(record.labels.is_empty(), "an actor made before has none");
         assert!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].labels.is_empty());
         store.register(contract_of::<NotesActor>().unwrap().to_type_def()).await.unwrap();
-        let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+        let types = crate::tests::registered(&store, [a.type_name().clone()]).await;
         let node = NodeId::new("n").unwrap();
         let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
         assert_eq!(claim.message.id.as_str(), "m1", "the mailbox is kept");
@@ -654,7 +656,7 @@ async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_
         .unwrap();
 
         let store = db.open().await;
-        assert_eq!(db.version().await, 12);
+        assert_eq!(db.version().await, schema::VERSION);
         let index =
             format!("SELECT indexname FROM pg_indexes WHERE schemaname = '{}' AND tablename = 'actors'", db.name);
         assert!(db.texts(&index).await.contains(&"actors_labels".to_owned()), "the index of the label filter");
@@ -666,6 +668,44 @@ async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_
         assert_eq!(listed, [address("notes/a"), address("notes/b")]);
         assert_eq!(store.list(&"notes/".into(), None, 10).await.unwrap().items.len(), 3, "without labels, all");
         store.close().await;
+    })
+    .await;
+}
+
+/// Migration 13 adds the versions of a type (ADR 0100): a database of schema version 12 opens at 13, its registered
+/// types read as version 1 and base version 0 with their hashes, a node of version 1 still claims their actors, and a
+/// higher version replaces a registration.
+#[tokio::test]
+async fn a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_1() {
+    Old::run(12, async |db| {
+        let contract = contract_of::<NotesActor>().unwrap();
+        db.exec(&format!(
+            r#"INSERT INTO {{s}}.actor_types (name, contract, contract_hash) VALUES ('notes', '{}', '{}');
+               INSERT INTO {{s}}.actors (address, type, state, version, epoch, next_due_at, created_at)
+                VALUES ('notes/a', 'notes', '{{}}', 1, 1, now(), now());
+               INSERT INTO {{s}}.messages (id, actor_address, seq, type, payload, headers, deliver_at)
+                VALUES ('m1', 'notes/a', 1, 'Note', '{{"text":"x"}}', '{{}}', now());
+               SELECT setval('{{s}}.message_seq', 1)"#,
+            contract.to_json(),
+            contract.hash()
+        ))
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        assert_eq!(store.list_types().await.unwrap(), [contract.to_type_def()]);
+        let types = std::collections::BTreeMap::from([(contract.type_name().clone(), contract.hash().to_owned())]);
+        let node = NodeId::new("n").unwrap();
+        assert!(store.next_due_at(&types, &node).await.unwrap().is_some());
+        let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
+        assert_eq!(claim.message.id.as_str(), "m1");
+        let newer = contract.versioned(2, 0).to_type_def();
+        let replaced = store.register(newer.clone()).await.unwrap();
+        let types = store.list_types().await.unwrap();
+        store.close().await;
+        assert!(matches!(replaced, crate::store::RegisterResult::Replaced { .. }), "{replaced:?}");
+        assert_eq!(types, [newer]);
     })
     .await;
 }
@@ -694,7 +734,7 @@ async fn a_watcher_whose_row_was_removed_by_hand_is_skipped_and_its_watch_remove
             EnqueueResult::Enqueued(m) => m,
             other => panic!("{other:?}"),
         };
-        let types = std::collections::BTreeSet::from([x.type_name().clone()]);
+        let types = crate::tests::registered(&store, [x.type_name().clone()]).await;
         let node = NodeId::new("n").unwrap();
         let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
         let failure =

@@ -89,6 +89,16 @@ pub trait Actor: Send + Sync + Sized + 'static {
     /// `tokio::task::spawn_blocking`.
     const MAX_TURN: Option<Duration> = None;
 
+    /// The type's version, 1 to 2³¹−1 (ADR 0100). A node whose version is higher than the registered one replaces the
+    /// registered contract at its start; from then on only executors with that contract claim the type's turns, so
+    /// older nodes finish their running turn and go on with their other types. A lower version, or the same version
+    /// with another contract, fails the start. Raising it is a promise: this code reads every state and message that
+    /// older versions of the type stored.
+    const VERSION: u32 = 1;
+
+    /// The version of what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1. A host leaves it at 0.
+    const BASE_VERSION: u32 = 0;
+
     /// Handles one message. Everything the handler does through `turn` is buffered and committed atomically when it
     /// returns `Ok`; an `Err` discards it and fails the message (retried under its retry policy unless permanent).
     fn handle(
@@ -189,12 +199,18 @@ fn analyse<A: Actor>() -> Result<Analysis<A>, Vec<String>> {
     if A::MAX_TURN.is_some_and(|d| d.is_zero()) {
         problems.push("MAX_TURN must be positive".to_owned());
     }
+    if let Err(why) = crate::contract::check_versions(A::VERSION, A::BASE_VERSION) {
+        problems.push(why);
+    }
     let binding = RefBinding::<A::Ref>::new().map_err(|e| problems.push(format!("Ref: {e}"))).ok();
     let family = FamilyInfo::of::<MessageOf<A>>().map_err(|e| problems.push(format!("Messages: {e}"))).ok();
     let state = schema::root_schema::<A::State>();
     match (binding, family) {
         (Some(binding), Some(family)) if problems.is_empty() => {
-            let contract = Arc::new(Contract::new(binding.type_name().clone(), state, family.schemas.clone()));
+            let contract = Arc::new(
+                Contract::new(binding.type_name().clone(), state, family.schemas.clone())
+                    .versioned(A::VERSION, A::BASE_VERSION),
+            );
             let watch_problem = crate::watch::watcher_problem(&contract);
             Ok(Analysis { binding, family, contract, watch_problem })
         }
@@ -294,8 +310,8 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// An actor definition that a node cannot host: its ref, its message family or its `MAX_TURN` is malformed. It holds
-/// one reason per fault and prints them joined with "; ".
+/// An actor definition that a node cannot host: its ref, its message family, its `MAX_TURN` or its versions are
+/// malformed. It holds one reason per fault and prints them joined with "; ".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .reasons.join("; "))]
 pub struct DefinitionError {

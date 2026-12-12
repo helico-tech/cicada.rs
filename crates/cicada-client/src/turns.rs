@@ -53,7 +53,7 @@ use cicada::api::leases::{
     CompleteTurnRequest, CompleteTurnResponse, LeaseTurnsRequest, LeaseTurnsResponse, ReleaseTurnRequest,
     RenewTurnRequest, RenewTurnResponse,
 };
-use cicada::api::{RegisterTypeRequest, TypeListView, TypeView, problem_types};
+use cicada::api::{TypeListView, TypeView, problem_types};
 use cicada::contract::Contract;
 use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RegisteredType, RenewTurnResult, SourceError,
@@ -103,8 +103,9 @@ fn registered(view: TypeView) -> Result<RegisteredType, SourceError> {
 /// The registry entry of a served type: its schemas, descriptions included, and the hash the server serves.
 fn type_def(view: TypeView) -> Result<TypeDef, SourceError> {
     let name = TypeName::parse(&view.name).map_err(|e| SourceError::Fatal(format!("A served type name: {e}")))?;
-    let contract = Contract::new(name.clone(), view.state, view.messages).to_json();
-    Ok(TypeDef { name, contract, contract_hash: view.hash })
+    let contract =
+        Contract::new(name.clone(), view.state, view.messages).versioned(view.version, view.base_version).to_json();
+    Ok(TypeDef { name, contract, contract_hash: view.hash, version: view.version, base_version: view.base_version })
 }
 
 impl ActorClient {
@@ -140,10 +141,7 @@ impl TurnSource for ActorClient {
     async fn register_contract(&self, contract: &Contract) -> Result<RegisterContractResult, SourceError> {
         const WHAT: &str = "Registering a contract";
         let name = contract.type_name();
-        let request = RegisterTypeRequest {
-            state: contract.state_schema().clone(),
-            messages: contract.message_schemas().clone(),
-        };
+        let request = crate::register_request(contract);
         let body = encode(&request).map_err(|e| client_error(WHAT, e))?;
         let url = self.url(&format!("/types/{name}"), &[]).map_err(|e| client_error(WHAT, e))?;
         let answer = self.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(WHAT, e))?;
@@ -154,9 +152,13 @@ impl TurnSource for ActorClient {
                 Ok(RegisterContractResult::InvalidContract(answer.problem().detail.unwrap_or_default()))
             }
             StatusCode::CONFLICT if problem_type() == problem_types::CONTRACT_CONFLICT => {
-                // The server's hash of these schemas: a contract read from the registry keeps its stored hash.
-                let requested_hash = Contract::new(name.clone(), request.state, request.messages).hash().to_owned();
-                Ok(RegisterContractResult::Conflict { existing: self.existing(name).await?, requested_hash })
+                // The server's hash of these schemas and versions: a contract read from the registry keeps its stored
+                // hash.
+                let requested = Contract::new(name.clone(), request.state, request.messages)
+                    .versioned(contract.version(), contract.base_version());
+                let requested_hash = requested.hash().to_owned();
+                let reason = answer.problem().detail.unwrap_or_default();
+                Ok(RegisterContractResult::Conflict { existing: self.existing(name).await?, requested_hash, reason })
             }
             _ => Err(unexpected(WHAT, &answer)),
         }

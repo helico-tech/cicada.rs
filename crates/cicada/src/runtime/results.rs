@@ -34,12 +34,23 @@ pub enum RegisterContractResult {
     /// The type is registered: newly, or it already was with the same hash. The stored contract, which keeps the
     /// descriptions of the first registration.
     Registered(RegisteredType),
-    /// The type is registered with a different hash; nothing changed.
+    /// The contract has a higher version or base version than the registered one, and none lower: it replaced the
+    /// registration (ADR 0100). From now on only executors with this contract claim the type's turns.
+    Replaced {
+        /// The registration now stored: this contract.
+        registered: RegisteredType,
+        /// The registration it replaced.
+        previous: RegisteredType,
+    },
+    /// The type is registered with a different hash, which the contract does not replace by the version rule; nothing
+    /// changed.
     Conflict {
         /// The registration that stays.
         existing: RegisteredType,
         /// The hash computed for the refused contract.
         requested_hash: String,
+        /// Why, naming the rule: a lower version or base version, or another contract at the same versions.
+        reason: String,
     },
     /// The contract cannot be registered: a schema that is not an object or a boolean, nested deeper than
     /// [`MAX_SCHEMA_DEPTH`](super::limits::MAX_SCHEMA_DEPTH) or with a NUL character, or a message name beyond the send

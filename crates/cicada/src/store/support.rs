@@ -23,18 +23,37 @@ use crate::watch::{self, Failed, FailureCause, StopCause, Stopped, Watch, WatchC
 
 // ---- registry ----
 
-/// The reason of the conflict for `name` registered with a different contract.
-pub(crate) fn hash_conflict_reason(name: &TypeName) -> String {
-    format!("Type {name} is registered with a different contract")
+/// The reason of the conflict of `def` with the registered `existing`, naming the rule it breaks (ADR 0100): a lower
+/// version, a lower base version, or another contract at the same versions.
+pub(crate) fn conflict_reason(existing: &TypeDef, def: &TypeDef) -> String {
+    let name = &def.name;
+    if def.version < existing.version {
+        format!("Type {name}: version {} is registered, this contract has {}", existing.version, def.version)
+    } else if def.base_version < existing.base_version {
+        format!(
+            "Type {name}: base version {} is registered, this contract has {}",
+            existing.base_version, def.base_version
+        )
+    } else {
+        format!(
+            "Type {name} is registered with a different contract at the same version: raise VERSION, or give the type \
+             a new name"
+        )
+    }
 }
 
-/// The result of registering `def` while its name is already registered as `existing`: registered (as `existing`)
-/// for an equal contract hash, a conflict otherwise.
+/// The result of registering `def` while its name is already registered as `existing` (ADR 0100): registered (as
+/// `existing`) for an equal contract hash; replaced when neither of its version and base version is lower than the
+/// registered one and one is higher; a conflict that names the rule otherwise. The caller writes a replace.
 pub fn register_again(existing: TypeDef, def: &TypeDef) -> RegisterResult {
+    let not_lower = def.version >= existing.version && def.base_version >= existing.base_version;
+    let higher = def.version > existing.version || def.base_version > existing.base_version;
     if existing.contract_hash == def.contract_hash {
         RegisterResult::Registered(existing)
+    } else if not_lower && higher {
+        RegisterResult::Replaced { previous: existing, registered: def.clone() }
     } else {
-        RegisterResult::Conflict { reason: hash_conflict_reason(&def.name), existing }
+        RegisterResult::Conflict { reason: conflict_reason(&existing, def), existing }
     }
 }
 
@@ -202,7 +221,7 @@ pub fn hosted_from_json(value: &Value) -> StoreResult<Vec<TypeName>> {
 
 /// Checks the arguments of `claim_due`: `Ok(false)` when there is nothing to claim (no `types`, or a `limit` of 0),
 /// [`StoreError::Invalid`] for a zero `ttl`, `Ok(true)` otherwise.
-pub fn check_claim(types: &BTreeSet<TypeName>, ttl: Duration, limit: usize) -> StoreResult<bool> {
+pub fn check_claim(types: &BTreeMap<TypeName, String>, ttl: Duration, limit: usize) -> StoreResult<bool> {
     if limit == 0 || types.is_empty() {
         return Ok(false);
     }
@@ -682,15 +701,38 @@ mod tests {
     }
 
     #[test]
-    fn registering_again_compares_the_contract_hash() {
-        let def = |hash: &str| TypeDef {
+    fn registering_again_compares_the_contract_hash_then_the_versions() {
+        let def = |hash: &str, version: u32, base_version: u32| TypeDef {
             name: TypeName::parse("a").unwrap(),
             contract: json!({}),
             contract_hash: hash.into(),
+            version,
+            base_version,
         };
-        assert_eq!(register_again(def("h1"), &def("h1")), RegisterResult::Registered(def("h1")));
-        let conflict = register_again(def("h1"), &def("h2"));
-        assert!(matches!(conflict, RegisterResult::Conflict { existing, .. } if existing == def("h1")));
+        let registered = def("h1", 2, 1);
+        assert_eq!(
+            register_again(registered.clone(), &def("h1", 2, 1)),
+            RegisterResult::Registered(registered.clone())
+        );
+        for higher in [def("h2", 3, 1), def("h2", 2, 2), def("h2", 3, 2)] {
+            let replaced = register_again(registered.clone(), &higher);
+            let expected = RegisterResult::Replaced { previous: registered.clone(), registered: higher };
+            assert_eq!(replaced, expected);
+        }
+        for (other, reason) in [
+            (def("h2", 1, 1), "Type a: version 2 is registered, this contract has 1"),
+            (def("h2", 1, 5), "Type a: version 2 is registered, this contract has 1"),
+            (def("h2", 3, 0), "Type a: base version 1 is registered, this contract has 0"),
+            (
+                def("h2", 2, 1),
+                "Type a is registered with a different contract at the same version: raise VERSION, or give the type \
+                 a new name",
+            ),
+        ] {
+            let conflict = register_again(registered.clone(), &other);
+            let expected = RegisterResult::Conflict { existing: registered.clone(), reason: reason.to_owned() };
+            assert_eq!(conflict, expected, "{other:?}");
+        }
     }
 
     #[test]
@@ -756,11 +798,11 @@ mod tests {
 
     #[test]
     fn claim_arguments() {
-        let types = BTreeSet::from([TypeName::parse("a").unwrap()]);
+        let types = BTreeMap::from([(TypeName::parse("a").unwrap(), "h".to_owned())]);
         let ttl = Duration::from_secs(1);
         assert!(check_claim(&types, ttl, 1).unwrap());
         assert!(!check_claim(&types, ttl, 0).unwrap());
-        assert!(!check_claim(&BTreeSet::new(), ttl, 1).unwrap());
+        assert!(!check_claim(&BTreeMap::new(), ttl, 1).unwrap());
         assert!(!check_claim(&types, Duration::ZERO, 0).unwrap(), "nothing to claim comes first");
         assert!(matches!(check_claim(&types, Duration::ZERO, 1), Err(StoreError::Invalid(_))));
     }

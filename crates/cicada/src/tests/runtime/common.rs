@@ -3,7 +3,7 @@
 
 #![allow(dead_code, missing_docs)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -576,7 +576,7 @@ pub trait Faults: Send + Sync + 'static {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -735,7 +735,7 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -751,7 +751,7 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.release(&self.inner, address, epoch).await
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         self.inner.next_due_at(types, owner).await
     }
 

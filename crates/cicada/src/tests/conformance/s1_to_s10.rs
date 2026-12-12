@@ -1,7 +1,7 @@
 //! The S1–S10 suite, plus the type registry, instance and query operations the
 //! runtime and HTTP API rely on.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -471,7 +471,7 @@ pub async fn s1_acknowledged_writes_survive_a_restart<B: FixtureFactory>(backend
         if !assume(t.fixture.supports_reopen(), "backend is not durable") {
             return;
         }
-        t.store().register(type_def(&TYPE, "h1")).await.unwrap();
+        t.store().register(type_def(&TYPE, "fixture")).await.unwrap();
         let a = t.new_actor(&TYPE, json!({"n": 1})).await;
         let done_msg = t.send(&a).await;
         let c1 = t.claim_one().await;
@@ -485,7 +485,7 @@ pub async fn s1_acknowledged_writes_survive_a_restart<B: FixtureFactory>(backend
         t.reopen().await;
 
         let store = t.store();
-        assert_eq!(list_types(&*store).await, vec![type_def(&TYPE, "h1")]);
+        assert_eq!(list_types(&*store).await, vec![type_def(&TYPE, "fixture")]);
         let rec = store.get(&a).await.unwrap().expect("the instance");
         assert_eq!(rec.state, json!({"n": 2}));
         assert_eq!(rec.version, 1);
@@ -724,7 +724,7 @@ pub async fn s2_delete_removes_the_instance_and_purges_its_whole_mailbox<B: Fixt
         assert_eq!(t.commit(done(&claim)).await, CommitResult::LeaseLost);
         assert_eq!(store.renew(&a, claim.epoch, t.ttl()).await.unwrap(), RenewResult::LeaseLost);
         assert_eq!(t.pending(&keep).await, vec![kept], "other mailboxes are untouched");
-        assert_eq!(store.next_due_at(&type_set(&[&TYPE]), &crate::tests::owner()).await.unwrap(), None);
+        assert_eq!(store.next_due_at(&claim_types(&[&TYPE]), &crate::tests::owner()).await.unwrap(), None);
     })
     .await
 }
@@ -1315,7 +1315,7 @@ pub async fn s6_a_message_is_never_claimed_before_its_deliver_at<B: FixtureFacto
         let m = t.send_at(&a, Delivery::After(t.ticks(10))).await;
         assert!(t.claim().await.is_empty());
         assert_eq!(
-            t.store().next_due_at(&type_set(&[&TYPE]), &crate::tests::owner()).await.unwrap(),
+            t.store().next_due_at(&claim_types(&[&TYPE]), &crate::tests::owner()).await.unwrap(),
             Some(m.deliver_at)
         );
         t.advance_ticks(5).await;
@@ -1386,7 +1386,7 @@ pub async fn s6_a_past_deliver_at_is_clamped_to_now_and_does_not_jump_the_queue<
 pub async fn s6_due_ness_follows_the_new_head_after_commit_cancel_and_enqueue<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
         let store = t.store();
-        let types = type_set(&[&TYPE]);
+        let types = claim_types(&[&TYPE]);
         let a = t.new_actor(&TYPE, json!({})).await;
         let head = t.send(&a).await;
         let future = t.send_at(&a, Delivery::After(t.ticks(10))).await;
@@ -1776,7 +1776,7 @@ pub async fn s8_claim_due_only_returns_the_requested_types<B: FixtureFactory>(ba
 pub async fn s8_next_due_at_reports_when_an_instance_becomes_claimable<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
         let store = t.store();
-        let types = type_set(&[&TYPE]);
+        let types = claim_types(&[&TYPE]);
         assert_eq!(store.next_due_at(&types, &crate::tests::owner()).await.unwrap(), None);
         let a = t.new_actor(&TYPE, json!({})).await;
         let b = t.new_actor(&OTHER, json!({})).await;
@@ -1786,10 +1786,10 @@ pub async fn s8_next_due_at_reports_when_an_instance_becomes_claimable<B: Fixtur
         let sooner = t.send_at(&a, Delivery::After(t.ticks(5))).await;
         assert_eq!(store.next_due_at(&types, &crate::tests::owner()).await.unwrap(), Some(sooner.deliver_at));
         assert!(
-            store.next_due_at(&type_set(&[&OTHER]), &crate::tests::owner()).await.unwrap().expect("a due time")
+            store.next_due_at(&claim_types(&[&OTHER]), &crate::tests::owner()).await.unwrap().expect("a due time")
                 < sooner.deliver_at
         );
-        assert_eq!(store.next_due_at(&BTreeSet::new(), &crate::tests::owner()).await.unwrap(), None);
+        assert_eq!(store.next_due_at(&BTreeMap::new(), &crate::tests::owner()).await.unwrap(), None);
         let c = t.new_actor(&TYPE, json!({})).await;
         t.send(&c).await;
         let claim = t.claim_one().await;

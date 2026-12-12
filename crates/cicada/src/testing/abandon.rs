@@ -1,6 +1,6 @@
 //! A node that claims a turn and dies.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
@@ -17,7 +17,8 @@ pub struct AbandonedClaim {
 
 /// Plays a node that claims a turn and dies: claims up to `limit` due messages of `types` on `store` as a node of its
 /// own, with a lease of `lease`, and commits nothing. The messages stay pending; once the lease runs out a running node
-/// claims each again, as its next attempt, as after a crash. Works on every backend.
+/// claims each again, as its next attempt, as after a crash. It claims with the registered contract of each type, as a
+/// node of the registered version does. Works on every backend.
 ///
 /// Each such claim is lost (ADR 0025): the claim that replaces it adds 1 to the message's `lost_claims`, and a node
 /// fails a message at its claim limit ([`NodeConfig::max_lost_claims`](crate::runtime::NodeConfig::max_lost_claims), 5 by
@@ -60,6 +61,9 @@ pub async fn claim_and_abandon(
     lease: Duration,
     limit: usize,
 ) -> StoreResult<Vec<AbandonedClaim>> {
-    let claims = store.claim_due(types, &NodeId::random(), lease, limit).await?;
+    let registered = store.list_types().await?;
+    let hashes: BTreeMap<TypeName, String> =
+        registered.into_iter().filter(|d| types.contains(&d.name)).map(|d| (d.name, d.contract_hash)).collect();
+    let claims = store.claim_due(&hashes, &NodeId::random(), lease, limit).await?;
     Ok(claims.into_iter().map(|c| AbandonedClaim { address: c.actor, message_id: c.message.id }).collect())
 }

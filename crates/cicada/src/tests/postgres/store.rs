@@ -1,7 +1,7 @@
 //! PostgreSQL-specific behaviour beyond the conformance suite: schema migration, clock, wake-ups, configuration.
 
 use super::common::test_db;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
@@ -29,8 +29,8 @@ fn addr(text: &str) -> ActorAddress {
     ActorAddress::parse(text).unwrap()
 }
 
-fn types(t: TypeName) -> BTreeSet<TypeName> {
-    BTreeSet::from([t])
+fn types(t: TypeName) -> BTreeMap<TypeName, String> {
+    crate::tests::hashed([t], "test")
 }
 
 async fn schema_versions(db: &super::common::TestDb) -> Vec<i32> {
@@ -162,7 +162,7 @@ async fn a_closed_store_refuses_operations() {
 /// Collects `store`'s wake-ups for `t` into a channel.
 fn collect_wake_ups(store: &PostgresStore, t: TypeName) -> (mpsc::UnboundedReceiver<()>, tokio::task::JoinHandle<()>) {
     let (sender, receiver) = mpsc::unbounded_channel();
-    let mut wake_ups = store.wake_ups(&types(t)).expect("the PostgreSQL store has wake-ups");
+    let mut wake_ups = store.wake_ups(&BTreeSet::from([t])).expect("the PostgreSQL store has wake-ups");
     let collector = tokio::spawn(async move {
         while wake_ups.next().await.is_some() {
             if sender.send(()).is_err() {

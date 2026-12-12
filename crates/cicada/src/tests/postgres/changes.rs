@@ -80,7 +80,7 @@ async fn spawn_children(store: &PostgresStore, parent: &ActorAddress, count: usi
     let node = NodeId::new("n").unwrap();
     for chunk in (0..count).collect::<Vec<_>>().chunks(50) {
         store.enqueue(OutgoingMessage::new(parent.clone(), "Spawn", json!({}))).await.unwrap();
-        let types = BTreeSet::from([kind()]);
+        let types = crate::tests::hashed([kind()], "test");
         let claim = store.claim_due(&types, &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
         let mut commit = CommitRequest::new(parent.clone(), claim.epoch, claim.message.id, TurnOutcome::Done);
         commit.creates = chunk
@@ -111,7 +111,11 @@ async fn a_commit_on_one_store_reaches_the_feeds_of_every_store_on_the_schema_an
     let node = NodeId::new("n").unwrap();
     writer.enqueue(OutgoingMessage::new(addr("a"), "T", json!({}))).await.unwrap();
     writer.set_paused(&addr("a"), false).await.unwrap();
-    let claim = writer.claim_due(&BTreeSet::from([kind()]), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+    let claim = writer
+        .claim_due(&crate::tests::hashed([kind()], "test"), &node, Duration::from_secs(60), 1)
+        .await
+        .unwrap()
+        .remove(0);
     let mut commit = CommitRequest::new(addr("a"), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
     commit.creates = vec![ActorCreate {
         address: addr("never"),

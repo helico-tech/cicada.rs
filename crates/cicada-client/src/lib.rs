@@ -198,6 +198,16 @@ impl fmt::Debug for ActorClient {
     }
 }
 
+/// The body of `PUT /types/{name}` for `contract`: its schemas, and its versions only when they are not 1 and 0, so a
+/// server before 0.34.0 takes a contract at the defaults.
+pub(crate) fn register_request(contract: &Contract) -> RegisterTypeRequest {
+    RegisterTypeRequest {
+        state: contract.state_schema().clone(),
+        messages: contract.message_schemas().clone(),
+        version: Some(contract.version()).filter(|v| *v != 1),
+        base_version: Some(contract.base_version()).filter(|v| *v != 0),
+    }
+}
 impl ActorClient {
     /// A client for the API mounted at `base_url` (e.g. `http://node:8080` or `http://node:8080/internal`), on a new
     /// [`reqwest::Client`].
@@ -745,16 +755,16 @@ impl ActorClient {
     }
 
     /// Registers `contract` without hosting its type (`PUT /types/{name}`), so that the server accepts creates and sends
-    /// before a worker runs it; returns the stored type. Only the schemas are sent: the server computes the hash, also
-    /// for a contract read from a registry entry. An equal hash answers the stored type with its first descriptions.
-    /// Errors: `409 contract-conflict` when the name is registered with a different hash, `422 invalid-contract` for a
-    /// schema that is not an object or a boolean, nested deeper than 120 levels or with a NUL character, or a message
-    /// name beyond the send limits; nothing is replaced.
+    /// before a worker runs it; returns the stored type. Only the schemas and the versions are sent, the versions only
+    /// when they are not 1 and 0, so a contract at the defaults registers on a server before 0.34.0 too: the server
+    /// computes the hash, also for a contract read from a registry entry. An equal hash answers the stored type with its
+    /// first descriptions; a higher version or base version, and none lower, replaces the registration and answers
+    /// the new type (ADR 0100). Errors: `409 contract-conflict` when the name is registered with a different hash that
+    /// this contract does not replace, `422 invalid-contract` for a schema that is not an object or a boolean, nested
+    /// deeper than 120 levels or with a NUL character, or a message name beyond the send limits, and `400` for a
+    /// version out of bounds; nothing is replaced.
     pub async fn register_type(&self, contract: &Contract) -> ClientResult<TypeView> {
-        let body = encode(&RegisterTypeRequest {
-            state: contract.state_schema().clone(),
-            messages: contract.message_schemas().clone(),
-        })?;
+        let body = encode(&register_request(contract))?;
         let url = self.url(&format!("/types/{}", contract.type_name()), &[])?;
         self.call(Method::PUT, url, Some(body)).await?.ok()
     }

@@ -360,28 +360,62 @@ impl PostgresStore {
     // ---- type registry ----
 
     async fn register_in(tx: &mut Tx, def: &TypeDef) -> Result<RegisterResult, TxError> {
-        // The common case, every node re-registering its types at start, needs no write.
-        if let Some(existing) = type_def_in(tx, &def.name).await? {
-            return Ok(support::register_again(existing, def));
+        // A row that a concurrent removal or registration changes between two statements is read again: a removal
+        // and a registration cannot alternate forever, so a few rounds are enough.
+        for _ in 0..3 {
+            // The common case, every node re-registering its types at start, needs no write and no lock.
+            if let Some(existing) = type_def_in(tx, &def.name, false).await? {
+                if existing.contract_hash == def.contract_hash {
+                    return Ok(RegisterResult::Registered(existing));
+                }
+                // The rule and a replace under the row's lock, so of two replaces the higher numbers end registered
+                // (ADR 0100). READ COMMITTED: the lock reads the row as the last committed write left it.
+                let Some(existing) = type_def_in(tx, &def.name, true).await? else { continue };
+                let result = support::register_again(existing, def);
+                if let RegisterResult::Replaced { registered, .. } = &result {
+                    sqlx::query(
+                        "UPDATE actor_types SET contract = $2, contract_hash = $3, version = $4, base_version = $5
+                         WHERE name = $1",
+                    )
+                    .bind(registered.name.as_str())
+                    .bind(&registered.contract)
+                    .bind(&registered.contract_hash)
+                    .bind(version_column(registered.version)?)
+                    .bind(version_column(registered.base_version)?)
+                    .execute(&mut *tx.c)
+                    .await?;
+                }
+                return Ok(result);
+            }
+            // The primary key decides a race between nodes: the loser inserts nothing and reads the winner's row.
+            let inserted = sqlx::query(
+                "INSERT INTO actor_types (name, contract, contract_hash, version, base_version)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name) DO NOTHING",
+            )
+            .bind(def.name.as_str())
+            .bind(&def.contract)
+            .bind(&def.contract_hash)
+            .bind(version_column(def.version)?)
+            .bind(version_column(def.base_version)?)
+            .execute(&mut *tx.c)
+            .await?;
+            if inserted.rows_affected() == 1 {
+                return Ok(RegisterResult::Registered(def.clone()));
+            }
         }
-        // The primary key decides a race between nodes: the loser inserts nothing and reads the winner's row.
-        let inserted = sqlx::query(
-            "INSERT INTO actor_types (name, contract, contract_hash) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING",
-        )
-        .bind(def.name.as_str())
-        .bind(&def.contract)
-        .bind(&def.contract_hash)
-        .execute(&mut *tx.c)
-        .await?;
-        if inserted.rows_affected() == 1 {
-            return Ok(RegisterResult::Registered(def.clone()));
-        }
-        // READ COMMITTED: the conflicting row is visible to the next statement once its transaction committed.
-        let existing = type_def_in(tx, &def.name)
-            .await?
-            .ok_or_else(|| corrupt(format!("type {} vanished while registering", def.name)))?;
-        Ok(support::register_again(existing, def))
+        Err(corrupt(format!("type {} kept changing while registering", def.name)))
     }
+}
+
+/// The names of `types` and, in the same order, the contract hash of each, for the claim's check of the registered
+/// hash (ADR 0100).
+fn names_and_hashes(types: &BTreeMap<TypeName, String>) -> (Vec<String>, Vec<String>) {
+    types.iter().map(|(t, hash)| (t.as_str().to_owned(), hash.clone())).unzip()
+}
+
+/// A version or base version as its `integer` column; one above 2³¹−1 is refused.
+fn version_column(value: u32) -> Result<i32, TxError> {
+    i32::try_from(value).map_err(|_| invalid(format!("version {value} is above {}", i32::MAX)))
 }
 
 /// The sqlx connect options of the PostgreSQL URL `url`. The errors never repeat the URL or sqlx's own message about
@@ -624,10 +658,16 @@ fn message_id(text: String) -> Result<MessageId, TxError> {
 }
 
 fn type_def(row: &PgRow) -> Result<TypeDef, TxError> {
+    let number = |column: &str| -> Result<u32, TxError> {
+        let value: i32 = row.try_get(column)?;
+        u32::try_from(value).map_err(|_| corrupt(format!("type {column} out of range: {value}")))
+    };
     Ok(TypeDef {
         name: type_name(row.try_get("name")?)?,
         contract: row.try_get("contract")?,
         contract_hash: row.try_get("contract_hash")?,
+        version: number("version")?,
+        base_version: number("base_version")?,
     })
 }
 
@@ -744,18 +784,22 @@ fn running_turn(row: &PgRow) -> Result<RunningTurn, TxError> {
 const RUNNING_TURN: &str =
     "address, lease_message, lease_owner, lease_until, cancel_epoch IS NOT DISTINCT FROM epoch AS cancel_requested";
 
-async fn type_def_in(tx: &mut Tx, name: &TypeName) -> Result<Option<TypeDef>, TxError> {
-    let row = sqlx::query("SELECT name, contract, contract_hash FROM actor_types WHERE name = $1")
-        .bind(name.as_str())
-        .fetch_optional(&mut *tx.c)
-        .await?;
+/// The registration of `name`, with its row locked for an update when `lock` is set.
+async fn type_def_in(tx: &mut Tx, name: &TypeName, lock: bool) -> Result<Option<TypeDef>, TxError> {
+    let sql = if lock {
+        "SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1 FOR UPDATE"
+    } else {
+        "SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1"
+    };
+    let row = sqlx::query(sql).bind(name.as_str()).fetch_optional(&mut *tx.c).await?;
     row.as_ref().map(type_def).transpose()
 }
 
 async fn list_types_in(tx: &mut Tx) -> Result<Vec<TypeDef>, TxError> {
-    let rows = sqlx::query("SELECT name, contract, contract_hash FROM actor_types ORDER BY name")
-        .fetch_all(&mut *tx.c)
-        .await?;
+    let rows =
+        sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types ORDER BY name")
+            .fetch_all(&mut *tx.c)
+            .await?;
     rows.iter().map(type_def).collect()
 }
 
@@ -1530,7 +1574,7 @@ impl Backend for PostgresStore {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -1538,14 +1582,16 @@ impl Backend for PostgresStore {
         if !support::check_claim(types, ttl, limit)? {
             return Ok(Vec::new());
         }
-        let names: Vec<String> = types.iter().map(|t| t.as_str().to_owned()).collect();
+        let (names, hashes) = names_and_hashes(types);
         transaction!(self, false, |tx| -> Vec<Claim> {
             // SKIP LOCKED never waits, so reading the clock first is safe here.
             let now = tx.now().await?;
             let candidates = sqlx::query(
                 "SELECT address, type, state, version, CASE WHEN lease_owner IS NOT NULL THEN lease_message END AS lost
                  FROM actors
-                 WHERE next_due_at <= $1 AND NOT paused AND type = ANY ($2)
+                 WHERE next_due_at <= $1 AND NOT paused AND type = ANY (ARRAY(
+                       SELECT t.name FROM actor_types t, unnest($2::text[], $5::text[]) AS c (name, hash)
+                       WHERE t.name = c.name AND t.contract_hash = c.hash))
                    AND (pinned_to IS NULL OR pinned_to = $4)
                    AND (lease_owner IS NULL OR lease_until <= $1)
                  ORDER BY next_due_at
@@ -1556,6 +1602,7 @@ impl Backend for PostgresStore {
             .bind(&names)
             .bind(limit as i64)
             .bind(node.as_str())
+            .bind(&hashes)
             .fetch_all(&mut *tx.c)
             .await?;
             let lease_until = time::truncate(time::add(now, ttl).map_err(|e| invalid(e.0))?);
@@ -1659,22 +1706,25 @@ impl Backend for PostgresStore {
         })
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         if types.is_empty() {
             return Ok(None);
         }
-        let names: Vec<String> = types.iter().map(|t| t.as_str().to_owned()).collect();
+        let (names, hashes) = names_and_hashes(types);
         transaction!(self, true, |tx| -> Option<Timestamp> {
             let now = tx.now().await?;
             let at: Option<Timestamp> = sqlx::query_scalar(
                 "SELECT min(CASE WHEN lease_owner IS NOT NULL AND lease_until > $1 THEN greatest(next_due_at, lease_until)
                                  ELSE next_due_at END)
-                 FROM actors WHERE next_due_at IS NOT NULL AND NOT paused AND type = ANY ($2)
+                 FROM actors WHERE next_due_at IS NOT NULL AND NOT paused AND type = ANY (ARRAY(
+                       SELECT t.name FROM actor_types t, unnest($2::text[], $4::text[]) AS c (name, hash)
+                       WHERE t.name = c.name AND t.contract_hash = c.hash))
                    AND (pinned_to IS NULL OR pinned_to = $3)",
             )
             .bind(now)
             .bind(&names)
             .bind(owner.as_str())
+            .bind(&hashes)
             .fetch_one(&mut *tx.c)
             .await?;
             commit(at)

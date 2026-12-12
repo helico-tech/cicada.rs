@@ -4,7 +4,6 @@
 //! runs this in its own tests. A source test finds no `*` in a reading statement of either store, also in one that the
 //! operations miss.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
@@ -42,7 +41,7 @@ where
 pub async fn operations(store: &dyn Backend, round: &str) {
     let name = TypeName::parse("added").unwrap();
     let spare = TypeName::parse(&format!("spare-{round}")).unwrap();
-    let types = BTreeSet::from([name.clone()]);
+    let types = crate::tests::hashed([name.clone()], "added");
     let node = NodeId::new(format!("node-{round}")).unwrap();
     let at = |key: &str| ActorAddress::of(&name, &format!("{round}-{key}")).unwrap();
     let (actor, other, watcher, child) = (at("actor"), at("other"), at("watcher"), at("child"));
@@ -153,7 +152,7 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     assert!(store.set_paused(&actor, false).await.unwrap());
     assert_eq!(store.purge(&actor).await.unwrap(), Some(2), "the retry and the message made due");
     assert_eq!(store.stats(prefix).await.unwrap().actors, 4);
-    store.heartbeat_node(&node, &types, &Default::default()).await.unwrap();
+    store.heartbeat_node(&node, &types.keys().cloned().collect(), &Default::default()).await.unwrap();
     assert!(store.list_nodes().await.unwrap().iter().any(|n| n.id == node));
     store.remove_node(&node).await.unwrap();
     assert!(store.request_cancel(&actor).await.is_ok());

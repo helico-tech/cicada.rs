@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 12.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 13.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -36,7 +36,10 @@
 //! additive: it adds a GIN index on the labels of an actor, for the listings that filter by labels; a node of version
 //! 11 that keeps running never uses it, and it cannot open the migrated database. `CREATE INDEX` runs inside the
 //! migration's transaction, not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the
-//! table. Start the new nodes before stopping the old ones.
+//! table. Migration 13 is additive: it adds the version and the base version of a type (ADR 0100), 1 and 0 for every
+//! registered type; a node of version 12 that keeps running registers and claims as before, as it does not check the
+//! registered hash in its claims, and it cannot open the migrated database. Start the new nodes before stopping the old
+//! ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -210,6 +213,12 @@ const MIGRATIONS: &[&[&str]] = &[
     // 12: the index of the label filter. The listings of actors that filter by labels test `labels @> $n::jsonb`,
     // which this index serves. It holds writes to `actors` while it builds. Additive (see the module docs).
     &["CREATE INDEX actors_labels ON {s}.actors USING gin (labels jsonb_path_ops)"],
+    // 13: a version per type (ADR 0100). `actor_types.version` and `actor_types.base_version`; every registered type
+    // reads as version 1 and base version 0, which its contract and hash already are. Additive (see the module docs).
+    &[
+        "ALTER TABLE {s}.actor_types ADD COLUMN version integer NOT NULL DEFAULT 1",
+        "ALTER TABLE {s}.actor_types ADD COLUMN base_version integer NOT NULL DEFAULT 0",
+    ],
 ];
 
 /// The schema version this code writes.
@@ -345,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_12() {
-        assert_eq!(VERSION, 12);
+    fn the_schema_is_at_version_13() {
+        assert_eq!(VERSION, 13);
     }
 }

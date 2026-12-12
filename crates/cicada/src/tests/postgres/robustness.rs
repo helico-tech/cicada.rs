@@ -1,7 +1,7 @@
 //! Data errors, fault injection inside a commit (S2), privileges.
 
 use super::common::test_db;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
@@ -19,8 +19,8 @@ fn type_name() -> TypeName {
     TypeName::parse("pgr").unwrap()
 }
 
-fn types() -> BTreeSet<TypeName> {
-    BTreeSet::from([type_name()])
+fn types() -> BTreeMap<TypeName, String> {
+    crate::tests::hashed([type_name()], "test")
 }
 
 fn a() -> ActorAddress {

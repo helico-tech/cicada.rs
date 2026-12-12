@@ -16,3 +16,27 @@ mod store_support;
 pub(crate) fn owner() -> crate::store::NodeId {
     crate::store::NodeId::new("owner").expect("a valid node id")
 }
+
+/// `types`, each with the contract hash `hash`: what a claimer of that contract gives a claim (ADR 0100).
+pub(crate) fn hashed(
+    types: impl IntoIterator<Item = crate::address::TypeName>,
+    hash: &str,
+) -> std::collections::BTreeMap<crate::address::TypeName, String> {
+    types.into_iter().map(|t| (t, hash.to_owned())).collect()
+}
+
+/// `types` with the hashes `store` registers them with, as a node of the registered contracts claims them.
+pub(crate) async fn registered(
+    store: &dyn crate::store::Backend,
+    types: impl IntoIterator<Item = crate::address::TypeName>,
+) -> std::collections::BTreeMap<crate::address::TypeName, String> {
+    let wanted: std::collections::BTreeSet<_> = types.into_iter().collect();
+    let defs = store.list_types().await.expect("the registered types");
+    defs.into_iter().filter(|d| wanted.contains(&d.name)).map(|d| (d.name, d.contract_hash)).collect()
+}
+
+/// The type of `A` with the hash of its contract, as a node of that contract claims it.
+pub(crate) fn hashes_of<A: crate::Actor>() -> std::collections::BTreeMap<crate::address::TypeName, String> {
+    let contract = crate::actor::contract_of::<A>().expect("a valid actor");
+    std::collections::BTreeMap::from([(contract.type_name().clone(), contract.hash().to_owned())])
+}

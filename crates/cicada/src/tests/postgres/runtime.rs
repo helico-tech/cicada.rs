@@ -1,7 +1,7 @@
 //! End-to-end dispatch on PostgreSQL: several nodes (each with its own store and pool) on one schema, real time.
 
 use super::common::test_db;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use crate::runtime::{NodeConfig, NodeState, take_pool_warnings};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::store::{Backend, MessageStatus, NodeId, OutcomeStatus, RemoveTypeResult, Store};
 use crate::tests::conformance::outcome_record;
-use crate::{SendResult, TypeName, time};
+use crate::{SendResult, time};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,7 +238,7 @@ async fn two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nod
     let crashed = cluster.store().await;
     let sender = cluster.node("sender", POLL, false).await;
     let lost = accepted(sender.send(&player("ping"), PlayerMsg::Slow { millis: 0 }).await.unwrap());
-    let types = BTreeSet::from([TypeName::parse(Player::TYPE).unwrap()]);
+    let types = crate::tests::hashes_of::<PlayerActor>();
     let claim =
         crashed.claim_due(&types, &NodeId::new("crashed").unwrap(), Duration::from_secs(1), 1).await.unwrap().remove(0);
     assert_eq!(claim.message.id, lost.id);

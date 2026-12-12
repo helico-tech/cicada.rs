@@ -2,7 +2,7 @@
 //! raw, child, checked), the executing owner a handler reads, a node and a worker that claim only what is pinned to
 //! them or to nobody, and messages that wait while no eligible executor polls.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -204,7 +204,7 @@ impl Faults for CountClaims {
     async fn claim_due(
         &self,
         inner: &dyn Backend,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,

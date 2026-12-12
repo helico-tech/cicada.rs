@@ -70,6 +70,7 @@ mod retention;
 mod robustness;
 mod s1_to_s10;
 mod turn_cancel;
+mod type_versions;
 mod watch_existing;
 mod watches;
 
@@ -93,6 +94,7 @@ pub mod cases {
     pub use super::robustness::*;
     pub use super::s1_to_s10::*;
     pub use super::turn_cancel::*;
+    pub use super::type_versions::*;
     pub use super::watch_existing::*;
     pub use super::watches::*;
 }
@@ -335,6 +337,11 @@ macro_rules! for_each_case {
             placement_pause_and_expired_leases_apply_to_the_owner_as_to_anyone,
             placement_commit_creates_carry_their_pins_and_disagreeing_pins_are_invalid,
             placement_a_new_life_may_choose_another_pin,
+            // type_versions.rs
+            type_versions_a_higher_version_replaces_the_registration,
+            type_versions_a_lower_or_equal_version_conflicts_and_names_the_rule,
+            type_versions_concurrent_replaces_end_at_the_highest_version,
+            type_versions_a_claim_with_an_old_hash_admits_nothing_of_a_replaced_type,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,
@@ -409,6 +416,7 @@ fn every_case_is_generated() {
         include_str!("retention.rs"),
         include_str!("robustness.rs"),
         include_str!("turn_cancel.rs"),
+        include_str!("type_versions.rs"),
         include_str!("watch_existing.rs"),
         include_str!("watches.rs"),
     ];

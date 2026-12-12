@@ -174,6 +174,13 @@ fn placeholders(n: usize) -> String {
     format!("({})", vec!["?"; n].join(", "))
 }
 
+/// A subquery of the names of `n` types that are registered with the hash bound after each name: the claim's check of
+/// the registered hash (ADR 0100). Bind a name, then its hash, `n` times.
+fn admitted_types(n: usize) -> String {
+    let pairs = vec!["(name = ? AND contract_hash = ?)"; n].join(" OR ");
+    format!("(SELECT name FROM actor_types WHERE {pairs})")
+}
+
 /// The SQL `substr(column, 1, n) = prefix` compares characters; this is `n`.
 fn prefix_len(prefix: &str) -> i64 {
     prefix.chars().count() as i64
@@ -501,20 +508,42 @@ impl SqliteStore {
     async fn register_in(c: &mut SqliteConnection, def: TypeDef) -> StoreResult<RegisterResult> {
         let existing = fetch_optional(
             c,
-            sqlx::query("SELECT name, contract, contract_hash FROM actor_types WHERE name = ?").bind(def.name.as_str()),
+            sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = ?")
+                .bind(def.name.as_str()),
         )
         .await?
         .map(|row| rows::type_def(&row))
         .transpose()?;
+        // The write transaction holds the database's one write lock, so the rule and the replace are one step.
         if let Some(existing) = existing {
-            return Ok(support::register_again(existing, &def));
+            let result = support::register_again(existing, &def);
+            if let RegisterResult::Replaced { registered, .. } = &result {
+                execute(
+                    c,
+                    sqlx::query(
+                        "UPDATE actor_types SET contract = ?, contract_hash = ?, version = ?, base_version = ?
+                         WHERE name = ?",
+                    )
+                    .bind(json(&registered.contract))
+                    .bind(registered.contract_hash.as_str())
+                    .bind(i64::from(registered.version))
+                    .bind(i64::from(registered.base_version))
+                    .bind(registered.name.as_str()),
+                )
+                .await?;
+            }
+            return Ok(result);
         }
         execute(
             c,
-            sqlx::query("INSERT INTO actor_types (name, contract, contract_hash) VALUES (?, ?, ?)")
-                .bind(def.name.as_str())
-                .bind(json(&def.contract))
-                .bind(def.contract_hash.as_str()),
+            sqlx::query(
+                "INSERT INTO actor_types (name, contract, contract_hash, version, base_version) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(def.name.as_str())
+            .bind(json(&def.contract))
+            .bind(def.contract_hash.as_str())
+            .bind(i64::from(def.version))
+            .bind(i64::from(def.base_version)),
         )
         .await?;
         Ok(RegisterResult::Registered(def))
@@ -965,7 +994,7 @@ impl SqliteStore {
 
     async fn claim_due_in(
         c: &mut SqliteConnection,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -979,11 +1008,11 @@ impl SqliteStore {
                AND (pinned_to IS NULL OR pinned_to = ?)
                AND (lease_owner IS NULL OR lease_until <= ?)
              ORDER BY next_due_at LIMIT ?",
-            placeholders(types.len())
+            admitted_types(types.len())
         );
         let mut query = sqlx::query(AssertSqlSafe(sql));
-        for t in types {
-            query = query.bind(t.as_str());
+        for (t, hash) in types {
+            query = query.bind(t.as_str()).bind(hash.as_str());
         }
         let query = query.bind(n).bind(node.as_str()).bind(n).bind(limit as i64);
         let candidates = fetch_all(c, query, |row| {
@@ -1444,7 +1473,7 @@ impl Backend for SqliteStore {
         let mut tx = self.read().await?;
         let result = fetch_all(
             tx.conn(),
-            sqlx::query("SELECT name, contract, contract_hash FROM actor_types ORDER BY name"),
+            sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types ORDER BY name"),
             rows::type_def,
         )
         .await;
@@ -1663,7 +1692,7 @@ impl Backend for SqliteStore {
 
     async fn claim_due(
         &self,
-        types: &BTreeSet<TypeName>,
+        types: &BTreeMap<TypeName, String>,
         node: &NodeId,
         ttl: Duration,
         limit: usize,
@@ -1725,7 +1754,7 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
-    async fn next_due_at(&self, types: &BTreeSet<TypeName>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
+    async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>> {
         if types.is_empty() {
             return Ok(None);
         }
@@ -1734,12 +1763,12 @@ impl Backend for SqliteStore {
                             ELSE next_due_at END) AS due
              FROM actors WHERE type IN {} AND next_due_at IS NOT NULL AND paused = 0
                AND (pinned_to IS NULL OR pinned_to = ?)",
-            placeholders(types.len())
+            admitted_types(types.len())
         );
         let mut tx = self.read().await?;
         let mut query = sqlx::query(AssertSqlSafe(sql)).bind(micros(tx.now));
-        for t in types {
-            query = query.bind(t.as_str());
+        for (t, hash) in types {
+            query = query.bind(t.as_str()).bind(hash.as_str());
         }
         let query = query.bind(owner.as_str());
         let result = fetch_optional(tx.conn(), query)
