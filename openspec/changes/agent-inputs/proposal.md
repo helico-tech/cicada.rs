@@ -21,6 +21,12 @@ step (`design.md`). Waits for `sandbox-door-egress`'s marks.
 
 - Repositories: they come in as mounts (`agent-run`).
 
+## Findings to take
+
+From the code review of `agent-transcript-route` (2026-12-12): its `failed` event carries the raw `TranscriptError`
+text, which can hold the actors' store's error text, and `cicada-agents` logs it nowhere; `cicada-axum` logs store
+errors and sends a generic detail (`crates/cicada-axum/src/problem.rs`). Send a generic message and log the real one.
+
 ## Order
 
 After `agent-transcript-route`. Before `flow-ended-at`.

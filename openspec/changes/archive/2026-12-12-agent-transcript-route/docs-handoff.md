@@ -118,3 +118,10 @@ Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
 failed, without PostgreSQL); `cargo test -p cicada-examples --test docs` (11) and `--test skill` (18);
 `cargo deny check advisories`; `openspec validate agent-transcript-route --strict`. All prose above is proposed text;
 nothing protected was edited, and no doctest, link, guarantee row or skill route waits on it.
+
+## From the code review (`agent-transcript-route.code.1`)
+
+- A client that goes away frees its follow place at the next write that fails, at most one 15-second keep-alive
+  later: say "within about 15 seconds".
+- A browser's `EventSource` connects again after a delay of its own (Chromium 3 s, Firefox 5 s): say "every few
+  seconds", not "about every 3 seconds".
