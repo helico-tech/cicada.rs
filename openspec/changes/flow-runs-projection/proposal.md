@@ -28,6 +28,12 @@ of flows wants the same first list, and it should not need code. The owner agree
 - The end of a run: from the time of its last turn, or a field of its own in the state (a contract change).
 - Whether labels can be a filter here, as their names are the host's.
 
+## Findings to take
+
+From the code review of `flow-keep` (2026-12-12), in `crates/cicada-actors/src/flow.rs`: three rustdoc lines (near
+291, 336 and 365) run to 138–149 columns and want rewrapping at 120; the rustdoc of the `FlowMsg` type names its
+messages but not `Remove` (only the variant's own rustdoc does).
+
 ## Out of scope
 
 - The input, the output and the journal of a run: a host that shows them writes a projection of its own.
