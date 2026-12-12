@@ -121,5 +121,9 @@ None. `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill` pa
 
 ## Status
 
-The checks are in the build report of `flow-keep`. All prose above is proposed text; the docs session writes it. The
+Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`, and with `--all-features`
+for `cicada-actors`, `cicada-test`, `cicada-examples` and `cicada-sample-service`; `cargo test --workspace` with
+`CICADA_PG_URL` (4536 passed, 0 failed); `cargo test --all-features` of those crates; `cargo test -p cicada-examples
+--doc`, `--test docs` and `--test skill`; `openspec validate flow-keep --strict`. Not run: the E2E class
+`SampleExecutorTest`, left to the batch gate. All prose above is proposed text; the docs session writes it. The
 ADR 0101 status line still reads "Proposed for `flow-keep`" and is left for the change loop.

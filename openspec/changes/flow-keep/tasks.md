@@ -25,6 +25,6 @@ landed: it raises `cicada_actors::flow::FLOW_VERSION`.
   with the upgrade order (every node on 0.34 first). The three messages of the proposal's Findings to take, in `crates/cicada-test` and
   `crates/cicada-actors/tests/wire_formats.rs`. `docs-handoff.md` from the design's Breakage section. Run
   `cargo test -p cicada-examples --doc`, `--test docs`, `--test skill`; a guide block that breaks is named as blocking.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test --workspace` with `CICADA_PG_URL`; `openspec validate flow-keep --strict`. The sample service changes:
   E2E class `SampleExecutorTest` is affected (`e2e.flow` over HTTP); the batch gate runs the suite. Commit.
