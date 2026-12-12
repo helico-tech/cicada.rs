@@ -7,19 +7,21 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.36.0 — unreleased
+## 0.36.0 — 2026-12-12
 
-`cicada-sandbox` gets its binary and its first command, `cicada-sandbox run`: the program inside an agent's container
-(ADR 0097). It reads `/in/run.json`, checks out a Git commit into `/work`, gives Claude Code a config folder of the
-run's own, runs the harness with each event as one capped JSON line on stdout and every stored event whole in
-`/out/transcript.jsonl`, kills what the program left, keeps Claude Code's session, checks `/out/result.json` against the
-run's schema, and writes `/out/end.json` last, with an exit code per outcome. Claude Code gets the sandbox's built-in
-tools from `cicada-sandbox mcp`, a local MCP server: `submit_result` checks the answer against the run's schema at once,
-so the agent can fix it in the same run, `report_progress` becomes a `progress` event, and `add_artifact` keeps a file
-of `/work` in `/out/artifacts`. An event cut to fit a stdout line says
-so with `AgentEvent::cut`. A reader now keeps a known event kind with fields it does not know, and a harness kills what
-its program left as soon as the program exits. No other Cicada crate changes, and nothing changes on the wire of the
-nodes.
+Cicada runs agents in containers (ADR 0097): the program inside the container, a crate that runs it as a durable flow,
+and the image it runs in. Command runs work end to end; runs that need an LLM wait for the sandbox's door.
+
+`cicada-sandbox` gets its binary and its first command, `cicada-sandbox run`: the program inside an agent's container.
+It reads `/in/run.json`, checks out a Git commit into `/work`, gives Claude Code a config folder of the run's own, runs
+the harness with each event as one capped JSON line on stdout and every stored event whole in `/out/transcript.jsonl`,
+kills what the program left, keeps Claude Code's session, checks `/out/result.json` against the run's schema, and
+writes `/out/end.json` last, with an exit code per outcome. Claude Code gets the sandbox's built-in tools from
+`cicada-sandbox mcp`, a local MCP server: `submit_result` checks the answer against the run's schema at once, so the
+agent can fix it in the same run, `report_progress` becomes a `progress` event, and `add_artifact` keeps a file of
+`/work` in `/out/artifacts`. An event cut to fit a stdout line says so with `AgentEvent::cut`. A reader now keeps a
+known event kind with fields it does not know, and a harness kills what its program left as soon as the program exits.
+Nothing changes on the wire of the nodes.
 
 **BREAKING** for Rust code that builds `cicada_sandbox::AgentEvent` with a struct literal of all its fields, as a test
 or a host's own harness or sink might: `AgentEvent` gains the public field `cut`. Add `cut: false`, or end the literal
@@ -30,8 +32,8 @@ exists: an author writes a `RunSpec` in plain JSON, and the host's `RunPolicy` c
 its catalog names. The ready-made policy, `Catalog`, comes from plain config. It also runs: `AgentRun`, a flow under
 the host's type name, checks the spec again, takes a permit and a place when the host gives pools, runs the agent
 container as its child on no network, and answers once with a `RunEnd`, so command runs work; agent runs that need the
-LLM wait for the door. `cicada-agents` is the only library crate that depends on `cicada-containers`. It breaks
-nothing.
+LLM wait for the door. `cicada-agents` is the only library crate that depends on `cicada-containers`, and no other
+Cicada crate changes for it.
 
 `images/agent/Dockerfile` builds the image an agent runs in, from the repository or a release tag: `cicada-sandbox` as
 a static binary to copy into an image of your own, and a command image and a Claude Code image that run it as process
