@@ -21,7 +21,7 @@ the line.
 
 ## Order
 
-After `sandbox-door`. Before `sandbox-door-llm`.
+After `sandbox-door`. Before `sandbox-network`.
 
 ## Impact
 

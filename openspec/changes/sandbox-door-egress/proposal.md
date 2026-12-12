@@ -35,7 +35,7 @@ nonessential traffic off, as the runner sets it, that check is the only other ho
 
 ## Order
 
-After `sandbox-door-llm`. Before `sandbox-door-mcp`.
+After `sandbox-door-usage`. Before `sandbox-door-mcp`.
 
 ## Impact
 
