@@ -86,5 +86,9 @@ None. No doctest, link, guarantee row or skill route changes.
 
 ## Status
 
-Checks run: see the change's last task and the builder's report. All four items above are proposed text; none is
-written yet.
+Checks run, all passing: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo clippy -p cicada --all-targets --all-features -- -D warnings`; `cargo test -p cicada --lib address`;
+`cargo test -p cicada --test fixtures` (10 passed; a changed expected key failed it, then was undone);
+`python3 -m unittest discover -s scripts -p 'test_package_fixtures.py'` (11 passed); `cargo test -p cicada-examples
+--doc` (81 passed) and `--test docs` (11 passed); `cargo test --workspace` with PostgreSQL (4481 passed, 0 failed);
+`openspec validate actor-child-key --strict`. All four items above are proposed text; none is written yet.

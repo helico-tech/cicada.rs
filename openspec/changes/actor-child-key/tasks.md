@@ -18,6 +18,6 @@ are `specs/actor-addressing` and `specs/conformance-fixtures`; ADR 0099 is writt
   (naming the tests and ADR 0099). `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the
   design's Breakage section and decision 5. No edit to `README.md`, `AGENTS.md` or the guides. Verify:
   `cargo test -p cicada-examples --test docs`.
-- [ ] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 4. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-examples --doc`; `cargo test --workspace`; `openspec validate actor-child-key --strict`;
   commit.
