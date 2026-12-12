@@ -21,6 +21,6 @@ After `agent-run`. Before `sandbox-changes`.
 
 ## Impact
 
-Crates: cicada-agents, e2e.
+Crates: cicada-e2e.
 
 E2E class: a new one for the agent run. The docs handoff adds building the image to the crate's guide.
