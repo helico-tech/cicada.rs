@@ -10,19 +10,18 @@ change loop: the network, the door's container and the usage are changes of thei
 
 - The run file tells the runner the door's URL and the run token; the runner waits for the door's `GET /ready`, then
   starts Claude Code with `ANTHROPIC_BASE_URL` at the door and the token as its key, and nothing of the real key.
-- An E2E test of a Claude Code run through the door to a fake upstream: a refused endpoint, a token of another run.
+- An E2E test of a Claude Code run through the door: a refused endpoint with the token, a token of another run.
 
-## To decide
+## Decided
 
-- How the Docker test reaches a fake upstream: the door takes plain `http` only to a loopback address, so a test CA
-  the door trusts (a `caFile` in `door.json`, useful for a private gateway too) or a fake that listens with TLS.
-- How long the runner waits for `GET /ready`, and how a run ends when the door never answers.
+In `design.md`, in the change loop (2026-12-12): no fake upstream in Docker, the E2E proves the token and the door's
+refusals instead; the runner waits up to 5 minutes for `/ready` and ends `runnerFailed` without it; Claude Code gets
+`ANTHROPIC_AUTH_TOKEN`. The recorded run against the real API follows the landing, with the owner's yes (R1).
 
-## Findings to take
+## Out of scope
 
-From `sandbox-door`'s round 9 (Q1) and its build: the block keys and betas were checked against a fake upstream's
-answers only; one recorded run against the real API with the owner's key (the owner's yes needed: it spends money)
-checks the keys the API puts in its answers, before the catalog's lists are final.
+A fake upstream in Docker and a `caFile`; the usage in the run's end (`sandbox-door-usage`); server tools
+(`sandbox-door-egress`).
 
 ## Order
 
