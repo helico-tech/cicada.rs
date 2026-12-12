@@ -26,7 +26,7 @@ chose to hide background messages on 2026-12-12 (N2).
 
 In the change loop on 2026-12-12, under the owner's standing yes: `Offer`, `Check`, `Tick`, the container's and the
 node-down monitor's `Poll`; not `Run`, `Flush`, `Expire` or `Continue`, which cause what an operator traces; the
-minimal record is enough, as a failed one stays in full (`design.md`).
+causes of what the hidden ones cause answer 404, which the operations guide says (`design.md`).
 
 ## Out of scope
 
