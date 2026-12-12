@@ -3,7 +3,7 @@
 Normal lane. Version: 0.36.2 (nothing is unreleased; raise the patch number). Follow `design.md`; the spec is
 `specs/container-runtime`.
 
-- [ ] 1. **The fused follow and the rustdoc.** Decisions 1 and 2 in `crates/cicada-containers` (`docker/mod.rs`, the
+- [x] 1. **The fused follow and the rustdoc.** Decisions 1 and 2 in `crates/cicada-containers` (`docker/mod.rs`, the
   trait's `follow_logs` rustdoc in `runtime.rs`, `error.rs`, `fake.rs`). Verify: the fake's existing end test checks
   `Ready(None)` ("Reading an ended follow again"); `cargo test -p cicada-containers --all-features`.
 - [ ] 2. **E2E, changelog and finishing checks.** Decision 3's reads after the end in the two steps of

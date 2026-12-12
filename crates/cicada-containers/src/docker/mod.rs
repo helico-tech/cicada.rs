@@ -539,7 +539,7 @@ impl ContainerRuntime for DockerRuntime {
         // Docker follows only a running container: it ends the read of a created or ended one after its lines.
         let frames = Box::pin(docker.clone().with_timeout(Duration::MAX).logs(&found.id, Some(options)));
         let read = Follow { frames, counter: Counter::new(cursor), name: name.to_owned() };
-        Ok(Box::pin(futures::stream::unfold(Some(read), |read| async move {
+        let lines = futures::stream::unfold(Some(read), |read| async move {
             let mut read = read?;
             loop {
                 let error = match read.frames.next().await {
@@ -557,7 +557,8 @@ impl ContainerRuntime for DockerRuntime {
                 };
                 return Some((Err(error), None)); // the last item
             }
-        })))
+        });
+        Ok(Box::pin(lines.fuse())) // a read after the end gives the end again: `Unfold` alone panics there
     }
 
     async fn copy_out(&self, name: &str, path: &str, limits: CopyLimits) -> Result<CopyOut, ContainerError> {

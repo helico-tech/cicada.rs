@@ -31,8 +31,8 @@ impl ContainerError {
 pub enum ErrorKind {
     /// The runtime could not be reached, or timed out; the only kind a retry is expected to cure.
     DaemonUnavailable,
-    /// The call does not fit the current state: `start`, `copy_in`, `copy_out`, `logs` or `logs_since` on a missing
-    /// container, `copy_in` on a container that is not `Created`, or `ensure_network` on an existing network with
+    /// The call does not fit the current state: `start`, `copy_in`, `copy_out`, `logs`, `logs_since` or
+    /// `follow_logs` on a missing container, `copy_in` on a container that is not `Created`, or `ensure_network` on an existing network with
     /// another `internal` or `isolated` flag.
     Conflict,
     /// The image does not exist, or could not be pulled.
@@ -41,13 +41,14 @@ pub enum ErrorKind {
     /// `max_lines` of 0 for `logs_since` or a zero limit for `copy_out`.
     InvalidSpec,
     /// The runtime does not implement the call, or cannot do it for this container: the trait's default
-    /// [`logs_since`], [`copy_out`], [`make_dirs`], [`info`], [`start_with_files`] (with files) and [`inspect_network`]
-    /// of a runtime written before them, or [`logs`] and
-    /// [`logs_since`] of a container whose log driver keeps none, or [`ensure_network`] on a runtime that cannot
-    /// isolate the network. A retry cannot help.
+    /// [`logs_since`], [`follow_logs`], [`copy_out`], [`make_dirs`], [`info`], [`start_with_files`] (with files) and
+    /// [`inspect_network`] of a runtime written before them, or [`logs`] and [`logs_since`] of a container whose log
+    /// driver keeps none, and [`follow_logs`] of one as its first item, or [`ensure_network`] on a runtime that
+    /// cannot isolate the network. A retry cannot help.
     ///
     /// [`logs`]: crate::ContainerRuntime::logs
     /// [`logs_since`]: crate::ContainerRuntime::logs_since
+    /// [`follow_logs`]: crate::ContainerRuntime::follow_logs
     /// [`copy_out`]: crate::ContainerRuntime::copy_out
     /// [`make_dirs`]: crate::ContainerRuntime::make_dirs
     /// [`info`]: crate::ContainerRuntime::info

@@ -385,8 +385,8 @@ impl FakeRuntime {
 
     /// Ends every open [`follow_logs`](ContainerRuntime::follow_logs) of the container `name` with an error of `kind`
     /// as its next item, in place of the lines it has not given yet, and then the end: a broken read, so a test can
-    /// make a follower call again from its last cursor. Later follows are not affected; with no open follow it does
-    /// nothing.
+    /// make a follower call again from its last cursor. A follow whose container already ended keeps its unread
+    /// lines and its end, and gets no error. Later follows are not affected; with no open follow it does nothing.
     pub fn fail_follows(&self, name: &str, kind: ErrorKind) {
         let mut state = self.lock();
         for follow in state.follows.values_mut().filter(|follow| follow.name == name && !follow.ended) {
@@ -1116,7 +1116,8 @@ mod tests {
         assert_eq!(followed_texts(&lines), ["1", "2", "3", "4", "5"]);
         let nexts: Vec<String> = lines.iter().map(|followed| followed.next.to_string()).collect();
         assert_eq!(nexts, ["100:1", "100:2", "101:1", "101:2", "102:1"]);
-        assert!(poll(&mut follow).is_ready(), "an ended follow stays ended");
+        // Scenario: Reading an ended follow again.
+        assert!(matches!(poll(&mut follow), Poll::Ready(None)), "an ended follow stays ended");
         assert_eq!(fake.calls().last(), Some(&Call::FollowLogs { name: "job-1".into(), cursor: None }));
     }
 

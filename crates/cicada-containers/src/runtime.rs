@@ -164,7 +164,8 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// **The end.** The stream ends by itself after the last line of a container that ended, also when the container is
     /// removed during the follow (Docker kills it first, which closes its log), and at once, without lines, for a
     /// created one. An end looks the same in each case: call [`inspect`](Self::inspect) after it to learn whether the
-    /// container still runs, and so whether to call again from the last `next`. Dropping the stream closes the read.
+    /// container still runs, and so whether to call again from the last `next`. After its end, a follow keeps
+    /// ending: a read after it gives the end again, on every runtime. Dropping the stream closes the read.
     ///
     /// **Errors.** A missing container fails the call with `Conflict`. A container whose log the runtime can never
     /// read, such as Docker's log driver `none`, gives `Unsupported` as the first item, so a follower stops. A read
