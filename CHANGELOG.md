@@ -33,6 +33,11 @@ container as its child on no network, and answers once with a `RunEnd`, so comma
 LLM wait for the door. `cicada-agents` is the only library crate that depends on `cicada-containers`. It breaks
 nothing.
 
+`images/agent/Dockerfile` builds the image an agent runs in, from the repository or a release tag: `cicada-sandbox` as
+a static binary to copy into an image of your own, and a command image and a Claude Code image that run it as process
+1 as a user that is not root. No image is published. The E2E suite runs command runs and `claude --version` through
+`AgentRun` on real Docker in them.
+
 ### Changed
 
 - **BREAKING** `cicada-sandbox`: `AgentEvent` gains `cut: bool`, `"cut": true` on the wire only when set: the runner
@@ -148,6 +153,18 @@ nothing.
   `scripts/ci/dependency-trees.sh` lets it have `cicada-containers` in its tree. Covered by
   `crates/cicada-agents/tests/run.rs`, the unit tests of `src/end.rs`, and the contract snapshots `test.agent-run.json`
   and `test.agent-container.json` in `crates/cicada-agents/tests/contracts`.
+- The agent image, `images/agent/Dockerfile`, built from the repository root (the root `.dockerignore` serves both it
+  and `sample-service/Dockerfile`), with three targets: `sandbox`, `FROM scratch` with only
+  `/usr/local/bin/cicada-sandbox`, a static musl binary built on `rust:1.94-alpine` that runs in any Linux image of its
+  machine type; `command`, `debian:bookworm-slim` with `git` and `ca-certificates`; and `claude-code`,
+  `node:24-bookworm-slim` with `git` and `@anthropic-ai/claude-code@2.1.346`, the version the harness is tested on. Both
+  run as the user `agent` (uid 10001, home `/home/agent`), which owns `/work` and `/out`, in `/work`, with the entry
+  point `cicada-sandbox run`, so the runner is process 1. A user's own image takes the binary with `COPY
+  --from=<the sandbox target's tag>`; the Dockerfile's header shows the build from a release tag. No image is
+  published. The E2E class `AgentRunDockerTest` builds the `command` and `claude-code` targets where the suite builds
+  its sample image, and runs `AgentRun` with `DockerRuntime` on them: a completed run whose result shows uid 10001,
+  process 1 `cicada-sandbox run` and both folders owned by 10001; an invalid result; a cancelled run; and `claude
+  --version`. Its containers are named `cicada-rs-e2e-agent-*`, which its hooks and the suite's teardown remove.
 
 ## 0.35.0 — 2026-12-12
 
