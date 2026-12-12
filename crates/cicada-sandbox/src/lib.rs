@@ -1,0 +1,30 @@
+//! The runner library of the agent sandbox (ADR 0097): what an agent program does as typed events, and the programs
+//! that make them. It holds no Cicada runtime, as the `cicada-sandbox` binary built from it runs inside the agent's
+//! container.
+//!
+//! - [`AgentEvent`]: one event of a run, with a `seq` from 1 without gaps, a time, the ids of its item and parent, and
+//!   a kind, [`EventBody`]. A kind this version does not know is kept as it came ([`EventBody::Unknown`]). Only a
+//!   `delta` is live only and never stored ([`EventBody::is_stored`]).
+//! - [`EventSink`]: where a harness sends [`Draft`]s, events without number and time; a [`Sequence`] stamps them, and
+//!   the [`Recorder`] keeps them in memory for tests.
+//! - [`Harness`]: runs its agent program to the end in a prepared folder ([`RunContext`]), with the prompt on stdin,
+//!   and emits `started` once the program runs and `ended` last. [`ClaudeCode`] maps Claude Code's `stream-json`
+//!   ([`ClaudeCodeParser`]); [`Command`] runs a program and reports its output lines as `progress`.
+//!
+//! ```
+//! use cicada_sandbox::{Draft, EventBody, EventSink, Recorder, Role};
+//!
+//! let mut recorder = Recorder::new();
+//! recorder.emit(Draft::new(EventBody::Started { program: "command".into() })).unwrap();
+//! recorder.emit(Draft::new(EventBody::Message { role: Role::Assistant, text: "Done.".into() }).item("msg_1")).unwrap();
+//! let seqs: Vec<u64> = recorder.events().iter().map(|event| event.seq).collect();
+//! assert_eq!(seqs, [1, 2]);
+//! let line = serde_json::to_string(&recorder.events()[1]).unwrap();
+//! assert!(line.contains(r#""kind":"message","role":"assistant","text":"Done.","item":"msg_1""#));
+//! ```
+
+mod error;
+mod event;
+
+pub use error::HarnessError;
+pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};

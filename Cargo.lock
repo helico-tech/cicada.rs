@@ -769,6 +769,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cicada-sandbox"
+version = "0.35.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "cicada-test"
 version = "0.35.0"
 dependencies = [
