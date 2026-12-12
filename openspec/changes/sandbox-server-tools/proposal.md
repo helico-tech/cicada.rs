@@ -15,9 +15,11 @@ or `web_fetch` reads the world and can carry data out, so the trifecta rule must
   trifecta rule.
 - The node writes the run's server tools into the door's config.
 
-## To decide
+## Decided
 
-- Whether a server tool's estimated cost needs its own cap.
+In `design.md`, in the change loop (2026-12-13): keyed by the door's type prefix, `[untrusted, exit]` by default and
+always an `exit`; the spec asks by name; no cap of its own. The door is unchanged: a server tool's own blocks wait for
+the recorded real-API run to show whether Claude Code sends them back.
 
 ## Order
 
