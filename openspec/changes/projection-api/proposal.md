@@ -11,56 +11,52 @@ built a stream of its own for this reason. The owner chose on 2026-12-12 that th
 - The rows of a projection over HTTP, filtered on its declared fields, in its order, paged:
 
   ```text
-  GET /projections/code-findings?repo=monorepo&state=proposed&limit=50
+  GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=50
   ```
 
   ```json
   {
+    "version": 1,
+    "complete": true,
     "items": [
-      { "key": "f-1042", "source": "sigrid.repo/monorepo", "row": { "repo": "monorepo", "state": "proposed" } }
+      { "source": "sigrid.repo/monorepo", "key": "f-1042", "ord": 3, "row": { "repo": "monorepo", "state": "proposed" } }
     ],
     "next": null
   }
   ```
 
-- A stream of hints, sent after the rows were written, as Server-Sent Events. A page asks for its rows again:
-
-  ```text
-  GET /projections/code-findings/changes
-
-  event: changed
-  data: {"source":"sigrid.repo/monorepo"}
-  ```
-
-- The projections themselves, for an operator:
+- The row's JSON Schema at `GET /projections/{name}/schema`, and the projections with their status at
+  `GET /projections`, for an operator too:
 
   ```text
   $ cicada get projections
-  NAME           VERSION  ROWS  BEHIND  FAILING
-  code-findings  1        312   0       0
-  runs           2        1041  3       0
+  NAME           VERSION  STATE     BEHIND  FAILING
+  code-findings  1        current   0       0
+  runs           2        building  3       0
 
   $ cicada get rows code-findings --filter repo=monorepo --limit 20
   ```
 
-- `ActorClient` reads the rows and the stream. The read-only router has the routes too.
+- `ActorClient` reads the rows. The read-only router has the routes too.
+- The stream of hints is `projection-changes`; the removal of a projection is `projection-remove`.
 
 ## Decided
 
 In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): the row's JSON Schema is served
-(decision 3); a query name that is no declared filter is `400` naming those that are; reads take the `operator` scope
-as the other reads; a SQLite store in a second process gives no hints. The removal of a projection the app no longer
-declares is split off into `projection-remove`.
+(decision 2); a filter field that is not declared is `400` naming those that are; reads take the `operator` scope as
+the other reads. The removal of a projection the app no longer
+declares is split off into `projection-remove`, and after design review 1 the stream of hints into
+`projection-changes`.
 
 ## Out of scope
 
-- Rows inside a hint, and a replay of hints: a page that connects again asks for its rows.
+- The stream of hints: `projection-changes`.
 - Filters other than equality, and free text search.
 - The terminal UI.
 
 ## Order
 
-After `app-projections`. Before `projection-remove`.
+After `app-projections`. Before `projection-changes`.
 
 ## Impact
 

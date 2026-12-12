@@ -1,54 +1,54 @@
 # Design
 
-The rows of `app-projections` over HTTP, with a stream of hints sent after the rows changed, the client's reads and
-`cicada get projections` and `get rows`. The removal of a projection an app no longer declares, which
-`projection-store` left to this change, is split off into `projection-remove` to keep this one small. Version: the
-batch's unreleased version; nothing breaks.
+The rows of `app-projections` over HTTP, the client's reads, and `cicada get projections` and `get rows`. The stream of
+hints is split off into `projection-changes`, and the removal of a projection into `projection-remove`, to keep this
+change to one behaviour (review B5). ADR 0102 gains its HTTP part (review B4). Version: the batch's unreleased
+version; nothing breaks.
 
 ## Decisions
 
 1. **Only declared projections.** The routes serve the projections the serving node declares (404 otherwise): the node
    knows their filters, their sources and their row's schema. A read is type-erased in the core:
    `system.projection(name)` gives the declared one's rows as JSON (`app-projections`' read, decoded as
-   `serde_json::Value`), its status and its hints.
+   `serde_json::Value`) and its status. The status is the serving node's own runner's.
 
-2. **Hints after the change, from the node's own runner.** Every node with a store runs every projection it declares
-   and so sees every change: a hint needs no store table and no `NOTIFY`. `system.projection(name).changes()` gives
-   `ProjectionChange::Changed { source }` after the runner's `replace_rows` answered `Replaced`, or after a source
-   actor's change hint found the actor gone (its rows went in the delete's transaction), and `Resync` first, after a
-   completion (its own or found by a scan), after the scan that follows a `Resync` of the actor feed, and when a slow
-   reader lags. `Stale` sends nothing: the newer state's write sends it. A runner that stops ends its streams; a
-   browser connects again, possibly to a newer node. A hint carries no row: the page reads again. Not taken: a
-   `NOTIFY` per write (a store change, and every node writes the same rows anyway); the actor feed alone (its hint can
-   come before the rows, the reason Factory built its own stream).
-
-3. **The routes**, on the full and the read-only router, with the scope of the other reads (`operator`; to decide 3):
+2. **The routes**, on the full and the read-only router, with the scope of the other reads (`operator`; to decide 3):
    - `GET /projections`: each declared projection with its `version`, `filters`, `sources` and the status of
-     `app-projections` (`state`, `behind`, `failing` with up to 10 actors, `lastScanAt`);
-   - `GET /projections/{name}?<filter>=<value>&limit=&cursor=&order=desc`: `{version, complete, items: [{source,
-     key, ord, row}], next}`; a query name that is no declared filter and none of `limit`, `cursor` and `order` is
-     `400` naming the declared ones (to decide 2), a repeated filter `400`; `limit` 1–1,000, default 100;
-   - `GET /projections/{name}/schema`: the JSON Schema of the row (to decide 1), so a frontend can generate its types,
-     as Factory does for its routes; `app-projections` bounds `Row` by `JsonSchema` for it;
-   - `GET /projections/{name}/changes`: Server-Sent Events as `GET /changes` writes them (`change-feed-http`):
-     `resync` with `{}` first, `changed` with `{"source": "<address>"}`, no `id`, no replay, the same keep-alive.
+     `app-projections` (`state`, `behind`, `failing` with up to 10 actors, `lastScanAt`), as this node sees it;
+   - `GET /projections/{name}?filter=<field>=<value>&limit=&cursor=&order=desc`: `{version, complete, items:
+     [{source, key, ord, row}], next}`. `filter` is split at the first `=` and repeats, as `label` does on
+     `GET /actors`, so no field name is reserved (review note). A field that is no declared filter is `400` naming the
+     declared ones (to decide 2); a field given twice, an `order` other than `asc` or `desc`, a `limit` outside
+     1–1,000 and a cursor that does not decode or whose version is no longer read are `400` too. `limit` defaults to
+     100;
+   - `GET /projections/{name}/schema`: `{version, schema}`, the JSON Schema of this node's row and the version it
+     belongs to (to decide 1), so a frontend can generate its types, as Factory does for its routes; a page's `version`
+     tells whether its rows are that version's.
 
-   `app-projections`' build also refuses the filter names `limit`, `cursor` and `order`, so a query is never
-   ambiguous. All four go into `docs/openapi.json`.
+   All three go into `docs/openapi.json`.
 
-4. **SQLite in a second process** (to decide 4): no hint, as for the actor change feed; the hints are the serving
-   node's own.
+3. **The client and the command line.** `ActorClient::projections()`, `rows(name, &RowsQuery)` and
+   `projection_schema(name)`. `cicada get projections` prints `NAME VERSION STATE BEHIND FAILING`; `cicada get rows
+   <name> [--filter NAME=VALUE]… [--desc]` with the listings' paging (`--limit`, `--all`) prints `SOURCE KEY ORD ROW`
+   (the row as one line of JSON) and no cursor, as the other listings; `-o json` gives the items. The proposal's
+   `ROWS` column is dropped: a count of rows is a store read per request for a column of size, while the status
+   answers what an operator checks.
 
-5. **The client and the command line.** `ActorClient::projections()`, `rows(name, &RowsQuery)`, `projection_schema`
-   and `projection_changes(name)` (a stream as `changes`). `cicada get projections` prints `NAME VERSION STATE BEHIND
-   FAILING`; `cicada get rows <name> [--filter k=v]… [--limit n] [--cursor c] [--desc]` prints the page, with
-   `--output json` as the other commands. The proposal's `ROWS` column is dropped: a count of rows is a store read
-   per request for a column of size, while the status answers what an operator checks.
+4. **ADR 0102's HTTP part**: the three routes and their shapes, the `filter` parameter, and that status and reads are
+   the serving node's view, written into the ADR while it is proposed.
 
 ## Breakage
 
 - Nothing breaks: new routes, client methods and commands. `docs/openapi.json` and `docs/reference/cli.md` are
   regenerated. The sample service declares no projection, so no E2E step: the routes are tested in `cicada-axum`, the
   commands in `cicada-app`; the batch gate's E2E class for the HTTP crates is `ClusterApiTest`.
-- Handoff: the routes and the stream in the HTTP guide, the commands in the app and operations guides, how a page uses
-  the hints (read again on `changed` and `resync`).
+- Handoff: the routes in the HTTP guide and its route table, the HTTP contract in `docs/architecture.md`, the commands
+  in the app and operations guides.
+
+## Design review
+
+Round 1 (`projection-api.design.1`, not yet): B1 and B2 (hints during a rebuild, a stream without a runner) go with
+the hints into `projection-changes`; B3 `app-projections` now bounds `Row` by `JsonSchema`, and `filter=` reserves no
+names; B4 ADR 0102's HTTP part; B5 the split. Notes taken: the proposal brought up to date, the serving node's view,
+the schema's version, the CLI's paging and columns, the `400` answers. The question of a rolling upgrade goes to
+`projection-changes`.

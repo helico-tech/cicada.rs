@@ -27,7 +27,7 @@ declares it builds it again.
 
 ## Order
 
-After `projection-api`. Before `sandbox-door`.
+After `projection-changes`. Before `sandbox-door`.
 
 ## Impact
 

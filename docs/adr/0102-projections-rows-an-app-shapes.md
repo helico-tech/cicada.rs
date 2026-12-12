@@ -27,6 +27,12 @@ and Cicada stores them (P2), soon after the commit (T2), and that a removed acto
   restart, a missed hint and a new version are the same case. An actor's delete removes its rows in its transaction.
 - A new version builds beside the old one; readers take the newest complete version; completing it removes the older.
 - An error for one actor keeps its old rows and is tried again later.
+- Over HTTP (`projection-api`, `projection-changes`), a node serves the projections it declares:
+  `GET /projections` with their status, `GET /projections/{name}?filter=<field>=<value>&order=&limit=&cursor=` with
+  `{version, complete, items: [{source, key, ord, row}], next}`, `GET /projections/{name}/schema` with
+  `{version, schema}`, and `GET /projections/{name}/changes`, Server-Sent Events of `resync` and
+  `changed {source}`, sent by the node's own runner only after the rows that reads serve changed. Status, reads and
+  hints are the serving node's view.
 
 Not promised: rows in the same commit as the actor, reading one's own write, any order across actors, history after an
 actor is gone, rows made from several actors, sums and counts.
