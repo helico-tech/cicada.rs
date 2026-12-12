@@ -154,9 +154,9 @@ key, lets through only what the run may use, and streams the answer back; no run
   without a price, an unlisted beta, a top-level field, message key, role, content block type or block key outside its
   lists (walked at every depth), a tool of a server type the config does not name, a server tool's blocks, a `url` or
   `file` source and a `file_id` in a block or its source; the body it forwards is the one it checked, encoded again.
-  One line per request on stderr gives the method, path, model and status; a model without a price is escaped and cut
-  to 64 characters. The server is behind the new default feature `door` (`axum`, `reqwest` on rustls with
-  `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
+  One line per request but `GET /ready` on stderr gives the method, path, model and status; a model without a price
+  is escaped and cut to 64 characters. The server is behind the new default feature `door` (`axum`, `reqwest` on
+  rustls with `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
 
 ### Changed
 

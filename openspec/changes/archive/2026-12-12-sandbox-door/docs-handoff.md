@@ -73,7 +73,7 @@ lists allow, and passes the answer through as it streams. Its HTTP server and cl
   `serverToolRequest` (USD per request) and `contextTokens`. An unknown field, no model, a negative rate, a missing
   `contextTokens` or one of 0, an empty token or key, an empty server-tool prefix, an empty beta or one with a comma
   or a space, a `keyFile` outside `/in`, a bad URL or a port in use exit 2 before it listens, the cause on stderr.
-- One log line per request on stderr: method, path, model, status; never a body, the token or the key. A model
+- One log line per request on stderr (none for `GET /ready`): method, path, model, status; never a body, the token or the key. A model
   without a price is logged escaped and cut to 64 characters, so a request cannot write lines into the log.
 
 **Caveats.** The lists of block keys come from the API reference with the betas the pinned Claude Code sends, answer
