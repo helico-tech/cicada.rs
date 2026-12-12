@@ -8,10 +8,11 @@ mod map;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bollard::container::AttachContainerResults;
+use bollard::container::{AttachContainerResults, LogOutput};
 use bollard::errors::Error as DockerError;
 use bollard::models::{ContainerInspectResponse, VolumeCreateRequest};
 use bollard::query_parameters::{
@@ -29,12 +30,12 @@ use tokio::sync::OnceCell;
 use self::map::{PullStep, Upload, fail, kind_of, message_of, status_code};
 use crate::copy::Collector;
 use crate::dirs::{self, MAKE, Stat, ToMake};
-use crate::logs::{Pager, check_max_lines};
+use crate::logs::{Counter, Pager, check_max_lines};
 use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogPage, NetworkInfo, NetworkSpec, Resource, RuntimeInfo, Skipped, Swept,
-    VolumeSpec,
+    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkSpec, Resource, RuntimeInfo, Skipped,
+    Swept, VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -85,6 +86,11 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 /// - [`logs_since`](ContainerRuntime::logs_since) reads Docker's log with timestamps from the cursor's second and
 ///   stops once the page is full. [`logs`](ContainerRuntime::logs) and `logs_since` of a container whose log driver
 ///   cannot be read (`none`; Docker's 501) fail with `Unsupported`.
+/// - [`follow_logs`](ContainerRuntime::follow_logs) reads Docker's log with follow and timestamps from the cursor's
+///   second, skipping the lines the cursor counts as `logs_since` does, on a client without bollard's request timeout
+///   (120 s, which covers the wait for Docker's answer), so a quiet container keeps its follow. Docker ends the read
+///   after the last line of a container that is not running, also one removed during the follow; a container removed
+///   before the read starts ends it too. Docker's 501 is `Unsupported`.
 /// - [`info`](ContainerRuntime::info) asks `GET /version` and gives its `Arch` and `Os` as they are, with bollard's
 ///   request timeout (120 s) and no limit of its own.
 /// - [`inspect_network`](ContainerRuntime::inspect_network) asks Docker's network inspect, keeps only a network named
@@ -390,6 +396,13 @@ impl DockerRuntime {
     }
 }
 
+/// An open follow of a container's log: Docker's frames and the counter of the cursor.
+struct Follow {
+    frames: Pin<Box<dyn futures::Stream<Item = Result<LogOutput, DockerError>> + Send>>,
+    counter: Counter,
+    name: String,
+}
+
 /// A container found by its exact name.
 struct Found {
     id: String,
@@ -514,6 +527,36 @@ impl ContainerRuntime for DockerRuntime {
             }
         }
         Ok(pager.finish()) // dropping the stream ends the read
+    }
+
+    async fn follow_logs(&self, name: &str, cursor: Option<LogCursor>) -> Result<LogFollow, ContainerError> {
+        let since = map::since(name, cursor)?;
+        let docker = self.docker().await?;
+        let found = self.find(docker, name).await?.ok_or_else(|| conflict("follow the logs of", name))?;
+        let options =
+            LogsOptionsBuilder::new().follow(true).stdout(true).stderr(true).timestamps(true).since(since).build();
+        // Docker follows only a running container: it ends the read of a created or ended one after its lines.
+        let frames = Box::pin(docker.clone().with_timeout(Duration::MAX).logs(&found.id, Some(options)));
+        let read = Follow { frames, counter: Counter::new(cursor), name: name.to_owned() };
+        Ok(Box::pin(futures::stream::unfold(Some(read), |read| async move {
+            let mut read = read?;
+            loop {
+                let error = match read.frames.next().await {
+                    None => return None,
+                    Some(Ok(frame)) => match map::log_line(&read.name, frame) {
+                        Ok(line) => match read.counter.follow(line) {
+                            Some(followed) => return Some((Ok(followed), Some(read))),
+                            None => continue, // before the cursor
+                        },
+                        Err(error) => error,
+                    },
+                    // Removed, or being removed, before the read started: an end, as a removal during the read is.
+                    Some(Err(e)) if matches!(status_code(&e), Some(404 | 409)) => return None,
+                    Some(Err(e)) => map::log_read_failed(&read.name, &e),
+                };
+                return Some((Err(error), None)); // the last item
+            }
+        })))
     }
 
     async fn copy_out(&self, name: &str, path: &str, limits: CopyLimits) -> Result<CopyOut, ContainerError> {
@@ -788,6 +831,17 @@ mod tests {
         spec.internal = true;
         let error = runtime.ensure_network(&spec).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_follow_without_a_daemon_fails_the_call_and_a_cursor_past_2038_fails_first() {
+        let (path, runtime) = dead_socket("follow");
+        let error = runtime.follow_logs("job-1", None).await.err().expect("no follow");
+        assert_eq!(error.kind, ErrorKind::DaemonUnavailable, "{error}");
+        let late: LogCursor = "4000000000:0".parse().unwrap();
+        let error = runtime.follow_logs("job-1", Some(late)).await.err().expect("no follow");
+        assert_eq!(error.kind, ErrorKind::Other, "{error}");
         std::fs::remove_file(path).unwrap();
     }
 

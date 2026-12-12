@@ -1,20 +1,22 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
-    DockerRuntime, ErrorKind, Label, LogCursor, LogLine, LogStream, Mount, MountKind, NetworkAttachment, NetworkInfo,
-    NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, Ulimit, VolumeSpec,
+    DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
+    NetworkAttachment, NetworkInfo, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, Ulimit,
+    VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
 use cicada_e2e::{CONTAINER_LABEL, Class, step};
+use futures::StreamExt;
 
 use crate::secs;
 
@@ -55,6 +57,9 @@ pub fn class() -> Class {
                 step!(copy_out_reads_copy_in_back_and_refuses_what_is_not_there),
                 step!(log_pages_give_each_line_once_with_its_stream),
                 step!(a_follower_collects_every_line_of_a_running_container_once),
+                step!(a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends),
+                step!(a_follow_of_a_removed_container_ends_after_its_lines),
+                step!(a_follow_of_a_missing_container_conflicts_and_of_a_created_one_ends_at_once),
                 step!(log_pages_of_what_has_no_lines_and_bad_page_sizes),
                 step!(a_log_byte_that_is_not_utf8_is_replaced),
                 step!(a_log_driver_none_is_unsupported_created_and_after_it_ran),
@@ -616,6 +621,82 @@ async fn a_follower_collects_every_line_of_a_running_container_once() {
     runtime().remove(&spec.name).await.unwrap();
 }
 
+/// The next item of `follow`, which must come within `limit`.
+async fn next_within(follow: &mut LogFollow, limit: Duration) -> Option<Result<FollowedLine, ContainerError>> {
+    tokio::time::timeout(limit, follow.next()).await.unwrap_or_else(|_| panic!("no item within {limit:?}"))
+}
+
+/// Scenario: A long follow. Each line comes as it is written, across a pause longer than a poll, and the stream ends
+/// after the last; the `next` of a followed line gives the same lines to `logs_since` and to a new follow.
+async fn a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends() {
+    let script = r#"for i in 1 2 3; do echo "line $i"; done; echo "err 4" >&2; sleep 4; echo "line 5"; echo "line 6""#;
+    let spec = spec("log-follow-stream", script);
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    let mut follow = runtime().follow_logs(&spec.name, None).await.unwrap();
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        lines.push(next_within(&mut follow, secs(30)).await.expect("a line").unwrap());
+    }
+    let before_pause = Instant::now();
+    lines.push(next_within(&mut follow, secs(30)).await.expect("a line").unwrap());
+    assert!(before_pause.elapsed() >= Duration::from_secs(2), "line 5 came after the pause");
+    lines.push(next_within(&mut follow, secs(30)).await.expect("a line").unwrap());
+    assert!(next_within(&mut follow, secs(30)).await.is_none(), "the stream ends after the last line");
+    let texts: Vec<(LogStream, &str)> = lines.iter().map(|f| (f.line.stream, f.line.text.as_str())).collect();
+    assert_eq!(
+        texts,
+        [
+            (LogStream::Out, "line 1"),
+            (LogStream::Out, "line 2"),
+            (LogStream::Out, "line 3"),
+            (LogStream::Err, "err 4"),
+            (LogStream::Out, "line 5"),
+            (LogStream::Out, "line 6"),
+        ]
+    );
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+
+    let whole = runtime().logs_since(&spec.name, None, 1000).await.unwrap();
+    assert_eq!(whole.lines, lines.iter().map(|f| f.line.clone()).collect::<Vec<_>>());
+    for kept in 0..lines.len() {
+        let cursor = lines[kept].next;
+        let page = runtime().logs_since(&spec.name, Some(cursor), 1000).await.unwrap();
+        assert_eq!(page.lines, whole.lines[kept + 1..], "logs_since from the next of line {kept}");
+        let mut again = runtime().follow_logs(&spec.name, Some(cursor)).await.unwrap();
+        let mut followed = Vec::new();
+        while let Some(item) = next_within(&mut again, secs(30)).await {
+            followed.push(item.unwrap());
+        }
+        assert_eq!(followed, lines[kept + 1..], "a follow from the next of line {kept}");
+    }
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: A container removed during the follow.
+async fn a_follow_of_a_removed_container_ends_after_its_lines() {
+    let spec = spec("log-follow-removed", "echo before; exec sleep 300");
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    let mut follow = runtime().follow_logs(&spec.name, None).await.unwrap();
+    let first = next_within(&mut follow, secs(30)).await.expect("a line").unwrap();
+    assert_eq!(first.line.text, "before");
+    runtime().remove(&spec.name).await.unwrap();
+    assert!(next_within(&mut follow, secs(30)).await.is_none(), "the stream ends");
+    assert_eq!(status(&spec.name).await, ContainerStatus::Missing);
+}
+
+/// Scenario: A missing and a created container.
+async fn a_follow_of_a_missing_container_conflicts_and_of_a_created_one_ends_at_once() {
+    let missing = runtime().follow_logs(&name("log-follow-missing"), None).await.err().expect("no follow");
+    assert_eq!(missing.kind, ErrorKind::Conflict, "{missing}");
+    let spec = spec("log-follow-created", "echo never");
+    runtime().create(&spec).await.unwrap();
+    let mut follow = runtime().follow_logs(&spec.name, None).await.unwrap();
+    assert!(next_within(&mut follow, secs(30)).await.is_none(), "a created container's stream ends without lines");
+    runtime().remove(&spec.name).await.unwrap();
+}
+
 async fn log_pages_of_what_has_no_lines_and_bad_page_sizes() {
     let missing = name("log-missing");
     assert_eq!(kind(runtime().logs_since(&missing, None, 5).await), ErrorKind::Conflict);
@@ -642,8 +723,9 @@ async fn a_log_byte_that_is_not_utf8_is_replaced() {
     runtime().remove(&spec.name).await.unwrap();
 }
 
-/// Scenario: Log driver none. `ContainerSpec` has no log driver, so the CLI creates the container; Docker answers its
-/// log reads with 501, which both log calls give as `Unsupported`, before the start and after the run.
+/// Scenario: Log driver none; A log driver without reads. `ContainerSpec` has no log driver, so the CLI creates the
+/// container; Docker answers its log reads with 501, which both log calls give as `Unsupported`, and a follow as its
+/// first item, before the start and after the run.
 async fn a_log_driver_none_is_unsupported_created_and_after_it_ran() {
     let name = name("log-none");
     let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
@@ -666,6 +748,10 @@ async fn a_log_driver_none_is_unsupported_created_and_after_it_ran() {
         let error = runtime().logs(&name, 10).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
         assert_eq!(kind(runtime().logs_since(&name, None, 10).await), ErrorKind::Unsupported);
+        let mut follow = runtime().follow_logs(&name, None).await.unwrap();
+        let first = next_within(&mut follow, secs(30)).await.expect("an item").expect_err("an error");
+        assert_eq!(first.kind, ErrorKind::Unsupported, "{first}");
+        assert!(next_within(&mut follow, secs(30)).await.is_none(), "the error is the last item");
     };
     unreadable().await;
     runtime().start(&name).await.unwrap();
