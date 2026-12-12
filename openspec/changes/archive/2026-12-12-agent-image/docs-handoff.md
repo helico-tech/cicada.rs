@@ -67,7 +67,7 @@ on the machine type of your Docker hosts (amd64 and arm64 build natively). The C
 purpose: raising it is a change of its own, with new recordings. Claude Code runs still need the LLM door
 (`sandbox-door-llm`); until then only command runs are useful, and `claude --version` is what the E2E class runs. The
 image's user must be able to write `/out` and make `/work`. The ready-made `Catalog` refuses a mount at, in or holding
-`/in`, `/out`, `/work` or `/tmp` (`refused`), so with it these folders come from the image. In an image whose `/out`
+`/in`, `/out`, `/work` or `/tmp` (`Catalog::new` returns a `CatalogError`), so with it these folders come from the image. In an image whose `/out`
 the user cannot write, the runner leaves no `end.json`, and the run ends `failed` with the reason `noEndFile`; a `/work`
 the runner cannot make, or a checkout that fails, ends the run `failed` with the reason `badInput`.
 
