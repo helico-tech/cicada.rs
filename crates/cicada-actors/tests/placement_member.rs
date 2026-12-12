@@ -1,17 +1,18 @@
-//! The member of a placement pool: the identity file in a temp folder (made once, read the same after a restart, and
-//! an unreadable or invalid file refused and left as it is), and the member's rounds on virtual time with `TestActors`
-//! (offers while the probe answers, none when it does not, the node's own id, a failed send tried again, the stop also
-//! while the probe hangs, and a zero interval refused). And the probe timeout: a probe that hangs is dropped after it
-//! with no offer, a zero timeout is refused, and without one a slow probe still offers; its log lines are tested in
-//! `placement_duplicate.rs`, the binary that reads what the member logs.
+//! The member of a placement pool: the identity file in a temp folder (made once, read the same after a restart, and an
+//! unreadable or invalid file refused and left as it is), and the member's rounds on virtual time with `TestActors`
+//! (offers while the probe answers, none when it does not, offers and checks not listed once done, the node's own id, a
+//! failed send tried again, the stop also while the probe hangs, and a zero interval refused). And the probe timeout: a
+//! probe that hangs is dropped after it with no offer, a zero timeout is refused, and without one a slow probe still
+//! offers; its log lines are tested in `placement_duplicate.rs`, the binary that reads what the member logs.
 
 use std::fs;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::retention::Retention;
 use cicada::runtime::NodeConfig;
-use cicada::store::NodeId;
+use cicada::store::{Message, NodeId};
 use cicada::time;
 use cicada_actors::{
     Capacity, IdentityErrorKind, MemberSettings, NodeIdentity, Placement, PlacementActor, PlacementMember,
@@ -250,6 +251,48 @@ async fn the_member_offers_while_the_probe_answers_and_the_node_goes_silent_afte
     assert_eq!(entry.instance, identity.instance());
     assert_eq!((entry.labels.clone(), entry.places), (vec!["arm64".into(), "docker".into()], 4));
     assert_eq!(entry.status, PlacementNodeStatus::Silent, "silent 60 s after the last offer");
+    stop.send(()).unwrap();
+    run.await.unwrap();
+}
+
+/// The one pending message of the pool of `message_type`.
+async fn pending_one(test: &TestActors, message_type: &str) -> Message {
+    let pending: Vec<Message> =
+        test.pending(&pool()).await.into_iter().filter(|m| m.message_type == message_type).collect();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    pending.into_iter().next().unwrap()
+}
+
+/// Scenario: Checks and offers. The member's offer and the pool's armed check carry `Retention::REMOVE_ON_DONE`;
+/// once offers and checks ended `done`, the pool's outcomes list neither, and the `silent` alert the checks caused is
+/// listed.
+#[tokio::test(start_paused = true)]
+async fn offers_and_checks_that_end_done_are_not_listed() {
+    let test = node(true).await;
+    let temp = TempDir::new().unwrap();
+    let calls = Arc::new(AtomicU32::new(0));
+    let member = PlacementMember::new(pool(), identity(&temp), MemberSettings::new(), probe(3, calls));
+    let (stop, run) = spawn(&test, member);
+    for _ in 0..100 {
+        if !test.pending(&pool()).await.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let offer = pending_one(&test, "Offer").await;
+    assert_eq!(offer.retention, Some(Retention::REMOVE_ON_DONE));
+    test.run_until_idle().await;
+    let check = pending_one(&test, "Check").await;
+    assert_eq!(check.retention, Some(Retention::REMOVE_ON_DONE));
+    test.advance_time_by(secs(120)).await;
+    let state: PlacementState = test.state(&pool()).await;
+    assert_eq!(state.nodes["from-flag"].status, PlacementNodeStatus::Silent, "the checks ran");
+    for message in [&offer, &check] {
+        assert!(test.system().status(&message.id).await.unwrap().is_none(), "{message:?}");
+    }
+    let page = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap();
+    let listed: Vec<_> = page.items.iter().map(|o| o.envelope.message_type.as_str()).collect();
+    assert_eq!(listed, ["Alert"], "the silent alert only");
     stop.send(()).unwrap();
     run.await.unwrap();
 }

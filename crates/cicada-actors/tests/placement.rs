@@ -298,9 +298,9 @@ async fn a_quiet_node_is_silent_once_and_an_offer_brings_it_back() {
     seen.dedup_by(|a, b| a.id == b.id);
     let mut ran = 0;
     for check in &seen {
-        ran += usize::from(status(&test, check).await == Some(OutcomeStatus::Done));
+        ran += usize::from(hidden(&test, check).await);
     }
-    assert!(ran >= 3, "at least three checks ran, {ran}");
+    assert!(ran >= 3, "at least three checks ran and ended done, not listed: {ran}");
 
     offer(&test, "mac-1", &["arm64"], 4).await;
     assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Live);
@@ -394,7 +394,7 @@ async fn a_check_made_due_early_arms_itself_again_at_the_same_time() {
     test.advance_time_by(secs(10)).await;
     test.system().deliver_now(&early.id).await.unwrap();
     test.run_until_idle().await;
-    assert_eq!(status(&test, &early).await, Some(OutcomeStatus::Done));
+    assert!(hidden(&test, &early).await, "it ended done and is not listed");
     assert_eq!(status_of(&held(&test).await, "mac-1"), PlacementNodeStatus::Live, "nothing is due yet");
     let again = armed_check(&test).await;
     assert_ne!(again.id, early.id);

@@ -353,9 +353,10 @@ fn rearm(turn: &mut Turn<SchedulerActor>, slot: Timestamp) -> Result<(), TurnErr
     arm(turn, slot)
 }
 
-/// Sends the scheduler a `Tick` at `slot`, with the shared retry policy, and keeps it as the armed tick.
+/// Sends the scheduler a `Tick` at `slot`, with the shared retry policy, and keeps it as the armed tick. A `Tick` that
+/// ends `done` leaves no outcome.
 fn arm(turn: &mut Turn<SchedulerActor>, slot: Timestamp) -> Result<(), TurnError> {
-    let options = correlated(turn).at(slot).retry(retry_policy());
+    let options = correlated(turn).at(slot).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE);
     let id = turn.send_self_with(SchedulerMsg::Tick { slot }, options)?;
     let state = turn.state_mut();
     state.next_run = Some(slot);

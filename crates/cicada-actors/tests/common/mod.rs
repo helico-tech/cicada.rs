@@ -168,3 +168,15 @@ pub fn types<R: ActorRef>() -> BTreeSet<TypeName> {
 pub async fn status(test: &TestActors, message: &Message) -> Option<OutcomeStatus> {
     test.outcome(message).await.map(|o| o.status)
 }
+
+/// Whether `message` is unknown to the store's lookup: neither pending nor running, and no outcome is listed, as for a
+/// message sent with `Retention::REMOVE_ON_DONE` that ended `done`.
+pub async fn hidden(test: &TestActors, message: &Message) -> bool {
+    test.system().status(&message.id).await.unwrap().is_none()
+}
+
+/// The message types of the outcomes listed under `prefix`, in the order they finished.
+pub async fn listed(test: &TestActors, prefix: &str) -> Vec<String> {
+    let page = test.system().outcomes(None, prefix, None, None, 500).await.unwrap();
+    page.items.into_iter().map(|o| o.envelope.message_type).collect()
+}

@@ -456,7 +456,7 @@ where
         }
     }
 
-    /// Calls the probe and sends its offer.
+    /// Calls the probe and sends its offer, which leaves no outcome when it ends `done`.
     async fn offer(&mut self, system: &ActorSystem) {
         let Some(Capacity { labels, places, resource }) = self.probe().await else {
             return;
@@ -470,7 +470,8 @@ where
                 return;
             }
         };
-        match system.send(&self.pool, offer).await {
+        let options = SendOptions::new().retention(Retention::REMOVE_ON_DONE);
+        match system.send_with(&self.pool, offer, options).await {
             Ok(SendResult::Accepted(_)) => {}
             Ok(other) => tracing::warn!(pool, "placement member: the offer was not accepted: {other:?}"),
             Err(e) => tracing::warn!(pool, "placement member: the offer failed: {e}"),

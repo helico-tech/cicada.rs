@@ -1,8 +1,8 @@
-//! The node-down monitor, on virtual time with `TestActors` and a scripted source: the first and repeated dead
-//! samples, the two-minute boundary, new episodes between polls, absent and recovered rows without a message, failed,
-//! slow, invalid and oversized reads that keep history, early, forged and redriven polls, `Rearm`, a topic that is gone
-//! and its repair, two hosts of the singleton and a lost claim. And the source of an unstarted `ActorSystem` against
-//! real node rows of the in-memory store.
+//! The node-down monitor, on virtual time with `TestActors` and a scripted source: the first and repeated dead samples,
+//! the two-minute boundary, new episodes between polls, absent and recovered rows without a message, failed, slow,
+//! invalid and oversized reads that keep history, early, forged and redriven polls, polls not listed once done,
+//! `Rearm`, a topic that is gone and its repair, two hosts of the singleton and a lost claim. And the source of an
+//! unstarted `ActorSystem` against real node rows of the in-memory store.
 
 mod common;
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::{NodeConfig, NodeHealth, NodeInfo, RetryResult};
-use cicada::store::{Clock, MessageStatus, NodeId, OutcomeStatus};
+use cicada::store::{Clock, NodeId, OutcomeStatus};
 use cicada::testing::{TokioClock, VirtualClock};
 use cicada::time::{self, Timestamp};
 use cicada::{FailureCause, Store};
@@ -401,11 +401,24 @@ async fn forged_redriven_and_early_polls_read_nothing() {
         panic!("the cancelled poll can be redriven")
     };
     test.run_until_idle().await;
-    assert_eq!(status(&test, &copy).await, Some(OutcomeStatus::Done));
+    assert!(hidden(&test, &copy).await, "the copy keeps the poll's retention: done, it is not listed");
     assert_eq!(armed(&test).await.id, current.id, "a redriven copy is not the armed poll");
     assert_eq!(source.reads(), 1);
     test.advance_time_by(secs(10)).await;
     assert_eq!(source.reads(), 2);
+}
+
+/// Scenario: A poll. The armed poll carries `Retention::REMOVE_ON_DONE`, so the polls that end `done` are not listed
+/// among the monitor's outcomes.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_ends_done_is_not_listed() {
+    let (test, source) = started(vec![]).await;
+    let first = armed(&test).await;
+    assert_eq!(first.retention, Some(Retention::REMOVE_ON_DONE));
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(source.reads(), 4);
+    assert!(hidden(&test, &first).await);
+    assert_eq!(listed(&test, "cicada.node-down/").await, ["Rearm"], "the operator's message stays listed");
 }
 
 /// Scenario: Recover a lost timer. `Rearm` after the armed poll was cancelled arms one at the kept time, and keeps
@@ -496,12 +509,11 @@ async fn a_poll_whose_claim_was_abandoned_is_replayed_and_publishes_once() {
     assert_eq!(claim_and_abandon(test.store(), &types, lease, 1).await.unwrap().len(), 1);
     assert!(downs(&test).await.is_empty(), "nothing committed");
     tokio::time::sleep(lease + SECOND).await;
+    let waiting = test.pending(&NodeDownMonitor).await;
+    assert_eq!(waiting.iter().map(|m| (&m.id, m.attempt)).collect::<Vec<_>>(), [(&timer.id, 1)], "the same poll");
     test.run_until_idle().await;
     assert_eq!(alerted_ids(&test).await, ["n1"]);
-    let Some(MessageStatus::Finished(outcome)) = test.system().status(&timer.id).await.unwrap() else {
-        panic!("the replayed poll finished")
-    };
-    assert_eq!((outcome.status, outcome.envelope.attempt), (OutcomeStatus::Done, 2));
+    assert!(hidden(&test, &timer).await, "the replayed poll ended done and is not listed");
 }
 
 // The source of an ActorSystem.

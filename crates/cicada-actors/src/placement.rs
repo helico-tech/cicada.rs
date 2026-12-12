@@ -2043,14 +2043,17 @@ fn check(turn: &mut Turn<PlacementActor>) -> HandlerResult {
 }
 
 /// Cancels the armed check, unless it is the message of this turn, and arms a `Check` at `at` with the shared retry
-/// policy, keeping its time and id.
+/// policy, keeping its time and id. A `Check` that ends `done` leaves no outcome.
 fn arm(turn: &mut Turn<PlacementActor>, at: Timestamp) -> Result<(), TurnError> {
     if let Some(armed) = turn.state().armed_id.clone()
         && armed != turn.message().id
     {
         turn.cancel(&armed)?;
     }
-    let id = turn.send_self_with(PlacementMsg::Check, SendOptions::new().at(at).retry(retry_policy()))?;
+    let id = turn.send_self_with(
+        PlacementMsg::Check,
+        SendOptions::new().at(at).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE),
+    )?;
     let state = turn.state_mut();
     state.armed = Some(at);
     state.armed_id = Some(id);

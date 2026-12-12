@@ -1,6 +1,7 @@
 //! The scheduler, on virtual time with `TestActors`: its state and messages, a delivery on each slot, the slot header
-//! and `Scheduler::slot`, missed and early slots, the operator's `Run` and `Update`, its own ticks, failed deliveries, a
-//! chain that ends, and the correlation id and copied headers that a chain keeps; and `Scheduler::ensure`.
+//! and `Scheduler::slot`, missed and early slots, the operator's `Run` and `Update`, its own ticks, not listed once
+//! done, failed deliveries, a chain that ends, and the correlation id and copied headers that a chain keeps; and
+//! `Scheduler::ensure`.
 
 mod common;
 
@@ -555,6 +556,20 @@ async fn a_tick_sent_by_a_client_ends_done_and_changes_nothing() {
     assert_eq!(armed(&test).await.id, tick.id);
 }
 
+/// Scenario: A tick. The armed tick carries `Retention::REMOVE_ON_DONE`; when it fires and its `Run` delivers, the
+/// scheduler's outcomes list the `Run` and not the `Tick`.
+#[tokio::test(start_paused = true)]
+async fn a_tick_that_ends_done_is_not_listed_and_its_run_is() {
+    let test = node().await;
+    started(&test, note(every(60), "tick")).await;
+    let tick = armed(&test).await;
+    assert_eq!(tick.retention, Some(Retention::REMOVE_ON_DONE));
+    test.advance_time_by(MINUTE).await;
+    assert_eq!(log(&test, "a").await, ["tick"]);
+    assert!(hidden(&test, &tick).await);
+    assert_eq!(listed(&test, "cicada.scheduler/").await, ["Start", "Run"]);
+}
+
 // A failed delivery does not end the chain.
 
 /// Scenario: A target that is gone.
@@ -693,7 +708,7 @@ async fn a_retried_tick_ends_done_and_arms_nothing() {
         panic!("not retried")
     };
     test.run_until_idle().await;
-    assert_eq!(status(&test, &retried).await, Some(OutcomeStatus::Done));
+    assert!(hidden(&test, &retried).await, "the copy keeps the tick's retention: done, it is not listed");
     assert!(test.pending(&nightly()).await.is_empty(), "no tick is armed");
     test.advance_time_by(3 * MINUTE).await;
     assert!(log(&test, "a").await.is_empty());

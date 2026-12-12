@@ -432,7 +432,7 @@ fn check_text(text: &str) -> Result<(), String> {
 }
 
 /// Cancels the armed timer, unless it is the message of this turn, and arms a `Poll` at `due` with the shared retry
-/// policy, keeping its id and time.
+/// policy, keeping its id and time. A `Poll` that ends `done` leaves no outcome.
 fn arm<A>(turn: &mut Turn<A>, due: Timestamp) -> Result<(), TurnError>
 where
     A: Actor<Ref = NodeDownMonitor, State = NodeDownMonitorState>,
@@ -442,7 +442,10 @@ where
     {
         turn.cancel(&armed)?;
     }
-    let id = turn.send_self_with(NodeDownMonitorMsg::Poll, SendOptions::new().at(due).retry(retry_policy()))?;
+    let id = turn.send_self_with(
+        NodeDownMonitorMsg::Poll,
+        SendOptions::new().at(due).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE),
+    )?;
     let state = turn.state_mut();
     state.armed = Some(id);
     state.next_poll_at = Some(due);

@@ -8,12 +8,14 @@
 //! A later test here that sets a probe timeout turns the log capture on too, as the others do: tracing-core caches per
 //! process whether a log line is wanted, so a test without a subscriber can hide a line from a test that reads it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::NodeConfig;
 use cicada::store::NodeId;
@@ -92,11 +94,41 @@ impl Log {
     }
 }
 
-/// The test's node, which runs the pool `runners` (silence 60 s) with its notices going to `ops/pager`.
-async fn pool_node() -> TestActors {
+/// Counts the messages the test's node ended, by message type: an offer that ends `done` leaves no listed outcome.
+#[derive(Clone, Default)]
+struct Handled(Arc<Mutex<BTreeMap<String, usize>>>);
+
+struct HandledTurn(Handled, String);
+
+impl TurnObserver for Handled {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        Box::new(HandledTurn(self.clone(), turn.message().message_type.clone()))
+    }
+}
+
+impl ObservedTurn for HandledTurn {
+    fn turn_ended(self: Box<Self>, end: &TurnEnd<'_>) {
+        if end.outcome().status().is_some() {
+            *self.0.0.lock().unwrap().entry(self.1).or_default() += 1;
+        }
+    }
+}
+
+impl Handled {
+    /// The messages of `message_type` whose turn ended them, with any outcome.
+    fn count(&self, message_type: &str) -> usize {
+        self.0.lock().unwrap().get(message_type).copied().unwrap_or(0)
+    }
+}
+
+/// The test's node, which runs the pool `runners` (silence 60 s) with its notices going to `ops/pager`, and counts
+/// the turns it ran.
+async fn pool_node() -> (TestActors, Handled) {
+    let handled = Handled::default();
+    let observer = handled.clone();
     let test = TestActors::builder()
         .start_at("2026-01-01T00:00:00Z".parse().unwrap())
-        .with(|node| node.host(PlacementActor).host(OpsActor))
+        .with(move |node| node.host(PlacementActor).host(OpsActor).observe(observer))
         .build()
         .await
         .unwrap();
@@ -104,7 +136,7 @@ async fn pool_node() -> TestActors {
     test.create(&pool(), &PlacementState::new(secs(60), 10, 10, 10).unwrap()).await;
     test.send(&pool(), PlacementMsg::alerts(&Ops, "Placement").unwrap()).await;
     test.run_until_idle().await;
-    test
+    (test, handled)
 }
 
 /// A started send-only node on the test's store under the node id `shared` that writes `host` to its row.
@@ -134,8 +166,8 @@ async fn settle() {
     }
 }
 
-/// The messages of `message_type` the pool handled.
-async fn handled(test: &TestActors, message_type: &str) -> usize {
+/// The outcomes of `message_type` listed for the pool.
+async fn listed(test: &TestActors, message_type: &str) -> usize {
     let page = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap();
     page.items.iter().filter(|o| o.envelope.message_type == message_type).count()
 }
@@ -150,7 +182,7 @@ async fn the_member_that_finds_another_host_skips_its_offers_logs_once_and_repor
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     let _logging = tracing::subscriber::set_default(subscriber);
 
-    let test = pool_node().await;
+    let (test, handled) = pool_node().await;
     let (first, copy) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let a_identity = NodeIdentity::load_or_create(first.path()).unwrap();
     fs::copy(first.path().join("placement-identity.json"), copy.path().join("placement-identity.json")).unwrap();
@@ -177,8 +209,9 @@ async fn the_member_that_finds_another_host_skips_its_offers_logs_once_and_repor
     let conflict = entry.conflict.clone().expect("marked");
     assert_eq!(conflict.host.as_deref(), Some("mac-b"), "A reports the host it found, B's");
     assert_eq!(conflict.instance, a_identity.instance(), "a mark set by reports names the node's own instance");
-    assert_eq!(handled(&test, "Duplicate").await, 5, "one report per round of A, 0 through 60 s");
-    assert_eq!(handled(&test, "Offer").await, 5, "B offers each round; A never does");
+    assert_eq!(handled.count("Duplicate"), 5, "one report per round of A, 0 through 60 s");
+    assert_eq!(handled.count("Offer"), 5, "B offers each round; A never does");
+    assert_eq!((listed(&test, "Duplicate").await, listed(&test, "Offer").await), (5, 0), "an offer done is not listed");
     let notices = test.state::<_, Notices>(&Ops).await.notices;
     let kinds: Vec<_> = notices.iter().map(|n| (n.node.as_str(), n.kind)).collect();
     assert_eq!(kinds, [("shared", PlacementNoticeKind::Conflict)], "one alert");
@@ -201,7 +234,7 @@ async fn a_second_duplicate_with_the_same_host_is_logged_again() {
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     let _logging = tracing::subscriber::set_default(subscriber);
 
-    let test = pool_node().await;
+    let (test, handled) = pool_node().await;
     let (first, copy) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let a_identity = NodeIdentity::load_or_create(first.path()).unwrap();
     fs::copy(first.path().join("placement-identity.json"), copy.path().join("placement-identity.json")).unwrap();
@@ -215,12 +248,12 @@ async fn a_second_duplicate_with_the_same_host_is_logged_again() {
     settle().await;
     let text = "another machine, 'mac-b', runs under this node id (shared)";
     assert_eq!(log.errors(text), 1, "the first episode");
-    let offers = handled(&test, "Offer").await;
+    let offers = handled.count("Offer");
     b.stop().await;
     test.advance_time_by(secs(15)).await;
     settle().await;
     test.run_until_idle().await;
-    assert_eq!(handled(&test, "Offer").await, offers + 1, "no other host: A offers");
+    assert_eq!(handled.count("Offer"), offers + 1, "no other host: A offers");
 
     let b = machine(&test, "mac-b").await;
     settle().await;
@@ -239,7 +272,7 @@ async fn a_second_duplicate_with_the_same_host_is_logged_again() {
 /// reports nothing.
 #[tokio::test(start_paused = true)]
 async fn a_redeploy_under_a_new_host_name_reports_nothing() {
-    let test = pool_node().await;
+    let (test, handled) = pool_node().await;
     let temp = TempDir::new().unwrap();
     let old = machine(&test, "runner-old").await;
     settle().await;
@@ -257,8 +290,8 @@ async fn a_redeploy_under_a_new_host_name_reports_nothing() {
         settle().await;
     }
     test.run_until_idle().await;
-    assert_eq!(handled(&test, "Duplicate").await, 0);
-    assert_eq!(handled(&test, "Offer").await, 6, "two rounds of the old node, four of the new");
+    assert_eq!(handled.count("Duplicate"), 0);
+    assert_eq!(handled.count("Offer"), 6, "two rounds of the old node, four of the new");
     let state: PlacementState = test.state(&pool()).await;
     assert_eq!(state.nodes["shared"].conflict, None);
     stop.send(()).unwrap();
@@ -275,7 +308,7 @@ async fn probe_timeouts_are_logged_once_when_they_start_and_once_when_the_probe_
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     let _logging = tracing::subscriber::set_default(subscriber);
 
-    let test = pool_node().await;
+    let (test, _handled) = pool_node().await;
     let start = test.now();
     let temp = TempDir::new().unwrap();
     let calls = Arc::new(AtomicU32::new(0));
