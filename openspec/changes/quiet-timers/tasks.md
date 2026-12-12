@@ -9,7 +9,7 @@ Normal lane. Version: 0.36.1 (the batch's unreleased version; add to its section
   `cargo test -p cicada-actors --all-features` (the contract checks of `tests/wire_formats.rs` unchanged).
 - [x] 2. **`cicada-containers`.** The container actor's `Poll` the same. Verify: the scenario of `container-actor`;
   `cargo test -p cicada-containers --all-features`.
-- [ ] 3. **Changelog, handoff and finishing checks.** A `Changed` entry naming the five messages and the causes that
+- [x] 3. **Changelog, handoff and finishing checks.** A `Changed` entry naming the five messages and the causes that
   now answer 404; `docs-handoff.md` as the design's Breakage says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `cargo test -p cicada-examples --test docs` and `--test skill`; `openspec validate
   quiet-timers --strict`. Commit.

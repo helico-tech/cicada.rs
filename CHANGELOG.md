@@ -10,7 +10,8 @@ moves: a correction is a new version.
 ## 0.36.1 — unreleased
 
 Opens of the same new SQLite file at the same moment all succeed. `cicada get tree` prints an actor and everything
-under it, with the labels each actor adds to its parent's.
+under it, with the labels each actor adds to its parent's. The ready-made actors' own timers no longer fill the
+outcomes.
 
 ### Added
 
@@ -23,6 +24,21 @@ under it, with the labels each actor adds to its parent's.
   child gone between the listing and its read shows `(gone)`. `-o json` and `-o yaml` give one nested object
   `{address, labels, children}` with every label, `gone`, `given` and `stopped` when true. An absent actor fails with
   exit code 1, as `get actor` does. Covered by the `get_tree_` tests of `tests/cli.rs`.
+
+### Changed
+
+- `cicada-actors`, `cicada-containers`: the ready-made actors' own timers and heartbeats leave no outcome when they end
+  `done`. The placement pool's `Check`, each node's `Offer` from `PlacementMember`, the scheduler's `Tick`, the
+  node-down monitor's `Poll` and the container actor's `Poll` are sent with `Retention::REMOVE_ON_DONE`; one that ends
+  `failed` is listed as before, and so is a `Run`, `Flush`, `Expire` or flow `Continue`. A hidden message answers not
+  found to `cicada get message` and `cicada get caused`, so the link up ends for what it caused: a scheduled `Run`
+  from its `Tick`, a pool's `Alert` and a grant's `Notify` from a `Check` or an `Offer`, a container's progress, end
+  and flow reply from a `Poll`, and a `NodeDown` from the monitor's `Poll`. What they caused stays listed. A redriven
+  or retried copy keeps the retention; a timer armed before the upgrade keeps its old one until it fires. No message,
+  field or contract changes. Covered by `a_tick_that_ends_done_is_not_listed_and_its_run_is`
+  (`crates/cicada-actors/tests/scheduler.rs`), `offers_and_checks_that_end_done_are_not_listed`
+  (`placement_member.rs`), `a_poll_that_ends_done_is_not_listed` (`node_down.rs`) and
+  `the_polls_that_end_done_are_not_listed_and_the_end_is` (`crates/cicada-containers/tests/actor.rs`).
 
 ### Fixed
 
