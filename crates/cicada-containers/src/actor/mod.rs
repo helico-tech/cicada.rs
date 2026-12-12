@@ -307,7 +307,13 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// `Absent`, neither an error, so the last of them removes it. The container's own removal keeps trying; once it is
     /// gone, a network's removal counts its errors from 0, and at the settings'
     /// [`max_errors`](ContainerSettings::max_errors) the actor logs a warning naming the network, leaves it to the
-    /// operator, and ends `Removed`.
+    /// operator, and ends `Removed`. The job's networks share that one count: with several, each network after the
+    /// first to reach the maximum gets one try, and a warning when it fails. (An agent run's container and its door own
+    /// one network each.)
+    ///
+    /// After an `ensure_network` that answered `Conflict`, a network of that name with other flags, `Remove` still
+    /// tries to remove that network, and removes it when no running container uses it: name each network uniquely per
+    /// owner, such as after its run, so the name is never another's.
     ///
     /// The networks come from the request, so they are the host's part of the contract: a host that adds them to a
     /// request raises its own [`VERSION`](Self::VERSION), as for any change of its request, and [`CONTAINER_VERSION`]
@@ -455,7 +461,8 @@ pub struct ContainerSettings {
     /// The runtime errors in a row that end a container without an end `failed`; 10. The removal of the container
     /// keeps trying; that of one of its job's [`networks`](ContainerJob::networks) stops at it with a warning. While
     /// the outputs are collected, they send the pending end with its outcome and the error in its report, with a
-    /// warning in the log. The deletion of stored outputs keeps trying past it, with one warning when the errors reach it.
+    /// warning in the log. The deletion of stored outputs keeps trying past it, with one warning when the errors reach
+    /// it.
     pub max_errors: u32,
     /// How long a container may run before it is stopped and ends `timedOut`; none. The default of
     /// [`ContainerJob::timeout`], which can change it per request.
@@ -541,9 +548,9 @@ fn retry_policy() -> RetryPolicy {
 /// past its deadline; for remove after the end, it is removed, and then its job's networks. `ImageNotFound` and
 /// `InvalidSpec` from `create`, `InvalidSpec` from `start`, `InvalidSpec` or `Unsupported` from `start_with_files`
 /// (secret files, [`Inputs::secret_files`]), and `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network`
-/// end it `failed` at once, with the kind `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval
-/// doubled per error, up to the maximum; at the maximum errors in a row a container without an end ends `failed`
-/// with the kind `runtimeErrors`.
+/// end it `failed` at once, with the kind `notStarted`. Any other runtime error counts in a row and delays the next
+/// poll by the interval doubled per error, up to the maximum; at the maximum errors in a row a container without an end
+/// ends `failed` with the kind `runtimeErrors`.
 ///
 /// Limit: a start refused with another error kind, such as `Other`, counts as an error, and the end comes from a later
 /// inspect, as `runtimeEnded` when the runtime reports the container `Failed`: a status bears no mark of a refused

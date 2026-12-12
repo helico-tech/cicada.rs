@@ -47,8 +47,9 @@ run`, the paragraph `**The container.**`, and `Versions`.
   creates the container and removes it after it, at the run's end and on cancel.
 - Requirements: agent runs need Docker 28 or later (isolated networks), where the container runtime alone needs 25. On
   an older Docker the run ends `notStarted` with Docker's message, which names Docker 28.
-- Capacity: each running run holds one bridge network, and Docker's default address pools give about 30 (31 /16 and
-  /20 subnets, minus the networks the daemon already has), so they bound the runs one daemon runs at once. A run past
+- Capacity: each run in progress holds one bridge network, from its create until its `Remove`, the read of `/out`
+  included, and Docker's default address pools give about 30 (31 /16 and /20 subnets, minus the networks the daemon
+  already has), so they bound the runs one daemon has in progress at once. A run past
   them ends `notStarted` at once with Docker's "all predefined address pools have been fully subnetted". Widen them with
   `default-address-pools` in the daemon's `daemon.json` (for example `{"base": "10.200.0.0/16", "size": 24}` gives 256
   networks), as a run needs only a few addresses.
@@ -63,9 +64,10 @@ network.
 ## 2. Docker 28 and the address pools, for operations
 
 **Where.** `docs/operations.md`, `Containers and Docker placement`.
-**Text.** The requirement and capacity bullets of item 1, short: agent runs need Docker 28; each running agent run holds
-one bridge network; widen `default-address-pools` on a daemon that runs more than about 30 at once; prune a left
-network with `docker network prune --filter label=cicada.agent-run`.
+**Text.** The requirement and capacity bullets of item 1, short: agent runs need Docker 28; each agent run in progress
+holds one bridge network, from its create until its `Remove`, the read of `/out` included; widen
+`default-address-pools` on a daemon that has more than about 30 in progress at once; prune a left network with
+`docker network prune --filter label=cicada.agent-run`.
 **Caveats.** Factory's and skynet's Docker hosts must run Docker 28 before they take this release (design review
 round 1, Q1, open with the owner).
 
@@ -113,8 +115,8 @@ the runtime's calls, add `remove_network`, and that a container job may own netw
 - A `ContainerRuntime` of your own, such as a test runtime or a wrapper of `DockerRuntime`, implements
   `remove_network(name)`: a wrapper forwards it; a test runtime can answer `Ok(NetworkRemoval::Absent)` when it keeps
   no networks.
-- Agent runs need Docker 28 or later on every daemon that runs agent containers, and each running run holds one bridge
-  network (item 1's capacity).
+- Agent runs need Docker 28 or later on every daemon that runs agent containers, and each run in progress holds one
+  bridge network, from its create until its `Remove`, the read of `/out` included (item 1's capacity).
 - `AGENTS_VERSION` is 3, so the agent run and container types' versions rise and, in a rolling upgrade, the new nodes
   take them over; record the contract snapshots of your agent types again with `CICADA_UPDATE_CONTRACTS=true` (the
   container's request gains the optional `network`). Runs saved before keep no network until they end.
