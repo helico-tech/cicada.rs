@@ -10,7 +10,7 @@ batch's unreleased version; nothing breaks.
 ## Decisions
 
 1. **The spec asks.** `RunSpec` gains `changes: bool` (default false); the check refuses it without a checkout
-   (`changes.checkout`). The node writes it into `RunFile` as `changes: {maxBytes}`, with `maxBytes` a quarter of the
+   (`changes.checkout`, after `checkout.mount` and before `schema.invalid` in the check's order). The node writes it into `RunFile` as `changes: {maxBytes}`, with `maxBytes` a quarter of the
    run's `outputBytes`, and leaves it out when false, so an older image fails only on a run that asks (`sandbox-runner`
    decision 1). The runner ends a run file with `changes` and no `checkout` as `badInput` (round 5, note 2). `AGENTS_VERSION` rises by one (0.36.1 released it), as the spec is in both host types' contracts; with
    `agent-inputs` in the same unreleased batch, the two share one rise.
@@ -35,8 +35,9 @@ batch's unreleased version; nothing breaks.
    **The checkout reads files as the step does** (round 5, B1, option (a)). The checkout's git gets the same cleared
    environment, its trust of the mirror staying on its command line (`-c safe.directory=`): no system or user config
    of the image, so no filter, LFS smudge or `core.autocrlf` changes a file at the checkout that the step, without a
-   clean side, would see as an edit. A file stored through Git LFS stays its pointer, as the run has no network to
-   fetch the object anyway. This holds for every checkout, with or without `changes`; the changelog says so. A folder with its own `.git` that is not ignored is in the patch as a gitlink, not as its files (git's own
+   clean side, would see as an edit. A file stored through Git LFS stays its pointer: the node's mirror holds no LFS
+   objects, and with the image's config off no LFS filter runs (round 6, note 4). Neither Factory nor skynet uses LFS
+   (round 6, Q1, checked in the loop on 2026-12-12). This holds for every checkout, with or without `changes`; the changelog says so. A folder with its own `.git` that is not ignored is in the patch as a gitlink, not as its files (git's own
    rule; git reads that `.git`'s `HEAD` to name it, a `gitdir:` file pointing at `/work/.git` included); one without a
    commit makes `git add` fail, and the step records an `error` (round 4, B1). Untracked files that `.gitignore`
    matches are left out. The fresh index hashes every file of the checkout once. The commit is the full id the runner
@@ -66,7 +67,7 @@ batch's unreleased version; nothing breaks.
    the agent's after a stop (round 3, B1).
 
 6. **The node** takes `RunnerEnd.changes` only from an end it trusts: the container exited, the end passed the check
-   against the container's exit (`endMismatch`), and the run ended `completed`, `invalidOutput` or `programFailed`.
+   against the container's exit (`endMismatch`), and the run ended `completed`, `invalidOutput`, or `failed` with the reason `programFailed` (round 6, note 2).
    `RunEnd` gains `changes`, with the patch `written` only when the output store holds `changes/changes.patch`, else
    `lost`, so a host knows without reading the store what to apply.
 
@@ -115,4 +116,8 @@ per git, the full commit id, `end.json`'s room and the entries, the handoff, ADR
 (`sandbox-changes.design.5`, not yet): B1 the checkout gets the step's cleared environment, so a filter of the image
 changes nothing; B2 "never reads the agent's `.git`" reworded as "runs nothing it configures, uses none of its index".
 Notes taken: `error` cut at 1 KiB and the patch capped while read, `changes` without a checkout `badInput`,
-`/out/changes/` removed only for a run that asks, a nested `id` first in the scenario, an E2E step.
+`/out/changes/` removed only for a run that asks, a nested `id` first in the scenario, an E2E step. Round 6
+(`sandbox-changes.design.6`, not yet): B1 the 60-second limit in the requirement, with a scenario. Notes taken: a new
+ignored file, the copy room and `failed` with `programFailed` in the agent-run delta, "Nothing runs after the program"
+modified, the check's order, the reason LFS files stay pointers. Q1 decided in the loop: no consumer uses LFS. The fix
+was a spec gap with its scenario, so no round 7.

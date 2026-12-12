@@ -2,9 +2,10 @@
 
 ### Requirement: A run that asks gives back its changes
 
-A run that asks for changes SHALL copy its `/out` with `maxBytes` of room beyond `outputBytes`, and SHALL answer the
-runner's `changes` in its `RunEnd` only from an end it trusts: the container exited, the end matched its exit, and
-the run ended `completed`, `invalidOutput` or `programFailed`.
+A run that asks for changes SHALL copy its `/out` with `maxBytes` plus 64 KiB of room beyond `outputBytes` and two
+more entries, and SHALL answer the runner's `changes` in its `RunEnd` only from an end it trusts: the container
+exited, the end matched its exit, and the run ended `completed`, `invalidOutput`, or `failed` with the reason
+`programFailed`.
 
 #### Scenario: The changes in the answer
 
@@ -18,5 +19,6 @@ the run ended `completed`, `invalidOutput` or `programFailed`.
 
 #### Scenario: Room for the patch
 
-- **WHEN** a run that asked for changes fills `outputBytes` with its own files and writes a patch under `maxBytes`
+- **WHEN** a run that asked for changes fills `outputBytes` and the entry limit with its own files and writes a patch
+  under `maxBytes`
 - **THEN** the patch and `end.json` are both copied into the output store

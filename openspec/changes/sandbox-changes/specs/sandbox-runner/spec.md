@@ -3,11 +3,9 @@
 ### Requirement: The runner gives back the changes in the checkout
 
 When the run file asks for changes and the program ended by itself, the runner SHALL write to `/out/changes/` one
-binary patch of the work folder against the checked-out commit, untracked files included, after every other process
-has stopped, built in a fresh repository of its own that runs nothing the agent's repository configures and uses none
-of its index,
-and SHALL record the step in `end.json`. It SHALL kill each git's process group, and every other process again after
-the step.
+binary patch of `/work` against the checked-out commit, untracked files included, built in a fresh repository that
+runs nothing the agent's repository configures and uses none of its index, and SHALL record the step in `end.json`.
+The step SHALL end within 60 seconds, its git killed past them, and SHALL be followed by a kill of every process.
 
 #### Scenario: Committed and loose changes
 
@@ -57,6 +55,17 @@ the step.
 - **WHEN** a run file asks for changes and has no checkout
 - **THEN** the run ends `badInput`
 
+#### Scenario: A step that does not end
+
+- **WHEN** the program leaves a FIFO named `.gitignore` in `/work`, so the step's `git add` waits for it
+- **THEN** after 60 seconds the step's git is killed, `end.json`'s `changes` holds an `error` and `patch: none`,
+  `/out/changes/` does not exist, and the run ends as its program did
+
+#### Scenario: A new ignored file
+
+- **WHEN** the program creates a file that `.gitignore` matches
+- **THEN** the patch leaves it out
+
 #### Scenario: A short commit id
 
 - **WHEN** the run file names the commit by a short id and the mirror has a branch whose name is that id
@@ -82,3 +91,17 @@ the step.
 
 - **WHEN** a tracked file matches `.gitignore` and the program leaves it alone
 - **THEN** the patch does not delete it
+
+## MODIFIED Requirements
+
+### Requirement: Nothing runs after the program
+
+When the program has exited and its stdout and stderr are closed, the runner SHALL kill every process left (its
+container's, as process 1; the program's group otherwise) before it copies the session, checks the result and writes
+`end.json`. Only the runner's own step of the changes, when the run asks for them, runs git after that kill, and the
+runner kills every other process again after it.
+
+#### Scenario: A detached process
+
+- **WHEN** the program starts a background process that writes `/out/result.json` again a second later, and exits
+- **THEN** that process is killed before the check, and `end.json` reflects the result as it was at the program's exit
