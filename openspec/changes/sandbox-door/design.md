@@ -12,7 +12,8 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    prefixes such as `web_search`) it allows, none by default; the `budget` in USD and the `prices` per model (USD per
    million input, output, 5-minute cache-write, 1-hour cache-write and cache-read tokens, and per server-tool request,
    and its `contextTokens`); the `betas` it lets through.
-   A model without a price is refused at start. Bad input exits 2 before it listens, with the cause on stderr. The
+   A model without a price is refused at start. Bad input (a missing or unreadable file, an unknown field, a bad URL,
+   a model without a price) exits 2 before it listens, with the cause on stderr. The
    types `DoorFile` and `DoorUsage` are always built, as `sandbox-door-llm` writes and reads them; the server is behind
    a new default feature `door` (`axum` and `reqwest` with rustls, both in the workspace), so a host that turns the
    default features off builds no HTTP stack.
@@ -40,38 +41,46 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
      Code sends (`agent-image`), and a later Claude Code that sends a new field fails with its name;
    - tools in `tools`: with no `type` or `type: "custom"`; another type only when it starts with a prefix in
      `serverTools`;
-   - content blocks, deny by default (round 2 B1, B3): the door walks the blocks of `system`, of each message's
-     `content` and of each `tool_result`'s `content`, and nothing else, so a schema or a tool call's `input` holding a
-     field named `source` passes. A block's `type` is one of `text`, `image`, `document`, `search_result`, `tool_use`,
-     `tool_result`, `thinking`, `redacted_thinking` and `tool_reference` (it names a tool the request already
-     carries, and `ToolSearch` returns it whenever it loads a deferred tool, such as `submit_result`: refusing it
-     would fail every run with a schema), or a server tool's result whose tool `serverTools` allows;
-     any other type (`tool_addition`, `container_upload`, a `compaction` block and any new one) is refused. An
-     `image` or `document` has a `source` of type `base64`, `text` or `content`, and no block has a `file_id`: a URL
-     or a file makes the API fetch from outside or read the organisation's files.
+   - content blocks, deny by default (round 2 B1, B3): the door walks the block lists of `system`, of each message's
+     `content`, and every block list inside a block it checks: a `tool_result`'s `content`, a `document` source's
+     `content`, a `search_result`'s `content`, with the same rules at every depth (round 3, B1). It walks nothing else,
+     so a schema or a tool call's `input` holding a field named `source` passes. A block's `type` is one of `text`,
+     `image`, `document`, `search_result`, `tool_use`, `tool_result`, `thinking`, `redacted_thinking` and
+     `tool_reference` (it names a tool the request already carries, and `ToolSearch` returns it whenever it loads a
+     deferred tool, such as `submit_result`: refusing it would fail every run with a schema). For each prefix `P` in
+     `serverTools`, a `server_tool_use` block whose `name` is `P` and a block of type `P_tool_result` pass too, their
+     inner `document` and `image` blocks checked as any other (round 3, note 1; in the recording WebSearch is a side
+     request of its own, so these blocks rarely come back). Any other type (`tool_addition`, `container_upload`, a
+     `compaction` block and any new one) is refused. An `image` or `document` has a `source` of type `base64`, `text`
+     or `content`, and no block has a `file_id`: a URL or a file makes the API fetch from outside or read the
+     organisation's files.
 
    The door forwards the body it checked, encoded again from what it parsed, not the bytes it got, so a key that
    occurs twice cannot pass the checks with one value and reach the upstream with another (review B5).
 
-5. **Usage** (review B3). The response streams through as it comes; on the side the door reads it. For
-   `text/event-stream` each counter is the last value seen in `message_start` or any `message_delta`; for JSON, the
-   `usage` of the whole body (read up to 32 MiB). When `usage.iterations` is present its entries are summed instead
-   (compaction and the like bill there), with the top-level server-tool counts, which the entries do not carry; a
-   cache write the usage does not split is priced at the 1-hour rate. Counted per model: input, output, 5-minute and 1-hour cache-write
-   (`cache_creation`), cache-read tokens and server-tool requests; the cost in whole nano-dollars by `prices`. A
-   response that ends without its usage (the client or the upstream dropped it, or SIGTERM) counts its `max_tokens` as
-   output. The cost is an estimate for the budget: the catalog gives the highest price tier of a model (long context
-   included), so it is not lower than the bill. Token counting and an error answer cost nothing.
+5. **Usage** (review B3). The response streams through as it comes; on the side the door reads it. A stream is
+   complete when its `message_stop` arrives, a JSON body when it is read whole (up to 32 MiB). For a complete stream
+   each counter is the last value seen in `message_start` or any `message_delta`; for JSON, the body's `usage`. When
+   `usage.iterations` is present its entries are summed instead (compaction and the like bill there), with the
+   top-level server-tool counts, which the entries do not carry; a cache write the usage does not split is priced at
+   the 1-hour rate. Counted per model: input, output, 5-minute and 1-hour cache-write (`cache_creation`), cache-read
+   tokens and server-tool requests; the cost in whole nano-dollars by `prices`. The cost is an estimate for the
+   budget: the catalog gives the highest price tier of a model (long context included), so it is not lower than the
+   bill. Token counting, an error answer and an upstream the door cannot reach cost nothing.
 
    When the client goes away, the door keeps reading the upstream response to its end, so its usage is known (round 2
-   B2). Only a response the upstream cuts, or one under way at SIGTERM, has no usage: it counts the model's context
-   window (`contextTokens` in its price) as input and its `max_tokens` as output.
+   B2). A response that does not complete (the upstream cuts it, sends an SSE `error` event after `message_start`, or
+   it is under way at SIGTERM) counts its `max_tokens` as output and the input counters of its `message_start`, or the
+   model's context window (`contextTokens` in its price) as input when none came (round 3, B2; Q1 decided in the loop:
+   an `error` event is a cut, as the tokens it billed are not known).
 
 6. **The budget.** A request is refused with 403 `permission_error` "the run's budget is spent", which Claude Code
    does not retry, once the cost so far reaches the budget: every finished response's cost, and for each response
-   under way the input of its `message_start`. `budgetExceeded` then turns true. A response under way is never cut,
-   so the requests in flight can pass the budget by their own output: about one answer, as Claude Code's turns run
-   one at a time and only a subagent or a WebSearch overlaps. Not taken: reserving each request's `max_tokens`
+   under way the input of its `message_start`. `budgetExceeded` turns true when the door refused a request for the
+   budget, not when the cost merely reached it: a run whose last answer passed the budget and that then ended by
+   itself did not lack budget (round 3, note 2). A response under way is never cut, so the requests in flight can pass
+   the budget by their own output: one answer per request in flight, which is one for Claude Code's main loop and
+   more while subagents run side by side. Not taken: reserving each request's `max_tokens`
    (review Q1's first pick), as Claude Code asks for 128,000 on every request (`recording.md`): each reservation was a
    full answer of the model, and a budget refused its last few dollars.
 
@@ -81,7 +90,8 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
 
 8. **Bounds.** At most 64 requests at once (more wait); the upstream's connect timeout 10 seconds and none on a
    response, as a stream may be long (the run's time limit ends it); a log line per request on stderr: method, path,
-   model, status, tokens, never a body.
+   model, status, tokens, never a body. An upstream the door cannot reach or that fails before its answer's headers
+   (connect, TLS, a reset) gives 502 with an `api_error` body, which Claude Code retries (round 3, B3).
 
 ## Tests
 
@@ -89,19 +99,32 @@ In-process: `door::serve` on a loopback port before a fake upstream (`axum`) tha
 shaped as `recording.md` describes (its headers, betas, fields, `role: "system"` messages, `tool_reference` blocks)
 passes whole. A refused path,
 token, model, tool type, top-level field (`thread`, `fallbacks`, `mcp_servers`), `url` and `file` sources, a
-`file_id` and a `container_upload`, on both endpoints; a duplicate `model` key forwarded as checked; the key swapped,
+`file_id` and a `container_upload`, on both endpoints; an image with a `url` source inside a `document` source's
+`content` and inside a `search_result`; a `server_tool_use` and its result passing only with their prefix listed; a
+duplicate `model` key forwarded as checked; the key swapped,
 the token never sent on, a redirect not followed; a stream passed through in pieces with its usage counted, input
 grown in its last `message_delta`, `iterations` summed, both cache-write prices; a stream cut before its end counted
-at `max_tokens`; a response under way counted at its input; the budget spent and the next request refused, while one
-under way ends whole; the usage file;
-`GET /ready`.
+at `max_tokens` and its `message_start`'s input; an SSE `error` event counted as a cut; a response under way counted
+at its input; the budget spent and the next request refused, while one under way ends whole; `budgetExceeded` only
+after a refusal; an upstream that refuses connections answering 502 at no cost; the usage file; `GET /ready`; a config
+with an unknown field and a model without a price exiting 2 before listening; SIGTERM writing the file and exiting
+0. The builder builds the image's `sandbox` target once (`docker build --target sandbox images/agent`), as the
+default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
 
 ## Breakage
 
 - Nothing breaks. `cicada-sandbox` gains the default feature `door`; `cicada-agents` keeps `default-features = false`.
-- Handoff: the door's rules (what passes, the budget's overshoot, the usage file) for the agents guide.
+- Handoff: the door's rules (what passes, the budget's overshoot, a cut response counted at `max_tokens`, the usage
+  file) for the agents guide; the `cicada-sandbox` row of `docs/architecture.md`, which says there is no door yet.
 
 ## Design review
+
+Round 3 (`sandbox-door.design.3`, not yet): B1 block lists walked at every depth; B2 a response is complete at its
+`message_stop`, a cut counted at `max_tokens` and its input; B3 bad config, SIGTERM and an unreachable upstream (502)
+with tests. Notes taken: server-tool blocks named by prefix, `budgetExceeded` after a refusal and the overshoot per
+request in flight, the image's musl build, the architecture row. Q1 decided in the loop: an SSE `error` event is a
+cut. Note 4 (plain HTTP only to loopback, so `sandbox-door-llm`'s Docker test needs a way to a fake upstream) is a
+finding of `sandbox-door-llm`.
 
 After the recording (D1: B, `recording.md`): `tool_reference` allowed, `user-agent` and `x-app` kept, the catalog's
 betas named, the budget without reservations of `max_tokens`.

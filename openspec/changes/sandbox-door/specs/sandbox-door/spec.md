@@ -47,6 +47,11 @@ inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forwa
   holding `tool_reference` blocks, as the recording of the pinned Claude Code shows
 - **THEN** the door forwards it, with `user-agent` and `x-app` kept and the other extra headers dropped
 
+#### Scenario: A URL nested in a document
+
+- **WHEN** a `document` whose source has type `content` holds an image whose source has type `url`
+- **THEN** the door answers 403 and sends nothing upstream
+
 #### Scenario: A schema with a field named source
 
 - **WHEN** a tool's `input_schema` has a property `source` of type `object`
@@ -83,12 +88,34 @@ its usage to `/out/usage.json`.
 - **WHEN** a response brings the cost to the budget
 - **THEN** the next request answers 403 without reaching the upstream, and the usage file says `budgetExceeded`
 
+#### Scenario: A cut stream
+
+- **WHEN** the upstream sends `message_start` with 1,000 input tokens, then an SSE `error` event or ends without
+  `message_stop`
+- **THEN** the usage file counts 1,000 input tokens and the request's `max_tokens` as output
+
+#### Scenario: An upstream that cannot be reached
+
+- **WHEN** the upstream refuses the connection
+- **THEN** the client gets 502 with an `api_error` body, and the usage file counts no cost
+
 #### Scenario: A response under way at the budget
 
 - **WHEN** a response under way would bring the cost past the budget
-- **THEN** it ends whole, the cost passes the budget by its output, and the next request answers 403
+- **THEN** it ends whole, the cost passes the budget by its output, the next request answers 403, and only then
+  does the usage file say `budgetExceeded`
 
 #### Scenario: Ready
 
 - **WHEN** the door has read its config and key
 - **THEN** `GET /ready` answers 204 without a token
+
+#### Scenario: A bad config
+
+- **WHEN** `door.json` has an unknown field, or names a model without a price
+- **THEN** the door exits 2 with the cause on stderr and never listens
+
+#### Scenario: SIGTERM
+
+- **WHEN** the door gets SIGTERM with one response under way
+- **THEN** it stops accepting, waits up to 5 seconds, writes the usage file and exits 0

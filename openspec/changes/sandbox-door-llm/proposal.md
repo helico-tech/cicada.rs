@@ -37,6 +37,10 @@ From the recording of the pinned Claude Code (`sandbox-door/recording.md`, 2026-
 ten names listed there, refreshed with each bump of the image; its `models` include the one a subagent may pick
 (`haiku`), as Claude Code's Agent tool offers it; every request carries `max_tokens` 128000.
 
+From `sandbox-door`'s round 3: the door takes plain `http` only to a loopback address, so the Docker test of a run
+with the door needs another way to a fake upstream on the run's network (a test CA the door trusts, or a fake that
+listens with TLS); decide it here.
+
 ## Order
 
 After `sandbox-door`. Before `sandbox-door-egress`.
