@@ -12,6 +12,8 @@ the node gives the door the servers, tools and credentials, and Claude Code is p
   read from the `SecretStore` by the run's `secret` step.
 - The runner adds the server `door` (over HTTP, with the run token) to Claude Code's MCP config, beside `cicada`.
 - E2E: a fake remote MCP server; a listed tool works, a tool outside the run's list is refused.
+  The catalog takes only `https` URLs (or `http` to loopback), so the fake server needs TLS the door trusts, or the
+  test gives the door's image its CA (`sandbox-mcp-catalog`'s design review 1).
 
 ## Order
 

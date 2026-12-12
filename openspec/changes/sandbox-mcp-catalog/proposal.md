@@ -17,9 +17,8 @@ it) and `sandbox-app-tools` (the app's own tools).
 
 ## Decided
 
-In `design.md`, in the change loop (2026-12-13): a spec names tools, not whole servers; a tool is `private`,
-`untrusted` and `exit` until the host marks it; `app`, `cicada` and `door` are reserved server names; a `command` spec
-with tools is refused.
+In `design.md`, in the change loop (2026-12-13): a spec names tools, not whole servers; each tool's marks are required;
+`app` is a reserved server name; a `command` spec with tools is refused.
 
 ## Order
 

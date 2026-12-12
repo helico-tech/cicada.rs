@@ -18,6 +18,8 @@ servers.
 
 - Whether the door keeps one session per remote server for the run, or opens one per call.
 - How a remote server's notifications and long calls are bounded.
+- How the door names `<server>/<tool>` in its one list, within the API's limit on tool names (Claude Code adds
+  `mcp__door__`); `sandbox-mcp-catalog` keeps server names to 32 plain characters and tool names to 64.
 
 ## Order
 

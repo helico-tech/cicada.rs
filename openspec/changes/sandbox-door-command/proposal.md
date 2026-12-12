@@ -10,7 +10,8 @@ with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with netw
 
 - The door's LLM part becomes optional in `DoorFile`: a door with egress only serves the proxy.
 - A `command` run with a profile gets a door with its hosts, and no key or budget.
-- `egress.harness` goes away.
+- `egress.harness` and `tool.harness` (`sandbox-mcp-catalog`) go away: a `command` run with tools gets them
+  through its door too.
 
 ## Order
 
