@@ -246,6 +246,7 @@ pub enum Get {
     /// fails the command: run it again.
     Rows {
         /// The projection's name.
+        #[arg(value_parser = projection_name)]
         name: String,
         /// Only rows whose field is the value, `FIELD=VALUE` split at the first `=`; repeat it for more, all of which
         /// must match, each field once. The field must be one of the projection's filters.
@@ -537,6 +538,10 @@ impl Cli {
 
 fn type_name(text: &str) -> Result<TypeName, String> {
     TypeName::parse(text).map_err(|e| e.to_string())
+}
+
+fn projection_name(text: &str) -> Result<String, String> {
+    cicada::projection::check_name(text).map(|()| text.to_owned())
 }
 
 fn watch_target(text: &str) -> Result<WatchTarget, String> {

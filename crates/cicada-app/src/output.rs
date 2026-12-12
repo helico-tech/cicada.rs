@@ -370,13 +370,15 @@ impl Columns for ProjectionView {
     }
 }
 
-/// A row as one line of JSON, which escapes every control character.
+/// A row as one line of JSON, escaped as a cell: JSON escapes U+0000 to U+001F, and the cell DEL and the C1 controls,
+/// which JSON leaves as they are.
 impl Columns for ProjectedRowView {
     fn headers(_: bool) -> Vec<&'static str> {
         vec!["SOURCE", "KEY", "ORD", "ROW"]
     }
     fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
-        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), self.row.to_string()]
+        let row = escaped(Some(&self.row.to_string()));
+        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), row]
     }
 }
 
@@ -511,6 +513,22 @@ mod tests {
         assert_eq!(escaped(None), "-");
         assert_eq!(escaped(Some("a\nb\rc\td\u{0}e\u{1b}f\u{7f}g")), "a\\nb\\rc\\td\\u{0}e\\u{1b}f\\u{7f}g");
         assert_eq!(escaped(Some("Zürich 東京 🦀 \\n")), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
+    }
+
+    /// Code review 1, note 1: the ROW column escapes DEL and the C1 controls, which JSON leaves as they are, as the KEY
+    /// column does; the controls JSON escapes stay JSON's escapes.
+    #[test]
+    fn a_projected_row_escapes_del_and_the_c1_controls_in_its_key_and_row() {
+        let row = ProjectedRowView {
+            source: ActorAddress::parse("account/b:1").unwrap(),
+            key: "k\u{7f}\u{9b}".into(),
+            ord: 1,
+            row: serde_json::json!({"note": "a\u{7f}b\u{9b}c\u{85}\nd"}),
+        };
+        let cells = row.cells(false, now());
+        assert_eq!(cells[1], "k\\u{7f}\\u{9b}");
+        assert_eq!(cells[3], "{\"note\":\"a\\u{7f}b\\u{9b}c\\u{85}\\nd\"}");
+        assert!(!cells.iter().any(|c| c.chars().any(char::is_control)), "{cells:?}");
     }
 
     #[test]

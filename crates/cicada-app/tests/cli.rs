@@ -1611,6 +1611,60 @@ async fn the_projections_and_their_rows_are_listed_filtered_and_paged() {
     assert!(error.contains("projection nosuch not found"), "{error}");
     let usage = usage_error(&["get", "rows", "balances", "--filter", "band"]).await;
     assert!(usage.contains("--filter"), "{usage}");
+    // Code review 1, note 4: a name that breaks the rule of a projection's name is a usage error.
+    for bad in ["Balances", "..", "a/b", "9lives", ""] {
+        let usage = usage_error(&["get", "rows", bad]).await;
+        assert!(usage.contains("A projection name is 1 to 128 characters"), "{bad:?}: {usage}");
+    }
+}
+
+/// A projection whose rows always fail, so its version is never complete.
+struct Broken;
+
+impl Projection for Broken {
+    const NAME: &'static str = "broken";
+    const VERSION: u32 = 3;
+    const FILTERS: &'static [&'static str] = &[];
+    type Row = BalanceRow;
+
+    fn sources(&self) -> &[&str] {
+        &["account"]
+    }
+
+    async fn rows(&self, _: &SourceActor) -> Result<Rows<BalanceRow>, HandlerError> {
+        Err(HandlerError::msg("broken"))
+    }
+}
+
+/// Code review 1, note 2: the binary prints the line for a version still being built on standard error, once, and the
+/// table on standard output.
+#[tokio::test]
+async fn get_rows_says_on_stderr_that_a_version_is_still_being_built() {
+    // The actor is there before the node starts, so its first scan cannot complete the version on no actors.
+    let system = ActorSystem::builder(cicada::Store::memory()).host(AccountActor).project(Broken).build();
+    system.initialize().await.unwrap();
+    system.create(&Account { name: "x:1".into() }, &AccountState::default()).await.unwrap();
+    system.start().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let s = format!("http://{}", listener.local_addr().unwrap());
+    let app = actor_api(system.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("the server runs") });
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cicada"))
+            .args(["--server", &s, "get", "rows", "broken", "--all"])
+            .env("CICADA_CONFIG", "/nonexistent/cicada/config.toml")
+            .env_remove("CICADA_CONTEXT")
+            .env_remove("CICADA_SERVER")
+            .env_remove("CICADA_TOKEN")
+            .output()
+            .expect("cicada runs")
+    })
+    .await
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, "version 3 of broken is still being built: rows may be missing\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "SOURCE  KEY  ORD  ROW\n");
 }
 
 /// Scenario: Paging through a new version.

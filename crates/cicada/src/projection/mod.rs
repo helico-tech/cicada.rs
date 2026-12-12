@@ -370,6 +370,12 @@ fn store_rows<R: Serialize>(rows: Rows<R>, filters: &[&str]) -> Result<Vec<Proje
         .collect()
 }
 
+/// Checks `name` by the rule of [`Projection::NAME`], for a tool that takes a projection's name, such as the command
+/// line: the error says the rule.
+pub fn check_name(name: &str) -> Result<(), String> {
+    stored::check_name(name).map_err(|e| e.to_string())
+}
+
 /// Why the declared projections cannot run: one sentence per fault, each naming its projection. The sources are not
 /// checked against the hosted types, as a node may host none of them.
 pub(crate) fn problems(declared: &[Arc<dyn Declared>]) -> Vec<String> {

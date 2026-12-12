@@ -118,7 +118,8 @@ node declares a projection**: a node of an earlier version deletes an actor with
 - `cicada`: `ActorSystem::projection(name)` gives a `DeclaredProjection` for a projection this node declares, or
   `None`: its name, version, filters, sources, the JSON Schema of its row (`schema()`), its rows as JSON (`rows()`, a
   `RowsQuery<serde_json::Value>`) and its status. A filter the projection does not declare now fails naming those it
-  declares. Covered by `tests/projections.rs`.
+  declares. `cicada::projection::check_name` checks a projection's name by the rule of `Projection::NAME`. Covered by
+  `tests/projections.rs`.
 - `cicada-axum`: both routers serve the projections the serving node declares (ADR 0102), with the `operator` scope:
   `GET /projections` (each with its `version`, `servedVersion`, `filters`, `sources`, `state`, `behind`, `failing`
   and `lastScanAt`), `GET /projections/{name}?filter=<field>=<value>&order=&cursor=&limit=` (`{version, complete,
@@ -132,9 +133,10 @@ node declares a projection**: a node of an earlier version deletes an actor with
   projection the server does not declare and an error for a server without the routes. Covered by
   `tests/projections.rs`.
 - `cicada-app`: `cicada get projections` (`NAME VERSION STATE BEHIND FAILING`) and `cicada get rows NAME
-  [--filter FIELD=VALUE]… [--desc] [--limit N] [--all]` (`SOURCE KEY ORD ROW`, the row as one line of JSON). A page of
-  a version still being built adds a line on stderr; `--all` fails when a newer version completes between two pages.
-  Covered by `tests/cli.rs`.
+  [--filter FIELD=VALUE]… [--desc] [--limit N] [--all]` (`SOURCE KEY ORD ROW`, the row as one line of JSON, with DEL
+  and the C1 controls escaped as in the other cells). A name that breaks the rule of a projection's name is a usage
+  error. A page of a version still being built adds a line on stderr; `--all` fails when a newer version completes
+  between two pages. Covered by `tests/cli.rs`.
 
 ### Changed
 

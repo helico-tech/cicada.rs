@@ -32,7 +32,9 @@ yet: write that first, then this.
   `cicada_client::RowsQuery` (`new`, `filter`, `descending`, `after`, `limit`). `rows` and `projection_schema` answer
   `None` for `no-such-projection`; a plain `404` (a server without the routes) is an error.
 - Command line: `cicada get projections` and `cicada get rows NAME [--filter FIELD=VALUE]… [--desc] [--limit N]
-  [--all]`. `docs/reference/cli.md` is regenerated.
+  [--all]`. `docs/reference/cli.md` is regenerated. A name that breaks the rule of a projection's name (`[a-z][a-z0-9._-]*`,
+  at most 128 characters) is a usage error, checked by the new `cicada::projection::check_name`. The ROW column escapes
+  DEL and the C1 controls as the other cells do.
 - Proof: `crates/cicada/tests/projections.rs` (the handle), `crates/cicada-axum/tests/projections.rs` (every HTTP
   scenario of the spec, both routers), `crates/cicada-client/tests/projections.rs`, `crates/cicada-app/tests/cli.rs`
   (`the_projections_and_their_rows_are_listed_filtered_and_paged`,
