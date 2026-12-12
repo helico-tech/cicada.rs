@@ -22,7 +22,7 @@ bytes out of actor state: the spec holds a reference, and the runner fetches it 
 
 ## Order
 
-After `agent-transcripts`. Before `container-runsc`.
+After `agent-transcript-route`. Before `container-runsc`.
 
 ## Impact
 

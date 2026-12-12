@@ -7,18 +7,18 @@ on the run's node, a stored transcript for late viewers and for other nodes, and
 
 ## What Changes
 
-- A follower on the run's node follows the agent container's stdout with the call of `container-follow`, sends events
-  to a live hub in memory, and appends the stored kinds to a `TranscriptStore` about every half second. A restarted
-  follower goes on from the store's last `seq`; an append skips a `seq` already stored.
-- `TranscriptStore`, with a ready-made one on an `OutputStore` and one in memory for tests.
-- An SSE route that serves a run's events from a `seq`: first from the store, then from the hub. A viewer on another
-  node reads the store.
+- The stored transcript is the agent container's log, which a `LogArchiver` keeps in the output store; it leaves the
+  `delta` events out.
+- A follower on the run's node follows the agent container's stdout with the call of `container-follow` and sends
+  events to a live hub in memory.
+- A reader gives a run's events from a `seq`: first from the store, then from the hub; a viewer on another node reads
+  the store.
+- The SSE route is split off into `agent-transcript-route`, after `projection-api` (2026-12-12).
 
-## To decide
+## Decided
 
-- Where the follower runs and what restarts it (an app task, as the `LogArchiver` is).
-- The SSE route's shape, alike to `projection-api`'s.
-- The batch size and time.
+In the change loop on 2026-12-12, under the owner's standing yes: the archived log is the store, the follower and the
+archiver are app tasks as the `LogArchiver` is, the store's latency is the archiver's interval (`design.md`).
 
 ## Findings to take
 
@@ -45,7 +45,7 @@ lines.
 
 ## Order
 
-After `sandbox-door-mcp`. Before `agent-inputs`.
+After `sandbox-door-mcp`. Before `agent-transcript-route`.
 
 ## Impact
 
