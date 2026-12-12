@@ -1,8 +1,10 @@
 //! The agent run of `cicada-agents` on real Docker, with the images of `images/agent/Dockerfile` that the suite builds
-//! at its start (`AGENT_IMAGES`): in the test process, a node on a SQLite file hosts `AgentRuns` with `DockerRuntime`
-//! and a `FolderOutputStore`, on real time, and each test starts one command run. An agent container carries no label
-//! of its own, so everything is named `cicada-rs-e2e-agent-*`, its run's network too: the hooks remove that, and the
-//! suite's teardown too.
+//! at its start (`AGENT_IMAGES`), and the fake `claude` of `e2e/images/fake-claude` (`FAKE_CLAUDE_IMAGE`): in the test
+//! process, a node on a SQLite file hosts `AgentRuns` and its doors with `DockerRuntime`, a `FolderOutputStore` and a
+//! folder of secrets, on real time, and each test starts one run: a command run, or a Claude Code run of the fake with
+//! its door on an egress network the test makes with the suite's label. An agent container and a door carry no label
+//! of their own, so everything is named `cicada-rs-e2e-agent-*` (a door `cicada-rs-e2e-agent-door-*`), its run's
+//! network too: the hooks remove that, and the suite's teardown too.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,13 +14,15 @@ use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
 use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, PatchState, RunEnd, RunOutcome, RunRequest, RunSpec, Runs,
-    Transcript,
+    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, FolderSecrets, PatchState, RunEnd, RunOutcome, RunRequest,
+    RunSpec, Runs, Transcript,
 };
 use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
-use cicada_e2e::docker::{AGENT_IMAGES, docker_blocking};
-use cicada_e2e::{AGENT_PREFIX, Class, agent_containers, agent_networks, remove_agent_leftovers, step};
+use cicada_e2e::docker::{AGENT_IMAGES, FAKE_CLAUDE_IMAGE, docker_blocking};
+use cicada_e2e::{
+    AGENT_PREFIX, CONTAINER_LABEL, Class, agent_containers, agent_networks, remove_agent_leftovers, step,
+};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -40,6 +44,7 @@ pub fn class() -> Class {
                 step!(claude_code_runs_in_its_image),
                 step!(a_runs_transcript_is_read_while_it_runs_and_after),
                 step!(a_run_gives_back_its_changes_as_a_patch),
+                step!(a_claude_code_runs_door_answers_on_its_run_network_only),
             ],
         )
     }
@@ -79,16 +84,27 @@ impl Node {
 
     /// A node whose catalog has `mounts`.
     async fn with_mounts(mounts: Value) -> Node {
+        Node::with_catalog(mounts, None).await
+    }
+
+    /// A node whose catalog has `mounts` and the LLM section `llm`, with the image `fake-claude` and a secret folder
+    /// that holds the door's key.
+    async fn with_catalog(mounts: Value, llm: Option<Value>) -> Node {
         let dir = tempfile::tempdir().unwrap();
-        let images: serde_json::Map<String, Value> = AGENT_IMAGES
+        let mut images: serde_json::Map<String, Value> = AGENT_IMAGES
             .iter()
             .map(|(target, tag)| ((*target).to_owned(), json!({"reference": tag, "pull": "never"})))
             .collect();
+        images.insert("fake-claude".into(), json!({"reference": FAKE_CLAUDE_IMAGE, "pull": "never"}));
         let limits = json!({"time": "PT2M", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 10u64 << 20});
-        let config: CatalogConfig = serde_json::from_value(
-            json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}}),
-        )
-        .unwrap();
+        let mut config = json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}});
+        if let Some(llm) = llm {
+            config["llm"] = llm;
+        }
+        let config: CatalogConfig = serde_json::from_value(config).unwrap();
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        std::fs::write(secrets.join("anthropic-key"), "sk-ant-e2e-not-a-key\n").unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
         let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
@@ -98,9 +114,11 @@ impl Node {
             Arc::new(runtime),
             settings,
             Arc::clone(&outputs) as Arc<dyn OutputStore>,
-        );
+        )
+        .with_secrets(Arc::new(FolderSecrets::new(secrets)));
         let store = Store::sqlite(dir.path().join("actors.db"), SqliteOptions::default()).await.unwrap();
-        let system: ActorSystem = ActorSystem::builder(store).host(runs.flow()).host(runs.containers()).build();
+        let system: ActorSystem =
+            ActorSystem::builder(store).host(runs.flow()).host(runs.containers()).host(runs.door()).build();
         system.start().await.unwrap();
         Node { system, runs, outputs, _dir: dir }
     }
@@ -370,5 +388,88 @@ async fn a_run_gives_back_its_changes_as_a_patch() {
     std::fs::write(&file, &patch.contents).unwrap();
     git(repo.path(), &["apply", "--check", file.to_str().unwrap()]);
     no_container_left().await;
+    node.stop().await;
+}
+
+/// The operator's egress network of the door test, made by the test with the suite's label, so the suite's teardown
+/// removes it too.
+const EGRESS: &str = "cicada-rs-e2e-egress";
+
+/// The catalog's LLM section of the door test: the suite's door image, one model, and the key in `anthropic-key`.
+fn llm_section() -> Value {
+    let price = json!({"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
+        "serverToolRequest": 0.01, "contextTokens": 1_000_000});
+    let door = AGENT_IMAGES.iter().find(|(target, _)| *target == "door").unwrap().1;
+    json!({
+        "image": {"reference": door, "pull": "never"},
+        "upstream": "https://api.anthropic.com",
+        "keySecret": "anthropic-key",
+        "egressNetwork": EGRESS,
+        "models": {"claude-opus-5-5": price},
+        "defaultModel": "claude-opus-5-5",
+        "budget": {"default": 1}
+    })
+}
+
+/// Scenario: The door before the agent, on Docker. A `claudeCode` run of the fake `claude` starts its door on the run's
+/// network, as `door`, and on the egress network; nothing answers on the door's address on the egress network; the
+/// fake's ask of `door:8080/ready` gets the door's `204`, which is in the run's outputs; and nothing of the run is left
+/// after.
+async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
+    let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
+    docker_blocking(&["network", "rm", EGRESS]);
+    let created = docker_blocking(&["network", "create", "--label", &label, EGRESS]);
+    assert!(created.ok(), "{}", created.text);
+    let node = Node::with_catalog(json!({}), Some(llm_section())).await;
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "prompt": "Ask the door"});
+    let run = FlowRun::named("door");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+
+    let filter = format!("name=^{AGENT_PREFIX}door-");
+    let door = eventually("the door runs", secs(60), async || {
+        let running =
+            docker_blocking(&["ps", "--filter", &filter, "--filter", "status=running", "--format", "{{.Names}}"]);
+        Ok(running.ok().then(|| running.text.split_whitespace().next().map(str::to_owned)).flatten())
+    })
+    .await;
+    let inspected = docker_blocking(&["inspect", "-f", "{{json .NetworkSettings.Networks}}", &door]);
+    assert!(inspected.ok(), "{}", inspected.text);
+    let networks: serde_json::Map<String, Value> = serde_json::from_str(inspected.text.trim()).unwrap();
+    let run_network = format!("{}-net", door.replacen("door-", "", 1));
+    let mut names: Vec<&str> = networks.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, [run_network.as_str(), EGRESS], "the run's network and the egress network");
+    let aliases = &networks[&run_network]["Aliases"];
+    assert!(aliases.as_array().is_some_and(|a| a.contains(&json!("door"))), "{aliases}");
+
+    let address = networks[EGRESS]["IPAddress"].as_str().unwrap().to_owned();
+    assert!(!address.is_empty(), "{networks:?}");
+    let probe = format!("if timeout 3 bash -c 'exec 3<>/dev/tcp/{address}/8080'; then echo open; else echo closed; fi");
+    let command = AGENT_IMAGES[0].1;
+    let probed = docker_blocking(&[
+        "run",
+        "--rm",
+        "--label",
+        &label,
+        "--network",
+        EGRESS,
+        "--entrypoint",
+        "bash",
+        command,
+        "-c",
+        &probe,
+    ]);
+    assert!(probed.ok(), "{}", probed.text);
+    assert!(probed.text.lines().any(|line| line == "closed"), "nothing answers on the egress network: {}", probed.text);
+
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
+    let ready = node.outputs.read_file(outputs, "/out/door-ready.txt").await.unwrap();
+    let ready = ready.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default();
+    assert!(ready.starts_with("HTTP/1.1 204"), "the door's answer: {ready:?}; {end:?}");
+    no_container_left().await;
+    let removed = docker_blocking(&["network", "rm", EGRESS]);
+    assert!(removed.ok(), "{}", removed.text);
     node.stop().await;
 }

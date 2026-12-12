@@ -24,7 +24,7 @@ already raised it, leave it, but regenerate the contract snapshots (`CICADA_UPDA
 - [x] 4. **A door that ends by itself.** Decision 2: an end other than `stopped` fails a run whose agent did not
   complete with `door`, the door's `code`, `kind`, `message` and `logTail`, and the agent's results; `notStarted` and
   `noEnd` keep their reasons. Verify: "A door that ends by itself", and `notStarted` and `noEnd` unchanged.
-- [ ] 5. **E2E.** The suite builds the `door` target; a test image `e2e/images/fake-claude` from the `claude-code`
+- [x] 5. **E2E.** The suite builds the `door` target; a test image `e2e/images/fake-claude` from the `claude-code`
   target as the design's Tests say; `AgentRunDockerTest` creates the labelled egress network, runs a `claudeCode` run
   with that image, inspects the door on both networks while the fake waits, checks that nothing answers on the door's
   address on the egress network (from a probe container on it), and finds the door's `204` in the outputs and nothing

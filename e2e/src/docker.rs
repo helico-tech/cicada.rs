@@ -101,13 +101,20 @@ pub fn build_image() {
     assert!(output.ok(), "docker build failed (exit {}):\n{}", output.code, output.text);
 }
 
-/// The agent images of the agent run class, built once at the start of the suite: the `command` and `claude-code`
-/// targets of `images/agent/Dockerfile`.
-pub const AGENT_IMAGES: [(&str, &str); 2] =
-    [("command", "cicada-rs-e2e-agent:command"), ("claude-code", "cicada-rs-e2e-agent:claude-code")];
+/// The agent images of the agent run class, built once at the start of the suite: the `command`, `claude-code` and
+/// `door` targets of `images/agent/Dockerfile`.
+pub const AGENT_IMAGES: [(&str, &str); 3] = [
+    ("command", "cicada-rs-e2e-agent:command"),
+    ("claude-code", "cicada-rs-e2e-agent:claude-code"),
+    ("door", "cicada-rs-e2e-agent:door"),
+];
 
-/// Builds [`AGENT_IMAGES`] from `images/agent/Dockerfile`; the layer and cargo caches make a rebuild quick. The
-/// `claude-code` target installs Claude Code from npm.
+/// The test image of `e2e/images/fake-claude`: the `claude-code` image whose `claude` asks the run's door if it is
+/// ready, built after [`AGENT_IMAGES`].
+pub const FAKE_CLAUDE_IMAGE: &str = "cicada-rs-e2e-agent:fake-claude";
+
+/// Builds [`AGENT_IMAGES`] from `images/agent/Dockerfile`, then [`FAKE_CLAUDE_IMAGE`] on the `claude-code` one; the
+/// layer and cargo caches make a rebuild quick. The `claude-code` target installs Claude Code from npm.
 ///
 /// # Panics
 ///
@@ -118,6 +125,8 @@ pub fn build_agent_images() {
             docker_blocking(&["build", "-q", "--target", target, "-f", "images/agent/Dockerfile", "-t", tag, "."]);
         assert!(output.ok(), "docker build of {tag} failed (exit {}):\n{}", output.code, output.text);
     }
+    let output = docker_blocking(&["build", "-q", "-t", FAKE_CLAUDE_IMAGE, "e2e/images/fake-claude"]);
+    assert!(output.ok(), "docker build of {FAKE_CLAUDE_IMAGE} failed (exit {}):\n{}", output.code, output.text);
 }
 
 /// The `cicada-rs-e2e` compose project of `e2e/docker-compose.yml`.
