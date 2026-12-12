@@ -25,8 +25,9 @@ projection routes are theirs).
 - [ ] 4. **The command.** Decision 3: `cicada delete projection <name>`, printing the count of versions removed;
   `docs/reference/cli.md` (`CICADA_UPDATE_CLI=true`). From `projection-api`'s code review: the STATE column of the
   wide actor listing in `crates/cicada-app/src/output.rs` prints the state without the `escaped` helper, so DEL and
-  the C1 controls reach the terminal; pass it through the helper, with a test. Verify: a command test against an
-  in-process server, and the STATE column's escaping.
+  the C1 controls reach the terminal; pass it through the helper, with a test. The helper writes `\u{7f}`, which is
+  not JSON inside the ROW column's JSON: write `\u007f` there (`projection-api`'s code review 2). Verify: a command
+  test against an in-process server, and the STATE column's escaping.
 - [ ] 5. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` with
   PostgreSQL; `cargo check -p cicada` and `-p cicada-app` with each feature alone; `cargo test -p cicada-examples

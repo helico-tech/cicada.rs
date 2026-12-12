@@ -38,7 +38,8 @@ yet: write that first, then this.
 - Proof: `crates/cicada/tests/projections.rs` (the handle), `crates/cicada-axum/tests/projections.rs` (every HTTP
   scenario of the spec, both routers), `crates/cicada-client/tests/projections.rs`, `crates/cicada-app/tests/cli.rs`
   (`the_projections_and_their_rows_are_listed_filtered_and_paged`,
-  `get_rows_all_fails_when_the_projection_changes_versions_between_pages`).
+  `get_rows_all_fails_when_the_projection_changes_versions_between_pages`,
+  `get_rows_says_on_stderr_that_a_version_is_still_being_built`).
 - Rustdoc: the route table and a new **Projections** paragraph in the crate docs of `cicada-axum`.
 
 ## 1. The routes in the HTTP guide
@@ -104,7 +105,8 @@ projections a node declares (`GET /projections`)".
 
 **Where.** `docs/guide/app.md`, `Command line and terminal UI`: the `Inspect` row of the task table, and a short
 example after it.
-**Text.** Add `get projections`, `get rows NAME` to the table. Example:
+**Text.** Add `get projections`, `get rows NAME` to the table; a malformed name (`Balances`, `a/b`) is a usage error
+before any request. Example:
 
 ```text
 $ cicada get projections
@@ -146,5 +148,7 @@ passed) and `--test skill` (18 passed); `openspec validate projection-api --stri
 and the rebase on main: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test
 -p cicada-app` (278 passed) and with `--all-features` (310 passed); `cargo test -p cicada-axum -p cicada-client` (317
 passed); `cargo test -p cicada-examples --test docs` (11 passed); `cargo test -p cicada --features testing --test
-projections` (4 passed); none failed. All prose above is proposed text; none of it is written. `docs/openapi.json` and `docs/reference/cli.md` are regenerated in the
+projections` (4 passed); none failed.
+All prose above is proposed text; none of it is written. `docs/openapi.json` and `docs/reference/cli.md` are regenerated
+in the
 change.
