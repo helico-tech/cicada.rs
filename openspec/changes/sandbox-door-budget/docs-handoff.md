@@ -9,11 +9,11 @@ in the same unreleased version, so nothing breaks for a released user. Public it
 USD), `DoorFile::new(token, upstream, key_file, budget)`, `door::PLACES` (8), `door::DoorUsage` and
 `door::ModelUsage` with `door::USAGE_FILE` (`usage.json`), always built; behind the feature `door`,
 `door::serve(door, listener, output, shutdown)`, which now takes the output folder and answers the final `DoorUsage`
-or a `door::ServeError` (`Output`, `Server`, `FinalWrite`), and `Door::waiting()`, the requests that wait for a place. The command's exit codes: 2 before it is ready (also for an
-`--out` it cannot write), 0 after SIGTERM, 1 when the last `usage.json` cannot be written, 6 otherwise. Still no run
-starts the door (`sandbox-door-container`). Proven by `crates/cicada-sandbox/tests/door.rs` (54 tests, 21 of them new: in
-process before a fake upstream, and the binary for its start, stop and writes), the unit tests of `door::usage` and
-`door::count`, and the doc example of `src/door/mod.rs`. No guarantee row changes.
+or a `door::ServeError` (`Output`, `Server`, `FinalWrite`). The command's exit codes: 2 before it is ready (also for
+an `--out` it cannot write), 0 after SIGTERM, 1 when the last `usage.json` cannot be written, 6 otherwise. Still no
+run starts the door (`sandbox-door-container`). Proven by `crates/cicada-sandbox/tests/door.rs` (54 tests, 21 of them
+new: in process before a fake upstream, and the binary for its start, stop and writes), the unit tests of
+`door::usage` and `door::count`, and the doc example of `src/door/mod.rs`. No guarantee row changes.
 
 This builds on the `sandbox-door` handoff (archived in `openspec/changes/archive/2026-12-12-sandbox-door/`): where that
 one's items are not written yet, write them with the additions below.
@@ -71,8 +71,8 @@ a run starts the door (`sandbox-door-container`, `sandbox-door-llm`).
   `permission_error` "the run's budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true.
   The budget never cuts an answer under way, so the cost can pass the budget by the output of each answer in flight.
   The worst case: 8 places taken before any `message_start`, each at `contextTokens` of input and its `max_tokens` of
-  output, so 8 times a cut's cost past the budget ($105.60 at the rates above); more with server tools, whose `iterations` can bill several
-  context windows.
+  output, so 8 times a cut's cost past the budget ($105.60 at the rates above); more with server tools, whose
+  `iterations` can bill several context windows.
 - `/out/usage.json` (`DoorUsage`, format 1): `requests` sent upstream per endpoint; `refusals`, every answer the door
   made itself, per rule (`token`, `path`, `body`, `query`, `anthropicVersion`, `beta`, `field`, `model`,
   `contextManagement`, `tool`, `message`, `content`, `maxTokens`, `budget`, and `stopping`); `models`, per model
@@ -97,8 +97,8 @@ a run starts the door (`sandbox-door-container`, `sandbox-door-llm`).
 ```
 
 **Caveats.** `sandbox-door-container` starts the door in a run and stops it after more than its 5 seconds and its last
-write; `sandbox-door-usage` reads `usage.json` into the run's end; until then no run has a budget. The cost is an estimate, not the bill: the upper bound holds only
-without server tools.
+write; `sandbox-door-usage` reads `usage.json` into the run's end; until then no run has a budget. The cost is an
+estimate, not the bill: the upper bound holds only without server tools.
 
 ## 4. `door.json` in `sandbox-door`'s item 3
 

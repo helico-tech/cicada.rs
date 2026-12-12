@@ -140,7 +140,9 @@ impl Door {
         &self.inner.file
     }
 
-    /// How many requests wait for a place now, as all [`PLACES`](super::PLACES) are taken.
+    /// How many requests wait for a place now, as all [`PLACES`](super::PLACES) are taken. For tests, which wait for
+    /// a request to wait before they act; not part of the door's API.
+    #[doc(hidden)]
     pub fn waiting(&self) -> usize {
         self.inner.waiting.load(Ordering::SeqCst)
     }
@@ -254,6 +256,9 @@ impl Run {
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
 /// that waits for a place answers 503. It waits up to 5 seconds for the exchanges under way, counts each still under
 /// way as cut, writes the usage and answers it.
+///
+/// The exchanges counted as cut are not aborted when `serve` returns: their tasks run on in the runtime. In the
+/// binary, the process's exit ends them; a host that runs `serve` in its own process ends them by ending its runtime.
 pub async fn serve(
     door: Door,
     listener: TcpListener,
