@@ -17,11 +17,19 @@ takes them in a turn, from `ActorSystem`, a flow's `Target`, `PUT /actors/{type}
 migrations 11 and 12. `ActorAddress::child_key` gives a child a short, stable key from its parent's address and a
 name (ADR 0099).
 
+A type gets a version (ADR 0100): `Actor::VERSION`, 1 unless it says otherwise. A node with a higher version replaces
+the registered contract at its start, and from then on only executors with the registered contract claim the type's
+turns, so a contract changes with a rolling upgrade instead of a stop of every node. A start checks every type before
+it registers any. Both SQL stores gain the additive migration 13. **Every node runs 0.34 before any type raises its
+version**: a 0.33 node does not check the registered hash in its claims.
+
 **BREAKING** for Rust code that builds `CreateOptions` with a struct literal (use `CreateOptions::new()` and its
 builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`, `CreateActorRequest` or
 `ActorCreateView` by all their fields, or matches them by every field: add `labels: Default::default()`, or `..`. A
 call of `list_actors` or `list_actors_with_state` with a prefix of another type than `&str`, `&String` or `String`
-adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels.
+adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels. A struct literal of `TypeDef`,
+`TypeView` or `RegisterTypeRequest` adds the versions, and an exhaustive match of `RegisterContractResult` adds
+`Replaced`.
 
 ### Changed
 
@@ -49,6 +57,17 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
 - `cicada-app`: `cicada create actor --label` refuses a name given twice (exit 2), and checks a value against
   `MAX_LABEL_VALUE_LENGTH` of the core. Covered by
   `a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_both_commands` in `crates/cicada-app/src/cli.rs`.
+
+- **BREAKING** `cicada`: a version per type (ADR 0100). `TypeDef` gains `version` and `base_version`,
+  `RegisterContractResult` gains `Replaced { registered, previous }` and its `Conflict` gains `reason`, `TypeView`
+  gains `version` and `base_version`, and `RegisterTypeRequest` gains `version` and `base_version` (both
+  `Option<u32>`); a struct literal adds them, a pattern that names every field adds `..`, and an exhaustive match adds
+  `Replaced`. `cicada::testing::claim_and_abandon` claims with the registered contract of each type. A start now
+  reads the registry (a worker over HTTP: `GET /types`) once more, before it registers. Migration 13 of SQLite and PostgreSQL adds
+  `actor_types.version` (`DEFAULT 1`) and `actor_types.base_version` (`DEFAULT 0`). It is additive: a node of schema
+  12 keeps running, registers and claims as before, and cannot open the migrated store. **Every node runs 0.34 before
+  any type raises its version**: a 0.33 node does not check the registered hash in its claims, so it would keep
+  claiming a replaced type. Going back to a lower version after a higher one ran is refused at the start.
 
 ### Added
 
@@ -127,6 +146,37 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
   implementations. Covered by `a_child_key_is_twelve_base32_characters_and_the_same_for_the_same_input` and
   `a_ref_with_one_string_field_takes_a_child_key_unchanged` in `crates/cicada/src/address/mod.rs`, and
   `every_child_key_case_gives_its_key_from_its_canonical_address_and_child_name` in `crates/cicada/tests/fixtures.rs`.
+- `cicada`: a version per type (ADR 0100). `Actor::VERSION` (1 to 2³¹−1, default 1) and `Actor::BASE_VERSION` (0 to
+  2³¹−1, default 0, the version of what Cicada writes into a type, such as a flow's journal; a host leaves it), and
+  `Contract::version`, `base_version` and `versioned(version, base_version)`. A contract's JSON form holds `version`
+  when it is not 1 and `baseVersion` when it is not 0, and the hash is taken over that form, so every existing hash
+  stays. A registration with another hash replaces the registered one when neither number is lower and one is higher;
+  any other is a conflict whose reason names the rule (a lower version, a lower base version, or another contract at
+  the same versions: raise `VERSION`, or give the type a new name). The rule and the replace are one atomic step: of
+  two concurrent replaces the higher numbers end registered. A node's or a worker's start reads the registry and
+  checks every hosted type before it registers any, so one conflict registers nothing; a replace is logged at info. A
+  version out of bounds fails the start. A claim, by a node or through `lease_turns`, admits an actor only when the
+  claimer's hash for its type is the registered one, checked in the claim's statement on every backend, and
+  `next_due_at` leaves such actors out, so an older node finishes its running turn, claims nothing more of the type
+  without spinning, and goes on with its other types. Covered by the conformance module `type_versions.rs` (every
+  backend), the tests in `crates/cicada/src/tests/runtime/type_versions.rs`,
+  `a_newer_version_replaces_the_registration_and_names_the_previous_one` in `crates/cicada/tests/registration.rs`,
+  `registering_again_compares_the_contract_hash_then_the_versions` in `crates/cicada/src/store/support.rs`, the
+  version tests in `crates/cicada/src/contract.rs`, the replace answers in the fuzz comparison of the backends, and
+  `a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_1` (SQLite and PostgreSQL).
+  `fixtures/contracts.json` gains `default-versions-stated`, `version`, `base-version` and
+  `version-and-base-version`; every existing case keeps its hash.
+- `cicada-axum`, `cicada-client`, `cicada-app`: `PUT /types/{name}` takes optional `version` and `baseVersion`
+  (absent: 1 and 0; out of bounds: `400`), answers `200` with the new type for a replace and `409 contract-conflict`
+  with the rule in its detail for a conflict; `GET /types` and `GET /types/{name}` always write `version` and
+  `baseVersion`, and a view of an older server reads as 1 and 0. `ActorClient::register_type` sends the versions only
+  when they are not 1 and 0, so a contract at the defaults still registers on a 0.33 server. `cicada get types` has a
+  `VERSION` column (`2`, or `2+1` with a base version). The referee of `cicada-conformance` takes the versions on its
+  `PUT /types`. Covered by `a_newer_version_registered_over_http_replaces_the_type_and_an_older_one_is_a_409` in
+  `crates/cicada-axum/tests/api.rs`, `versions_are_optional_on_a_registration_and_always_on_a_type_view` in
+  `crates/cicada/src/api/tests.rs`, `a_higher_version_is_sent_and_replaces_the_type_and_the_defaults_are_left_out` in
+  `crates/cicada-client/tests/client.rs` and `a_type_shows_its_version_and_its_base_version_when_it_has_one` in
+  `crates/cicada-app/src/output.rs`. `docs/openapi.json` has the fields.
 
 ## 0.33.3 — 2026-12-09
 

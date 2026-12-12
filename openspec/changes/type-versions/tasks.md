@@ -42,7 +42,7 @@ Built after `actor-label-filter` landed: migration 13 follows its 12.
   requirement and of "Versions on the HTTP API"); `crates/cicada-client/tests/client.rs` (a version-1 body without
   version fields, a version-2 replace); a `get types` output test in `cicada-app`; `cargo test -p cicada-conformance
   --test app_worker`.
-- [ ] 5. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: versions under Added (naming the tests
+- [x] 5. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: versions under Added (naming the tests
   and ADR 0100), and on the **BREAKING** list `RegisterContractResult::Replaced` and the new fields of `TypeDef`,
   `TypeView` and `RegisterTypeRequest`, and "every node on 0.34 before any type raises its version".
   `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the design's Breakage section. No edit
