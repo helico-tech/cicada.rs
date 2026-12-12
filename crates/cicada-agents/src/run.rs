@@ -7,21 +7,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::prelude::*;
+use cicada::runtime::ActorSystem;
 use cicada::store::NodeId;
 use cicada_actors::{
-    Cleanup, Flow, FlowActor, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Step, Target,
-    Waited,
+    Cleanup, Flow, FlowActor, FlowRun, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Step,
+    Target, Waited,
 };
 use cicada_containers::{
-    Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerState,
-    OutputStore,
+    ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings,
+    ContainerState, InvalidArchive, LogArchiver, OutputStore,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::container::{AgentContainer, ContainerRequest};
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::spec::RunSpec;
+use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 
 /// The version of Cicada's part of the contracts of an agent run and its container (ADR 0100): the spec, [`RunEnd`] and
 /// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
@@ -35,7 +38,7 @@ pub const AGENTS_VERSION: u32 = 1;
 pub const END_ROOM: Duration = Duration::from_secs(90 * 60);
 
 // The ids of the steps, kept in saved journals: never change them.
-const SETUP: &str = "setup";
+pub(crate) const SETUP: &str = "setup";
 const CHECK: &str = "check";
 const PERMIT: &str = "permit";
 const PLACE: &str = "place";
@@ -96,7 +99,11 @@ struct Pools {
 
 /// What a host shares between its agent runs and their containers: the policy, the container runtime, the containers'
 /// settings, the output store and the pools. It gives the two actor types to host: [`flow`](Self::flow) and
-/// [`containers`](Self::containers).
+/// [`containers`](Self::containers); the [`archiver`](Self::archiver) of their containers' logs, which the host runs as a
+/// task; and a reader of a run's [`transcript`](Self::transcript) (ADR 0103).
+///
+/// The containers' logs go into the output store without the `delta` events, through the container actor and the
+/// archiver alike: each other stdout line, and each stderr line, is kept as it came.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -131,7 +138,13 @@ pub struct AgentRuns<R> {
     runtime: Arc<dyn ContainerRuntime>,
     settings: ContainerSettings,
     outputs: Arc<dyn OutputStore>,
+    /// The output store of the containers' logs: `outputs` without the `delta` events.
+    events: Arc<dyn OutputStore>,
     pools: Pools,
+    /// The archiver's interval, at which a transcript reader reads the store again.
+    interval: Duration,
+    /// The places of the transcript readers' follows.
+    follows: Arc<Semaphore>,
     runs: PhantomData<fn() -> R>,
 }
 
@@ -145,7 +158,18 @@ impl<R: Runs> AgentRuns<R> {
         settings: ContainerSettings,
         outputs: Arc<dyn OutputStore>,
     ) -> Self {
-        AgentRuns { policy, runtime, settings, outputs, pools: Pools::default(), runs: PhantomData }
+        let events: Arc<dyn OutputStore> = Arc::new(EventsOnly(Arc::clone(&outputs)));
+        AgentRuns {
+            policy,
+            runtime,
+            settings,
+            outputs,
+            events,
+            pools: Pools::default(),
+            interval: ArchiveSettings::new().interval,
+            follows: Arc::new(Semaphore::new(MAX_FOLLOWS)),
+            runs: PhantomData,
+        }
     }
 
     /// These runs, each holding a permit of `pool` while its container lives (ADR 0091). A run saves its pools at its
@@ -174,10 +198,66 @@ impl<R: Runs> AgentRuns<R> {
         })
     }
 
-    /// The container actor type of the runs, under `R::CONTAINER_TYPE`, to host, with the output store.
+    /// The container actor type of the runs, under `R::CONTAINER_TYPE`, to host, with the output store, which gets
+    /// the rest of each container's log at its end, without the `delta` events.
     pub fn containers(&self) -> ContainerActor<AgentContainer<R>> {
         ContainerActor::new(AgentContainer::new(), Arc::clone(&self.runtime), self.settings.clone())
-            .with_store(Arc::clone(&self.outputs))
+            .with_store(Arc::clone(&self.events))
+    }
+
+    /// The [`LogArchiver`] of the runs' containers (those whose label [`PREFIX_LABEL`](cicada_containers::PREFIX_LABEL)
+    /// holds the containers' prefix) into the output store, without the `delta` events, under `settings`. The host runs
+    /// it as an app task, as for its own containers: a viewer on another node than the run's sees the stored events.
+    /// Keeps the settings' [`interval`](ArchiveSettings::interval), at which a transcript reader reads the store again;
+    /// without an archiver, the default's 2 seconds. Fails as [`LogArchiver::new`] does.
+    pub fn archiver(&mut self, settings: ArchiveSettings) -> Result<LogArchiver, InvalidArchive> {
+        let interval = settings.interval;
+        let prefix = self.settings.prefix.clone();
+        let archiver = LogArchiver::new(Arc::clone(&self.runtime), Arc::clone(&self.events), prefix, settings)?;
+        self.interval = interval;
+        Ok(archiver)
+    }
+
+    /// The transcript of the run `run` (its key) from the event `from_seq` on, on the node `system`; `None` when the run
+    /// is absent. Each item is an event line of the run's agent container as it wrote it, each `seq` once and in
+    /// order; a line that is not an event is skipped. The stream ends after the run's last event (ADR 0103):
+    ///
+    /// - **Ended** (the run is done, cancelled or failed): the events of `/out/transcript.jsonl` in the output store,
+    ///   whole and without `delta`; without that file, the events of the stored log; then the end.
+    /// - **Running on this node** (its container is pinned here, or not pinned): the stored events up to the store's
+    ///   cursor, then a follow of the container from that cursor, `delta`s included, each event within a moment of
+    ///   its line. A follow that ends is followed again from its last cursor while the container runs; a container
+    ///   not yet running (an image still pulling, or created) is looked at again every interval. At most
+    ///   [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) readers of these runs follow at once; one past them, or one whose
+    ///   runtime cannot follow the log, reads as on another node.
+    /// - **Running elsewhere:** the stored events, then the store again every interval (the archiver's), so an event
+    ///   comes within about two intervals.
+    /// - **Not yet running** (in its check, or waiting for a permit or a place): the reader looks again every interval;
+    ///   a run that ended without a container gives nothing.
+    ///
+    /// A line on stdout may be cut (`cut: true`, the runner's line cap): it comes as it is, and only a reader that
+    /// starts after the end gets the whole event. The output store, and a log that an older node stored, can hold
+    /// `delta`s and stderr lines: the reader never gives them from there.
+    ///
+    /// **Errors.** An `Unavailable` of the output store, a `DaemonUnavailable` of the runtime, an unavailable actors'
+    /// store, or a broken follow, is tried again after 1 second, the wait doubling to 30; the sixth in a row, and any
+    /// other error at once, is the stream's last item. The answer itself fails only when the first read of the run
+    /// does, or its key is not valid.
+    pub async fn transcript(
+        &self,
+        system: &ActorSystem,
+        run: &str,
+        from_seq: u64,
+    ) -> Result<Option<Transcript>, TranscriptError> {
+        let address = FlowRun::<AgentRun<R>>::named(run).address().map_err(|e| TranscriptError::Run(e.to_string()))?;
+        let readers = Readers {
+            runtime: Arc::clone(&self.runtime),
+            store: Arc::clone(&self.outputs),
+            prefix: self.settings.prefix.clone(),
+            interval: self.interval,
+            follows: Arc::clone(&self.follows),
+        };
+        transcript::read::<R>(readers, system, address, from_seq).await
     }
 }
 
@@ -216,8 +296,8 @@ impl<R: Runs> fmt::Debug for AgentRun<R> {
 /// What a run saves at its start: its container's random id and the host's pools of that moment.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Setup {
-    container: String,
+pub(crate) struct Setup {
+    pub(crate) container: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permits: Option<Permits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

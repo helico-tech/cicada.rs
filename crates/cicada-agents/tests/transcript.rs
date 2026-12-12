@@ -1,0 +1,591 @@
+//! A run's transcript (`specs/agent-run`, ADR 0103), on virtual time with the fake runtime and the in-memory output
+//! store: no `delta` in the store, with and without the archiver; the reader after the end, elsewhere and while it
+//! waits; the follow on the run's node, its ends and its cap; and the errors.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cicada::runtime::ActorSystem;
+use cicada_actors::{
+    FlowMsg, FlowRun, Permits, PermitsActor, PermitsState, Placement, PlacementActor, PlacementMsg, PlacementState,
+};
+use cicada_agents::{
+    AgentRun, AgentRuns, Author, Catalog, MAX_FOLLOWS, RunRequest, RunSpec, Runs, Transcript, TranscriptError,
+    TranscriptLine,
+};
+use cicada_containers::{
+    ArchiveSettings, Call, ContainerRuntime, ContainerSettings, ContainerStatus, CopyFile, ErrorKind, FakeRuntime,
+    LogCursor, LogEnd, LogLine, LogPage, LogStream, MemoryOutputStore, Method, OutputError, OutputErrorKind,
+    OutputStore, StoredFile, StoredLine,
+};
+use cicada_test::TestActors;
+use futures::StreamExt;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+const MIB: u64 = 1024 * 1024;
+const PREFIX: &str = "agent-";
+
+struct TestRuns;
+
+impl Runs for TestRuns {
+    const TYPE: &'static str = "test.agent-run";
+    const CONTAINER_TYPE: &'static str = "test.agent-container";
+}
+
+type Run = AgentRun<TestRuns>;
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn catalog() -> Arc<Catalog> {
+    let config = json!({
+        "images": {"node-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never"}},
+        "limits": {
+            "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
+            "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
+        }
+    });
+    Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
+}
+
+fn spec(image: &str) -> RunSpec {
+    serde_json::from_value(json!({"harness": {"kind": "command", "argv": ["sh", "-c", "make test"]},
+        "image": image, "prompt": "Run the tests"}))
+    .unwrap()
+}
+
+/// The event `seq` of `kind`: a `thought`, a `delta`, or a `cut` thought.
+fn event(seq: u64, kind: &str) -> String {
+    let time = "2026-12-12T10:00:00.000Z";
+    match kind {
+        "delta" => json!({"seq": seq, "time": time, "kind": "delta", "text": "pi", "of": "message"}),
+        "cut" => json!({"seq": seq, "time": time, "kind": "thought", "text": "the st", "cut": true}),
+        _ => json!({"seq": seq, "time": time, "kind": "thought", "text": format!("thought {seq}")}),
+    }
+    .to_string()
+}
+
+fn line(stream: LogStream, text: &str) -> LogLine {
+    LogLine::new(cicada::time::from_micros(1_765_533_600_000_000), stream, text)
+}
+
+/// The output store of a test host: the in-memory one, whose reads of logs and files fail with the queued kinds first.
+#[derive(Clone, Default)]
+struct Flaky {
+    store: MemoryOutputStore,
+    failures: Arc<Mutex<VecDeque<OutputErrorKind>>>,
+}
+
+impl Flaky {
+    fn fail(&self, kind: OutputErrorKind, times: usize) {
+        self.failures.lock().unwrap().extend(std::iter::repeat_n(kind, times));
+    }
+
+    fn failure(&self) -> Result<(), OutputError> {
+        match self.failures.lock().unwrap().pop_front() {
+            Some(kind) => Err(OutputError::new(kind, "the store failed")),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl OutputStore for Flaky {
+    async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        self.failure()?;
+        self.store.log_end(container).await
+    }
+
+    async fn append_logs(
+        &self,
+        container: &str,
+        after: Option<&LogCursor>,
+        page: &LogPage,
+    ) -> Result<u64, OutputError> {
+        self.store.append_logs(container, after, page).await
+    }
+
+    async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
+        self.failure()?;
+        self.store.read_logs(container, from, limit).await
+    }
+
+    async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
+        self.store.put_file(container, file).await
+    }
+
+    async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        self.store.files(container).await
+    }
+
+    async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
+        self.failure()?;
+        self.store.read_file(container, path).await
+    }
+
+    async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        self.store.remove(container).await
+    }
+}
+
+/// A test node with the runs, its fake runtime and its output store.
+struct Node {
+    test: TestActors,
+    runs: AgentRuns<TestRuns>,
+    fake: FakeRuntime,
+    store: Flaky,
+}
+
+impl Node {
+    /// A node hosting the runs; `pooled`, with one permit and one place on this node, which pins the containers here.
+    async fn new(pooled: bool) -> Node {
+        let (fake, store) = (FakeRuntime::new(), Flaky::default());
+        let settings = ContainerSettings::new(PREFIX).unwrap();
+        let mut runs = AgentRuns::<TestRuns>::new(catalog(), Arc::new(fake.clone()), settings, Arc::new(store.clone()));
+        if pooled {
+            runs = runs.with_permits(Permits::named("agents")).with_placement(Placement::named("dockers"), ["docker"]);
+        }
+        let (flow, containers) = (runs.flow(), runs.containers());
+        let test = TestActors::builder()
+            .with(move |node| {
+                let node = node.host(flow).host(containers);
+                if pooled { node.host(PermitsActor).host(PlacementActor) } else { node }
+            })
+            .build()
+            .await
+            .unwrap();
+        if pooled {
+            test.create(&Permits::named("agents"), &PermitsState::new(1, 10).unwrap()).await;
+            test.create(&Placement::named("dockers"), &PlacementState::new(secs(3600), 10, 10, 10).unwrap()).await;
+            let here = test.system().node_id().as_str().to_owned();
+            test.send(&Placement::named("dockers"), PlacementMsg::offer(here, "i1", ["docker"], 1).unwrap()).await;
+            test.run_until_idle().await;
+        }
+        Node { test, runs, fake, store }
+    }
+
+    /// Runs the archiver of the runs' containers, with its default interval, until the test ends.
+    fn archive(&mut self) {
+        let archiver = self.runs.archiver(ArchiveSettings::new()).unwrap();
+        tokio::spawn(archiver.run(std::future::pending()));
+    }
+
+    /// Creates the run `key` of the image `image` and runs it until it waits.
+    async fn start(&self, key: &str, image: &str) {
+        let run = FlowRun::<Run>::named(key);
+        self.test.create(&run, &FlowRun::<Run>::initial(RunRequest::new(spec(image), Author::new("ann", ["a"])))).await;
+        self.test.send(&run, FlowMsg::Continue).await;
+        self.test.run_until_idle().await;
+    }
+
+    /// The name of the container of the run `key`, its output store's key.
+    async fn name(&self, key: &str) -> String {
+        let state: cicada_actors::FlowState<RunRequest, Value> = self.test.state(&FlowRun::<Run>::named(key)).await;
+        let setup: Value = state.result("setup").unwrap().unwrap();
+        format!("{PREFIX}{}", setup["container"].as_str().unwrap())
+    }
+
+    /// Writes `events` on the stdout of the container `name`.
+    fn write(&self, name: &str, events: &[String]) {
+        for text in events {
+            self.fake.push_log(name, line(LogStream::Out, text));
+        }
+    }
+
+    /// Gives the container `name` the transcript file `events`, when there is one, ends it and lets the run finish.
+    async fn finish(&self, name: &str, transcript: Option<&[String]>) {
+        if let Some(events) = transcript {
+            self.fake.put_file(name, CopyFile::new("/out/transcript.jsonl", events.join("\n")));
+        }
+        self.fake.exit_with(name, ContainerStatus::Exited { code: 0 });
+        self.test.advance_time_by(secs(30)).await;
+    }
+
+    /// The transcript of the run `key` from `from` on this node.
+    async fn transcript(&self, key: &str, from: u64) -> Option<Transcript> {
+        self.runs.transcript(self.test.system(), key, from).await.unwrap()
+    }
+
+    /// The texts of the stored log of the container `name`.
+    async fn stored(&self, name: &str) -> Vec<String> {
+        let lines = self.store.store.read_logs(name, 0, 1000).await.unwrap();
+        lines.into_iter().map(|stored| stored.line.text).collect()
+    }
+
+    fn follows(&self) -> Vec<Option<LogCursor>> {
+        let calls = self.fake.calls();
+        calls
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::FollowLogs { cursor, .. } => Some(cursor),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A viewer that reads a transcript in a task of its own.
+struct Viewer {
+    items: mpsc::UnboundedReceiver<Result<TranscriptLine, TranscriptError>>,
+    seqs: Vec<u64>,
+    error: Option<TranscriptError>,
+    ended: bool,
+}
+
+impl Viewer {
+    fn new(mut transcript: Transcript) -> Viewer {
+        let (sender, items) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(item) = transcript.next().await {
+                if sender.send(item).is_err() {
+                    return;
+                }
+            }
+        });
+        Viewer { items, seqs: Vec::new(), error: None, ended: false }
+    }
+
+    /// What the viewer has got so far, after letting the other tasks run without moving time.
+    async fn seen(&mut self) -> &[u64] {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        loop {
+            match self.items.try_recv() {
+                Ok(Ok(line)) => {
+                    assert_eq!(serde_json::from_str::<Value>(&line.line).unwrap()["seq"], line.seq);
+                    self.seqs.push(line.seq);
+                }
+                Ok(Err(error)) => self.error = Some(error),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    break;
+                }
+            }
+        }
+        &self.seqs
+    }
+}
+
+/// Reads `transcript` to its end, waiting as long as it does.
+async fn read_all(transcript: Transcript) -> (Vec<u64>, Option<TranscriptError>) {
+    let items: Vec<_> = transcript.collect().await;
+    let mut seqs = Vec::new();
+    let mut error = None;
+    for item in items {
+        match item {
+            Ok(line) => seqs.push(line.seq),
+            Err(e) => error = Some(e),
+        }
+    }
+    (seqs, error)
+}
+
+/// Scenario: No delta in the store, without the archiver: the container actor stores the log at the end.
+#[tokio::test(start_paused = true)]
+async fn the_container_actor_stores_no_delta() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "delta"), event(3, "thought")]);
+    node.fake.push_log(&name, line(LogStream::Err, "warning: slow"));
+    node.write(&name, &["not an event".into()]);
+    node.finish(&name, None).await;
+    assert_eq!(
+        node.stored(&name).await,
+        [event(1, "thought"), event(3, "thought"), "warning: slow".into(), "not an event".into()]
+    );
+}
+
+/// Scenario: No delta in the store, with the archiver, while the run works and after.
+#[tokio::test(start_paused = true)]
+async fn the_archiver_stores_no_delta() {
+    let mut node = Node::new(false).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "delta"), event(3, "delta")]);
+    node.test.advance_time_by(secs(5)).await;
+    assert_eq!(node.stored(&name).await, [event(1, "thought")], "a page of deltas alone stores its cursor");
+    node.write(&name, &[event(4, "delta"), event(5, "thought")]);
+    node.test.advance_time_by(secs(5)).await;
+    assert_eq!(node.stored(&name).await, [event(1, "thought"), event(5, "thought")]);
+    node.write(&name, &[event(6, "delta"), event(7, "thought")]);
+    node.finish(&name, None).await;
+    assert_eq!(node.stored(&name).await, [event(1, "thought"), event(5, "thought"), event(7, "thought")]);
+}
+
+/// Scenario: Late viewer. A cut line on stdout is whole in the file, and a broken last line is skipped.
+#[tokio::test(start_paused = true)]
+async fn a_late_viewer_reads_the_transcript_file() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "delta"), event(3, "cut")]);
+    let file = [event(1, "thought"), event(3, "thought"), event(4, "thought"), r#"{"seq": 5, "ti"#.into()];
+    node.finish(&name, Some(&file)).await;
+
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs, error.is_none()), (vec![1, 3, 4], true));
+    let mut whole = node.transcript("r1", 3).await.unwrap();
+    assert_eq!(whole.next().await.unwrap().unwrap(), TranscriptLine::new(3, event(3, "thought")), "whole, not cut");
+    assert_eq!(read_all(whole).await.0, [4]);
+    assert!(node.follows().is_empty(), "no follow of an ended run");
+}
+
+/// Scenario: An ended run without its transcript file: the stored log, skipping what does not parse.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_without_its_transcript_file_reads_the_stored_log() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), "plain text".into(), event(2, "delta"), event(3, "thought")]);
+    node.write(&name, &[r#"{"seq": 4, "ti"#.into()]);
+    node.finish(&name, None).await;
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs, error.is_none()), (vec![1, 3], true));
+
+    node.store.store.remove(&name).await.unwrap();
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs.len(), error.is_none()), (0, true), "both gone: nothing more");
+}
+
+/// Scenario: Absent and refused runs.
+#[tokio::test(start_paused = true)]
+async fn an_absent_run_is_none_and_a_refused_one_empty() {
+    let node = Node::new(false).await;
+    assert!(node.transcript("nope", 1).await.is_none());
+    node.start("r1", "unknown").await;
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs.len(), error.is_none()), (0, true));
+}
+
+/// Scenario: A log stored by an older node: its `delta`s and stderr lines are not given.
+#[tokio::test(start_paused = true)]
+async fn a_log_stored_by_an_older_node_gives_no_delta_and_no_stderr() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "delta")]);
+    node.fake.push_log(&name, line(LogStream::Err, &event(3, "thought")));
+    node.write(&name, &[event(4, "thought")]);
+    // An older node's archiver stored the page as it came.
+    let page = node.fake.logs_since(&name, None, 100).await.unwrap();
+    node.store.store.append_logs(&name, None, &page).await.unwrap();
+    assert_eq!(node.stored(&name).await.len(), 4);
+    node.finish(&name, None).await;
+    assert_eq!(read_all(node.transcript("r1", 1).await.unwrap()).await.0, [1, 4]);
+}
+
+/// Scenario: Another node. The run's container is pinned to the test node; the viewer reads on another.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_on_another_node_reads_the_store_until_the_end() {
+    let mut node = Node::new(true).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let other = ActorSystem::builder(node.test.store().clone()).build();
+    assert_ne!(other.node_id(), node.test.system().node_id());
+    let mut viewer = Viewer::new(node.runs.transcript(&other, "r1", 1).await.unwrap().unwrap());
+
+    node.write(&name, &[event(1, "thought"), event(2, "delta")]);
+    assert!(viewer.seen().await.is_empty(), "nothing before the archiver stores it");
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1], "within two intervals");
+    node.write(&name, &[event(3, "cut")]);
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1, 3]);
+    assert!(!viewer.ended);
+
+    node.finish(&name, Some(&[event(1, "thought"), event(3, "thought"), event(4, "thought")])).await;
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1, 3, 4]);
+    assert!(viewer.ended && viewer.error.is_none());
+    assert!(node.follows().is_empty(), "no follow on another node");
+}
+
+/// Scenario: A run waiting for its container. The second run waits for the one permit.
+#[tokio::test(start_paused = true)]
+async fn a_run_waiting_for_its_container_waits_and_then_follows() {
+    let node = Node::new(true).await;
+    node.start("r1", "node-agent").await;
+    node.start("r2", "node-agent").await;
+    let mut viewer = Viewer::new(node.transcript("r2", 1).await.unwrap());
+    node.test.advance_time_by(secs(20)).await;
+    assert!(viewer.seen().await.is_empty());
+    assert!(!viewer.ended, "the stream waits");
+
+    let first = node.name("r1").await;
+    node.finish(&first, None).await;
+    let second = node.name("r2").await;
+    node.write(&second, &[event(1, "thought")]);
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1]);
+    node.finish(&second, None).await;
+    node.test.advance_time_by(secs(4)).await;
+    viewer.seen().await;
+    assert!(viewer.ended && viewer.error.is_none());
+}
+
+/// Scenario: Live on the run's node. A line written before the viewer started and not yet stored comes from the
+/// follow, from the store's cursor; a `delta` comes live.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_on_the_runs_node_follows_the_container() {
+    let mut node = Node::new(true).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    node.test.advance_time_by(secs(3)).await;
+    assert_eq!(node.stored(&name).await, [event(1, "thought")]);
+    node.write(&name, &[event(2, "thought")]);
+
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    assert_eq!(viewer.seen().await, [1, 2]);
+    let stored = node.store.store.log_end(&name).await.unwrap().cursor;
+    assert_eq!(node.follows(), [stored], "from the store's cursor");
+    node.write(&name, &[event(3, "delta"), event(4, "cut")]);
+    assert_eq!(viewer.seen().await, [1, 2, 3, 4], "before the archiver's next round, without moving time");
+
+    node.finish(&name, Some(&[event(1, "thought"), event(2, "thought"), event(4, "thought"), event(5, "thought")]))
+        .await;
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1, 2, 3, 4, 5]);
+    assert!(viewer.ended && viewer.error.is_none());
+}
+
+/// Scenario: A host without placement: an unpinned container is followed, as on the run's node.
+#[tokio::test(start_paused = true)]
+async fn a_host_without_placement_follows_the_container() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    node.write(&name, &[event(1, "thought")]);
+    assert_eq!(viewer.seen().await, [1]);
+    assert_eq!(node.follows(), [None]);
+}
+
+/// Scenario: A container that is not running yet: missing while its image would pull, then created.
+#[tokio::test(start_paused = true)]
+async fn a_container_that_is_not_running_yet_is_followed_once_it_runs() {
+    let node = Node::new(false).await;
+    node.fake.fail_next(Method::Create, ErrorKind::DaemonUnavailable);
+    node.fake.fail_next(Method::Start, ErrorKind::DaemonUnavailable);
+    node.fake.fail_next(Method::Start, ErrorKind::DaemonUnavailable);
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    assert_eq!(node.fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let status = node.fake.inspect(&name).await.unwrap();
+        if status == ContainerStatus::Running {
+            break;
+        }
+        if !seen.contains(&status) {
+            seen.push(status);
+        }
+        assert!(viewer.seen().await.is_empty() && !viewer.ended);
+        node.test.advance_time_by(secs(1)).await;
+    }
+    assert_eq!(seen, [ContainerStatus::Missing, ContainerStatus::Created]);
+    let tried = node.follows().len();
+    assert!(tried >= 2, "looked again while it did not run: {tried}");
+    node.test.advance_time_by(secs(4)).await;
+    node.write(&name, &[event(1, "thought")]);
+    assert_eq!(viewer.seen().await, [1]);
+    assert!(!viewer.ended);
+}
+
+/// Scenario: A follow that ends while the container runs: followed again from the last cursor.
+#[tokio::test(start_paused = true)]
+async fn a_follow_that_ends_while_the_container_runs_is_followed_again() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    node.write(&name, &[event(1, "thought")]);
+    assert_eq!(viewer.seen().await, [1]);
+    node.fake.fail_follows(&name, ErrorKind::Other);
+    node.test.advance_time_by(secs(2)).await;
+    node.write(&name, &[event(2, "thought")]);
+    assert_eq!(viewer.seen().await, [1, 2]);
+    let follows = node.follows();
+    assert_eq!(follows.len(), 2);
+    let after_first = node.fake.logs_since(&name, None, 1).await.unwrap().next;
+    assert_eq!(follows[1], Some(after_first), "from the last cursor");
+    assert!(viewer.error.is_none());
+}
+
+/// Scenario: The container ends during a broken follow: the lines after the last `seq` come from the stored log.
+#[tokio::test(start_paused = true)]
+async fn the_container_ending_during_a_broken_follow_loses_no_line() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    node.write(&name, &[event(1, "thought")]);
+    assert_eq!(viewer.seen().await, [1]);
+    node.write(&name, &[event(2, "thought"), event(3, "thought")]);
+    node.fake.fail_follows(&name, ErrorKind::Other);
+    node.finish(&name, None).await;
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewer.seen().await, [1, 2, 3]);
+    assert!(viewer.ended && viewer.error.is_none());
+}
+
+/// Scenario: Errors. Five `Unavailable`s in a row and then an answer go on; a sixth, or another kind, ends the stream.
+#[tokio::test(start_paused = true)]
+async fn errors_are_tried_again_five_times() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.finish(&name, Some(&[event(1, "thought")])).await;
+
+    node.store.fail(OutputErrorKind::Unavailable, 5);
+    let started = tokio::time::Instant::now();
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs, error.is_none()), (vec![1], true));
+    assert_eq!(started.elapsed(), secs(1 + 2 + 4 + 8 + 16), "1 second, doubling");
+
+    node.store.fail(OutputErrorKind::Unavailable, 6);
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert!(seqs.is_empty());
+    assert!(matches!(error, Some(TranscriptError::Outputs(e)) if e.kind == OutputErrorKind::Unavailable));
+
+    node.store.fail(OutputErrorKind::Other, 1);
+    let started = tokio::time::Instant::now();
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert!(seqs.is_empty() && started.elapsed().is_zero());
+    assert!(matches!(error, Some(TranscriptError::Outputs(e)) if e.kind == OutputErrorKind::Other));
+}
+
+/// Scenario: Too many viewers: past the cap, a viewer reads the store as on another node.
+#[tokio::test(start_paused = true)]
+async fn past_the_cap_a_viewer_reads_the_store() {
+    let mut node = Node::new(false).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let mut viewers = Vec::new();
+    for _ in 0..=MAX_FOLLOWS {
+        let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+        viewer.seen().await;
+        viewers.push(viewer);
+    }
+    assert_eq!(node.follows().len(), MAX_FOLLOWS);
+    node.write(&name, &[event(1, "thought")]);
+    for viewer in &mut viewers[..MAX_FOLLOWS] {
+        assert_eq!(viewer.seen().await, [1], "live");
+    }
+    assert!(viewers[MAX_FOLLOWS].seen().await.is_empty());
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(viewers[MAX_FOLLOWS].seen().await, [1], "from the store");
+    assert_eq!(node.follows().len(), MAX_FOLLOWS);
+}

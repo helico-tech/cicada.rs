@@ -18,12 +18,16 @@ cicada-actors.workspace = true
 cicada-containers = { path = "../cicada-containers" }
 # `RunFile`, `RunnerEnd` and `Usage`, so the container's contract has one source; no binary and no command line.
 cicada-sandbox = { path = "../cicada-sandbox", default-features = false }
+# The stream of a run's transcript.
+futures.workspace = true
 # The check that an output schema compiles, as cicada-axum's, and the check of a run's result on the node.
 jsonschema.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The pause between the reads of a run's outputs.
+# The error of a transcript.
+thiserror.workspace = true
+# The pause between the reads of a run's outputs and of its transcript, and the cap of the follows.
 tokio.workspace = true
 # The random id of a run's container.
 uuid.workspace = true
