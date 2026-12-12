@@ -1,6 +1,6 @@
-//! The warnings of the container actor when its output store keeps failing, in a test binary of their own: tracing
-//! caches whether a log line is wanted per call site, so another test that logs the same line without a subscriber at
-//! the same time could hide it here.
+//! The warnings of the container actor when its output store or a network removal keeps failing, in a test binary of
+//! their own: tracing caches whether a log line is wanted per call site, so another test that logs the same line
+//! without a subscriber at the same time could hide it here.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use cicada::prelude::*;
 use cicada_containers::{
     Container, ContainerActor, ContainerJob, ContainerMsg, ContainerSettings, ContainerSpec, ContainerState,
-    ContainerStatus, CopyFile, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, OutputError,
-    OutputErrorKind, OutputStore, Outputs, Phase, StoredFile, StoredLine,
+    ContainerStatus, CopyFile, ErrorKind, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, Method,
+    NetworkSpec, OutputError, OutputErrorKind, OutputStore, Outputs, Phase, StoredFile, StoredLine,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -165,4 +165,56 @@ async fn a_store_that_keeps_failing_logs_one_warning() {
     assert_eq!(state.phase, Phase::Removed);
     assert!(state.errors > 3 && state.outputs_until.is_some(), "it keeps trying: {} errors", state.errors);
     assert_eq!(log.warnings("the stored outputs were not deleted; the deletion keeps trying"), 1, "once, at 3");
+}
+
+/// A test job whose containers join the network `net-j1`.
+struct Networked;
+
+impl ContainerJob for Networked {
+    const TYPE: &'static str = "test.warnings-network";
+    type Request = Run;
+
+    fn spec(&self, name: &str, _: &Run) -> Result<ContainerSpec, String> {
+        Ok(ContainerSpec::new(name, "alpine:3"))
+    }
+
+    fn networks(&self, _: &Run) -> Vec<NetworkSpec> {
+        vec![NetworkSpec::new("net-j1")]
+    }
+}
+
+/// Scenario: A network removal that keeps failing. The third failure logs one warning naming the network, and the
+/// actor ends `Removed`.
+#[tokio::test(start_paused = true)]
+async fn a_network_removal_that_keeps_failing_logs_one_warning_naming_it() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let fake = FakeRuntime::new();
+    let mut settings = ContainerSettings::new("app-").unwrap();
+    settings.max_errors = 3;
+    let runtime = Arc::new(fake.clone());
+    let test = TestActors::builder()
+        .with(move |node| node.host(ContainerActor::new(Networked, runtime, settings)).host(WatcherActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &NoState::default()).await;
+    let job = Container::<Networked>::named("j1");
+    test.create(&job, &ContainerState::new(Run {})).await;
+    test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+    test.run_until_idle().await;
+    fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(Duration::from_secs(2)).await;
+    fake.fail_always(Method::RemoveNetwork, ErrorKind::DaemonUnavailable);
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(Duration::from_secs(600)).await;
+    let state: ContainerState<Run> = test.state(&job).await;
+    assert_eq!(state.phase, Phase::Removed);
+    let warned = "the network was not removed; it is left to the operator";
+    assert_eq!(log.warnings(warned), 1, "once, at 3");
+    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(text.lines().any(|line| line.contains(warned) && line.contains("net-j1")), "{text}");
 }

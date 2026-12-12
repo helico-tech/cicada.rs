@@ -30,7 +30,7 @@ use crate::dirs::MAKE;
 use crate::paths::path_parts;
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, ErrorKind,
-    LogCursor, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
+    LogCursor, NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
 };
 
 /// The longest container name, prefix and key together; the output store's name rule too.
@@ -290,6 +290,32 @@ pub trait ContainerJob: Send + Sync + 'static {
         let _ = request;
         None
     }
+
+    /// The networks the actor owns for the container of `request`: none by default. Like [`spec`](Self::spec) it is
+    /// sync and built from the request at each create and each removal. The spec attaches the container to them
+    /// ([`Networking::Attach`](crate::Networking::Attach)).
+    ///
+    /// The create step ensures each ([`ensure_network`](ContainerRuntime::ensure_network)) after it built the spec and
+    /// the inputs and before it creates the container; a step that runs again ensures them again, which is safe. An
+    /// `Unsupported`, `InvalidSpec` or `Conflict` (a runtime without isolated networks, such as Docker before 28; a
+    /// network of that name with other flags; Docker's address pools used up) ends the container `failed` as
+    /// `notStarted` at once with the runtime's message, and nothing is created; any other error counts and backs off.
+    ///
+    /// After `Remove` removed the container, the actor removes each
+    /// ([`remove_network`](ContainerRuntime::remove_network)). Several containers may share one, such as the
+    /// containers of one run: a network another of them still runs on stays (`InUse`), and one already gone is
+    /// `Absent`, neither an error, so the last of them removes it. The container's own removal keeps trying; once it is
+    /// gone, a network's removal counts its errors from 0, and at the settings'
+    /// [`max_errors`](ContainerSettings::max_errors) the actor logs a warning naming the network, leaves it to the
+    /// operator, and ends `Removed`.
+    ///
+    /// The networks come from the request, so they are the host's part of the contract: a host that adds them to a
+    /// request raises its own [`VERSION`](Self::VERSION), as for any change of its request, and [`CONTAINER_VERSION`]
+    /// stays, as the actor's messages and state do not change.
+    fn networks(&self, request: &Self::Request) -> Vec<NetworkSpec> {
+        let _ = request;
+        Vec::new()
+    }
 }
 
 /// The output folder of a container and the limits of its copy, from [`ContainerJob::outputs`]. Make it with
@@ -426,9 +452,10 @@ pub struct ContainerSettings {
     pub poll_interval: Duration,
     /// The longest wait between polls after errors; 60 s.
     pub max_backoff: Duration,
-    /// The runtime errors in a row that end a container without an end `failed`; 10. A removal keeps trying. While the
-    /// outputs are collected, they send the pending end with its outcome and the error in its report, with a warning
-    /// in the log. The deletion of stored outputs keeps trying past it, with one warning when the errors reach it.
+    /// The runtime errors in a row that end a container without an end `failed`; 10. The removal of the container
+    /// keeps trying; that of one of its job's [`networks`](ContainerJob::networks) stops at it with a warning. While
+    /// the outputs are collected, they send the pending end with its outcome and the error in its report, with a
+    /// warning in the log. The deletion of stored outputs keeps trying past it, with one warning when the errors reach it.
     pub max_errors: u32,
     /// How long a container may run before it is stopped and ends `timedOut`; none. The default of
     /// [`ContainerJob::timeout`], which can change it per request.
@@ -508,12 +535,13 @@ fn retry_policy() -> RetryPolicy {
 /// The container actor type of the job `J`, under `J::TYPE`, with its runtime and settings.
 ///
 /// Each poll takes one step for its goal and phase: for run, a new container is inspected and adopted when an earlier
-/// step started it, else built by the job's spec, created, given the job's inputs and started; a started one is
-/// inspected until it ends (started again while created, stopped at its deadline); for stop or remove before the end,
-/// it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end, it is
-/// removed. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from `start`, and `InvalidSpec` or
-/// `Unsupported` from `start_with_files` (secret files, [`Inputs::secret_files`]), end it `failed` at once, with the
-/// kind `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval
+/// step started it, else built by the job's spec, its job's [`networks`](ContainerJob::networks) ensured, created,
+/// given the job's inputs and started; a started one is inspected until it ends (started again while created, stopped
+/// at its deadline); for stop or remove before the end, it is stopped and inspected, and ends `stopped`, or `timedOut`
+/// past its deadline; for remove after the end, it is removed, and then its job's networks. `ImageNotFound` and
+/// `InvalidSpec` from `create`, `InvalidSpec` from `start`, `InvalidSpec` or `Unsupported` from `start_with_files`
+/// (secret files, [`Inputs::secret_files`]), and `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network`
+/// end it `failed` at once, with the kind `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval
 /// doubled per error, up to the maximum; at the maximum errors in a row a container without an end ends `failed`
 /// with the kind `runtimeErrors`.
 ///
@@ -818,6 +846,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         }
         let request = &turn.state().request;
         let progress = progress_type(turn.state()).is_some();
+        let networks = self.job.networks(request);
         let built = self.job.spec(name, request).and_then(|spec| {
             let inputs = self.job.inputs(name, request)?;
             check_inputs(name, &inputs)?;
@@ -840,6 +869,15 @@ impl<J: ContainerJob> ContainerActor<J> {
         }
         if !inputs.secret_files.is_empty() {
             spec.secret_files = true;
+        }
+        for network in &networks {
+            if let Err(e) = self.runtime.ensure_network(network).await {
+                // A runtime without isolated networks, other flags under that name, or used-up address pools.
+                if matches!(e.kind, ErrorKind::Unsupported | ErrorKind::InvalidSpec | ErrorKind::Conflict) {
+                    return self.refuse(turn, e.to_string()).await;
+                }
+                return self.error(turn, e).await;
+            }
         }
         if let Err(e) = self.runtime.create(&spec).await {
             if matches!(e.kind, ErrorKind::ImageNotFound | ErrorKind::InvalidSpec) {
@@ -980,12 +1018,48 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.end(turn, outcome, None, exit_code(&status), reason, logs, true).await
     }
 
-    /// Removes an ended container; with a store and an output retention, saves when its stored outputs are deleted and
-    /// arms a poll then. The container is gone from the runtime first, so no log archiver stores it again.
+    /// Removes an ended container, then its job's networks; with a store and an output retention, saves when its stored
+    /// outputs are deleted and arms a poll then. The container is gone from the runtime first, so no log archiver
+    /// stores it again.
     async fn remove(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
-        if let Err(e) = self.runtime.remove(name).await {
-            return self.error(turn, e).await;
+        let networks = self.job.networks(&turn.state().request);
+        if networks.is_empty() {
+            if let Err(e) = self.runtime.remove(name).await {
+                return self.error(turn, e).await;
+            }
+            return self.removed(turn);
         }
+        // A container gone already was removed by an earlier step whose network removal failed: its errors count on.
+        match self.runtime.inspect(name).await {
+            Ok(ContainerStatus::Missing) => {}
+            Ok(_) => {
+                if let Err(e) = self.runtime.remove(name).await {
+                    return self.error(turn, e).await;
+                }
+                turn.state_mut().errors = 0;
+            }
+            Err(e) => return self.error(turn, e).await,
+        }
+        for network in &networks {
+            // `Removed`, `Absent`, or `InUse` by another container, which removes it after its own removal.
+            let Err(e) = self.runtime.remove_network(&network.name).await else { continue };
+            let state = turn.state_mut();
+            state.errors = state.errors.saturating_add(1);
+            let errors = state.errors;
+            if errors < self.settings.max_errors {
+                let message = "the network was not removed yet";
+                tracing::debug!(container = name, network = network.name, errors, error = %e, "{message}");
+                return arm_after(turn, self.settings.backoff(errors));
+            }
+            let message = "the network was not removed; it is left to the operator";
+            tracing::warn!(container = name, network = network.name, errors, error = %e, "{message}");
+        }
+        self.removed(turn)
+    }
+
+    /// Saves the container as removed; with a store and an output retention, saves when its stored outputs are deleted
+    /// and arms a poll then.
+    fn removed(&self, turn: &mut ContainerTurn<J>) -> HandlerResult {
         let state = turn.state_mut();
         state.phase = Phase::Removed;
         state.errors = 0;

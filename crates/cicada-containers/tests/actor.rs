@@ -21,8 +21,8 @@ use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
     ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, MemoryOutputStore,
-    Method, NetworkRemoval, NetworkSpec, OUT_OF_MEMORY, Outcome, OutputStore, OutputsReport, PREFIX_LABEL, Phase,
-    Swept, Tmpfs, VolumeSpec,
+    Method, NetworkAttachment, NetworkRemoval, NetworkSpec, Networking, OUT_OF_MEMORY, Outcome, OutputStore,
+    OutputsReport, PREFIX_LABEL, Phase, Swept, Tmpfs, VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
 use serde::{Deserialize, Serialize};
@@ -51,12 +51,14 @@ struct TestJob {
     inputs: Result<Inputs, String>,
     /// The timeout of a request by its image; the settings' for an image not here.
     timeouts: HashMap<String, Option<Duration>>,
+    /// The networks of every request, which its spec attaches.
+    networks: Vec<NetworkSpec>,
 }
 
 impl TestJob {
-    /// The job without inputs, with the settings' timeout.
+    /// The job without inputs or networks, with the settings' timeout.
     fn plain() -> Self {
-        Self { inputs: Ok(Inputs::default()), timeouts: HashMap::new() }
+        Self { inputs: Ok(Inputs::default()), timeouts: HashMap::new(), networks: Vec::new() }
     }
 }
 
@@ -74,6 +76,9 @@ impl ContainerJob for TestJob {
         if run.image == SECRETS_IMAGE {
             spec.tmpfs.push(Tmpfs::new("/run/secrets"));
         }
+        if !self.networks.is_empty() {
+            spec.network = Networking::Attach(self.networks.iter().map(|n| NetworkAttachment::new(&n.name)).collect());
+        }
         if run.image == "thief" {
             spec.labels.insert(PREFIX_LABEL.into(), "other-".into()); // the actor's own label wins
             spec.env.insert(PROGRESS_ENV.into(), "/elsewhere".into()); // and so does its progress file
@@ -88,6 +93,10 @@ impl ContainerJob for TestJob {
 
     fn timeout(&self, run: &Run, settings: Option<Duration>) -> Option<Duration> {
         self.timeouts.get(&run.image).copied().unwrap_or(settings)
+    }
+
+    fn networks(&self, _: &Run) -> Vec<NetworkSpec> {
+        self.networks.clone()
     }
 }
 
@@ -196,6 +205,8 @@ fn methods(fake: &FakeRuntime) -> Vec<&'static str> {
             Call::Logs { .. } => "logs",
             Call::Stop { .. } => "stop",
             Call::Remove(_) => "remove",
+            Call::EnsureNetwork(_) => "ensure_network",
+            Call::RemoveNetwork(_) => "remove_network",
             _ => "other",
         })
         .collect()
@@ -558,6 +569,172 @@ async fn a_removal_keeps_trying_past_the_maximum() {
     test.advance_time_by(60 * SECOND).await;
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.errors), (Phase::Removed, 0));
+}
+
+/// The network `app-net`, internal and isolated, as a run's own.
+fn run_network() -> NetworkSpec {
+    let mut network = NetworkSpec::new("app-net");
+    network.internal = true;
+    network.isolated = true;
+    network
+}
+
+/// A node that hosts the test job with the network [`run_network`] on `fake` with `settings`.
+async fn networked(fake: &FakeRuntime, settings: ContainerSettings) -> TestActors {
+    let job = TestJob { networks: vec![run_network()], ..TestJob::plain() };
+    harness_on(Arc::new(fake.clone()), settings, job).await
+}
+
+async fn has_network(fake: &FakeRuntime) -> bool {
+    fake.inspect_network("app-net").await.unwrap().is_some()
+}
+
+/// Scenario: The network before the container. A create that fails and runs again ensures it again.
+#[tokio::test(start_paused = true)]
+async fn a_jobs_network_is_ensured_before_each_create() {
+    let fake = FakeRuntime::new();
+    let test = networked(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    fake.fail_next(Method::Create, ErrorKind::DaemonUnavailable);
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.errors, 1);
+    test.advance_time_by(4 * SECOND).await;
+    assert_eq!(methods(&fake), ["inspect", "ensure_network", "create", "inspect", "ensure_network", "create", "start"]);
+    assert_eq!(fake.calls()[1], Call::EnsureNetwork(run_network()));
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+    assert!(has_network(&fake).await);
+}
+
+/// Scenario: Remove after the exit, with a network: the container is removed, then the network.
+#[tokio::test(start_paused = true)]
+async fn remove_removes_the_network_after_the_container() {
+    let fake = FakeRuntime::new();
+    let test = networked(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(methods(&fake)[6..], ["inspect", "remove", "remove_network"]);
+    assert!(!has_network(&fake).await);
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors, state.end.unwrap().outcome), (Phase::Removed, 0, Outcome::Exited));
+    assert_eq!(ends(&test).await.len(), 1);
+}
+
+/// Scenario: The last container removes the network. `InUse` and `Absent` are no errors.
+#[tokio::test(start_paused = true)]
+async fn the_last_container_of_a_shared_network_removes_it() {
+    let fake = FakeRuntime::new();
+    let test = networked(&fake, settings()).await;
+    let (first, second) = (container(&test, "j1", "alpine:3").await, container(&test, "j2", "alpine:3").await);
+    test.send(&first, start()).await;
+    test.send(&second, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    test.send(&first, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert!(has_network(&fake).await, "j2 still runs on it");
+    let state: State = test.state(&first).await;
+    assert_eq!((state.phase, state.errors), (Phase::Removed, 0));
+
+    test.send(&second, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert!(!has_network(&fake).await, "the last one removed it");
+    let state: State = test.state(&second).await;
+    assert_eq!((state.phase, state.errors, state.end.unwrap().outcome), (Phase::Removed, 0, Outcome::Stopped));
+
+    let third = container(&test, "j3", "alpine:3").await;
+    test.send(&third, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j3", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(fake.remove_network("app-net").await.unwrap(), NetworkRemoval::Removed, "an exited one keeps none");
+    test.send(&third, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    let state: State = test.state(&third).await;
+    assert_eq!((state.phase, state.errors), (Phase::Removed, 0), "Absent is no error");
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenarios: A runtime without isolated networks, and Used-up address pools (Docker's answer is a `Conflict`).
+#[tokio::test(start_paused = true)]
+async fn a_network_the_runtime_refuses_ends_not_started_and_creates_nothing() {
+    for kind in [ErrorKind::Unsupported, ErrorKind::InvalidSpec, ErrorKind::Conflict] {
+        let fake = FakeRuntime::new();
+        let test = networked(&fake, settings()).await;
+        let job = container(&test, "j1", "alpine:3").await;
+        fake.fail_next(Method::EnsureNetwork, kind);
+        test.send(&job, start()).await;
+        test.run_until_idle().await;
+        let end = test.state::<_, State>(&job).await.end.unwrap();
+        assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)), "{kind:?}");
+        assert!(end.reason.contains("scripted failure of EnsureNetwork"), "{}", end.reason);
+        assert_eq!(methods(&fake), ["inspect", "ensure_network"], "{kind:?}: no container");
+        assert_eq!(ends(&test).await.len(), 1);
+    }
+}
+
+/// Another error of `ensure_network` counts and backs off, and the next poll goes on.
+#[tokio::test(start_paused = true)]
+async fn another_error_of_a_network_backs_off_and_the_next_poll_starts_it() {
+    let fake = FakeRuntime::new();
+    let test = networked(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    fake.fail_next(Method::EnsureNetwork, ErrorKind::DaemonUnavailable);
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors, state.end.is_none()), (Phase::New, 1, true));
+    test.advance_time_by(4 * SECOND).await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+}
+
+/// Scenario: A network removal that keeps failing. The container's own removal errors do not count against it: once
+/// the container is gone, its errors count from 0, and at the maximum the actor ends `Removed`, the network left.
+#[tokio::test(start_paused = true)]
+async fn a_network_removal_that_keeps_failing_ends_removed_at_the_maximum() {
+    let fake = FakeRuntime::new();
+    let mut settings = settings();
+    settings.max_errors = 3;
+    let test = networked(&fake, settings).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    fake.fail_next(Method::Remove, ErrorKind::DaemonUnavailable);
+    fake.fail_next(Method::Remove, ErrorKind::DaemonUnavailable);
+    fake.fail_always(Method::RemoveNetwork, ErrorKind::DaemonUnavailable);
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(600 * SECOND).await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors, state.armed), (Phase::Removed, 0, None));
+    let calls = methods(&fake);
+    let count = |method: &str| calls.iter().filter(|m| **m == method).count();
+    assert_eq!((count("remove"), count("remove_network")), (3, 3), "two failed removals, then three of the network");
+    fake.clear_failures();
+    assert!(has_network(&fake).await, "left to the operator");
+    assert!(test.failures().await.is_empty());
+}
+
+/// A job without networks removes as before: no inspect and no network call.
+#[tokio::test(start_paused = true)]
+async fn a_job_without_networks_makes_and_removes_none() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(methods(&fake), ["inspect", "create", "start", "inspect", "logs", "remove"]);
 }
 
 /// A `Start` whose message type the state decoder would refuse, sent from code past the schema, is refused for good
