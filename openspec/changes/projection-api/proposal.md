@@ -60,7 +60,7 @@ built a stream of its own for this reason. The owner chose on 2026-12-12 that th
 
 ## Order
 
-After `app-projections`. Before `sandbox-door-llm`.
+After `app-projections`. Before `sandbox-door`.
 
 ## Impact
 
