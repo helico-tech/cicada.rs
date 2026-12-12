@@ -11,14 +11,13 @@ MCP server. Split from `sandbox-runner` (2026-12-12) to keep each change small.
 
 - The command `cicada-sandbox mcp`: an MCP server over stdio with `submit_result` (checks its input against the run's
   output schema and writes `/out/result.json`), `report_progress` (an event the runner passes on) and `add_artifact`
-  (a file under `/out/artifacts`).
+  (a copy of a file from `/work` under `/out/artifacts`).
 - The runner registers it in Claude Code's MCP config as `cicada`.
 
-## To decide
+## Decided
 
-- How `report_progress` reaches the runner's event stream: a file the runner follows, or a pipe.
-- The MCP protocol: by hand over stdio (three tools, JSON-RPC), or a crate.
-- The bounds of an artifact (size, count, names).
+In `design.md`: `report_progress` needs no channel, as Claude Code's stream holds the call; MCP by hand over
+stdio; an artifact is a file from `/work` of at most 10 MiB, at most 100 a run.
 
 ## Out of scope
 
