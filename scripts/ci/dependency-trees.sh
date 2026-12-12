@@ -36,7 +36,7 @@ if awk '/^rustls v/ && /[[,]ring[],]/ && /[[,]aws_lc_rs[],]/ { two = 1 } END { e
     echo "the workspace builds rustls with two crypto providers, ring and aws-lc-rs"; exit 1
 fi
 
-for crate in cicada cicada-test cicada-axum cicada-client cicada-otel cicada-actors cicada-app cicada-containers cicada-sandbox; do
+for crate in cicada cicada-test cicada-axum cicada-client cicada-otel cicada-actors cicada-app cicada-containers cicada-sandbox cicada-agents; do
     cargo tree -p "$crate" --all-features --target all --prefix none > "$trees/lib-$crate.txt"
     grep -q "^$crate v" "$trees/lib-$crate.txt" || { echo "the tree of $crate does not hold $crate"; exit 1; }
     if [[ $crate != cicada-containers ]] && grep -q "^cicada-containers v" "$trees/lib-$crate.txt"; then

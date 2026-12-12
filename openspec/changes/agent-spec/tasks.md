@@ -16,7 +16,7 @@ first). Follow `design.md`; the spec is `specs/agent-spec`.
   `Catalog::new` with its checks, and `RunPolicy for Catalog`. Verify: "A resolved spec", "Unknown names", "A limit
   of zero", "A limit per group", "A group that lowers a limit", "A bad catalog"; and a catalog read from the TOML of
   the design (TOML as a dev-dependency only).
-- [ ] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). An `Added` entry for the crate in 0.36.0;
+- [x] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). An `Added` entry for the crate in 0.36.0;
   `docs-handoff.md` as the design's Breakage says. Add the crate where the checks list every crate
   (`scripts/ci/dependency-trees.sh`, and the resolver's `PACKAGES` if the skill tests ask). `cargo fmt --all
   --check`; `cargo clippy --workspace --all-targets`; `cargo test -p cicada-agents`; `cargo test -p cicada-examples

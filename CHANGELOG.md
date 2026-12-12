@@ -22,6 +22,10 @@ nodes.
 or a host's own harness or sink might: `AgentEvent` gains the public field `cut`. Add `cut: false`, or end the literal
 with `..` from another event. Code that reads events, or gets them from `Sequence::stamp`, compiles unchanged.
 
+A new crate, `cicada-agents`, starts the agent run (ADR 0097) with its spec and the check of that spec, before any run
+exists: an author writes a `RunSpec` in plain JSON, and the host's `RunPolicy` checks it for its `Author` and resolves
+its catalog names. The ready-made policy, `Catalog`, comes from plain config. It breaks nothing.
+
 ### Changed
 
 - **BREAKING** `cicada-sandbox`: `AgentEvent` gains `cut: bool`, `"cut": true` on the wire only when set: the runner
@@ -64,6 +68,31 @@ with `..` from another event. Code that reads events, or gets them from `Sequenc
   `default-features = false`. `nix` gets its `process` feature. Covered by `tests/runner.rs`, which runs the binary through every
   scenario of the change's spec, and the unit tests of `src/runner.rs` and `src/run_file.rs`.
 - `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` has no other Cicada crate in its tree.
+- `cicada-agents`: `RunSpec`, camelCase JSON that fails to parse with an unknown field: `harness` (`claudeCode`
+  with `model` and `maxTurns`, or `command` with `argv`), `image` and `mounts` as catalog names, `prompt`,
+  `instructions` and `inputs` (a file name to its text), `skills` (a skill name to its files), `checkout` (`mount`,
+  `commit`), `limits` (`time`, `cpuMillis`, `memoryBytes`, `outputBytes`, each optional) and `outputSchema`. Only
+  `harness`, `image` and `prompt` are required. `RunSpec::check` answers the first `Refusal` in a fixed order, its
+  `rule` one of `spec.size` (over 256 KiB of JSON), `spec.text` (a NUL character), `spec.depth` (over 32 levels),
+  `input.name`, `input.reserved` (`run.json`, `instructions`, `skills`), `instruction.name` (also not `.md`),
+  `skill.name`, `skill.path` (a bad path, a file that is a folder of another, or no `SKILL.md`), `harness.argv`
+  (empty), `checkout.commit` (not 7 to 64 hex digits), `checkout.mount` (not one of the spec's mounts) and
+  `schema.invalid` (does not compile on draft 2020-12, with nothing loaded), and its `message` naming the item.
+  Covered by `crates/cicada-agents/tests/spec.rs`.
+- `cicada-agents`: the async trait `RunPolicy` (`check(&RunSpec, &Author) -> Result<Resolved, PolicyError>`), with
+  `PolicyError::Refused(Refusal)` and `PolicyError::Unavailable`, and the serde types `Author` (`id`, `groups`),
+  `Refusal` (`rule`, `message`) and `Resolved`: the image's `reference` and `pull` (`ifMissing`, `never`, `always`),
+  the mounts (`name`, `kind` `volume` or `bind`, `source`, `target`, `readOnly` always true), the checkout at its
+  mount's target, and `Limits` with every limit set. The rustdoc of `Refusal` lists the ready-made rules.
+- `cicada-agents`: `Catalog`, the ready-made `RunPolicy`, from `CatalogConfig` (images, mounts, `limits.default`,
+  `limits.max` and `groups.<name>.max`; camelCase, unknown fields refused, readable from TOML). `Catalog::new` fails
+  with a `CatalogError` naming the entry for a default or maximum under the floor, a default over the maximum, or a
+  mount target that is not absolute and normalised, is `/`, or is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or
+  another mount's target. Its check adds `image.unknown`, `mount.unknown`, and `limits.time`, `limits.cpu`,
+  `limits.memory` and `limits.output` for a limit over the author's maximum (the largest of their groups' that set
+  it, else the catalog's) or under the floor (time and output above 0, `cpuMillis` at least 10, `memoryBytes` at
+  least 6 MiB); an unset limit takes the lower of the default and the author's maximum. Images and mounts are open to
+  every author. Covered by `crates/cicada-agents/tests/catalog.rs`.
 
 ## 0.35.0 — 2026-12-12
 
