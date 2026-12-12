@@ -17,7 +17,7 @@ starts.
 - [x] 3. **The runner.** Decisions 3 and 4: the four proxy variables and `NO_PROXY` for every run with a door;
   `skipWebFetchPreflight` in every Claude Code run. Verify: "A run with a door", "A run without a door", "WebFetch's
   preflight".
-- [ ] 4. **The end and E2E.** Decision 5: `DoorRead::Read.egress` and `RunEnd.egress`. Verify: "The end reports egress",
+- [x] 4. **The end and E2E.** Decision 5: `DoorRead::Read.egress` and `RunEnd.egress`. Verify: "The end reports egress",
   an old journal without `egress`; the E2E of `design.md`'s Tests in `AgentRunDockerTest`, with `CICADA_E2E=1 cargo test
   -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker. When the class's check of the door's usage
   fails, its message prints the door actor's state (phase, errors, pending end), as a `doorEnd` that ran out its 2
