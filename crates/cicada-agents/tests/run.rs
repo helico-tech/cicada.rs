@@ -23,8 +23,8 @@ use cicada_agents::{
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
     ContainerState, ContainerStatus, CopyFile, CopyLimits, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
-    MemoryOutputStore, MountKind, NetworkAttachment, Networking, OrphanSettings, OrphanWatch, Outcome, OutputError,
-    OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredFile, StoredLine,
+    MemoryOutputStore, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome,
+    OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -748,12 +748,14 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
     assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
 }
 
-/// A store that keeps the path of every file read, and whose reads of files fail when it is `down`.
+/// A store that keeps the path of every file read, and whose reads of files fail when it is `down`; and whose next
+/// `usage_failures` reads of `/out/usage.json` fail.
 #[derive(Clone, Default)]
 struct Watched {
     store: MemoryOutputStore,
     down: bool,
     read: Arc<Mutex<Vec<String>>>,
+    usage_failures: Arc<Mutex<u32>>,
 }
 
 impl Watched {
@@ -791,7 +793,13 @@ impl OutputStore for Watched {
 
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
         self.read.lock().unwrap().push(path.to_owned());
-        if self.down {
+        let usage_fails = path == "/out/usage.json" && {
+            let mut failures = self.usage_failures.lock().unwrap();
+            let fails = *failures > 0;
+            *failures = failures.saturating_sub(1);
+            fails
+        };
+        if self.down || usage_fails {
             return Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"));
         }
         self.store.read_file(container, path).await
@@ -1144,8 +1152,20 @@ async fn the_door_is_stopped_after_the_agent_and_both_are_removed() {
     let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
     finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
     assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
-    let expected =
-        ["setup", "check", "secret", "door", "start", "end", "doorStop", "doorEnd", "read", "remove", "doorRemove"];
+    let expected = [
+        "setup",
+        "check",
+        "secret",
+        "door",
+        "start",
+        "end",
+        "doorStop",
+        "doorEnd",
+        "doorRead",
+        "read",
+        "remove",
+        "doorRemove",
+    ];
     assert_eq!(journal(&test, "r1").await, expected);
     assert_eq!(stopped(&fake, &door_name), Some(secs(10)), "at least 10 s");
     assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Missing);
@@ -1363,7 +1383,7 @@ async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "its own reason");
     let ids = journal(&test, "r1").await;
-    assert_eq!(&ids[ids.len() - 5..], ["end", "doorStop", "doorEnd", "remove", "doorRemove"]);
+    assert_eq!(&ids[ids.len() - 6..], ["end", "doorStop", "doorEnd", "doorRead", "remove", "doorRemove"]);
     assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
     assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Missing, "the door is removed");
 }
@@ -1458,6 +1478,205 @@ async fn an_orphan_watch_of_the_agents_does_not_report_a_door() {
     assert!(orphans.lock().unwrap().is_empty(), "{:?}", orphans.lock().unwrap());
     let listed = fake.list(&Label::new(PREFIX_LABEL, PREFIX)).await.unwrap();
     assert_eq!(listed.len(), 1, "the agent alone: {listed:?}");
+}
+
+/// The door's `usage.json`: two requests sent, a refused path and a wrong token, one model; past its budget or not.
+fn usage_file(budget_exceeded: bool) -> Value {
+    json!({"format": 1, "requests": {"/v1/messages": 2}, "refusals": {"path": 1, "token": 1},
+        "models": {"claude-opus-5-5": {"inputTokens": 10, "outputTokens": 20, "cacheWrite5mTokens": 1,
+            "cacheWrite1hTokens": 2, "cacheReadTokens": 3, "serverToolRequests": 0, "costNanoUsd": 360_000}},
+        "costNanoUsd": 360_000, "budgetExceeded": budget_exceeded})
+}
+
+/// The end's `llm` of `usage_file(budget_exceeded)`: the file without its format.
+fn llm_of(budget_exceeded: bool) -> Value {
+    let mut llm = usage_file(budget_exceeded);
+    llm.as_object_mut().unwrap().remove("format");
+    llm
+}
+
+/// Gives the door of the run `key` the file `/out/usage.json` with `contents`.
+async fn door_writes(test: &TestActors, fake: &FakeRuntime, key: &str, contents: impl Into<Vec<u8>>) {
+    fake.put_file(&door_name(test, key).await, CopyFile::new("/out/usage.json", contents.into()));
+}
+
+/// The saved result of the run `key`'s `doorRead` step.
+async fn door_read(test: &TestActors, key: &str) -> Value {
+    state(test, key).await.result("doorRead").unwrap().unwrap()
+}
+
+/// Scenario: The door's usage in the end. The door's `/out` is kept in the output store under its name, and the run's
+/// end holds what its `usage.json` says.
+#[tokio::test(start_paused = true)]
+async fn the_ends_llm_is_what_the_door_counted() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    door_writes(&test, &fake, "r1", usage_file(false).to_string()).await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    assert_eq!(serde_json::to_value(end.llm.as_ref().unwrap()).unwrap(), llm_of(false));
+    let llm = end.llm.unwrap();
+    assert_eq!((llm.models["claude-opus-5-5"].output_tokens, llm.refusals["path"]), (20, 1));
+    assert_eq!(door_read(&test, "r1").await["kind"], "read");
+    assert!(store.read_file(&door_name, "/out/usage.json").await.unwrap().is_some(), "kept under the door's name");
+    assert_eq!(serde_json::to_value(end.usage.unwrap()).unwrap()["outputTokens"], 20, "Claude Code's own stays");
+}
+
+/// Scenario: No usage file. A missing, too large, bad or other-format `usage.json` leaves the end as it would be,
+/// without `llm`, and the step saves why.
+#[tokio::test(start_paused = true)]
+async fn no_readable_usage_file_leaves_the_end_without_llm() {
+    let mut other = usage_file(true);
+    other["format"] = json!(2);
+    let cases: [(Option<Vec<u8>>, &str); 4] = [
+        (None, "/out/usage.json is missing from the door's outputs"),
+        (Some(vec![b' '; 1024 * 1024 + 1]), "/out/usage.json is 1048577 bytes, over 1048576"),
+        (Some(b"{".to_vec()), "/out/usage.json is not a door's usage"),
+        (Some(other.to_string().into_bytes()), "/out/usage.json has the format 2, not 1"),
+    ];
+    for (contents, why) in cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        if let Some(contents) = contents {
+            door_writes(&test, &fake, "r1", contents).await;
+        }
+        let name = name(&test, "r1").await;
+        finish(&test, &fake, &name, 3, &[end_file("programFailed", 3)]).await;
+        let end = output(&test, "r1").await;
+        assert_eq!((end.outcome, end.reason, end.llm), (RunOutcome::Failed, Some(EndReason::ProgramFailed), None));
+        let read = door_read(&test, "r1").await;
+        assert_eq!(read["kind"], "unread");
+        assert!(read["why"].as_str().unwrap().starts_with(why), "{read} has {why}");
+    }
+}
+
+/// A store error in `doorRead` is tried three times, a second apart: two failures still read the usage; three leave
+/// the end without it.
+#[tokio::test(start_paused = true)]
+async fn a_store_error_in_the_usage_read_is_retried() {
+    for (failures, read) in [(2, true), (3, false)] {
+        let (fake, watched) = (FakeRuntime::new(), Watched::default());
+        *watched.usage_failures.lock().unwrap() = failures;
+        let host = Host { store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) };
+        let test = host.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        door_writes(&test, &fake, "r1", usage_file(false).to_string()).await;
+        let name = name(&test, "r1").await;
+        finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+        let end = output(&test, "r1").await;
+        assert_eq!((end.outcome, end.llm.is_some()), (RunOutcome::Completed, read), "{failures} failures");
+        let reads = watched.read().iter().filter(|path| *path == "/out/usage.json").count();
+        assert_eq!(reads, 3, "{failures} failures");
+        if !read {
+            assert!(door_read(&test, "r1").await["why"].as_str().unwrap().contains("the store is down"));
+        }
+    }
+}
+
+/// Scenario: A run set up before the usage. Its `setup` has a door and no `usage`: it reads no usage, as it started.
+#[tokio::test(start_paused = true)]
+async fn a_run_set_up_before_the_usage_does_not_read_it() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = claude_code(json!({}));
+    let resolved = catalog().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let journal_entries = [
+        ("setup", json!({"container": container, "door": true})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+        ("secret", json!({"token": "the-saved-token"})),
+    ];
+    create_with(&test, "r1", spec, &journal_entries).await;
+    door_writes(&test, &fake, "r1", usage_file(true).to_string()).await;
+    finish(&test, &fake, &format!("{PREFIX}{container}"), 3, &[end_file("programFailed", 3)]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.llm), (RunOutcome::Failed, Some(EndReason::ProgramFailed), None));
+    assert!(!journal(&test, "r1").await.contains(&"doorRead".to_owned()));
+}
+
+/// Scenario: A spent budget. The agent fails after its door refused for the budget: the run ends `budgetExceeded` with
+/// no reason, the agent's code, log tail, outputs and changes, and the door's usage; and so does an agent that gives
+/// no valid result.
+#[tokio::test(start_paused = true)]
+async fn a_spent_budget_ends_budget_exceeded() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let changes = json!({"mounts": ["mirror"], "checkout": {"mount": "mirror", "commit": "4f2a9c1"}, "changes": true});
+    start(&test, "r1", claude_code(changes)).await;
+    let agent = name(&test, "r1").await;
+    door_writes(&test, &fake, "r1", usage_file(true).to_string()).await;
+    let (path, mut end_json) = end_file("programFailed", 3);
+    end_json["changes"] = json!({"base": "4f2a9c1e00", "patch": "written"});
+    let patch = ("/out/changes/changes.patch", Value::String("diff --git a/a.txt b/a.txt\n".into()));
+    finish(&test, &fake, &agent, 3, &[(path, end_json), patch]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.code), (RunOutcome::BudgetExceeded, None, Some(3)), "{end:?}");
+    assert_eq!((end.log_tail.as_deref(), end.outputs.as_deref()), (Some("the last line\n"), Some(agent.as_str())));
+    assert_eq!((end.session.as_deref(), end.last_seq), (Some("s-1"), Some(12)));
+    assert_eq!(end.changes.unwrap().patch, PatchState::Written);
+    assert_eq!(serde_json::to_value(end.llm.unwrap()).unwrap(), llm_of(true));
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    let agent = name(&test, "r2").await;
+    door_writes(&test, &fake, "r2", usage_file(true).to_string()).await;
+    finish(&test, &fake, &agent, 0, &[end_file("completed", 0)]).await;
+    let end = output(&test, "r2").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::BudgetExceeded, None), "no result.json: {end:?}");
+    assert_eq!(end.message.as_deref(), Some("/out/result.json is missing from the outputs"));
+}
+
+/// Scenario: A completed run past its budget. It stays `completed` with its result, and its usage says so.
+#[tokio::test(start_paused = true)]
+async fn a_completed_run_past_its_budget_stays_completed() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let name = name(&test, "r1").await;
+    door_writes(&test, &fake, "r1", usage_file(true).to_string()).await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.result), (RunOutcome::Completed, Some(json!({"summary": "done"}))));
+    assert!(end.llm.unwrap().budget_exceeded);
+}
+
+/// Scenario: Another failure past the budget. An agent out of memory, a door that ended by itself and an agent whose
+/// end never comes keep their outcome and reason, with the usage that says `budgetExceeded`.
+#[tokio::test(start_paused = true)]
+async fn another_failure_past_the_budget_keeps_its_reason() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let agent = name(&test, "r1").await;
+    door_writes(&test, &fake, "r1", usage_file(true).to_string()).await;
+    let (path, end_json) = end_file("programFailed", 3);
+    fake.put_file(&agent, CopyFile::new(path, end_json.to_string().into_bytes()));
+    fake.exit_with(&agent, ContainerStatus::Failed { code: Some(137), reason: OUT_OF_MEMORY.into() });
+    test.advance_time_by(secs(30)).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::Container)), "{end:?}");
+    assert!(end.llm.unwrap().budget_exceeded);
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    let (agent, door_name) = (name(&test, "r2").await, door_name(&test, "r2").await);
+    door_writes(&test, &fake, "r2", usage_file(true).to_string()).await;
+    fake.exit_with(&door_name, ContainerStatus::Exited { code: 2 });
+    test.advance_time_by(secs(10)).await;
+    finish(&test, &fake, &agent, 3, &[end_file("programFailed", 3)]).await;
+    let end = output(&test, "r2").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::Door)), "{end:?}");
+    assert!(end.llm.unwrap().budget_exceeded);
+
+    start(&test, "r3", claude_code(json!({"limits": {"time": "PT10M"}}))).await;
+    door_writes(&test, &fake, "r3", usage_file(true).to_string()).await;
+    test.system().pause_mailbox(&container(&test, "r3").await.address().unwrap()).await.unwrap();
+    test.advance_time_by(secs(101 * 60)).await;
+    let end = output(&test, "r3").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "{end:?}");
+    assert_eq!(serde_json::to_value(end.llm.unwrap()).unwrap(), llm_of(true));
 }
 
 /// A raised host version.

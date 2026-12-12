@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use cicada::prelude::JsonSchema;
 use cicada_containers::{
-    ContainerJob, ContainerSpec, CopyFile, Inputs, NetworkAttachment, NetworkSpec, Networking, Tmpfs,
+    ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, NetworkAttachment, NetworkSpec, Networking, Outputs,
+    Tmpfs,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,7 @@ use crate::container::{CONTAINER_MAX_TURN, PIDS_LIMIT, RunNetwork, pull_policy};
 use crate::llm::ResolvedLlm;
 use crate::run::{AGENTS_VERSION, END_ROOM, Runs};
 use crate::secret::{SecretStore, read_secret};
+use crate::usage::MAX_USAGE_BYTES;
 
 /// The uid the door runs as, whatever its image says: the user `door` of the image's `door` target, who owns `/out`.
 const DOOR_UID: u32 = 10001;
@@ -31,6 +33,15 @@ const IN_BYTES: u64 = 1024 * 1024;
 
 /// The file of the real key in the input folder, as `door.json` names it.
 const KEY_FILE: &str = "key";
+
+/// The door's output folder, which holds its `usage.json`.
+const OUT: &str = "/out";
+
+/// The most entries of a door's `/out` that its copy keeps: `usage.json` and room for the door's temporary file.
+const OUT_FILES: u32 = 16;
+
+/// The most bytes of a door's `/out` that its copy keeps: 2 MiB, twice what the run reads of `usage.json`.
+const OUT_BYTES: u64 = 2 * MAX_USAGE_BYTES as u64;
 
 /// The least stop grace of a door's container: 10 seconds, above the door's own 5 and its last write of `usage.json`.
 pub(crate) const DOOR_STOP_GRACE: Duration = Duration::from_secs(10);
@@ -78,8 +89,10 @@ impl DoorRequest {
 /// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
 /// `/in/door.json`, the door's config with the run token and `keyFile` `key`, and `/in/key`, the real key, read from
 /// the host's secret store at each create. Without a store, or without the secret, the container ends `failed` as
-/// `notStarted`. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its job's
-/// network is the run's, which the last container of the run removes.
+/// `notStarted`. Its outputs: `/out`, copied into the host's output store at its end under its container's name, at
+/// most 16 entries and 2 MiB, from which the run reads `usage.json` ([`RunEnd::llm`](crate::RunEnd::llm)); they go
+/// away as the agent's do. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its
+/// job's network is the run's, which the last container of the run removes.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`]; one turn may take [`CONTAINER_MAX_TURN`].
 pub struct DoorContainer<R> {
@@ -128,6 +141,12 @@ impl<R: Runs> ContainerJob for DoorContainer<R> {
         spec.pids_limit = Some(PIDS_LIMIT);
         spec.init = false;
         Ok(spec)
+    }
+
+    fn outputs(&self, _request: &DoorRequest) -> Option<Outputs> {
+        let mut outputs = Outputs::new(OUT);
+        outputs.limits = CopyLimits::new(OUT_FILES, OUT_BYTES);
+        Some(outputs)
     }
 
     fn networks(&self, request: &DoorRequest) -> Vec<NetworkSpec> {

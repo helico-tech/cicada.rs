@@ -567,6 +567,111 @@
           }
         ]
       },
+      "LlmModelUsage": {
+        "description": "The tokens one model used through a run's door, and what they cost.",
+        "properties": {
+          "cacheReadTokens": {
+            "description": "Tokens read from the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheWrite1hTokens": {
+            "description": "Tokens written to the cache for 1 hour, and those of a write the answer did not split.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheWrite5mTokens": {
+            "description": "Tokens written to the cache for 5 minutes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "costNanoUsd": {
+            "description": "What they cost, in whole nano-dollars.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputTokens": {
+            "description": "Input tokens not read from or written to the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "description": "Output tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serverToolRequests": {
+            "description": "Requests of server tools, such as web searches.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "cacheWrite5mTokens",
+          "cacheWrite1hTokens",
+          "cacheReadTokens",
+          "serverToolRequests",
+          "costNanoUsd"
+        ],
+        "type": "object"
+      },
+      "LlmUsage": {
+        "description": "What a run's door sent and spent, as it counted it against the run's budget (ADR 0097, part 7): read from its\n`/out/usage.json` once it ended. Claude Code's own report is [`RunEnd::usage`](crate::RunEnd::usage); this one is\nthe door's, and the one the budget bounds.",
+        "properties": {
+          "budgetExceeded": {
+            "description": "Whether the door refused a request for the budget.",
+            "type": "boolean"
+          },
+          "costNanoUsd": {
+            "description": "The cost of every counted answer, in whole nano-dollars.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "models": {
+            "additionalProperties": {
+              "$ref": "#/$defs/LlmModelUsage"
+            },
+            "description": "The tokens and cost of each model, by the model the request named.",
+            "type": "object"
+          },
+          "refusals": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`\nor `maxTokens`), `budget`, and `stopping` after its stop.",
+            "type": "object"
+          },
+          "requests": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "The requests the door sent upstream, per endpoint (`/v1/messages`, `/v1/messages/count_tokens`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "requests",
+          "refusals",
+          "models",
+          "costNanoUsd",
+          "budgetExceeded"
+        ],
+        "type": "object"
+      },
       "PartialLimits": {
         "additionalProperties": false,
         "description": "Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.",
@@ -719,7 +824,7 @@
         "type": "object"
       },
       "RunEnd": {
-        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
+        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
         "properties": {
           "changes": {
             "anyOf": [
@@ -759,6 +864,17 @@
               "integer",
               "null"
             ]
+          },
+          "llm": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LlmUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the run's door sent and spent, from its `/out/usage.json`; none for a run without a door, or whose door's\nusage could not be read."
           },
           "logTail": {
             "description": "The tail of the container's output, as its end keeps it; for `notStarted` and `failed`.",
@@ -877,6 +993,11 @@
           {
             "const": "stopped",
             "description": "The container was stopped.",
+            "type": "string"
+          },
+          {
+            "const": "budgetExceeded",
+            "description": "The run's door refused a request for the budget, and the program then failed or gave no valid result; the end\nhas no `reason`, and its `llm` says what the door counted.",
             "type": "string"
           }
         ]

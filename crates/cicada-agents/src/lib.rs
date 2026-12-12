@@ -48,6 +48,7 @@ mod run;
 mod secret;
 mod spec;
 mod transcript;
+mod usage;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
@@ -62,3 +63,4 @@ pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
 pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
 pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};
 pub use transcript::{MAX_FOLLOWS, Transcript, TranscriptError, TranscriptLine};
+pub use usage::{LlmModelUsage, LlmUsage};

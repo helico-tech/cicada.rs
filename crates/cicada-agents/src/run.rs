@@ -29,6 +29,7 @@ use crate::route;
 use crate::secret::{SecretStore, read_secret};
 use crate::spec::{HarnessSpec, RunSpec};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
+use crate::usage::{DoorRead, LlmUsage, read_usage};
 
 /// The version of Cicada's part of the contracts of an agent run, its container and its door (ADR 0100): the spec,
 /// [`RunEnd`], the container's request and the door's. The three types' version is the host's [`Runs::VERSION`] plus
@@ -37,7 +38,9 @@ use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, Tran
 /// [`runtime`](crate::ResolvedImage::runtime) to the resolved run; 2 since 0.36.3, which added the spec's
 /// [`changes`](RunSpec::changes) and [`RunEnd::changes`]; 3 since 0.37.0, which added the container request's
 /// [`network`](ContainerRequest::network), the resolved run's [`llm`](Resolved::llm), the door's type
-/// ([`DoorContainer`] with its [`DoorRequest`]) and the reason [`Door`](EndReason::Door).
+/// ([`DoorContainer`] with its [`DoorRequest`]), the reason [`Door`](EndReason::Door), the spec's
+/// [`budget`](HarnessSpec::ClaudeCode::budget), [`RunEnd::llm`] and the outcome
+/// [`BudgetExceeded`](crate::RunOutcome::BudgetExceeded).
 pub const AGENTS_VERSION: u32 = 3;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
@@ -59,6 +62,7 @@ const DOOR: &str = "door";
 const DOOR_STOP: &str = "doorStop";
 const DOOR_END: &str = "doorEnd";
 const DOOR_REMOVE: &str = "doorRemove";
+const DOOR_READ: &str = "doorRead";
 
 /// The longest a run waits for its door's end after it sent the door `Stop`: 2 minutes, well past its stop grace.
 const DOOR_END_WAIT: Duration = Duration::from_secs(2 * 60);
@@ -284,13 +288,15 @@ impl<R: Runs> AgentRuns<R> {
     /// [`containers`](Self::containers): each Claude Code run starts one before its agent and waits up to 2 minutes
     /// for its end after the agent's, so a node without it holds each such run that long. It has the settings of the
     /// runs' containers with the prefix followed by `door-` (`agent-door-3f2a…`), so a watch or an archiver of the
-    /// agents' prefix never takes a door, and a stop grace of at least 10 seconds; no output store and no log
-    /// archiver: a failed door's log tail is in its end.
+    /// agents' prefix never takes a door, and a stop grace of at least 10 seconds; and the output store, which gets each
+    /// door's `/out`, its `usage.json` for the run's end, and the rest of its log at its end. No log archiver: a failed
+    /// door's log tail is in its end.
     pub fn door(&self) -> ContainerActor<DoorContainer<R>> {
         let mut settings = self.settings.clone();
         settings.prefix = format!("{}door-", settings.prefix);
         settings.stop_grace = settings.stop_grace.max(DOOR_STOP_GRACE);
         ContainerActor::new(DoorContainer::new(self.secrets.clone()), Arc::clone(&self.runtime), settings)
+            .with_store(Arc::clone(&self.outputs))
     }
 
     /// The [`LogArchiver`] of the runs' containers (those whose label [`PREFIX_LABEL`](cicada_containers::PREFIX_LABEL)
@@ -459,11 +465,16 @@ impl<R: Runs> AgentRuns<R> {
 /// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
 /// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at
 /// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door,
-/// `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on without it. `read` reads
-/// `/out/end.json` and `/out/result.json` from the output store and decides the outcome. A door that ended by itself
-/// (`exited`, `failed` or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer
-/// `failed` (`door`), with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model,
-/// `lastSeq` and changes. Then `remove` removes the container and `doorRemove` the door; the run's network goes with
+/// `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on without it; `doorRead` reads
+/// the door's `/out/usage.json` from the output store, at most 1 MiB, a store error tried three times, a second apart.
+/// A file that is missing (as when the door's end did not come), too large, not a door's usage or of another `format`
+/// than 1 leaves the run's end without its `llm`, and is logged once as a warning. `read` reads `/out/end.json` and
+/// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed`
+/// or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`),
+/// with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and
+/// changes. Then the door's usage goes into the end ([`RunEnd::llm`]); when it says `budgetExceeded`, a `failed`
+/// (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every other field kept but its
+/// `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network goes with
 /// the container of a run without a door, else with whichever of the two is removed last. The place and the permit are
 /// given back, and the run answers. It never retries.
 ///
@@ -487,8 +498,9 @@ impl<R: Runs> fmt::Debug for AgentRun<R> {
     }
 }
 
-/// What a run saves at its start: its container's random id, the host's pools of that moment, and whether it may have a
-/// door: false for a run set up before 0.37.0, which replays as it started.
+/// What a run saves at its start: its container's random id, the host's pools of that moment, whether it may have a
+/// door, and whether it reads its door's usage: each false for a run set up by code without it, which replays as it
+/// started.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Setup {
@@ -501,6 +513,8 @@ pub(crate) struct Setup {
     needs: Vec<String>,
     #[serde(default)]
     door: bool,
+    #[serde(default)]
+    usage: bool,
 }
 
 /// The saved result of the `secret` step: the run token, and why the secret could not be read, if it could not. The
@@ -615,6 +629,31 @@ impl<R: Runs> AgentRun<R> {
         }
     }
 
+    /// Reads the usage of the run's door, when it has one and was set up to read it, from the door's outputs in
+    /// `store`; `None` when it has none, or when the file could not be read, which is logged once.
+    async fn read_door_usage(
+        step: &mut Step,
+        setup: &Setup,
+        door: bool,
+        store: &Arc<dyn OutputStore>,
+        outputs: String,
+    ) -> Result<Option<LlmUsage>, HandlerError> {
+        if !(door && setup.usage) {
+            return Ok(None);
+        }
+        let store = Arc::clone(store);
+        let read: DoorRead = step.run(DOOR_READ, |_key| async move { Ok(read_usage(&*store, &outputs).await) }).await?;
+        match read {
+            DoorRead::Read { usage } => Ok(Some(usage)),
+            DoorRead::Unread { why } => {
+                if !step.replaying() {
+                    tracing::warn!(run = %step.address(), %why, "the door's usage could not be read");
+                }
+                Ok(None)
+            }
+        }
+    }
+
     /// Removes the agent's container, then the door when the run has one.
     async fn remove(step: &mut Step, setup: &Setup, door: bool) -> HandlerResult {
         step.send(REMOVE, &Self::container(setup), ContainerMsg::Remove).await?;
@@ -653,6 +692,7 @@ impl<R: Runs> Flow for AgentRun<R> {
                     placement,
                     needs: needs.unwrap_or_default(),
                     door: true,
+                    usage: true,
                 })
             })
             .await?;
@@ -727,17 +767,22 @@ impl<R: Runs> Flow for AgentRun<R> {
             target = target.pinned_to(node);
         }
         let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
+        // The door's container's name, also the key of its outputs.
+        let door_outputs = format!("{}door-{}", self.prefix, setup.container);
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {
                 Self::stop_door(step, &setup, door.as_ref()).await?;
+                let usage =
+                    Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs.clone()).await?;
                 Self::remove(step, &setup, door.is_some()).await?;
                 Self::give_back(step, &setup).await?;
                 let why = "the container's end did not come within the time limit plus 90 minutes";
-                return Ok(RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) });
+                return Ok(RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) }.with_usage(usage));
             }
         };
         let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
+        let usage = Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs).await?;
 
         let store = Arc::clone(&self.outputs);
         let schema = request.spec.output_schema.clone();
@@ -748,7 +793,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(run_end.with_door(door_end.as_ref()))
+        Ok(run_end.with_door(door_end.as_ref()).with_usage(usage))
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {
