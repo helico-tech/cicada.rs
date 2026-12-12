@@ -87,6 +87,9 @@ None.
 
 ## Status
 
-Ran: `cargo test -p cicada-containers --all-features`, `cargo clippy` of the crate and of `cicada-e2e`, the E2E class
-`ContainerDockerTest`, and `cargo test -p cicada-examples --doc` and `--test docs` (results in the builder's report).
-The prose above is proposed; none of it is written.
+Ran, all passing: `cargo test -p cicada-containers --all-features`; `cargo clippy --workspace --all-targets -- -D
+warnings`; `cargo clippy -p cicada-containers --all-targets --all-features -- -D warnings`; `cargo check -p
+cicada-containers` alone and with each feature; `cargo fmt --all --check`; the E2E class `ContainerDockerTest` (45
+passed); `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill`; `cargo test --workspace` with
+PostgreSQL; `openspec validate container-follow --strict`. No guide block breaks. The prose above is proposed; none of
+it is written.

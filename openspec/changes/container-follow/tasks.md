@@ -20,7 +20,7 @@ Normal lane. Version: the one the loop names (the batch after 0.34.0). Follow `d
 - [x] 4. **Changelog and handoff.** `CHANGELOG.md` under the loop's version, Added. `docs-handoff.md` (template in
   `.claude/skills/change-loop/builder.md`) from the design's Breakage section. No edit to `README.md`, `AGENTS.md` or
   the guides. Verify: `cargo test -p cicada-examples --doc` and `--test docs`.
-- [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo check -p cicada-containers` alone and with each of its features; `cargo test -p cicada-containers
   --all-features`; `cargo test --workspace`; `openspec validate container-follow --strict`. E2E class affected:
   `ContainerDockerTest`; the batch gate runs the suite. Commit.
