@@ -1,4 +1,5 @@
-//! The reads of projections through the client (`projection-api`, ADR 0102), and their removal (`projection-remove`).
+//! The reads of projections through the client (`projection-api`, ADR 0102), their removal (`projection-remove`) and
+//! their hints (`projection-changes`).
 
 mod common;
 
@@ -10,8 +11,9 @@ use cicada::api::problem_types as pt;
 use cicada::prelude::*;
 use cicada::projection::{Projection, RemoveProjectionResult, Rows, SourceActor};
 use cicada_axum::actor_api;
-use cicada_client::{ActorClient, RowsQuery};
+use cicada_client::{ActorClient, ProjectionChange, RowsQuery};
 use common::*;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -77,19 +79,50 @@ async fn a_missing_projection_is_none_and_a_server_without_the_routes_an_error()
     let actors = ActorClient::new(serve(actor_api(system.clone())).await);
     assert!(actors.rows("nosuch", &RowsQuery::new()).await.unwrap().is_none());
     assert!(actors.projection_schema("nosuch").await.unwrap().is_none());
+    assert!(actors.projection_changes("nosuch").await.unwrap().is_none());
 
     let not_found = || async {
         let problem = json!({"type": pt::NOT_FOUND, "title": "Not found", "status": 404, "detail": "No route"});
         (StatusCode::NOT_FOUND, Json(problem)).into_response()
     };
     let older = ActorClient::new(serve(Router::new().fallback(not_found)).await);
+    let Err(changes) = older.projection_changes("balances").await else { panic!("a plain 404 is an error") };
     for error in [
         older.rows("balances", &RowsQuery::new()).await.unwrap_err(),
         older.projection_schema("balances").await.unwrap_err(),
+        changes,
     ] {
         assert_eq!((error.status(), error.problem().unwrap().problem_type.as_str()), (Some(404), pt::NOT_FOUND));
     }
     system.stop().await;
+}
+
+/// Follows a projection's hints over HTTP: a first resync, the changed source after its rows were written, and the end
+/// of the stream when the node stops.
+#[tokio::test]
+async fn the_client_follows_a_projections_hints_until_the_node_stops() {
+    let system = node_with(|b| b.host(AccountActor).project(Balances)).await;
+    system.create(&account("acme", 1), &AccountState { balance: 5, owner: String::new() }).await.unwrap();
+    let actors = ActorClient::new(serve(actor_api(system.clone())).await);
+    eventually(async || actors.projections().await.unwrap()[0].state == "complete").await;
+
+    let mut changes = actors.projection_changes("balances").await.unwrap().expect("declared");
+    assert_eq!(changes.next().await.unwrap().unwrap(), ProjectionChange::Resync);
+    system.send(&account("acme", 1), AccountMsg::Deposit { amount: 2 }).await.unwrap();
+    let change = loop {
+        match changes.next().await.unwrap().unwrap() {
+            ProjectionChange::Resync => {}
+            change => break change,
+        }
+    };
+    let ProjectionChange::Changed { source, .. } = change else { panic!("{change:?}") };
+    assert_eq!(source, account("acme", 1).address().unwrap());
+    let page = actors.rows("balances", &RowsQuery::new()).await.unwrap().unwrap();
+    assert_eq!(page.items[0].row["balance"].as_i64(), Some(7), "a read after the hint holds the new rows");
+    system.stop().await;
+    while let Some(change) = changes.next().await {
+        assert!(change.is_ok(), "the stop ends the body cleanly: {change:?}");
+    }
 }
 
 /// Removes a projection through a server that does not declare it, and tells the 404 and the 409 of the route apart

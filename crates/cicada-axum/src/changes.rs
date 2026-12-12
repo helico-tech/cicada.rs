@@ -1,9 +1,11 @@
-//! `GET /changes`: the actor change hints of [`cicada::change`] as Server-Sent Events (ADR 0035).
+//! `GET /changes`: the actor change hints of [`cicada::change`] as Server-Sent Events (ADR 0035); and
+//! `GET /projections/{name}/changes`, the hints of a projection (ADR 0102), framed the same way.
 //!
-//! `Changed` is the event `changed` with data `{"address":"<canonical>"}`, `Resync` the event `resync` with data `{}`.
-//! No `id` or `retry` field: there is no replay, and every request is a new subscription that starts with a resync. A
-//! comment `keep-alive` follows each 15 seconds without output; it says nothing about readiness. The body ends when
-//! the stream of hints ends, which a closed store does.
+//! `Changed` is the event `changed` with data `{"address":"<canonical>"}` (`{"source":"<canonical>"}` for a
+//! projection), `Resync` the event `resync` with data `{}`. No `id` or `retry` field: there is no replay, and every
+//! request is a new subscription that starts with a resync. A comment `keep-alive` follows each 15 seconds without
+//! output; it says nothing about readiness. The body ends when the stream of hints ends, which a closed store does,
+//! and for a projection also a stopped runner or node.
 
 use std::time::Duration;
 
@@ -11,6 +13,7 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use cicada::ActorChange;
+use cicada::projection::ProjectionChange;
 use futures::{Stream, StreamExt};
 use serde::Serialize;
 
@@ -23,20 +26,49 @@ struct Changed<'a> {
     address: &'a str,
 }
 
+/// The data of a projection's `changed` event.
+#[derive(Serialize)]
+struct SourceChanged<'a> {
+    source: &'a str,
+}
+
 /// The SSE frame of one hint. A variant this crate does not know yet asks for a full reread, like a resync.
 fn event(change: ActorChange) -> Result<Event, axum::Error> {
     match change {
         ActorChange::Changed { address, .. } => {
             Event::default().event("changed").json_data(Changed { address: address.as_str() })
         }
-        _ => Ok(Event::default().event("resync").data("{}")),
+        _ => Ok(resync()),
     }
+}
+
+/// The SSE frame of one hint of a projection, as [`event`] frames an actor's.
+fn projection_event(change: ProjectionChange) -> Result<Event, axum::Error> {
+    match change {
+        ProjectionChange::Changed { source, .. } => {
+            Event::default().event("changed").json_data(SourceChanged { source: source.as_str() })
+        }
+        _ => Ok(resync()),
+    }
+}
+
+fn resync() -> Event {
+    Event::default().event("resync").data("{}")
 }
 
 /// The `200 text/event-stream` response of `changes`: one frame per hint as the body is read, with no queue of its
 /// own, keep-alive comments while the stream is pending, and the proxy hint `X-Accel-Buffering: no`.
 pub(crate) fn event_stream(changes: impl Stream<Item = ActorChange> + Send + 'static) -> Response {
-    let sse = Sse::new(changes.map(event)).keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"));
+    sse(changes.map(event))
+}
+
+/// The response of `GET /projections/{name}/changes`, as [`event_stream`] gives it.
+pub(crate) fn projection_event_stream(changes: impl Stream<Item = ProjectionChange> + Send + 'static) -> Response {
+    sse(changes.map(projection_event))
+}
+
+fn sse(events: impl Stream<Item = Result<Event, axum::Error>> + Send + 'static) -> Response {
+    let sse = Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"));
     ([(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"))], sse).into_response()
 }
 

@@ -38,6 +38,7 @@
 //! | `GET /projections` (the projections this node declares, with their status; ADR 0102) | 200 | |
 //! | `GET /projections/{name}?filter=&order=&cursor=&limit=` (rows of the version reads serve) | 200 `{version, complete, items, next}` | 400 a field that is no declared filter, a `filter` without `=`, a field given twice, an `order` other than `asc` or `desc`, a bad cursor, 404 `no-such-projection`, 409 `projection-version-changed` |
 //! | `GET /projections/{name}/schema` | 200 `{version, schema}` | 404 `no-such-projection` |
+//! | `GET /projections/{name}/changes` (the projection's hints as Server-Sent Events) | 200 `text/event-stream` | 404 `no-such-projection` |
 //! | `DELETE /projections/{name}` (every stored version, with its rows) | 200 `{versions}` | 404 `no-such-projection` when no version is stored, 409 `projection-declared` while this node declares it |
 //! | `POST /leases` body `{owner, types: {name: hash}, limit}` (lease turns for a trusted worker, ADR 0040) | 200 `{result: "leased", leases}` or `{result: "contractMismatch", type, registered, requested}` | 400, 413, 503 stopping |
 //! | `POST /leases/renew` body `{actor, epoch}` | 200 `{result: "renewed", leaseUntil, ttl, cancelRequested}` or `{result: "leaseLost"}` | 400, 413 |
@@ -88,7 +89,10 @@
 //! about readiness. The `200` comes at once, with `Cache-Control: no-cache` and `X-Accel-Buffering: no`. Closing the
 //! store ends the body without a final event (a request after the close gets an empty `200`, not `503`); stopping the
 //! node does not. A host whose graceful shutdown waits for open requests ends these streams itself, e.g. by closing
-//! the store in its shutdown future after the node stopped.
+//! the store in its shutdown future after the node stopped. `GET /projections/{name}/changes` frames the hints of
+//! [`cicada::projection::DeclaredProjection::changes`] the same way, with `data: {"source":"<canonical address>"}`
+//! on `changed`; its body also ends when the projection's runner stops (after a last `resync`) and when the node
+//! stops, and is empty while no runner runs, so a browser's `EventSource` connects again after its delay.
 //!
 //! **Projections** (ADR 0102). Both routers serve the projections the serving node declares: their filters, schema and
 //! status are that node's declaration, while the rows are those of the version reads serve, which another node may

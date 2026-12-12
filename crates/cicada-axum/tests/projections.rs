@@ -1,17 +1,25 @@
 //! The routes of `/projections` (`projection-api`, ADR 0102): the rows of a declared projection, filtered and paged,
-//! the row's schema, the list with its status, and their refusals.
+//! the row's schema, the list with its status, the hints (`projection-changes`), and their refusals.
 
 mod common;
 
+use std::time::Duration;
+
 use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::Request;
+use axum::http::header;
 use cicada::api::problem_types as pt;
 use cicada::prelude::*;
 use cicada::projection::{Projection, ProjectionState, Rows, SourceActor};
 use cicada_axum::{actor_api, actor_api_read};
 use cicada_test::TestActors;
 use common::*;
+use futures::StreamExt;
+use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct FindingRow {
@@ -181,9 +189,56 @@ async fn a_newer_node_lists_its_own_version_and_serves_the_complete_one() {
 async fn a_name_the_node_does_not_declare_is_404_no_such_projection() {
     let test = v1().await;
     let app = actor_api(test.system().clone());
-    for path in ["/projections/nosuch", "/projections/nosuch/schema"] {
+    for path in ["/projections/nosuch", "/projections/nosuch/schema", "/projections/nosuch/changes"] {
         assert_problem(&get(&app, path).await, 404, pt::NO_SUCH_PROJECTION);
     }
+}
+
+/// The open body of `GET /projections/{name}/changes` on `app`, after checking its `200` and content type.
+async fn open_changes(app: &Router) -> BoxStream<'static, Result<Bytes, axum::Error>> {
+    let request = Request::builder().uri("/projections/code-findings/changes").body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    response.into_body().into_data_stream().boxed()
+}
+
+/// The text `body` gives within a second of virtual time, and whether it ended.
+async fn frames(body: &mut BoxStream<'static, Result<Bytes, axum::Error>>) -> (String, bool) {
+    let mut text = String::new();
+    let ended = tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(chunk) = body.next().await {
+            text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+        }
+    })
+    .await
+    .is_ok();
+    (text, ended)
+}
+
+/// Scenarios: Hints in a test, over both routers; The node stops.
+#[tokio::test(start_paused = true)]
+async fn both_routers_stream_a_first_resync_then_the_changed_source_until_the_node_stops() {
+    let test = v1().await;
+    for app in [actor_api(test.system().clone()), actor_api_read(test.system().clone())] {
+        let mut body = open_changes(&app).await;
+        assert_eq!(frames(&mut body).await, ("event: resync\ndata: {}\n\n".to_owned(), false));
+        test.send(&Counter { id: "m1".into() }, CounterMsg::Add { n: 1 }).await;
+        test.run_until_idle().await;
+        let changed = "event: changed\ndata: {\"source\":\"counter/m1\"}\n\n";
+        assert_eq!(frames(&mut body).await, (changed.to_owned(), false));
+    }
+    let mut body = open_changes(&actor_api(test.system().clone())).await;
+    test.system().stop().await;
+    assert_eq!(frames(&mut body).await, ("event: resync\ndata: {}\n\n".to_owned(), true), "the stop ends it");
+}
+
+/// Scenario: No runner. A node that is not started answers an empty stream.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_runs_no_runner_answers_200_with_a_body_that_ends_at_once() {
+    let test = v1().await;
+    let mut body = open_changes(&actor_api(v2(&test))).await;
+    assert_eq!(frames(&mut body).await, (String::new(), true));
 }
 
 /// Scenario: The row's schema.

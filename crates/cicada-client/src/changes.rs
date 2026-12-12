@@ -1,12 +1,12 @@
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use cicada::ActorAddress;
 use futures_core::Stream;
-use reqwest::{Response, StatusCode, header::CONTENT_TYPE};
-use serde::Deserialize;
+use reqwest::{Response, StatusCode, Url, header::CONTENT_TYPE};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -30,6 +30,61 @@ pub enum Change {
     Resync,
 }
 
+/// A hint of [`ActorClient::projection_changes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProjectionChange {
+    /// The rows of `source` in the version reads serve changed, or `source` was deleted: read the rows again.
+    #[non_exhaustive]
+    Changed {
+        /// The source actor.
+        source: ActorAddress,
+    },
+    /// Read the rows again: the first hint of a stream, and when the version reads serve or its completeness may have
+    /// changed, or hints may have been missed.
+    Resync,
+}
+
+/// A boxed, `Unpin` and `Send` stream of a projection's hints, with the errors of a [`ChangeStream`]. A clean end of
+/// the HTTP body yields `None`.
+pub type ProjectionChangeStream = Pin<Box<dyn Stream<Item = Result<ProjectionChange, ChangeStreamError>> + Send>>;
+
+/// A hint of a stream of Server-Sent Events: what a `changed` event names, under which key of its data.
+trait Hint: Send + 'static {
+    /// The key of the address in a `changed` event's data.
+    const KEY: &'static str;
+    /// The error of a `changed` event whose data has no valid address.
+    const INVALID: &'static str;
+    fn changed(address: ActorAddress) -> Self;
+    fn resync() -> Self;
+}
+
+impl Hint for Change {
+    const KEY: &'static str = "address";
+    const INVALID: &'static str = "changed event has invalid address data";
+
+    fn changed(address: ActorAddress) -> Self {
+        Change::Changed(address)
+    }
+
+    fn resync() -> Self {
+        Change::Resync
+    }
+}
+
+impl Hint for ProjectionChange {
+    const KEY: &'static str = "source";
+    const INVALID: &'static str = "changed event has invalid source data";
+
+    fn changed(source: ActorAddress) -> Self {
+        ProjectionChange::Changed { source }
+    }
+
+    fn resync() -> Self {
+        ProjectionChange::Resync
+    }
+}
+
 /// The final error of an open [`ChangeStream`]. The stream ends after yielding it once.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -51,7 +106,7 @@ pub enum ChangeStreamError {
 /// A boxed, `Unpin` and `Send` stream of change hints. A clean end of the HTTP body yields `None`.
 pub type ChangeStream = Pin<Box<dyn Stream<Item = Result<Change, ChangeStreamError>> + Send>>;
 
-type ChangeResult = Result<Change, ChangeStreamError>;
+type HintStream<H> = Pin<Box<dyn Stream<Item = Result<H, ChangeStreamError>> + Send>>;
 
 impl ActorClient {
     /// Opens `GET /changes?prefix=` for a literal address prefix (empty for all actors).
@@ -81,6 +136,52 @@ impl ActorClient {
     /// ```
     pub async fn changes(&self, prefix: &str) -> ClientResult<ChangeStream> {
         let url = self.url("/changes", &[("prefix", prefix.to_owned())])?;
+        Ok(read_stream(self.open_events(url).await?))
+    }
+
+    /// Opens `GET /projections/{name}/changes`: the hints of the projection `name` that the server's own runner sends,
+    /// or `None` when the server declares no projection of that name (`404 no-such-projection`).
+    ///
+    /// The stream is read as [`Self::changes`] reads its own, with the same timeouts and errors. The first hint is
+    /// [`ProjectionChange::Resync`]; read the rows ([`Self::rows`]) on it and on every later hint, after a short pause,
+    /// as one commit can send several. The stream ends when the server's runner of the projection stops, after a last
+    /// `Resync`, and when the server stops; it ends at once, without a hint, while the server runs no runner (not
+    /// started, stopping, or its runner stopped). Wait a few seconds before opening it again after an end or an
+    /// error, also after `None`, which a rolling deploy that adds the projection can answer for a while. A server
+    /// without the route answers a plain `404`, an error.
+    ///
+    /// ```no_run
+    /// use cicada_client::{ActorClient, ProjectionChange, RowsQuery};
+    /// use futures::StreamExt;
+    ///
+    /// # async fn follow(client: &ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// let Some(mut changes) = client.projection_changes("code-findings").await? else { return Ok(()) };
+    /// while let Some(change) = changes.next().await {
+    ///     match change? {
+    ///         ProjectionChange::Changed { source, .. } => { /* Read the rows again, or only those of `source`. */ }
+    ///         _ => { /* A resync: read the rows again. */ }
+    ///     }
+    ///     let page = client.rows("code-findings", &RowsQuery::new()).await?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn projection_changes(&self, name: &str) -> ClientResult<Option<ProjectionChangeStream>> {
+        let url = self.url(&format!("{}/changes", crate::projections::projection_path(name)?), &[])?;
+        match self.open_events(url).await {
+            Ok(response) => Ok(Some(read_stream(response))),
+            Err(ClientError::Api(problem))
+                if problem.status == StatusCode::NOT_FOUND.as_u16()
+                    && problem.problem_type == cicada::api::problem_types::NO_SUCH_PROJECTION =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The open response of `GET url`, a stream of Server-Sent Events.
+    async fn open_events(&self, url: Url) -> ClientResult<Response> {
         let request = self.http.get(url).timeout(REQUEST_LIMIT);
         let open_by = Instant::now() + HEADER_WAIT;
         let response = timeout_at(open_by, request.send())
@@ -103,11 +204,11 @@ impl ActorClient {
         if !event_stream {
             return Err(ClientError::Body("expected a text/event-stream response".to_owned()));
         }
-        Ok(read_stream(response))
+        Ok(response)
     }
 }
 
-fn read_stream(source: impl ChunkSource + 'static) -> ChangeStream {
+fn read_stream<H: Hint>(source: impl ChunkSource + 'static) -> HintStream<H> {
     // Read independently of next() so idle measures the body while the caller handles a hint. Backpressure bounds
     // read-ahead to one queued hint, one awaiting delivery and the remainder of one chunk.
     let (changes, received) = mpsc::channel(1);
@@ -125,10 +226,10 @@ fn read_stream(source: impl ChunkSource + 'static) -> ChangeStream {
     Box::pin(IncomingChanges(received))
 }
 
-struct IncomingChanges(mpsc::Receiver<ChangeResult>);
+struct IncomingChanges<H>(mpsc::Receiver<Result<H, ChangeStreamError>>);
 
-impl Stream for IncomingChanges {
-    type Item = ChangeResult;
+impl<H> Stream for IncomingChanges<H> {
+    type Item = Result<H, ChangeStreamError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0.poll_recv(cx)
@@ -158,12 +259,12 @@ async fn next_bytes(source: &mut impl ChunkSource) -> Result<Option<impl AsRef<[
     }
 }
 
-async fn read_changes(
+async fn read_changes<H: Hint>(
     mut source: impl ChunkSource,
     opened: Instant,
-    changes: &mpsc::Sender<ChangeResult>,
+    changes: &mpsc::Sender<Result<H, ChangeStreamError>>,
 ) -> Result<(), ChangeStreamError> {
-    let mut parser = Parser::default();
+    let mut parser = Parser::<H>::default();
     let idle = sleep_until(opened + IDLE_LIMIT);
     let lifetime = sleep_until(opened + LIFETIME);
     tokio::pin!(idle, lifetime);
@@ -191,13 +292,26 @@ async fn read_changes(
     }
 }
 
-#[derive(Default)]
-struct Parser {
+struct Parser<H> {
     line: Vec<u8>,
     seen_line: bool,
     after_cr: bool,
     event: Event,
     data: Vec<u8>,
+    hint: PhantomData<fn() -> H>,
+}
+
+impl<H> Default for Parser<H> {
+    fn default() -> Self {
+        Self {
+            line: Vec::new(),
+            seen_line: false,
+            after_cr: false,
+            event: Event::default(),
+            data: Vec::new(),
+            hint: PhantomData,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -208,14 +322,9 @@ enum Event {
     Resync,
 }
 
-#[derive(Deserialize)]
-struct Changed {
-    address: ActorAddress,
-}
-
-impl Parser {
+impl<H: Hint> Parser<H> {
     /// Consumes through the first complete hint, retaining any partial line or event between reads.
-    fn consume(&mut self, bytes: &mut &[u8]) -> Result<Option<Change>, ChangeStreamError> {
+    fn consume(&mut self, bytes: &mut &[u8]) -> Result<Option<H>, ChangeStreamError> {
         while !bytes.is_empty() {
             if std::mem::take(&mut self.after_cr) && bytes[0] == b'\n' {
                 *bytes = &bytes[1..];
@@ -273,16 +382,20 @@ impl Parser {
         Ok(None)
     }
 
-    fn dispatch(&mut self) -> Result<Option<Change>, ChangeStreamError> {
+    fn dispatch(&mut self) -> Result<Option<H>, ChangeStreamError> {
         let event = std::mem::take(&mut self.event);
         let change = match (event, self.data.strip_suffix(b"\n")) {
             (Event::Changed, Some(data)) => {
                 let data = String::from_utf8_lossy(data);
-                let changed: Changed = serde_json::from_str(&data)
-                    .map_err(|_| ChangeStreamError::Malformed("changed event has invalid address data"))?;
-                Some(Change::Changed(changed.address))
+                let mut changed: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&data).map_err(|_| ChangeStreamError::Malformed(H::INVALID))?;
+                let address = changed
+                    .remove(H::KEY)
+                    .and_then(|address| serde_json::from_value::<ActorAddress>(address).ok())
+                    .ok_or(ChangeStreamError::Malformed(H::INVALID))?;
+                Some(H::changed(address))
             }
-            (Event::Resync, Some(_)) => Some(Change::Resync),
+            (Event::Resync, Some(_)) => Some(H::resync()),
             _ => None,
         };
         self.data.clear();

@@ -5,6 +5,8 @@ use tokio::time::advance;
 
 use super::*;
 
+type ChangeResult = Result<Change, ChangeStreamError>;
+
 struct TestChunks<S>(Pin<Box<S>>);
 
 impl<S, B> ChunkSource for TestChunks<S>
@@ -111,7 +113,7 @@ async fn changed_requires_a_valid_address_and_keeps_newlines_between_data_lines(
 #[tokio::test(start_paused = true)]
 async fn a_silent_stream_is_idle_at_45_seconds() {
     let source = TestChunks(Box::pin(stream::pending::<Result<&[u8], _>>()));
-    let (changes, _received) = mpsc::channel(1);
+    let (changes, _received) = mpsc::channel::<ChangeResult>(1);
     let read = read_changes(source, Instant::now(), &changes);
     pin_mut!(read);
     assert!(poll!(&mut read).is_pending());
@@ -128,7 +130,7 @@ async fn an_empty_read_does_not_reset_idle() {
         Ok(&b""[..])
     })
     .chain(stream::pending());
-    let (changes, _received) = mpsc::channel(1);
+    let (changes, _received) = mpsc::channel::<ChangeResult>(1);
     let read = read_changes(TestChunks(Box::pin(chunks)), Instant::now(), &changes);
     pin_mut!(read);
     assert!(poll!(&mut read).is_pending());
@@ -201,7 +203,7 @@ async fn keep_alives_reset_idle_but_the_stream_expires_at_24_hours() {
         sleep_until(next).await;
         Some((Ok(&b": keep-alive\n\n"[..]), next + spacing))
     });
-    let (changes, _received) = mpsc::channel(1);
+    let (changes, _received) = mpsc::channel::<ChangeResult>(1);
     let read = read_changes(TestChunks(Box::pin(chunks)), Instant::now(), &changes);
     let wall_start = std::time::Instant::now();
     pin_mut!(read);
@@ -211,4 +213,18 @@ async fn keep_alives_reset_idle_but_the_stream_expires_at_24_hours() {
         advance(spacing).await;
     }
     assert!(matches!(poll!(read), Poll::Ready(Err(ChangeStreamError::Lifetime))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_projections_changed_event_names_its_source() {
+    let source = TestChunks(Box::pin(stream::iter([
+        Ok(&b"event: resync\ndata: {}\n\nevent: changed\ndata: {\"source\":\"counter/a\"}\n\n"[..]),
+        Ok(&b"event: changed\ndata: {\"address\":\"counter/a\"}\n\n"[..]),
+    ])));
+    let mut events: HintStream<ProjectionChange> = read_stream(source);
+    assert_eq!(ready(events.next()).await.unwrap().unwrap(), ProjectionChange::Resync);
+    let source = ActorAddress::parse("counter/a").unwrap();
+    assert_eq!(ready(events.next()).await.unwrap().unwrap(), ProjectionChange::Changed { source });
+    assert!(matches!(ready(events.next()).await, Some(Err(ChangeStreamError::Malformed(_)))), "no source");
+    assert!(ready(events.next()).await.is_none());
 }

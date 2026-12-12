@@ -18,7 +18,7 @@ section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `a
   streams; streams end when the node stops; an empty stream while no runner runs; `TestActors`' scans publish to the
   hub, with the rustdoc on deleted sources. Verify: "A newer version takes over", "No runner", "Hints in a test", "The
   node stops".
-- [ ] 3. **The route and the client.** Decision 4: `GET /projections/{name}/changes` on both routers with the
+- [x] 3. **The route and the client.** Decision 4: `GET /projections/{name}/changes` on both routers with the
   `operator` scope, the 404, the events and keep-alive of `GET /changes`; the route table and the "Change hints"
   paragraph in `crates/cicada-axum/src/lib.rs`; `docs/openapi.json` (`CICADA_UPDATE_OPENAPI=true`);
   `ActorClient::projection_changes` with `cicada_client::ProjectionChange` and `None` for `no-such-projection`.

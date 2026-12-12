@@ -2046,6 +2046,75 @@
         ]
       }
     },
+    "/projections/{name}/changes": {
+      "get": {
+        "summary": "Hints of when to read the rows of a projection the serving node declares again, as Server-Sent Events (ADR 0102), sent by its own runner after the rows that reads serve changed. 404 no-such-projection for a name it does not declare.",
+        "operationId": "streamProjectionChanges",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "description": "The projection's name, e.g. `code-findings`.",
+            "required": true,
+            "schema": {
+              "description": "The projection's name, e.g. `code-findings`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Server-Sent Events, UTF-8, each ending in a blank line, sent by the serving node's own runner of the projection. The first event is `resync` with `data: {}`. `event: changed` with `data: {\"source\":\"<canonical address>\"}`: that source's rows in the version reads serve changed, a deleted source's too; read the rows again. `event: resync`: the version reads serve or its completeness may have changed, or hints may have been missed; read the rows again. One commit can send several events. `: keep-alive` comments follow each 15 seconds without output. No `id` or `retry` field and no replay. The body ends when the projection's runner stops (after a last `resync`, as a newer version completed) or the node stops; while no runner runs it ends at once without an event: open it again after a delay.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "event: resync\ndata: {}\n\nevent: changed\ndata: {\"source\":\"sigrid.repo/monorepo\"}\n\n: keep-alive\n\n"
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
     "/watches": {
       "get": {
         "summary": "The stored watches in the order of target and watcher, of one watcher and/or exactly one target.",

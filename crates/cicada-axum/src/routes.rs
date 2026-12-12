@@ -71,28 +71,59 @@ impl OperationOutput for EventStream {
     type Inner = String;
 
     fn operation_response(_ctx: &mut GenContext, _operation: &mut Operation) -> Option<Response> {
-        let media = MediaType {
-            schema: Some(SchemaObject {
-                json_schema: schemars::json_schema!({"type": "string"}),
-                external_docs: None,
-                example: None,
-            }),
-            example: Some(serde_json::Value::String(EVENT_STREAM_EXAMPLE.to_owned())),
-            ..MediaType::default()
-        };
-        Some(Response {
-            description: "Server-Sent Events, UTF-8, each ending in a blank line. `event: changed` with `data: \
-                          {\"address\":\"<canonical address>\"}`: read that actor again (404 means it is gone). \
-                          `event: resync` with `data: {}`: hints may have been missed, list the prefix again \
-                          (`GET /actors/states`). The first event is `resync`, once the store's source of hints is \
-                          live; `: keep-alive` comments follow each 15 seconds without output and do not mean it is \
-                          live. No `id` or `retry` field and no replay: `Last-Event-ID` is ignored and every request \
-                          starts with a `resync`. The body ends without a final event when the store is closed (at \
-                          once when it was closed before); stopping the node leaves it open."
-                .to_owned(),
-            content: [("text/event-stream".to_owned(), media)].into_iter().collect(),
-            ..Response::default()
-        })
+        Some(event_stream_response(
+            EVENT_STREAM_EXAMPLE,
+            "Server-Sent Events, UTF-8, each ending in a blank line. `event: changed` with `data: \
+             {\"address\":\"<canonical address>\"}`: read that actor again (404 means it is gone). `event: resync` \
+             with `data: {}`: hints may have been missed, list the prefix again (`GET /actors/states`). The first \
+             event is `resync`, once the store's source of hints is live; `: keep-alive` comments follow each 15 \
+             seconds without output and do not mean it is live. No `id` or `retry` field and no replay: \
+             `Last-Event-ID` is ignored and every request starts with a `resync`. The body ends without a final event \
+             when the store is closed (at once when it was closed before); stopping the node leaves it open.",
+        ))
+    }
+}
+
+/// The `text/event-stream` body of `GET /projections/{name}/changes`, described as [`EventStream`] is.
+struct ProjectionEventStream;
+
+/// Both events of a projection, as they are framed on the wire.
+const PROJECTION_EVENT_STREAM_EXAMPLE: &str =
+    "event: resync\ndata: {}\n\nevent: changed\ndata: {\"source\":\"sigrid.repo/monorepo\"}\n\n: keep-alive\n\n";
+
+impl OperationOutput for ProjectionEventStream {
+    type Inner = String;
+
+    fn operation_response(_ctx: &mut GenContext, _operation: &mut Operation) -> Option<Response> {
+        Some(event_stream_response(
+            PROJECTION_EVENT_STREAM_EXAMPLE,
+            "Server-Sent Events, UTF-8, each ending in a blank line, sent by the serving node's own runner of the \
+             projection. The first event is `resync` with `data: {}`. `event: changed` with `data: \
+             {\"source\":\"<canonical address>\"}`: that source's rows in the version reads serve changed, a deleted \
+             source's too; read the rows again. `event: resync`: the version reads serve or its completeness may have \
+             changed, or hints may have been missed; read the rows again. One commit can send several events. \
+             `: keep-alive` comments follow each 15 seconds without output. No `id` or `retry` field and no replay. \
+             The body ends when the projection's runner stops (after a last `resync`, as a newer version completed) \
+             or the node stops; while no runner runs it ends at once without an event: open it again after a delay.",
+        ))
+    }
+}
+
+/// A `200` response with a `text/event-stream` body of string events, with `example` and `description`.
+fn event_stream_response(example: &str, description: &str) -> Response {
+    let media = MediaType {
+        schema: Some(SchemaObject {
+            json_schema: schemars::json_schema!({"type": "string"}),
+            external_docs: None,
+            example: None,
+        }),
+        example: Some(serde_json::Value::String(example.to_owned())),
+        ..MediaType::default()
+    };
+    Response {
+        description: description.to_owned(),
+        content: [("text/event-stream".to_owned(), media)].into_iter().collect(),
+        ..Response::default()
     }
 }
 
@@ -573,6 +604,20 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 )
                 .input::<Path<ProjectionPath>>()
                 .response::<200, Json<ProjectionSchemaView>>()
+            }),
+        )
+        .api_route(
+            "/projections/{name}/changes",
+            get_with(handlers::projection_changes, |op| {
+                described(
+                    op,
+                    "streamProjectionChanges",
+                    "Hints of when to read the rows of a projection the serving node declares again, as Server-Sent \
+                     Events (ADR 0102), sent by its own runner after the rows that reads serve changed. 404 \
+                     no-such-projection for a name it does not declare.",
+                )
+                .input::<Path<ProjectionPath>>()
+                .response::<200, ProjectionEventStream>()
             }),
         )
         .api_route("/watches", watches)

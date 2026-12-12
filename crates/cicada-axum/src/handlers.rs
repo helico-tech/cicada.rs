@@ -685,6 +685,17 @@ pub(crate) async fn projection_schema(State(api): Shared, Path(name): Path<Strin
     .await
 }
 
+/// `GET /projections/{name}/changes`: the hints of a projection this node declares as Server-Sent Events, subscribed
+/// before the `200`; an empty body while its runner does not run.
+pub(crate) async fn projection_changes(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let projection = declared(&api, &name)?;
+        Ok(crate::changes::projection_event_stream(projection.changes()))
+    })
+    .await
+}
+
 /// `DELETE /projections/{name}`: every stored version of a projection this node does not declare.
 pub(crate) async fn remove_projection(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
     let instance = request::instance(&req);

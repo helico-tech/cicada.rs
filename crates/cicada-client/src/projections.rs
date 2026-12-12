@@ -1,5 +1,6 @@
 //! Projections (ADR 0102): the reads [`ActorClient::projections`], [`ActorClient::rows`] and
-//! [`ActorClient::projection_schema`], and the removal [`ActorClient::remove_projection`].
+//! [`ActorClient::projection_schema`], and the removal [`ActorClient::remove_projection`]; the hints
+//! [`ActorClient::projection_changes`] are read with the actor change hints.
 
 use cicada::address::percent;
 use cicada::api::{
@@ -125,7 +126,7 @@ impl ActorClient {
     }
 }
 
-fn projection_path(name: &str) -> ClientResult<String> {
+pub(crate) fn projection_path(name: &str) -> ClientResult<String> {
     check_segment(name, &format!("Projection {name}"))?;
     Ok(format!("/projections/{}", percent::encode(name)))
 }

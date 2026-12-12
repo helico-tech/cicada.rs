@@ -63,7 +63,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use actor_api::HttpActorApi;
-pub use changes::{Change, ChangeStream, ChangeStreamError};
+pub use changes::{Change, ChangeStream, ChangeStreamError, ProjectionChange, ProjectionChangeStream};
 pub use projections::RowsQuery;
 
 /// A failed call.
