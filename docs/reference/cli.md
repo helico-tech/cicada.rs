@@ -126,6 +126,9 @@ Options:
           
           [default: ""]
 
+      --label <NAME=VALUE>
+          Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once. Needs a server of 0.34.0 or later: an older one ignores the filter, and the command fails rather than list every actor
+
       --limit <LIMIT>
           Items per page (1..1000)
           
@@ -1005,7 +1008,7 @@ Options:
           Pin the actor to the node or worker with this id: only it runs the actor's turns, and its messages wait while no executor with that id polls the type. An existing actor keeps its own pin
 
       --label <NAME=VALUE>
-          Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16. A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character. The labels are fixed: an existing actor keeps its own
+          Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16 and each name once. A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character. The labels are fixed: an existing actor keeps its own
 
   -h, --help
           Print help (see a summary with '-h')

@@ -1,11 +1,14 @@
 //! The operator commands: kubectl-style, verb first. [`crate::command`] adds `serve` and `worker` for a binary that
 //! hosts types.
 
+use std::collections::BTreeMap;
+
 use cicada::address::TypeName;
+use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
 use cicada::{ActorAddress, WatchTarget};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use crate::output::Format;
 
@@ -112,6 +115,11 @@ pub enum Get {
         /// Address prefix.
         #[arg(long, default_value = "")]
         prefix: String,
+        /// Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must
+        /// match, at most 16 and each name once. Needs a server of 0.34.0 or later: an older one ignores the filter,
+        /// and the command fails rather than list every actor.
+        #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+        labels: Vec<(String, String)>,
         /// Paging.
         #[command(flatten)]
         page: Page,
@@ -282,9 +290,9 @@ pub enum Create {
         /// while no executor with that id polls the type. An existing actor keeps its own pin.
         #[arg(long, value_name = "ID", value_parser = pin)]
         pinned_to: Option<NodeId>,
-        /// Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16. A name matches
-        /// `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character. The
-        /// labels are fixed: an existing actor keeps its own.
+        /// Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16 and each name
+        /// once. A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no
+        /// control character. The labels are fixed: an existing actor keeps its own.
         #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
         labels: Vec<(String, String)>,
     },
@@ -434,7 +442,8 @@ fn pin(text: &str) -> Result<NodeId, String> {
     node_id(text)
 }
 
-/// A label `name=value`, split at the first `=`, with the bounds of a label (ADR 0098).
+/// One `--label` of `create actor` or `get actors`: `name=value`, split at the first `=`, with the bounds of a label
+/// (ADR 0098). [`Cli::check`] then checks them together.
 fn label(text: &str) -> Result<(String, String), String> {
     let Some((name, value)) = text.split_once('=') else {
         return Err("a label is name=value".to_owned());
@@ -443,13 +452,46 @@ fn label(text: &str) -> Result<(String, String), String> {
         return Err(format!("a label name matches [a-z][a-z0-9._-]*, at most {} characters", TypeName::MAX_LENGTH));
     }
     let length = value.chars().count();
-    if length == 0 || length > 100 {
-        return Err("a label value has 1 to 100 characters".to_owned());
+    if length == 0 || length > MAX_LABEL_VALUE_LENGTH {
+        return Err(format!("a label value has 1 to {MAX_LABEL_VALUE_LENGTH} characters"));
     }
     if value.chars().any(char::is_control) {
         return Err("a label value must not contain a control character".to_owned());
     }
     Ok((name.to_owned(), value.to_owned()))
+}
+
+/// The `--label`s of one command together: at most [`MAX_LABELS`], each name once.
+fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String> {
+    if pairs.len() > MAX_LABELS {
+        return Err(format!("at most {MAX_LABELS} labels are allowed, got {}", pairs.len()));
+    }
+    let mut labels = BTreeMap::new();
+    for (name, value) in pairs {
+        if labels.insert(name.clone(), value.clone()).is_some() {
+            return Err(format!("the label '{name}' is given twice"));
+        }
+    }
+    Ok(labels)
+}
+
+impl Cli {
+    /// Checks what clap cannot see one value at a time: the `--label`s of `create actor` and `get actors` together, at
+    /// most 16 and each name once. Its error is a usage error, as one of clap is.
+    pub(crate) fn check(&self) -> Result<(), clap::Error> {
+        let pairs = match &self.command {
+            Command::Create(Create::Actor { labels, .. }) | Command::Get(Get::Actors { labels, .. }) => labels,
+            _ => return Ok(()),
+        };
+        labels(pairs)
+            .map(drop)
+            .map_err(|e| Self::command().error(clap::error::ErrorKind::ValueValidation, format!("--label: {e}")))
+    }
+
+    /// The labels of `pairs`, which [`Self::check`] accepted, as a map.
+    pub(crate) fn labels(pairs: Vec<(String, String)>) -> BTreeMap<String, String> {
+        pairs.into_iter().collect()
+    }
 }
 
 fn type_name(text: &str) -> Result<TypeName, String> {
@@ -515,6 +557,65 @@ mod tests {
             assert_eq!(error.exit_code(), 2, "{bad:?}");
             assert!(error.to_string().contains("--label"), "{error}");
         }
+    }
+
+    /// Parses `args` as the binary does: clap, then [`Cli::check`].
+    fn parsed(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(args).and_then(|cli| cli.check().map(|()| cli))
+    }
+
+    /// `get actors --label` repeats and splits at the first `=`, as `create actor --label` does; a bad one is a usage
+    /// error.
+    #[test]
+    fn labels_of_a_listing_repeat_and_split_at_the_first_equals_sign() {
+        let parse = |labels: &[&str]| {
+            let mut args = vec!["cicada", "get", "actors", "--prefix", "runs."];
+            args.extend(labels.iter().flat_map(|l| ["--label", l]));
+            parsed(&args).map(|cli| match cli.command {
+                Command::Get(Get::Actors { prefix, labels, .. }) => (prefix, labels),
+                other => panic!("{other:?}"),
+            })
+        };
+        let pair = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+        assert_eq!(parse(&[]).unwrap(), ("runs.".to_owned(), vec![]));
+        assert_eq!(
+            parse(&["repo=monorepo", "expr=a=b"]).unwrap().1,
+            [pair("repo", "monorepo"), pair("expr", "a=b")],
+            "repeated, split at the first ="
+        );
+        let long = format!("repo={}", "x".repeat(MAX_LABEL_VALUE_LENGTH + 1));
+        for bad in ["repo", "=x", "Repo=x", "9=x", "repo=", "repo=a\u{7}b", long.as_str()] {
+            let error = parse(&[bad]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation, "{bad:?}");
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+            assert!(error.to_string().contains("--label"), "{error}");
+        }
+        let at_most = format!("repo={}", "x".repeat(MAX_LABEL_VALUE_LENGTH));
+        assert!(parse(&[at_most.as_str()]).is_ok(), "a value of {MAX_LABEL_VALUE_LENGTH} characters");
+    }
+
+    /// Both commands refuse a label name given twice and more than 16 labels, with exit code 2.
+    #[test]
+    fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_both_commands() {
+        let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}=v")).collect();
+        for command in [&["cicada", "create", "actor", "a/b", "--state", "{}"][..], &["cicada", "get", "actors"]] {
+            let with = |labels: &[&str]| {
+                let mut args = command.to_vec();
+                args.extend(labels.iter().flat_map(|l| ["--label", l]));
+                parsed(&args)
+            };
+            for labels in
+                [vec!["repo=a", "repo=b"], vec!["repo=a", "repo=a"], many.iter().map(String::as_str).collect()]
+            {
+                let error = with(&labels).unwrap_err();
+                assert_eq!(error.exit_code(), 2, "{command:?} {labels:?}");
+                assert!(error.to_string().contains("--label"), "{error}");
+            }
+            assert!(with(&many[..MAX_LABELS].iter().map(String::as_str).collect::<Vec<_>>()).is_ok(), "16 labels");
+            assert!(with(&["repo=a", "kind=b"]).is_ok(), "{command:?}");
+        }
+        let error = parsed(&["cicada", "get", "actors", "--label", "repo=a", "--label", "repo=b"]).unwrap_err();
+        assert!(error.to_string().contains("the label 'repo' is given twice"), "{error}");
     }
 
     #[test]

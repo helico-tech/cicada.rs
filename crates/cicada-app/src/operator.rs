@@ -7,7 +7,7 @@ use anyhow::{Context as _, bail};
 use cicada::api::{BulkRequest, PageView};
 use cicada::store::RemoveTypeResult;
 use cicada::time::format_instant;
-use cicada::{CreateOptions, SendOptions};
+use cicada::{ActorFilter, CreateOptions, SendOptions};
 use cicada_client::{ActorClient, CancelOutcome};
 use serde_json::json;
 
@@ -55,7 +55,7 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
         Command::Create(Create::Actor { actor, state, pinned_to, labels }) => {
             let mut options = CreateOptions::new();
             options.pinned_to = pinned_to;
-            options.labels = labels.into_iter().collect();
+            options.labels = Cli::labels(labels);
             let created = client.create_actor_with(&actor, state, options).await?;
             let verb = if created.created { "created" } else { "exists, left untouched" };
             done(out, format, &format!("actor {} {verb}", created.address), json!(created))
@@ -171,10 +171,12 @@ async fn get_command(
     out: &mut (dyn Write + Send),
 ) -> anyhow::Result<()> {
     match get {
-        Get::Actors { prefix, page } => {
-            let prefix = &prefix;
-            let items =
-                pages(page, |c| async move { Ok(client.list_actors(prefix, c.as_deref(), Some(page.limit)).await?) });
+        Get::Actors { prefix, labels, page } => {
+            let filter = Cli::labels(labels).into_iter().fold(ActorFilter::prefix(prefix), |f, (n, v)| f.label(n, v));
+            let filter = &filter;
+            let items = pages(page, |c| async move {
+                Ok(client.list_actors(filter.clone(), c.as_deref(), Some(page.limit)).await?)
+            });
             list(out, format, &items.await?)
         }
         Get::Actor { actor } => one(out, format, &found(client.get_actor(&actor).await?, || format!("actor {actor}"))?),

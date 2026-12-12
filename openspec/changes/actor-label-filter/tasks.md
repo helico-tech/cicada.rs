@@ -34,7 +34,7 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
   `crates/cicada-client/tests/client.rs`, a filtered listing against a real router, and against a stub server that
   answers 200 without the header (the error), and a listing without labels against that stub (no error). Run
   `cargo test -p cicada-client`.
-- [ ] 4. **The command line.** Decision 4: `cicada get actors --label name=value`, repeated; a bad one is a usage
+- [x] 4. **The command line.** Decision 4: `cicada get actors --label name=value`, repeated; a bad one is a usage
   error (exit 2); the client's error exits 1. From the review of `actor-labels` (notes 1 and 2): `create actor --label`
   and `get actors --label` parse through one helper that uses the public label constants of the core instead of
   literals, and refuse a name given twice (exit 2); the help says so. Then

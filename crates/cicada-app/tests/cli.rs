@@ -577,6 +577,82 @@ async fn an_actor_created_with_labels_shows_them_and_a_bad_label_is_a_usage_erro
     }
 }
 
+/// Scenarios: Filter across types; Every label must match; Refuse a malformed filter (the command line). `get actors
+/// --label` lists only the actors with every label, with or without a prefix and over pages; a bad label or a name
+/// given twice is a usage error for both commands that take labels.
+#[tokio::test]
+async fn get_actors_lists_only_the_actors_with_every_label() {
+    let s = server().await;
+    for (key, labels) in [("acme:1", ["repo=monorepo", "finding=f1"]), ("acme:2", ["repo=monorepo", "finding=f2"])] {
+        cicada(
+            &s,
+            &[
+                "create",
+                "actor",
+                &format!("account/{key}"),
+                "--state",
+                "{}",
+                "--label",
+                labels[0],
+                "--label",
+                labels[1],
+            ],
+        )
+        .await;
+    }
+    cicada(&s, &["create", "actor", "account/other:1", "--state", "{}", "--label", "repo=monorepo"]).await;
+    cicada(&s, &["create", "actor", "account/plain", "--state", "{}"]).await;
+
+    let listed = |args: &'static [&'static str]| {
+        let s = s.clone();
+        async move {
+            let mut all = vec!["get", "actors"];
+            all.extend(args);
+            json(&s, &all).await.as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(listed(&["--label", "repo=monorepo"]).await, ["account/acme:1", "account/acme:2", "account/other:1"]);
+    assert_eq!(listed(&["--label", "repo=monorepo", "--label", "finding=f1"]).await, ["account/acme:1"]);
+    assert_eq!(listed(&["--prefix", "account/o", "--label", "repo=monorepo"]).await, ["account/other:1"]);
+    assert_eq!(listed(&["--label", "repo=monorepo", "--limit", "1", "--all"]).await.len(), 3, "over pages");
+    assert!(listed(&["--label", "finding=f3"]).await.is_empty());
+    assert_eq!(listed(&[]).await.len(), 4, "no label lists every actor");
+    let table = cicada(&s, &["get", "actors", "--label", "finding=f2"]).await;
+    let lines = rows(&table);
+    assert!(lines.len() == 1 && lines[0].starts_with("account/acme:2 "), "{table}");
+
+    for bad in ["repo", "Repo=x", "repo="] {
+        let error = usage_error(&["get", "actors", "--label", bad]).await;
+        assert!(error.contains("--label"), "{error}");
+    }
+    for command in [&["get", "actors"][..], &["create", "actor", "account/l3", "--state", "{}"]] {
+        let mut args = command.to_vec();
+        args.extend(["--label", "repo=a", "--label", "repo=b"]);
+        let error = usage_error(&args).await;
+        assert!(error.contains("--label") && error.contains("given twice"), "{error}");
+    }
+}
+
+/// Scenario: An older server ignores the filter. Against a server that answers without `Cicada-Label-Filter: applied`,
+/// `get actors --label` fails with exit code 1 and says so; `get actors` without a label lists as before.
+#[tokio::test]
+async fn get_actors_with_a_label_fails_against_a_server_that_ignores_the_filter() {
+    let s = server_with(|router| {
+        router.layer(middleware::from_fn(|req: Request, next: Next| async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().remove(cicada::api::LABEL_FILTER_HEADER);
+            response
+        }))
+    })
+    .await;
+    cicada(&s, &["create", "actor", "account/acme:1", "--state", "{}", "--label", "repo=monorepo"]).await;
+    let all = ["cicada", "--server", s.as_str(), "get", "actors", "--label", "repo=monorepo"];
+    let error = run(App::new(), &no_config(), &all).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().contains("the server ignored the label filter"), "{error}");
+    assert_eq!(rows(&cicada(&s, &["get", "actors"]).await).len(), 1, "without a label, no error");
+}
+
 /// Scenario: The command line (watches).
 #[tokio::test]
 async fn watches_are_set_listed_and_removed_on_the_command_line() {

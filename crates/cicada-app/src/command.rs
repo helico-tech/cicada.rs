@@ -265,7 +265,10 @@ pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result
             args.token = args.token.or_else(|| top("token"));
             Ok(Parsed::Worker(Box::new(args)))
         }
-        _ => Cli::from_arg_matches(&matches).map(|cli| Parsed::Operator(Box::new(cli))).map_err(|e| usage(&e)),
+        _ => Cli::from_arg_matches(&matches)
+            .and_then(|cli| cli.check().map(|()| cli))
+            .map(|cli| Parsed::Operator(Box::new(cli)))
+            .map_err(|e| usage(&e)),
     }
 }
 
