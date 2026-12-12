@@ -11,7 +11,9 @@ moves: a correction is a new version.
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
 after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
-stored without `delta` events.
+stored without `delta` events. The store side of projections (ADR 0102): both SQL stores gain the additive migration 14.
+Nothing public uses it yet. **Every node runs 0.36.3 before any node declares a projection**: a node of an earlier
+version deletes an actor without its projection data.
 
 ### Added
 
@@ -43,6 +45,19 @@ stored without `delta` events.
   when it is built. `axum` is now a dependency of `cicada-agents`. The route is the host's, so it is not in
   `docs/openapi.json`. Covered by the `the_route_…` tests and `a_client_that_goes_away_frees_its_follow` in
   `tests/transcript.rs`.
+- `cicada`: migration 14 of SQLite and PostgreSQL adds the tables `projections` (each version of a projection and
+  whether it is complete), `projection_sources` (the creation time and version each projection version handled of
+  each source actor) and `projection_rows` (the rows, by source and key, with an `i64` order and string filter
+  fields; on PostgreSQL a GIN index on the filters). The private store trait gains their operations, on every store
+  and checked by the conformance suite: replacing one actor's rows, written only for a snapshot of the actor's current
+  life not older than the last one written and never for a version below a complete one (on PostgreSQL under
+  advisory locks of the projection's name and the source); listing the actors a version is behind on; completing a
+  version, which removes the older ones; listing the versions; and reading rows by filters, in `(order, source, key)`
+  order ascending or descending, in pages. Every removal of an actor (a delete, a stop, a delete and create in one
+  commit) removes its projection data in the same transaction. The store refuses rows beyond their bounds before any
+  backend: a name of 1 to 128 characters of `a-z`, `0-9`, `.`, `-`, `_`; keys of 1 to 256 bytes, unique per call; at
+  most 10,000 rows and 16 MiB per actor, 64 KiB per row; at most 8 string filter fields per row.
+  Rolling upgrade: every node runs schema 14 before any node declares a projection.
 
 ## 0.36.2 — 2026-12-12
 
