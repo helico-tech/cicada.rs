@@ -17,9 +17,10 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 
 ### Requirement: The door lets through only what the run may use
 
-The door SHALL refuse a path other than messages and token counting, a model without a price in its config, a top-level field
-outside its list, a tool of a server type its config does not allow, an MCP server, a `source` object that is not
-inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forward the body it checked.
+The door SHALL refuse, on both endpoints, a path other than messages and token counting, a model without a price, a
+top-level field, a beta or a content block type outside its lists, a tool of a server type its config does not allow,
+a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and
+SHALL forward the body it checked.
 
 #### Scenario: A server tool
 
@@ -46,6 +47,16 @@ inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forwa
 - **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message and a `tool_result`
   holding `tool_reference` blocks, as the recording of the pinned Claude Code shows
 - **THEN** the door forwards it, with `user-agent` and `x-app` kept and the other extra headers dropped
+
+#### Scenario: A server tool's result sent back
+
+- **WHEN** the config lists `web_fetch` and a request holds a `web_fetch_tool_result` whose document has a `file_id`
+- **THEN** the door answers 403 and sends nothing upstream
+
+#### Scenario: A file_id in a tool call's input
+
+- **WHEN** a `tool_use` block's `input` holds a field `file_id`
+- **THEN** the door forwards the request
 
 #### Scenario: A URL nested in a document
 
@@ -115,6 +126,11 @@ its usage to `/out/usage.json`.
 - **WHEN** a response under way would bring the cost past the budget
 - **THEN** it ends whole, the cost passes the budget by its output, the next request answers 403, and only then
   does the usage file say `budgetExceeded`
+
+### Requirement: The door starts and stops cleanly
+
+The door SHALL answer `GET /ready` only once its config, key and `/out` are usable, SHALL exit 2 before listening on bad
+input, and SHALL write its usage file and exit 0 on SIGTERM.
 
 #### Scenario: Ready
 

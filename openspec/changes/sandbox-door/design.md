@@ -51,11 +51,14 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
      `image`, `document`, `search_result`, `tool_use`, `tool_result`, `thinking`, `redacted_thinking` and
      `tool_reference` (`ToolSearch` returns it whenever it loads a deferred tool, such as `submit_result`: refusing it
      would fail every run with a schema; the door does not check that it names a tool in `tools`, as a tool may leave
-     `tools` mid-conversation). For each prefix `P` in
-     `serverTools`, a `server_tool_use` block whose `name` is `P` and a block of type `P_tool_result` pass too, whole
-     and not walked: their insides are no block lists (a `web_search_result`, a fetched page), and a server tool the
-     config lists is an exit already (round 3, note 1; round 4, B2; in the recording WebSearch is a side request of its
-     own, so these blocks rarely come back). Any other type (`tool_addition`, `container_upload`, a
+     `tools` mid-conversation). A `server_tool_use` block and a
+     server tool's result block (`web_search_tool_result`, `web_fetch_tool_result` and the like) are refused in a
+     request, whatever `serverTools` lists: a result the agent sends back could hold a `document` whose `source` is a
+     `url` or a `file_id`, and the API would read it (round 6, B1). `serverTools` lets only the tool's entry in `tools`
+     through; the API runs the tool and returns its results in the same response. In the recording WebSearch is a side
+     request of its own whose results never come back in a request; a client that sends them back fails with the
+     rule's name (decided in the loop, round 6; not taken: walking those blocks by their own shapes, rounds 3 to 5
+     found each reading of them wrong). Any other type (`tool_addition`, `container_upload`, a
      `compaction` block and any new one) is refused. An `image` or `document` has a `source` of type `base64`, `text`
      or `content`, and no block and no block's `source` has a key `file_id`: a URL or a file makes the API fetch
      from outside or read the organisation's files. A `tool_use`'s `input` is not a block, so a `file_id` in it passes
@@ -75,16 +78,20 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    bill. Only two failures cost nothing: an upstream the door could not connect to (nothing was sent), and an answer
    with a status that is not 2xx (round 5, B1). Token counting costs nothing either. Every other failure counts as a
    response that does not complete, below: a reset or a time-out after the request went out, before or after the
-   answer's headers, as an answer that is not streamed sends its headers only after the whole billed answer, and an
-   SSE `error` event before `message_start`. Not taken: refusing `/v1/messages` without `stream: true`, which drops
+   answer's headers, as an answer that is not streamed sends its headers only after the whole billed answer. An SSE
+   `error` event before `message_start` is an error answer in another form and costs nothing: no message was begun,
+   and the agent cannot cause one, while a cut after `message_start` stays a cut (round 6, Q1, decided in the loop).
+   Not taken: refusing `/v1/messages` without `stream: true`, which drops
    the JSON path, as Claude Code may fall back to a request that is not streamed (Q1 of round 5, decided in the
    loop).
 
    When the client goes away, the door keeps reading the upstream response to its end, so its usage is known (round 2
    B2). A response that does not complete (the upstream cuts it, sends an SSE `error` event after `message_start`, or
-   it is under way at SIGTERM) counts its `max_tokens` as output and the input counters of its `message_start`, or the
-   model's context window (`contextTokens` in its price) as input when none came (round 3, B2; Q1 decided in the loop:
-   an `error` event is a cut, as the tokens it billed are not known).
+   it is under way at SIGTERM) counts its `max_tokens` as output and the last input counters it saw, in
+   `message_start` or a later `message_delta` (round 6, note 1), or the model's context window (`contextTokens` in
+   its price) as input when none came (round 3, B2; Q1 decided in the loop: an `error` event after `message_start` is
+   a cut, as the tokens it billed are not known). A response is priced by the request's checked `model`, not the
+   response's, which may be a dated id without a price (round 6, note 2).
 
 6. **The budget.** A request is checked when it takes one of the places of decision 8, not when it arrives, so a
    request that waited for a place is refused if the budget was spent meanwhile (round 4, B1). It is refused with 403
@@ -123,20 +130,22 @@ token, model, tool type, top-level field (`thread`, `fallbacks`, `mcp_servers`),
 duplicate `model` key forwarded as checked; the key swapped,
 the token never sent on, a redirect not followed; a stream passed through in pieces with its usage counted, input
 grown in its last `message_delta`, `iterations` summed, both cache-write prices; a stream cut before its end counted
-at `max_tokens` and its `message_start`'s input; an SSE `error` event counted as a cut, before `message_start` too; a reset after the request went out counted as a
+at `max_tokens` and its `message_start`'s input; an SSE `error` event after `message_start` counted as a cut, and one before it at nothing; a `server_tool_use` and a
+`web_fetch_tool_result` holding a `file_id` refused with `web_fetch` listed; a reset after the request went out counted as a
 cut, with and without `stream`; a 529 answer counted at nothing; a `file_id` in a `tool_use`'s `input` passing, one in
 a block's `source` refused; a response under way counted
 at its input; the budget spent and the next request refused, while one under way ends whole; `budgetExceeded` only
 after a refusal; an upstream that refuses connections answering 502 at no cost; the usage file; `GET /ready`; a config
 with an unknown field, an `/out` that cannot be written and a port in use exiting 2 before listening; SIGTERM
 writing the file and exiting 0; the usage of a response that is not streamed; a request waiting for a place refused
-once the budget is spent; server-tool blocks passed whole only with their prefix listed. The builder builds the image's `sandbox` target once (`docker build --target sandbox images/agent`), as the
+once the budget is spent; a cut whose `message_delta` raised the input counted at the raised input. The builder builds the image's `sandbox` target once (`docker build --target sandbox images/agent`), as the
 default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
 
 ## Breakage
 
 - Nothing breaks. `cicada-sandbox` gains the default feature `door`; `cicada-agents` keeps `default-features = false`,
-  and `scripts/ci/dependency-trees.sh` gains a check that `cicada-agents`' tree holds no `axum`, `hyper` or `reqwest`
+  `scripts/ci/feature-builds.sh` builds `cicada-sandbox` with no features, with `cli` alone and with `door` alone
+  (round 6, note 4), and `scripts/ci/dependency-trees.sh` gains a check that `cicada-agents`' tree holds no `axum`, `hyper` or `reqwest`
   through `cicada-sandbox` (round 4, note 3).
 - Handoff: the door's rules (what passes, the budget's overshoot and its worst case of decision 6, a cut response
   counted at `max_tokens`, each mid-stream `overloaded_error` a cut that Claude Code may retry, the usage file; with
@@ -146,6 +155,11 @@ default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
   `door` (round 5, note 4).
 
 ## Design review
+
+Round 6 (`sandbox-door.design.6`, not yet): B1 a server tool's result block passed whole could carry a `file_id`;
+server-tool blocks are now refused in a request. Notes taken: a cut's last input, the request's model prices it, the
+spec's SHALL text, three feature builds; the door's listen address goes to `sandbox-door-llm`. Q1 decided in the loop:
+an SSE `error` before `message_start` costs nothing.
 
 Round 5 (`sandbox-door.design.5`, not yet): B1 only a failed connect and a non-2xx answer are free, every other
 failure a cut, TCP keep-alive; B2 the spec's bad config. Notes taken: server tools in the worst case, `file_id` as a

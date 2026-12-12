@@ -41,6 +41,9 @@ From `sandbox-door`'s round 3: the door takes plain `http` only to a loopback ad
 with the door needs another way to a fake upstream on the run's network (a test CA the door trusts, or a fake that
 listens with TLS); decide it here.
 
+From `sandbox-door`'s round 6: the door's default `--listen 0.0.0.0:8080` serves every network of its container; the
+run token is meant to work only on the run's network (ADR 0097), so this change starts the door on its address there.
+
 ## Order
 
 After `sandbox-door`. Before `sandbox-door-egress`.
