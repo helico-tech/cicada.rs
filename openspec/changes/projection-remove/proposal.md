@@ -14,9 +14,11 @@ change loop, to keep that change small.
   serving node declares the projection.
 - `cicada delete projection <name>`, through it.
 
-## To decide
+## Decided
 
-- Whether the removal is refused while any node still declares the projection, and how a node would know that.
+In the change loop on 2026-12-12, under the owner's standing yes (`design.md`, decision 2): the store keeps no record
+of which nodes declare a projection; the route refuses only while the serving node declares it, and a node that still
+declares it builds it again.
 
 ## Order
 
