@@ -266,7 +266,7 @@ pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result
             Ok(Parsed::Worker(Box::new(args)))
         }
         _ => Cli::from_arg_matches(&matches)
-            .and_then(|cli| cli.check().map(|()| cli))
+            .and_then(|cli| cli.check(&command).map(|()| cli))
             .map(|cli| Parsed::Operator(Box::new(cli)))
             .map_err(|e| usage(&e)),
     }

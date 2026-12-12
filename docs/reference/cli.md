@@ -72,6 +72,7 @@ Commands:
   actors    Actor addresses under a prefix
   actor     One actor
   children  The direct children of one actor, in address order: the actors its turns created as children
+  tree      One actor and every actor under it, as a tree
   mailbox   The pending messages of one actor, in delivery order
   messages  The pending messages of every actor under a prefix
   message   One message: pending, running or finished
@@ -220,6 +221,54 @@ Options:
 
       --all
           Follow the cursor to the last page
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get tree`
+
+```text
+One actor and every actor under it, as a tree.
+
+A line per actor, children in address order, each with the labels whose value differs from its parent's (the first line: all its labels). `-o json` and `-o yaml` give one nested object with every label of each actor.
+
+Usage: cicada get tree [OPTIONS] <ACTOR>
+
+Arguments:
+  <ACTOR>
+          The actor, `type/key`
+
+Options:
+      --max <MAX>
+          The most actors to read, in all; the walk stops there and its last line says so
+          
+          [default: 500]
+
+      --root
+          Start at the top: follow the actor's parents up first (at most 64), read its branch before its siblings, and mark it with ◀ (`given: true` in JSON)
 
   -h, --help
           Print help (see a summary with '-h')

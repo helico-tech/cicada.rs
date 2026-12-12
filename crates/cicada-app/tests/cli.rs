@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -41,9 +42,16 @@ enum AccountMsg {
     Explode,
     /// Never finishes; only a cancel ends its turn.
     Hold,
-    /// Creates the account `name` as a child of this one.
+    /// Creates the account `name` as a child of this one, with `labels` of its own.
     Open {
         name: String,
+        #[serde(default)]
+        labels: BTreeMap<String, String>,
+    },
+    /// Creates a chain of `depth` accounts below this one, each the child of the one before, its name this one's with
+    /// `d` added.
+    Deepen {
+        depth: u32,
     },
 }
 
@@ -64,7 +72,16 @@ impl Actor for AccountActor {
             AccountMsg::Deposit { amount } => turn.state_mut().balance += amount,
             AccountMsg::Explode => return Err(HandlerError::msg("boom")),
             AccountMsg::Hold => std::future::pending::<()>().await,
-            AccountMsg::Open { name } => turn.create_child(&Account { name }, &AccountState::default())?,
+            AccountMsg::Open { name, labels } => {
+                let options = labels.into_iter().fold(CreateOptions::new(), |o, (n, v)| o.label(n, v));
+                turn.create_child_with(&Account { name }, &AccountState::default(), options)?;
+            }
+            AccountMsg::Deepen { depth: 0 } => {}
+            AccountMsg::Deepen { depth } => {
+                let child = Account { name: format!("{}d", turn.self_ref().name) };
+                turn.create_child(&child, &AccountState::default())?;
+                turn.send(&child, AccountMsg::Deepen { depth: depth - 1 })?;
+            }
         }
         Ok(())
     }
@@ -454,9 +471,10 @@ async fn nodes_types_and_health() {
     assert!(rows(&cicada(&s, &["get", "turns"]).await).is_empty());
     assert!(cicada_fails(&s, &["get", "turn", "account/acme:1"]).await.contains("not found"));
 
-    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        4"]);
+    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        5"]);
     assert!(
-        rows(&cicada(&s, &["get", "type", "account", "-o", "wide"]).await)[0].starts_with("account  1        Deposit,")
+        rows(&cicada(&s, &["get", "type", "account", "-o", "wide"]).await)[0]
+            .starts_with("account  1        Deepen,Deposit,")
     );
     let account = json(&s, &["get", "type", "account"]).await;
     assert_eq!((account["name"].as_str(), account["messages"]["Hold"].is_object()), (Some("account"), true));
@@ -756,6 +774,194 @@ async fn the_children_of_an_actor_that_does_not_exist_fail() {
     assert_eq!(cicada_fails(&s, &["get", "children", "account/nobody:1"]).await, "actor account/nobody:1 not found");
 }
 
+/// Sends `Open` to `parent` for the child `name` with `labels` of its own, and waits until the child is there.
+async fn open(server: &str, parent: &str, name: &str, labels: &[(&str, &str)]) {
+    let labels: BTreeMap<_, _> = labels.iter().copied().collect();
+    let payload = serde_json::json!({"name": name, "labels": labels}).to_string();
+    let sent = cicada(server, &["send", parent, "--type", "Open", "--payload", &payload, "-o", "json"]).await;
+    eventually_status(server, &sent_id(&sent), "done").await;
+}
+
+/// Scenarios: A tree of three levels; JSON. Children in address order under their parents, each with only the labels
+/// that differ from its parent's, the top with all of its own; `-o json` and `-o yaml` nest them with every label.
+#[tokio::test]
+async fn get_tree_prints_an_actor_and_everything_under_it() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/t", "--state", "{}", "--label", "repo=r", "--label", "team=x"]).await;
+    open(&s, "account/t", "t:b", &[("kind", "b")]).await;
+    open(&s, "account/t", "t:a", &[("kind", "a")]).await;
+    open(&s, "account/t:a", "t:a:x", &[("step", "x")]).await;
+
+    let tree = cicada(&s, &["get", "tree", "account/t"]).await;
+    let expected = "\
+account/t            repo=r team=x
+├─ account/t:a       kind=a
+│  └─ account/t:a:x  step=x
+└─ account/t:b       kind=b
+";
+    assert_eq!(tree, expected);
+    assert_eq!(cicada(&s, &["get", "tree", "account/t", "-o", "wide"]).await, expected, "wide is the same");
+    let below = cicada(&s, &["get", "tree", "account/t:a"]).await;
+    assert_eq!(below, "account/t:a       kind=a repo=r team=x\n└─ account/t:a:x  step=x\n", "from a child down");
+
+    let json = json(&s, &["get", "tree", "account/t"]).await;
+    let labels = |kind: &str| serde_json::json!({"kind": kind, "repo": "r", "team": "x"});
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "address": "account/t",
+            "labels": {"repo": "r", "team": "x"},
+            "children": [
+                {
+                    "address": "account/t:a",
+                    "labels": labels("a"),
+                    "children": [{
+                        "address": "account/t:a:x",
+                        "labels": {"kind": "a", "repo": "r", "step": "x", "team": "x"},
+                        "children": [],
+                    }],
+                },
+                {"address": "account/t:b", "labels": labels("b"), "children": []},
+            ],
+        })
+    );
+    let yaml = cicada(&s, &["get", "tree", "account/t", "-o", "yaml"]).await;
+    let yaml: Value = serde_norway::from_str(&yaml).unwrap();
+    assert_eq!(yaml, json, "yaml holds the same object");
+}
+
+/// Scenario: The limit. `--max` counts the actors in all; the walk stops there, says so on its last line and in JSON,
+/// and exits 0; a limit the tree fits in exactly prints no such line.
+#[tokio::test]
+async fn get_tree_stops_at_its_limit_and_says_so() {
+    let pages = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = pages.clone();
+    let s = server_with(move |router| {
+        router.layer(middleware::from_fn(move |req: Request, next: Next| {
+            if req.uri().path().ends_with("/children") {
+                seen.lock().unwrap().push(req.uri().query().unwrap_or_default().to_owned());
+            }
+            next.run(req)
+        }))
+    })
+    .await;
+    cicada(&s, &["create", "actor", "account/m", "--state", "{}"]).await;
+    for i in 0..10 {
+        open(&s, "account/m", &format!("m:{i}"), &[]).await;
+    }
+    let tree = cicada(&s, &["get", "tree", "account/m", "--max", "5"]).await;
+    assert_eq!(*pages.lock().unwrap(), ["limit=4"], "one page asking for what is left, and no read after the stop");
+    let lines: Vec<&str> = tree.lines().collect();
+    assert_eq!(lines.len(), 6, "{tree}");
+    assert_eq!(lines[1..5], ["├─ account/m:0", "├─ account/m:1", "├─ account/m:2", "└─ account/m:3"], "{tree}");
+    assert_eq!(lines[5], "… stopped at 5 actors; raise --max");
+    assert_eq!(json(&s, &["get", "tree", "account/m", "--max", "5"]).await["stopped"], true);
+
+    let all = cicada(&s, &["get", "tree", "account/m", "--max", "11"]).await;
+    assert_eq!(all.lines().count(), 11, "11 actors fit exactly: {all}");
+    assert!(!all.contains("stopped"), "{all}");
+    assert!(json(&s, &["get", "tree", "account/m", "--max", "11"]).await.get("stopped").is_none());
+    let one = cicada(&s, &["get", "tree", "account/m", "--max", "1"]).await;
+    assert_eq!(one, "account/m\n… stopped at 1 actors; raise --max\n");
+    assert!(usage_error(&["get", "tree", "account/m", "--max", "0"]).await.contains("--max"));
+}
+
+/// Scenario: From the root. `--root` starts at the top of the parents, reads the given actor's branch before its
+/// siblings, so `--max` does not hide it, and marks it; an actor without a parent is its own top.
+#[tokio::test]
+async fn get_tree_from_the_root_holds_the_path_to_the_given_actor_and_marks_it() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/g", "--state", "{}"]).await;
+    for i in 0..5 {
+        open(&s, "account/g", &format!("g:{i}"), &[]).await;
+    }
+    open(&s, "account/g:4", "g:4:x", &[]).await;
+
+    let tree = cicada(&s, &["get", "tree", "account/g:4:x", "--root", "--max", "3"]).await;
+    let expected = "account/g\n└─ account/g:4\n   └─ account/g:4:x ◀\n… stopped at 3 actors; raise --max\n";
+    assert_eq!(tree, expected);
+    let json = json(&s, &["get", "tree", "account/g:4:x", "--root", "--max", "3"]).await;
+    assert_eq!(json["address"], "account/g");
+    assert_eq!(json["stopped"], true);
+    let given = &json["children"][0]["children"][0];
+    assert_eq!((&given["address"], &given["given"]), (&Value::from("account/g:4:x"), &Value::Bool(true)));
+    assert!(json["children"][0].get("given").is_none(), "only the given actor is marked");
+
+    let whole = cicada(&s, &["get", "tree", "account/g:4:x", "--root"]).await;
+    let lines: Vec<&str> = whole.lines().collect();
+    assert_eq!(lines.len(), 7, "{whole}");
+    assert_eq!(lines[5..], ["└─ account/g:4", "   └─ account/g:4:x ◀"], "printed in address order: {whole}");
+    let top = cicada(&s, &["get", "tree", "account/g", "--root", "--max", "1"]).await;
+    assert_eq!(top, "account/g ◀\n… stopped at 1 actors; raise --max\n");
+    assert_eq!(
+        cicada(&s, &["get", "tree", "account/g:4:x"]).await,
+        "account/g:4:x\n",
+        "without --root: from the actor"
+    );
+}
+
+/// Scenario: An absent actor. It fails as `get actor` does, with and without `--root`.
+#[tokio::test]
+async fn get_tree_of_an_absent_actor_fails() {
+    let s = server().await;
+    for args in [&["get", "tree", "account/nobody"][..], &["get", "tree", "account/nobody", "--root"]] {
+        let all: Vec<&str> = ["cicada", "--server", s.as_str()].into_iter().chain(args.iter().copied()).collect();
+        let error = run(App::new(), &no_config(), &all).await.unwrap_err();
+        assert_eq!(error.exit_code(), 1, "{error}");
+        assert_eq!(error.to_string(), "actor account/nobody not found");
+    }
+}
+
+/// Scenario: A gone child; and a gone parent under `--root`. The read of `account/vanish` answers as for an actor that
+/// does not exist, as if it were deleted after its parent listed it: the child is printed with `(gone)` and no
+/// children, and `--root` starts at the highest actor read.
+#[tokio::test]
+async fn get_tree_prints_a_gone_child_and_root_stops_below_a_gone_parent() {
+    let s = server_with(|router| {
+        router.layer(middleware::from_fn(|mut req: Request, next: Next| async move {
+            if req.uri().path() == "/actors/account/vanish" {
+                *req.uri_mut() = "/actors/account/never".parse().unwrap();
+            }
+            next.run(req).await
+        }))
+    })
+    .await;
+    cicada(&s, &["create", "actor", "account/hold", "--state", "{}"]).await;
+    open(&s, "account/hold", "kept", &[("k", "1")]).await;
+    open(&s, "account/hold", "vanish", &[("k", "2")]).await;
+    open(&s, "account/vanish", "below", &[]).await;
+
+    let tree = cicada(&s, &["get", "tree", "account/hold"]).await;
+    assert_eq!(tree, "account/hold\n├─ account/kept           k=1\n└─ account/vanish (gone)\n");
+    let json = json(&s, &["get", "tree", "account/hold"]).await;
+    let gone = serde_json::json!({"address": "account/vanish", "labels": {}, "gone": true, "children": []});
+    assert_eq!(json["children"][1], gone);
+
+    let root = cicada(&s, &["get", "tree", "account/below", "--root"]).await;
+    assert_eq!(root, "account/below ◀  k=2\n", "the tree starts at the highest actor read");
+}
+
+/// `--root` follows at most 64 parents up: a deeper actor fails with exit code 1; 64 are followed.
+#[tokio::test]
+async fn get_tree_from_the_root_fails_past_64_parents() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/c", "--state", "{}"]).await;
+    let deepen = ["send", "account/c", "--type", "Deepen", "--payload", r#"{"depth":65}"#];
+    cicada(&s, &deepen).await;
+    let deepest = format!("account/c{}", "d".repeat(65));
+    for _ in 0..200 {
+        if cicada_in(&no_config(), &["--server", &s, "get", "actor", &deepest]).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let error = cicada_fails(&s, &["get", "tree", &deepest, "--root"]).await;
+    assert!(error.contains("more than 64 parents"), "{error}");
+    let below_64 = format!("account/c{}", "d".repeat(64));
+    let tree = cicada(&s, &["get", "tree", &below_64, "--root", "--max", "1"]).await;
+    assert_eq!(tree, "account/c\n… stopped at 1 actors; raise --max\n", "64 parents up is the top");
+}
+
 #[tokio::test]
 async fn a_listing_shows_one_page_unless_all() {
     let s = server().await;
@@ -864,6 +1070,13 @@ async fn the_hints_the_help_and_the_usage_errors_name_the_binary_as_it_was_calle
         panic!("a usage error")
     };
     assert!(usage.contains("unrecognized subcommand 'nope'") && usage.contains("Usage: myapp"), "{usage}");
+    let twice = ["myapp", "get", "actors", "--label", "repo=a", "--label", "repo=b"];
+    let Err(AppError::Usage(usage)) = run(App::new(), &no_config(), &twice).await else { panic!("a usage error") };
+    assert!(
+        usage.contains("given twice") && usage.contains("Usage: myapp get actors"),
+        "the check of the labels too: {usage}"
+    );
+    assert!(!usage.contains("cicada"), "{usage}");
 
     let env = Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/c.toml".to_owned())]);
     let current = run(App::new(), &env, &["myapp", "config", "current-context"]).await.unwrap_err().to_string();

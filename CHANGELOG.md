@@ -9,7 +9,20 @@ moves: a correction is a new version.
 
 ## 0.36.1 — unreleased
 
-Opens of the same new SQLite file at the same moment all succeed.
+Opens of the same new SQLite file at the same moment all succeed. `cicada get tree` prints an actor and everything
+under it, with the labels each actor adds to its parent's.
+
+### Added
+
+- `cicada-app`: `cicada get tree <type/key>` prints the actor and every actor under it, one line per actor with
+  box-drawing branches, children in address order, and after each address the labels whose value differs from its
+  parent's (all of them on the first line). It walks the existing children route and reads each child for its labels,
+  at most 8 at once; the server does not change. `--max` (500 by default) counts the actors read in all: the walk stops
+  there, says so on its last line, and still exits 0. `--root` starts at the top of the actor's parents (at most 64
+  up), reads the actor's own branch before its siblings so that `--max` does not hide it, and marks it with `◀`. A
+  child gone between the listing and its read shows `(gone)`. `-o json` and `-o yaml` give one nested object
+  `{address, labels, children}` with every label, `gone`, `given` and `stopped` when true. An absent actor fails with
+  exit code 1, as `get actor` does. Covered by the `get_tree_` tests of `tests/cli.rs`.
 
 ### Fixed
 
@@ -23,6 +36,9 @@ Opens of the same new SQLite file at the same moment all succeed.
   Covered by `opens_of_a_new_file_at_once_all_succeed` (`CICADA_OPEN_RACE_FILES` raises its count),
   `a_busy_try_runs_again_and_none_starts_after_the_timeout`, `an_error_that_is_not_busy_ends_the_tries_at_once` and
   `an_open_of_a_file_locked_past_the_busy_timeout_fails_as_unavailable` in `crates/cicada/src/tests/sqlite/open_race.rs`.
+- `cicada-app`: the usage error of the `--label` check of `create actor` and `get actors` (a name given twice, more
+  than 16 labels) named `cicada` in its usage line instead of the binary as it was called; it now names the host's
+  binary and the subcommand, as clap's own errors do.
 
 ## 0.36.0 — 2026-12-12
 

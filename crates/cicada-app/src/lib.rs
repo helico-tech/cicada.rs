@@ -65,6 +65,7 @@ mod operator;
 mod output;
 mod settings;
 mod tokens;
+mod tree;
 #[cfg(feature = "tui")]
 mod tui;
 

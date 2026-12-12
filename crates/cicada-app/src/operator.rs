@@ -187,6 +187,10 @@ async fn get_command(
             });
             list(out, format, &items.await?)
         }
+        Get::Tree { actor, max, root } => {
+            let max = usize::try_from(max).unwrap_or(usize::MAX);
+            crate::tree::Tree::read(client, &actor, max, root).await?.write(out, format)
+        }
         Get::Mailbox { actor, page } => {
             let actor = &actor;
             let items = pages(page, |c| async move {

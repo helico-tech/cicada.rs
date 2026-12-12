@@ -8,7 +8,7 @@ use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
 use cicada::{ActorAddress, WatchTarget};
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::output::Format;
 
@@ -138,6 +138,22 @@ pub enum Get {
         /// Paging.
         #[command(flatten)]
         page: Page,
+    },
+    /// One actor and every actor under it, as a tree.
+    ///
+    /// A line per actor, children in address order, each with the labels whose value differs from its parent's (the
+    /// first line: all its labels). `-o json` and `-o yaml` give one nested object with every label of each actor.
+    Tree {
+        /// The actor, `type/key`.
+        #[arg(value_parser = address)]
+        actor: ActorAddress,
+        /// The most actors to read, in all; the walk stops there and its last line says so.
+        #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(1..))]
+        max: u32,
+        /// Start at the top: follow the actor's parents up first (at most 64), read its branch before its siblings,
+        /// and mark it with ◀ (`given: true` in JSON).
+        #[arg(long)]
+        root: bool,
     },
     /// The pending messages of one actor, in delivery order.
     Mailbox {
@@ -477,15 +493,19 @@ fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String
 
 impl Cli {
     /// Checks what clap cannot see one value at a time: the `--label`s of `create actor` and `get actors` together, at
-    /// most 16 and each name once. Its error is a usage error, as one of clap is.
-    pub(crate) fn check(&self) -> Result<(), clap::Error> {
-        let pairs = match &self.command {
-            Command::Create(Create::Actor { labels, .. }) | Command::Get(Get::Actors { labels, .. }) => labels,
+    /// most 16 and each name once. Its error is a usage error, as one of clap is, with the usage of the subcommand in
+    /// `command`, the command line that parsed `self`, so that it names the binary as it was called.
+    pub(crate) fn check(&self, command: &clap::Command) -> Result<(), clap::Error> {
+        let (pairs, path) = match &self.command {
+            Command::Create(Create::Actor { labels, .. }) => (labels, ["create", "actor"]),
+            Command::Get(Get::Actors { labels, .. }) => (labels, ["get", "actors"]),
             _ => return Ok(()),
         };
-        labels(pairs)
-            .map(drop)
-            .map_err(|e| Self::command().error(clap::error::ErrorKind::ValueValidation, format!("--label: {e}")))
+        labels(pairs).map(drop).map_err(|e| {
+            let sub = command.find_subcommand(path[0]).and_then(|c| c.find_subcommand(path[1]));
+            let mut sub = sub.cloned().unwrap_or_else(|| command.clone());
+            sub.error(clap::error::ErrorKind::ValueValidation, format!("--label: {e}"))
+        })
     }
 
     /// The labels of `pairs`, which [`Self::check`] accepted, as a map.
@@ -561,7 +581,7 @@ mod tests {
 
     /// Parses `args` as the binary does: clap, then [`Cli::check`].
     fn parsed(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(args).and_then(|cli| cli.check().map(|()| cli))
+        Cli::try_parse_from(args).and_then(|cli| cli.check(&Cli::command()).map(|()| cli))
     }
 
     /// `get actors --label` repeats and splits at the first `=`, as `create actor --label` does; a bad one is a usage
