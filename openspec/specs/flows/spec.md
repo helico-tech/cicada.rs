@@ -30,8 +30,8 @@ DeserializeOwned and Send. The String SHALL be the external idempotency key. Ste
 
 ### Requirement: Run state has a stable journal representation
 
-FlowState SHALL contain input, journal, status, armed, replies, cleanup, output and failure. Defaults SHALL be empty
-journals/lists, running, null armed and no output or failure. The contract SHALL include step/sleep/send/wait entries,
+FlowState SHALL contain input, journal, status, armed, replies, cleanup, output, failure and removes_at. Defaults SHALL
+be empty journals/lists, running, null armed and no output, failure or removal time. The contract SHALL include step/sleep/send/wait entries,
 each with an optional `at` (ADR 0093), and running/cancelling/done/cancelled/failed status (ADR 0044, ADR 0080).
 FlowMsg and reply values follow "Flow messages and reply values keep their wire rules".
 
@@ -73,9 +73,9 @@ FlowMsg and reply values follow "Flow messages and reply values keep their wire 
 
 #### Scenario: An upgrade
 
-- **WHEN** a flow type is registered with its contract of an earlier release, and a host of this release starts with
-  the same type name
-- **THEN** its start fails with a contract conflict, although the states saved by that release still decode
+- **WHEN** a flow type is registered with its contract of an earlier release, with base version 0, and a host of this
+  release starts with the same type name
+- **THEN** its contract replaces the registration, and the states saved by that release decode and run on
 
 ### Requirement: Journal and status invariants are validated
 
@@ -238,7 +238,7 @@ correlation. An operation SHALL never cancel its current message id.
 ### Requirement: Completed and stalled runs use ordinary controls
 
 Main completion SHALL set status done and armed null; done, cancelled and failed runs SHALL ignore Continue and remain
-until deletion. Cancelling a pending continuation message, purging it, or its failing for good for any cause other than
+until deletion, or until their removal when the flow has a keep. Cancelling a pending continuation message, purging it, or its failing for good for any cause other than
 the flow code's error SHALL leave saved progress available; another public Continue SHALL recover a running or cancelling run in
 its active phase, resetting attempts by arming a fresh message. Ordinary watches, pause, resume, delete and claim-limit
 semantics SHALL apply. The runner SHALL install no watch of its own.
@@ -263,13 +263,13 @@ semantics SHALL apply. The runner SHALL install no watch of its own.
 #### Scenario: Failed run
 
 - **WHEN** a run ended failed and the host sends Continue
-- **THEN** no flow code runs, its status and reason stay, and a new job requires a new run key
+- **THEN** no flow code runs, its status and reason stay, and a new job requires a new run key while the run exists
 
 #### Scenario: Cancelled flow differs from a cancelled message
 
 - **WHEN** successful cleanup has committed cancelled status and the host sends Continue
 - **THEN** normal work does not resume and the retained journal remains readable
-- **AND** a new job requires a new run key
+- **AND** a new job requires a new run key while the run exists
 
 ### Requirement: Step keys and replay obligations are explicit
 
@@ -483,12 +483,18 @@ code guarded by `!step.replaying()` runs once per point of a run, at least once.
 ### Requirement: A run starts with one typed call
 
 `FlowRun::<F>::initial` SHALL build the initial state typed by the flow. `FlowRun::start` and `FlowRun::start_in`
-SHALL create the run with it and send `Continue`, and SHALL be safe to repeat.
+SHALL create the run with it and send `Continue`, and SHALL be safe to repeat while the run exists. After a run's
+removal, a start with its key SHALL create a new run.
 
 #### Scenario: Started twice
 
 - **WHEN** a caller calls `run.start(api, input)` twice
 - **THEN** the run is created once, runs once to its end, and the second call reports that it existed
+
+#### Scenario: Started again after the removal
+
+- **WHEN** a run with a keep was removed, and a caller calls `run.start(api, input)` with its key
+- **THEN** a new run is created and runs from its first step
 
 ### Requirement: A run's state gives its outcome
 
@@ -574,9 +580,10 @@ with the old contract from running a flow type next to ones with the new.
 
 #### Scenario: An upgrade
 
-- **WHEN** a flow type is registered with its contract of an earlier release, and a host of this release starts with
-  the same type name
-- **THEN** its start fails with a contract conflict, so old and new code never run the type together
+- **WHEN** a flow type is registered with an earlier release's contract at a lower base version, and a host of this
+  release starts with the same type name
+- **THEN** its contract replaces the registration, and a node with the old contract claims no more turns of the type,
+  so old and new code never run the type together
 
 ### Requirement: A journal entry keeps the time of its turn
 
@@ -873,3 +880,52 @@ the target under `{id}:cancel` and wait with `timeout` under `{id}:wait`; when `
 
 - **WHEN** `FlowDone`, `FlowCancelled` and `FlowFailed` outcomes of the run `verify/v1` are read
 - **THEN** `run()` returns `verify/v1` for each
+
+### Requirement: An ended run removes itself after its keep
+
+A flow SHALL have `keep(&self) -> Option<Duration>`, `None` by default. With a keep, the turn that sends an ended run's
+outcome, or the turn that ends a run without a route, SHALL send the run a `FlowMsg::Remove` at the turn's time plus
+the keep and save that instant as `removes_at`. A run whose route is a flow's, and a keep that ends after the last
+instant, SHALL arm nothing.
+
+#### Scenario: A done run is removed after its keep
+
+- **WHEN** a flow with a keep of 30 days ends done and its actor caller gets the outcome
+- **THEN** the run's `removes_at` is 30 days after that turn, and after 30 days the run and its children are gone
+- **AND** the run's watchers get `Stopped`
+
+#### Scenario: No keep keeps the run
+
+- **WHEN** a flow without a keep ends
+- **THEN** nothing is armed and the run stays
+
+#### Scenario: A run a flow requested stays
+
+- **WHEN** a parent flow requests a child run whose flow has a keep, and the child ends
+- **THEN** the child arms nothing, and the parent's cleanup can still send it `Cancel`
+- **AND** the child is deleted with its parent
+
+#### Scenario: Children go with the run
+
+- **WHEN** a run with a keep ends while a child of it still works, and the keep passes
+- **THEN** the child is deleted with the run, without its cleanup
+
+### Requirement: Remove acts only when it is due
+
+`FlowMsg::Remove` SHALL stop the run with its descendants only when `removes_at` is set and the turn's time is at or
+after it; otherwise it SHALL change nothing. A removal that was lost SHALL leave the run until it is deleted.
+
+#### Scenario: A Remove sent by hand
+
+- **WHEN** a host sends `Remove` to a running run, or to an ended run without `removes_at`
+- **THEN** the run and its state do not change, and an outcome still to be sent is still sent
+
+#### Scenario: A purged removal
+
+- **WHEN** an operator purges an ended run's pending `Remove`
+- **THEN** the run stays with its `removes_at`, until it is deleted
+
+#### Scenario: The keep changes later
+
+- **WHEN** a run armed its removal with a keep of 30 days, and the host's keep becomes 7 days
+- **THEN** the run is removed 30 days after its end

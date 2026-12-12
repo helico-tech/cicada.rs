@@ -33,6 +33,8 @@ of flows wants the same first list, and it should not need code. The owner agree
 From the code review of `flow-keep` (2026-12-12), in `crates/cicada-actors/src/flow.rs`: three rustdoc lines (near
 291, 336 and 365) run to 138–149 columns and want rewrapping at 120; the rustdoc of the `FlowMsg` type names its
 messages but not `Remove` (only the variant's own rustdoc does).
+The rustdoc of `Flow::keep` (near line 128) ends "A run that ended before 0.35.0 has no removal: delete it."; it
+must skip a run whose saved route belongs to a flow (`reply.run` set), as `docs-handoff.md` of `flow-keep` says.
 
 ## Out of scope
 

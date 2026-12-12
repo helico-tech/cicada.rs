@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Proposed for `flow-keep`. Adds a message and a state field to every flow's contract ([ADR 0031](0031-durable-flows.md) and [ADR 0081](0081-a-flow-run-as-the-target-of-a-request.md)) and raises
+Accepted (2026-12-12, `flow-keep`, 0.35.0). Adds a message and a state field to every flow's contract ([ADR 0031](0031-durable-flows.md) and [ADR 0081](0081-a-flow-run-as-the-target-of-a-request.md)) and raises
 Cicada's base version of flows to 1 ([ADR 0100](0100-a-version-per-type.md)). Every guarantee stays as it is.
 
 ## Context
@@ -23,7 +23,8 @@ store and each of its lists grow with every run. Kubernetes removes a finished j
   removed run would reject the caller's commit. A child goes with its caller.
 - `Remove` stops the run, with its children and their mailboxes, only when `removesAt` is set and due; otherwise it
   changes nothing. A lost `Remove` leaves the run until it is deleted.
-- Runs that ended before get no removal; a host deletes them. `Continue` is unchanged.
+- Runs that ended before get no removal; a host deletes them, except a run whose saved route belongs to a flow, as
+  that flow's cleanup may still send it `Cancel`. `Continue` is unchanged.
 - Once a run is gone, its key may start a new run; its step keys repeat the old ones.
 - `FlowMsg` and `FlowState` change, so `FLOW_VERSION` becomes 1: every flow replaces its registration in a rolling
   upgrade, with no host action. Cicada promises that it reads every flow state saved since 0.17.
