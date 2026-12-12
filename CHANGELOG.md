@@ -13,7 +13,10 @@ moves: a correction is a new version.
 (ADR 0097). It reads `/in/run.json`, checks out a Git commit into `/work`, gives Claude Code a config folder of the
 run's own, runs the harness with each event as one capped JSON line on stdout and every stored event whole in
 `/out/transcript.jsonl`, kills what the program left, keeps Claude Code's session, checks `/out/result.json` against the
-run's schema, and writes `/out/end.json` last, with an exit code per outcome. An event cut to fit a stdout line says
+run's schema, and writes `/out/end.json` last, with an exit code per outcome. Claude Code gets the sandbox's built-in
+tools from `cicada-sandbox mcp`, a local MCP server: `submit_result` checks the answer against the run's schema at once,
+so the agent can fix it in the same run, `report_progress` becomes a `progress` event, and `add_artifact` keeps a file
+of `/work` in `/out/artifacts`. An event cut to fit a stdout line says
 so with `AgentEvent::cut`. A reader now keeps a known event kind with fields it does not know, and a harness kills what
 its program left as soon as the program exits. No other Cicada crate changes, and nothing changes on the wire of the
 nodes.
@@ -68,6 +71,26 @@ its catalog names. The ready-made policy, `Catalog`, comes from plain config. It
   `default-features = false`. `nix` gets its `process` feature. Covered by `tests/runner.rs`, which runs the binary through every
   scenario of the change's spec, and the unit tests of `src/runner.rs` and `src/run_file.rs`.
 - `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` has no other Cicada crate in its tree.
+- `cicada-sandbox`: the command `cicada-sandbox mcp [--in /in] [--out /out] [--work /work]` (`mcp::Server`), Claude
+  Code's local MCP server over stdio, one JSON-RPC 2.0 message per line: `initialize` (the client's protocol version
+  when it is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25`, else the latest), `ping`, `tools/list` and
+  `tools/call`; `-32601` for another method, `-32602` for an unknown tool, `-32700` for a line that is not JSON, and no
+  answer to a notification. Its tools touch only the run's own files. `submit_result {result}` lists the run's output
+  schema under `result`, without `$schema` and `$id` and with every local `$ref` pointing inside it
+  (`#/$defs/Step` becomes `#/properties/result/$defs/Step`); it checks `result` against the schema of `run.json` and
+  writes a valid one to `/out/result.json` (through `/out/.result.json.partial`, which the runner removes when one is
+  left), the last valid call winning; an invalid one is a tool error naming its first 20 problems, and nothing is
+  written. `report_progress {message}` takes 1 to 2,000 characters and answers `ok`. `add_artifact {path, name?}`
+  copies a regular file at or below `/work`, symlinks resolved, to `/out/artifacts/<name>`: a name of 1 to 100
+  characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, a file of at most 10 MiB, at most 100 files, and a name used
+  again replaces its file; these rules keep an agent tidy and are no security boundary. The runner registers the
+  server as `cicada` for Claude Code (`--mcp-config` with a config of its own, and `--strict-mcp-config`, so no other
+  server of the image counts), emits a `progress` event of `out` with the message, the call's item and the result's
+  parent after each result without an error of `mcp__cicada__report_progress`, and, with an output schema, ends Claude
+  Code's `CLAUDE.md` with a line that the answer goes through `submit_result`. The check of a value runs on a thread
+  with a 64 MiB stack, shared with the runner's check of the result. `schemars` becomes a dev-dependency. Covered by
+  the unit tests of `src/mcp.rs` and by `the_runner_registers_the_server`, `a_progress_report`, `a_refused_report` and
+  `a_partial_result_left_behind_is_removed` in `tests/runner.rs`.
 - `cicada-agents`: `RunSpec`, camelCase JSON that fails to parse with an unknown field: `harness` (`claudeCode`
   with `model` and `maxTurns`, or `command` with `argv`), `image` and `mounts` as catalog names, `prompt`,
   `instructions` and `inputs` (a file name to its text), `skills` (a skill name to its files), `checkout` (`mount`,
