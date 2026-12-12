@@ -71,5 +71,11 @@ with the container.
 
 #### Scenario: No way out
 
-- **WHEN** a command run on Docker tries to reach a public host
-- **THEN** the connection fails, and after the run its network is gone
+- **WHEN** a command run on Docker opens a TCP connection to a public address
+- **THEN** its container is attached to its run's network and no other, the connection fails, and after the run the
+  network is gone
+
+#### Scenario: A run saved before the upgrade
+
+- **WHEN** a node of this version takes over a run whose container request was saved without a network
+- **THEN** the container keeps no network, and no network is ensured or removed
