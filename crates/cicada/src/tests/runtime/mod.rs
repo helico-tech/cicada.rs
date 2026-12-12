@@ -26,6 +26,7 @@ mod shutdown_and_isolation;
 mod startup;
 mod turn_outcomes;
 mod turn_structure;
+mod type_versions;
 mod typed_effects;
 mod unhandled;
 mod value_depth;

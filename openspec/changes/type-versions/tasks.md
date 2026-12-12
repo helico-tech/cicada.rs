@@ -23,7 +23,7 @@ Built after `actor-label-filter` landed: migration 13 follows its 12.
   `next_due_at` with an old hash admit and count nothing while other types go on; upgrade tests that a schema-12
   database opens at 13 with types at 1 and 0, for SQLite and PostgreSQL. Run `cargo test -p cicada --all-features`
   with `CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada`.
-- [ ] 3. **The start.** Decision 2's start check: a node's start (`runtime/system.rs`, about line 586) and a worker's
+- [x] 3. **The start.** Decision 2's start check: a node's start (`runtime/system.rs`, about line 586) and a worker's
   (`runtime/worker.rs`, about line 369) read the registry and apply the rule to every hosted type before registering
   any; one conflict fails the start naming the type and the rule, and writes nothing; a replace is logged at info;
   versions out of bounds fail the start. `RegisterContractResult` gains `Replaced { previous }`. Verify: runtime tests

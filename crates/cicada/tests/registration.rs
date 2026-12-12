@@ -208,6 +208,36 @@ async fn a_conflicting_registration_changes_nothing() {
     }
 }
 
+/// Scenario: A newer version replaces the registration, with or without an actor of the type; an out-of-bounds
+/// version is an invalid contract.
+#[tokio::test(start_paused = true)]
+async fn a_newer_version_replaces_the_registration_and_names_the_previous_one() {
+    for with_actor in [false, true] {
+        let system = ActorSystem::builder(Store::memory()).build();
+        registered(system.register_contract(&generated()).await.unwrap());
+        if with_actor {
+            system.create(&counter(), &CounterState::default()).await.unwrap();
+        }
+        let newer = contract_of::<OtherCounter>().unwrap().versioned(2, 0);
+        let RegisterContractResult::Replaced { registered, previous } = system.register_contract(&newer).await.unwrap()
+        else {
+            panic!("a higher version replaces")
+        };
+        assert_eq!(registered.definition, newer.to_type_def(), "{with_actor}");
+        assert_eq!(previous.definition, generated().to_type_def(), "{with_actor}");
+        assert_eq!(system.types().await.unwrap()[0].definition.version, 2);
+        let RegisterContractResult::Conflict { reason, .. } = system.register_contract(&generated()).await.unwrap()
+        else {
+            panic!("a lower version conflicts")
+        };
+        assert!(reason.contains("version 2 is registered, this contract has 1"), "{reason}");
+    }
+    let system = ActorSystem::builder(Store::memory()).build();
+    let why = invalid(system.register_contract(&generated().versioned(0, 0)).await.unwrap());
+    assert!(why.contains("VERSION 0 is out of bounds"), "{why}");
+    assert!(system.types().await.unwrap().is_empty());
+}
+
 /// Scenario: A peer replaces descriptions after deletion. Both systems have populated caches.
 #[tokio::test(start_paused = true)]
 async fn a_peer_that_registers_again_with_new_descriptions_is_seen_by_every_system() {
