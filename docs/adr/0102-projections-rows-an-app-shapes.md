@@ -36,4 +36,4 @@ actor is gone, rows made from several actors, sums and counts.
 - Migration 14 adds `projections`, `projection_sources` and `projection_rows`; additive.
 - Each node that declares a projection does its work; many nodes repeat it. A lease can come later.
 - Every delete of an actor also deletes its projection data.
-- A projection an app no longer declares keeps its rows until an operator removes them (`projection-api`).
+- A projection an app no longer declares keeps its rows until an operator removes them (`projection-remove`).

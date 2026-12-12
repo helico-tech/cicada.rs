@@ -30,9 +30,9 @@ the commit (T2), and that the rows of a removed actor go with it (H1).
           &["sigrid.repo"]
       }
 
-      async fn rows(&self, repo: &ActorSnapshot) -> Result<Rows<FindingRow>, HandlerError> {
+      async fn rows(&self, repo: &SourceActor) -> Result<Rows<FindingRow>, HandlerError> {
           let state: RepoState = serde_json::from_value(repo.state.clone())?;
-          // .row(key, order, row): the key is unique within the projection, the order sorts the list
+          // .row(key, order, row): the key is unique within its actor, the order sorts the list
           Ok(state.findings.iter().fold(Rows::new(), |rows, f| rows.row(&f.id, f.severity, FindingRow::of(f))))
       }
   }

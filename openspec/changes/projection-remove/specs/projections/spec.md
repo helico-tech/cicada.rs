@@ -1,26 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: An operator removes a projection no node declares
+### Requirement: The store removes every version of a projection
 
-`DELETE /projections/{name}` SHALL remove every version of the projection, its rows, source rows and version rows, in
-one transaction, and SHALL be refused with 409 while the serving node declares it.
-
-#### Scenario: A projection no longer declared
-
-- **WHEN** an operator runs `cicada delete projection old-findings` and the node does not declare it
-- **THEN** its rows, source rows and versions are gone, and the command prints the count of versions removed
-
-#### Scenario: A projection the node declares
-
-- **WHEN** the serving node declares `code-findings` and an operator deletes it
-- **THEN** the answer is 409 and nothing is removed
-
-#### Scenario: An unknown projection
-
-- **WHEN** no version of the name exists
-- **THEN** the answer is 404
+`remove_projection` SHALL delete every version of a projection, its rows, source rows and version rows, in one
+transaction, waiting on PostgreSQL for a completion of the same name in progress.
 
 #### Scenario: A removal during a completion
 
 - **WHEN** a removal and a completion of the same projection run at once on PostgreSQL
 - **THEN** one waits for the other, and no rows of a removed version remain
+
+#### Scenario: Removed while another node declares it
+
+- **WHEN** a projection is removed through a node that does not declare it while another node runs it
+- **THEN** the other node's next scan builds the version again and completes it

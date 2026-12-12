@@ -20,6 +20,11 @@ In the change loop on 2026-12-12, under the owner's standing yes (`design.md`, d
 of which nodes declare a projection; the route refuses only while the serving node declares it, and a node that still
 declares it builds it again.
 
+## Out of scope
+
+- Listing projections that no node declares: an operator removes a name it knows (round 1, Q1).
+- Refusing a removal while another node declares the projection: no store record of it.
+
 ## Order
 
 After `projection-api`. Before `sandbox-door`.

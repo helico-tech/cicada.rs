@@ -23,6 +23,11 @@ and no actor failing.
 - **THEN** reads serve version 1 until a scan of version 2 finds nothing behind, which completes it and removes
   version 1
 
+#### Scenario: Steady commits do not hold a rebuild back
+
+- **WHEN** a scan of a new version replaces every actor it found behind while other source actors keep committing
+- **THEN** the version is completed at the end of that scan
+
 #### Scenario: An older node stops
 
 - **WHEN** a node declares version 1 while version 2 is complete
@@ -37,6 +42,11 @@ second to 5 minutes, SHALL NOT hold up other actors, and SHALL keep its version 
 
 - **WHEN** `rows` fails for one of three source actors
 - **THEN** the other two get their rows, the failing one keeps its old rows, and the status counts one failing actor
+
+#### Scenario: A key given twice
+
+- **WHEN** `rows` gives two rows with the same key for one actor
+- **THEN** that actor counts as failing and keeps its old rows, and the scan goes on with the next actor
 
 #### Scenario: A failing actor holds back completion
 
@@ -57,6 +67,11 @@ built when none is complete, filtered on declared fields by equality, in its ord
 
 - **WHEN** an app reads with a filter name the projection does not declare
 - **THEN** the read fails with `OpError::Invalid`
+
+#### Scenario: Before the first write
+
+- **WHEN** an app reads a projection that no node has written yet
+- **THEN** the page is empty and says `complete: false`
 
 #### Scenario: Nothing complete yet
 
