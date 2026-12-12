@@ -1,0 +1,21 @@
+# Proposal
+
+## Why
+
+Only a Claude Code run has a door, so a `command` run cannot use an egress profile (`sandbox-egress-run` refuses it
+with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with network before the agent's run, such as
+`npm ci`. Split from `sandbox-egress-run` on 2026-12-12, for when a host asks.
+
+## What Changes
+
+- The door's LLM part becomes optional in `DoorFile`: a door with egress only serves the proxy.
+- A `command` run with a profile gets a door with its hosts, and no key or budget.
+- `egress.harness` goes away.
+
+## Order
+
+After `flow-runs-projection`.
+
+## Impact
+
+Crates: cicada-agents, cicada-sandbox, cicada-e2e.

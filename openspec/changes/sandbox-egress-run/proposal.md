@@ -14,9 +14,11 @@ them: the node gives the door the profile's hosts, and the agent's programs send
 - The run's end reports the door's egress counts (tunnels, refused hosts).
 - E2E: a listed host passes, an unlisted host and a private address are refused.
 
-## To decide
+## Decided
 
-- Whether a `command` run with an egress profile gets a door (today only a Claude Code run has one).
+In `design.md`, in the change loop (2026-12-12): only a Claude Code run gets egress (a `command` run with a profile is
+refused, `sandbox-door-command` later); all four proxy variables; `NO_PROXY` with the door's host for every run with a
+door; WebFetch's preflight off in every run; the end's own `egress`.
 
 ## Findings to take
 
