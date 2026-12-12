@@ -29,6 +29,7 @@ use crate::change::ActorChanges;
 use crate::contract::Contract;
 use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
+use crate::projection::{self, Declared, Projection, ProjectionStatus, RowsQuery, Runner, Work};
 use crate::schema::SchemaCheck;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
@@ -95,17 +96,24 @@ fn node_details(hostname: Option<String>, label: Option<String>) -> NodeDetails 
     NodeDetails { hostname, cicada_version: Some(env!("CARGO_PKG_VERSION").to_owned()), label }
 }
 
-/// The warning for a store pool smaller than a node's `concurrency` plus 4: the connections its turns, renewals and
-/// background calls need at once. `None` when the store has no pool or the pool is large enough.
-fn pool_warning(pool: Option<u32>, concurrency: usize) -> Option<String> {
+/// The warning for a store pool smaller than a node's `concurrency` plus 4 plus one per declared projection: the
+/// connections its turns, renewals, background calls and projection runners need at once. A node that hosts no type
+/// runs no turns, so its concurrency does not count. `None` when the store has no pool or the pool is large enough.
+fn pool_warning(pool: Option<u32>, concurrency: usize, hosts_types: bool, projections: usize) -> Option<String> {
     let pool = pool?;
-    let needed = concurrency.saturating_add(4);
+    let turns = if hosts_types { concurrency } else { 0 };
+    let needed = turns.saturating_add(4).saturating_add(projections);
     if usize::try_from(pool).is_ok_and(|pool| pool >= needed) {
         return None;
     }
+    let mut parts =
+        if hosts_types { format!("concurrency {concurrency} + 4") } else { "no hosted types: 4".to_owned() };
+    if projections > 0 {
+        parts.push_str(&format!(" + {projections} projections"));
+    }
     Some(format!(
-        "The PostgreSQL pool has {pool} connections, fewer than the {needed} this node needs (concurrency {concurrency} \
-         + 4): lease renewals can wait for a connection and turns can be lost. Raise the pool \
+        "The PostgreSQL pool has {pool} connections, fewer than the {needed} this node needs ({parts}): lease renewals \
+         can wait for a connection and turns can be lost. Raise the pool \
          (PostgresOptions::max_pool_size, or --store-pool-size / CICADA_STORE_POOL_SIZE in cicada-app) or lower the \
          concurrency (NodeConfig::concurrency, or --concurrency / CICADA_CONCURRENCY in cicada-app)."
     ))
@@ -435,6 +443,7 @@ pub struct ActorSystemBuilder {
     config: NodeConfig,
     hosted: Vec<Arc<dyn HostedActor>>,
     observers: Observers,
+    projections: Vec<Arc<dyn Declared>>,
 }
 
 impl ActorSystemBuilder {
@@ -449,6 +458,14 @@ impl ActorSystemBuilder {
     /// an `Arc` to keep a handle.
     pub fn observe(mut self, observer: impl TurnObserver) -> Self {
         self.observers.push(Arc::new(observer));
+        self
+    }
+
+    /// Declares `projection` on this node (ADR 0102; see [`crate::projection`]): once started, the node keeps its rows
+    /// current, whether or not it hosts the source types. [`ActorSystem::initialize`] refuses a name or a filter the
+    /// store's bounds refuse, a `VERSION` of 0, a source that is no type name and a name declared twice.
+    pub fn project<P: Projection>(mut self, projection: P) -> Self {
+        self.projections.push(projection::declare(projection));
         self
     }
 
@@ -469,6 +486,7 @@ impl ActorSystemBuilder {
                 hostname,
                 hosted: self.hosted,
                 observers: self.observers,
+                projections: self.projections,
                 resolver,
                 initialized: OnceCell::new(),
                 lifecycle: Mutex::new(Lifecycle::default()),
@@ -487,6 +505,8 @@ struct Initialized {
     types: BTreeSet<TypeName>,
     /// Each hosted type with the hash of this node's contract: a claim admits only that registration (ADR 0100).
     hashes: BTreeMap<TypeName, String>,
+    /// Each declared projection's work.
+    projections: Vec<Arc<Work>>,
 }
 
 #[derive(Default)]
@@ -498,6 +518,9 @@ struct Lifecycle {
     /// Stops the heartbeat of this node's row; awaited on stop so that no heartbeat follows the row's removal.
     node_stop: CancellationToken,
     node_heartbeat: Option<JoinHandle<()>>,
+    /// Stops the projection runners, and aborts the call of `rows` under way.
+    projections_stop: CancellationToken,
+    projections: Vec<JoinHandle<()>>,
 }
 
 struct Inner {
@@ -507,6 +530,7 @@ struct Inner {
     hostname: Option<String>,
     hosted: Vec<Arc<dyn HostedActor>>,
     observers: Observers,
+    projections: Vec<Arc<dyn Declared>>,
     resolver: Arc<TypeResolver>,
     initialized: OnceCell<Arc<Initialized>>,
     lifecycle: Mutex<Lifecycle>,
@@ -519,8 +543,9 @@ struct Inner {
     workers_recorded: std::sync::Mutex<HashMap<NodeId, Instant>>,
 }
 
-/// A node: hosts actor types (registers their contracts and runs their turns through a dispatch loop) and offers every
-/// HTTP operation in-process. A node that hosts no types is send-only. Cheap to clone: clones share the node.
+/// A node: hosts actor types (registers their contracts and runs their turns through a dispatch loop), keeps the rows of
+/// the projections it declares current, and offers every HTTP operation in-process. A node that hosts no types runs no
+/// turns. Cheap to clone: clones share the node.
 ///
 /// ```no_run
 /// # async fn example(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
@@ -560,7 +585,13 @@ impl fmt::Debug for ActorSystem {
 impl ActorSystem {
     /// A builder for a node on `store`.
     pub fn builder(store: Store) -> ActorSystemBuilder {
-        ActorSystemBuilder { store, config: NodeConfig::default(), hosted: Vec::new(), observers: Observers::default() }
+        ActorSystemBuilder {
+            store,
+            config: NodeConfig::default(),
+            hosted: Vec::new(),
+            observers: Observers::default(),
+            projections: Vec::new(),
+        }
     }
 
     /// The store, for the tests of this crate.
@@ -603,7 +634,8 @@ impl ActorSystem {
 
     // ---- life cycle ----
 
-    /// Validates the hosted types and the configuration and registers every hosted type's contract. Idempotent.
+    /// Validates the hosted types, the declared projections and the configuration and registers every hosted type's
+    /// contract. Idempotent.
     pub async fn initialize(&self) -> Result<(), StartError> {
         self.initialized().await.map(|_| ())
     }
@@ -619,6 +651,7 @@ impl ActorSystem {
             problems
                 .extend(hosted.problems().into_iter().map(|p| StartProblem::Other(format!("{}: {p}", hosted.name()))));
         }
+        problems.extend(projection::problems(&inner.projections).into_iter().map(StartProblem::Other));
         if !problems.is_empty() {
             return Err(StartError { problems });
         }
@@ -671,12 +704,14 @@ impl ActorSystem {
             wake: inner.wake.clone(),
             owner: inner.config.node_id.clone(),
         });
-        Ok(Arc::new(Initialized { executor, types: names, hashes }))
+        let projections =
+            inner.projections.iter().map(|p| Arc::new(Work::new(p.clone(), inner.store.clone()))).collect();
+        Ok(Arc::new(Initialized { executor, types: names, hashes, projections }))
     }
 
     /// Initializes (see [`Self::initialize`]) and starts the dispatch loop, the heartbeat of its node-table row, the
-    /// retention sweep and, when the store offers them, the collection of its wake-ups. Fails when the node was already
-    /// started or stopped.
+    /// retention sweep, one runner per declared projection and, when the store offers them, the collection of its
+    /// wake-ups. Fails when the node was already started or stopped.
     pub async fn start(&self) -> Result<(), StartError> {
         let mut lifecycle = self.inner.lifecycle.lock().await;
         if self.state() != NodeState::New {
@@ -687,12 +722,23 @@ impl ActorSystem {
         let init = self.initialized().await?.clone();
         let details = node_details(self.inner.hostname.clone(), self.inner.config.label.clone());
         self.inner.stopping.store(false, Ordering::SeqCst);
-        if !init.types.is_empty() {
-            if let Some(warning) = pool_warning(self.inner.store.pool_size(), self.inner.config.concurrency) {
+        let hosts_types = !init.types.is_empty();
+        if hosts_types || !init.projections.is_empty() {
+            let pool = self.inner.store.pool_size();
+            if let Some(warning) =
+                pool_warning(pool, self.inner.config.concurrency, hosts_types, init.projections.len())
+            {
                 tracing::warn!("{warning}");
                 #[cfg(test)]
                 POOL_WARNINGS.with(|warnings| warnings.borrow_mut().push(warning));
             }
+        }
+        for work in &init.projections {
+            let runner = Runner::new(work.clone(), Some(self.changes("")));
+            let stop = lifecycle.projections_stop.clone();
+            lifecycle.projections.push(tokio::spawn(runner.run(stop)));
+        }
+        if hosts_types {
             let this = self.clone();
             let tracker = lifecycle.tracker.clone();
             let cancel = lifecycle.cancel_turns.clone();
@@ -791,6 +837,13 @@ impl ActorSystem {
         }
         for task in lifecycle.background.drain(..) {
             task.abort();
+        }
+        lifecycle.projections_stop.cancel();
+        for runner in lifecycle.projections.drain(..) {
+            let abort = runner.abort_handle();
+            if timeout(cancel_timeout, runner).await.is_err() {
+                abort.abort();
+            }
         }
         lifecycle.node_stop.cancel();
         if let Some(heartbeat) = lifecycle.node_heartbeat.take() {
@@ -1462,6 +1515,45 @@ impl ActorSystem {
     /// that cares sets its own timeout.
     pub fn changes(&self, prefix: &str) -> ActorChanges {
         ActorChanges::new(self.inner.store.changes(), prefix)
+    }
+
+    /// A read of the rows of the projection `P` (ADR 0102; see [`crate::projection`]): set its filters and page, then
+    /// call [`RowsQuery::page`]. It reads the highest complete version, any node's, or `P::VERSION` as far as it is
+    /// built while none is complete, so it needs no declared projection.
+    pub fn rows<P: Projection>(&self) -> RowsQuery<P> {
+        RowsQuery::new(self.inner.store.clone())
+    }
+
+    /// The status of each projection this node declares, in the order declared: its version, the version reads serve,
+    /// whether it is building, complete or stopped, the actors its last scan found behind, and those failing.
+    pub async fn projections(&self) -> Result<Vec<ProjectionStatus>, OpError> {
+        let init = self.initialized().await?;
+        let mut statuses = Vec::with_capacity(init.projections.len());
+        for work in &init.projections {
+            statuses.push(work.status().await?);
+        }
+        Ok(statuses)
+    }
+
+    /// Runs one scan of each declared projection that is not stopped, in the caller's task and without hints, as
+    /// `TestActors` drives them; true when one wrote rows or completed its version.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn scan_projections(&self) -> Result<bool, OpError> {
+        let init = self.initialized().await?.clone();
+        let never = CancellationToken::new();
+        let mut worked = false;
+        for work in &init.projections {
+            if work.stopped() {
+                continue;
+            }
+            match Runner::new(work.clone(), None).scan(&never).await {
+                Ok(wrote) => worked |= wrote,
+                Err(projection::Halt::Superseded) => work.stop(),
+                Err(projection::Halt::Store(e)) => return Err(e.into()),
+                Err(projection::Halt::Cancelled) => {}
+            }
+        }
+        Ok(worked)
     }
 
     /// Sends a message (`POST /actors/{type}/{key}/messages`). Idempotent on the id within the retention window.
@@ -2177,11 +2269,11 @@ mod tests {
 
     #[test]
     fn a_pool_below_the_concurrency_plus_4_warns_with_both_numbers_and_the_settings() {
-        assert_eq!(pool_warning(None, 64), None, "a store without a pool never warns");
-        assert_eq!(pool_warning(None, usize::MAX), None);
-        assert_eq!(pool_warning(Some(68), 64), None, "exactly the concurrency plus 4");
-        assert_eq!(pool_warning(Some(u32::MAX), 64), None);
-        let warning = pool_warning(Some(67), 64).expect("one connection short");
+        assert_eq!(pool_warning(None, 64, true, 0), None, "a store without a pool never warns");
+        assert_eq!(pool_warning(None, usize::MAX, true, 0), None);
+        assert_eq!(pool_warning(Some(68), 64, true, 0), None, "exactly the concurrency plus 4");
+        assert_eq!(pool_warning(Some(u32::MAX), 64, true, 0), None);
+        let warning = pool_warning(Some(67), 64, true, 0).expect("one connection short");
         for part in [
             "has 67 connections",
             "the 68 this node needs",
@@ -2193,7 +2285,18 @@ mod tests {
         ] {
             assert!(warning.contains(part), "{part:?} in {warning:?}");
         }
-        let huge = pool_warning(Some(u32::MAX), usize::MAX).expect("no overflow");
+        let huge = pool_warning(Some(u32::MAX), usize::MAX, true, 1).expect("no overflow");
         assert!(huge.contains(&format!("the {} this node needs", usize::MAX)), "{huge}");
+    }
+
+    /// Projections, decision 5: one connection per declared projection, also on a node that hosts no type.
+    #[test]
+    fn each_projection_needs_one_connection_more_and_a_node_without_types_needs_no_concurrency() {
+        assert_eq!(pool_warning(Some(70), 64, true, 2), None);
+        let warning = pool_warning(Some(69), 64, true, 2).expect("one connection short");
+        assert!(warning.contains("the 70 this node needs (concurrency 64 + 4 + 2 projections)"), "{warning}");
+        assert_eq!(pool_warning(Some(5), 64, false, 1), None, "no turns, so no concurrency");
+        let warning = pool_warning(Some(4), 64, false, 1).expect("one connection short");
+        assert!(warning.contains("the 5 this node needs (no hosted types: 4 + 1 projections)"), "{warning}");
     }
 }

@@ -419,7 +419,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// the cancels contain the turn's own message, or the data cannot be stored; nothing is applied then either.
     async fn commit(&self, commit: CommitRequest) -> StoreResult<CommitResult>;
 
-    // ---- projections (ADR 0102); only the tests call them until the runner of `app-projections` does ----
+    // ---- projections (ADR 0102): the runner of `crate::projection` writes them, `RowsQuery` reads them ----
 
     /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
     /// they were made from a snapshot of the actor's current life not older than the last one written:
@@ -432,7 +432,6 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// the transaction first takes the name's shared advisory lock, then the exclusive one of the source's stripe (one
     /// of 256), so writes of one source go one at a time and none overlaps a completion or the actor's delete. The
     /// bounds were checked by the caller ([`projection::check_rows`]).
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn replace_rows(
         &self,
         name: &str,
@@ -446,7 +445,6 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// The actors of `types` that version `version` of projection `name` is behind on (no handled snapshot, or one of
     /// another creation time or version), with their creation time and version now, in ascending address order, at
     /// most `limit` per page. One read.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn projection_lag(
         &self,
         name: &str,
@@ -459,17 +457,14 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// Marks version `version` of projection `name` complete, recording it when it is new, and removes the rows, the
     /// handled snapshots and the record of every lower version, in one transaction; [`CompleteResult::Superseded`],
     /// changing nothing, when a higher version is complete. On PostgreSQL under the name's exclusive advisory lock.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult>;
 
     /// The recorded versions of projection `name`, in ascending order.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>>;
 
     /// The rows of version `version` of projection `name` whose filter fields hold every field of `filters` with that
     /// value, by `(ord, source, key)`, ascending or `descending`, after `cursor`, at most `limit` per page, in one
     /// statement; [`ReadRows::Superseded`] when the version is not recorded. The filters were checked by the caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn read_rows(
         &self,
         name: &str,

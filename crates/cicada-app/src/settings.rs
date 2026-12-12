@@ -563,7 +563,7 @@ fn pick_types(kind: Kind, value: &str, hosted: &[&'static str]) -> Result<Vec<&'
     match value.trim() {
         "all" => return Ok(hosted.to_vec()),
         "none" if kind == Kind::Serve => return Ok(Vec::new()),
-        "none" => return Err("a worker must host a type; none is for serve, a node that only serves HTTP".to_owned()),
+        "none" => return Err("a worker must host a type; none is for serve, a node that runs no turns".to_owned()),
         _ => {}
     }
     let names: Vec<&str> = value.split(',').map(str::trim).collect();

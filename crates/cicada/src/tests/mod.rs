@@ -7,6 +7,8 @@ mod change_feed;
 pub(crate) mod conformance;
 mod fuzz;
 pub(crate) mod postgres;
+pub(crate) mod projection_fixture;
+mod projection_reads;
 mod retry_policy;
 pub(crate) mod runtime;
 pub(crate) mod sqlite;

@@ -1,7 +1,7 @@
 //! Shared fixtures of the runtime tests: counter and echo types, a store wrapper that
 //! injects faults, virtual-time nodes and small helpers.
 
-#![allow(dead_code, missing_docs)]
+#![allow(dead_code, missing_docs, clippy::too_many_arguments)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::runtime::{ActorSystemBuilder, NodeConfig, SendResult};
+use crate::store::projection::{Behind, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
@@ -617,6 +618,52 @@ pub trait Faults: Send + Sync + 'static {
     fn wake_ups(&self, inner: &dyn Backend, types: &BTreeSet<TypeName>) -> Option<BoxStream<'static, ()>> {
         inner.wake_ups(types)
     }
+
+    async fn get(&self, inner: &dyn Backend, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
+        inner.get(address).await
+    }
+
+    async fn replace_rows(
+        &self,
+        inner: &dyn Backend,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+    }
+
+    async fn projection_lag(
+        &self,
+        inner: &dyn Backend,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>> {
+        inner.projection_lag(name, version, types, cursor, limit).await
+    }
+
+    async fn projection_versions(&self, inner: &dyn Backend, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        inner.projection_versions(name).await
+    }
+
+    async fn read_rows(
+        &self,
+        inner: &dyn Backend,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows> {
+        inner.read_rows(name, version, filters, descending, cursor, limit).await
+    }
 }
 
 /// A store that delegates everything to `inner`, routing the operations of [`Faults`] through `faults`.
@@ -677,7 +724,7 @@ impl<F: Faults> Backend for Faulty<F> {
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
-        self.inner.get(address).await
+        self.faults.get(&self.inner, address).await
     }
 
     async fn list(
@@ -859,29 +906,27 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.running_turn(address).await
     }
 
-    // Projections pass through: the runtime does not call them yet.
-
     async fn replace_rows(
         &self,
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: crate::time::Timestamp,
+        created_at: Timestamp,
         version_of_source: i64,
-        rows: Vec<crate::store::projection::ProjectionRow>,
-    ) -> StoreResult<crate::store::projection::ReplaceResult> {
-        self.inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        self.faults.replace_rows(&self.inner, name, version, source, created_at, version_of_source, rows).await
     }
 
     async fn projection_lag(
         &self,
         name: &str,
         version: u32,
-        types: &std::collections::BTreeSet<TypeName>,
+        types: &BTreeSet<TypeName>,
         cursor: Option<&PageCursor>,
         limit: usize,
-    ) -> StoreResult<Page<crate::store::projection::Behind>> {
-        self.inner.projection_lag(name, version, types, cursor, limit).await
+    ) -> StoreResult<Page<Behind>> {
+        self.faults.projection_lag(&self.inner, name, version, types, cursor, limit).await
     }
 
     async fn complete_projection(
@@ -892,20 +937,20 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.complete_projection(name, version).await
     }
 
-    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<crate::store::projection::ProjectionVersion>> {
-        self.inner.projection_versions(name).await
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        self.faults.projection_versions(&self.inner, name).await
     }
 
     async fn read_rows(
         &self,
         name: &str,
         version: u32,
-        filters: &std::collections::BTreeMap<String, String>,
+        filters: &BTreeMap<String, String>,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
-    ) -> StoreResult<crate::store::projection::ReadRows> {
-        self.inner.read_rows(name, version, filters, descending, cursor, limit).await
+    ) -> StoreResult<ReadRows> {
+        self.faults.read_rows(&self.inner, name, version, filters, descending, cursor, limit).await
     }
 
     async fn request_cancel(&self, address: &ActorAddress) -> StoreResult<bool> {

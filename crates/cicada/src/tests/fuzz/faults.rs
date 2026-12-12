@@ -855,7 +855,7 @@ impl Backend for FaultStore {
         self.gate(Method::RunningTurn, || self.inner.running_turn(address)).await
     }
 
-    // Projections pass through: the runtime does not call them yet.
+    // Projections pass through: the fuzzed nodes declare none.
 
     async fn replace_rows(
         &self,

@@ -20,6 +20,7 @@ pub mod change;
 pub mod contract;
 pub mod message;
 pub mod observer;
+pub mod projection;
 pub mod retention;
 pub mod retry;
 pub mod runtime;

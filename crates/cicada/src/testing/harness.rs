@@ -203,7 +203,13 @@ impl TestActors {
 
     /// Handles every message that is due now, including those that become due because of these turns, without moving
     /// time (beyond what handlers themselves sleep). Panics when more than 10 000 turns were needed (an actor sending
-    /// to itself without delay). Returns the number of turns run.
+    /// to itself without delay). Returns the number of turns run; rows written do not count.
+    ///
+    /// Once the turns are idle, it runs a scan of each projection the node declares
+    /// ([`ActorSystemBuilder::project`]), in the test's task and without change hints, until a scan writes no rows and
+    /// completes nothing, so the rows hold the state the turns left. An actor whose `rows` fails waits out its
+    /// back-off on virtual time: this returns with the actor failing, and a later [`Self::advance_time_by`] past its
+    /// back-off tries it again.
     pub async fn run_until_idle(&self) -> usize {
         self.run_until_idle_max(DEFAULT_MAX_TURNS).await
     }
@@ -214,6 +220,9 @@ impl TestActors {
         loop {
             let ran = self.system.run_due_turns(1).await.expect("running turns failed");
             if ran == 0 {
+                if self.system.scan_projections().await.expect("running projections failed") {
+                    continue;
+                }
                 return turns;
             }
             turns += ran;

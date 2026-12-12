@@ -3,9 +3,6 @@
 //! and return these types; [`check_rows`] and its siblings are the bounds that [`Store`](super::Store) checks before
 //! any backend.
 
-// Only the tests call these until the runner of `app-projections` does.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -188,7 +185,7 @@ pub(crate) fn check_filters(filters: &BTreeMap<String, String>) -> StoreResult<(
 
 /// Checks one filter field: a name of 1 to 64 characters, `[a-zA-Z][a-zA-Z0-9_]*`, so `endedAt` is one (SQLite builds
 /// a JSON path from it), and a value of at most 256 bytes without NUL.
-fn check_filter(name: &str, value: &str) -> Result<(), String> {
+pub(crate) fn check_filter(name: &str, value: &str) -> Result<(), String> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let first = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
     if !first || name.len() > MAX_FILTER_NAME_LENGTH || !name.chars().all(allowed) {
@@ -205,6 +202,7 @@ fn check_filter(name: &str, value: &str) -> Result<(), String> {
 }
 
 /// The filter fields of a row as one JSON object, as the stores keep them.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) fn filters_json(filters: &Map<String, Value>) -> Value {
     Value::Object(filters.clone())
 }
@@ -220,6 +218,7 @@ pub(crate) fn decode_row_cursor(cursor: &PageCursor) -> StoreResult<(i64, String
 }
 
 /// Whether `filters` (a row's) hold every field of `wanted` with that value.
+#[cfg(feature = "testing")]
 pub(crate) fn matches(filters: &Map<String, Value>, wanted: &BTreeMap<String, String>) -> bool {
     wanted.iter().all(|(name, value)| filters.get(name).and_then(Value::as_str) == Some(value.as_str()))
 }

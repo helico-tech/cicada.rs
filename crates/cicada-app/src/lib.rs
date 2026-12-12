@@ -80,13 +80,14 @@ use std::sync::Arc;
 
 use axum::Router;
 use cicada::observer::TurnObserver;
+use cicada::projection::Projection;
 use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
 
 use crate::command::{Extras, HostCommand, Parsed};
 pub use crate::config::CommandContext;
 pub use crate::logging::log_filter;
-use crate::node::{HostTask, HostedType, HttpFn, OnStartFn, Parts, Stop};
+use crate::node::{HostTask, HostedProjection, HostedType, HttpFn, OnStartFn, Parts, Stop};
 pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};
 use crate::tokens::HostTokens;
@@ -97,6 +98,7 @@ pub type Env = BTreeMap<String, String>;
 /// A binary: the types it hosts, what the host adds to a node, and what `--version` prints. [`Self::run`] runs it.
 pub struct App {
     types: Vec<HostedType>,
+    projections: Vec<HostedProjection>,
     observers: Vec<Arc<dyn TurnObserver>>,
     node_config: Option<NodeConfigSource>,
     http: Vec<HttpFn>,
@@ -130,6 +132,7 @@ impl fmt::Debug for App {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("App")
             .field("types", &self.types.iter().map(|t| t.name).collect::<Vec<_>>())
+            .field("projections", &self.projections.iter().map(|p| p.name).collect::<Vec<_>>())
             .field("observers", &self.observers.len())
             .field("node_config", &self.node_config)
             .field("http", &self.http.len())
@@ -156,6 +159,7 @@ impl App {
     pub fn new() -> Self {
         Self {
             types: Vec::new(),
+            projections: Vec::new(),
             observers: Vec::new(),
             node_config: None,
             http: Vec::new(),
@@ -177,6 +181,21 @@ impl App {
         let actor = actor.into();
         let name = actor.type_name();
         self.types.push(HostedType { name, host: Box::new(move |hosting| hosting.host(actor)) });
+        self
+    }
+
+    /// Declares a projection (ADR 0102; see [`cicada::projection`]), as
+    /// [`cicada::runtime::ActorSystemBuilder::project`]: the node of `serve` and of a `worker` on the store keeps its
+    /// rows current, also when `--types` leaves its source types to other nodes; a worker over HTTP has no store and
+    /// runs none. `serve` and `worker` refuse, before they open the store, a projection with a source type that no
+    /// [`Self::host`] names (exit code 2).
+    pub fn project<P: Projection>(mut self, projection: P) -> Self {
+        let sources = projection.sources().iter().map(|s| (*s).to_owned()).collect();
+        self.projections.push(HostedProjection {
+            name: P::NAME,
+            sources,
+            declare: Box::new(move |builder| builder.project(projection)),
+        });
         self
     }
 
@@ -584,11 +603,20 @@ impl App {
         }
     }
 
-    /// Refuses two tasks with one name, and directives of [`Self::log_default`] that do not parse.
+    /// Refuses two tasks with one name, a projection whose source no [`Self::host`] names, and directives of
+    /// [`Self::log_default`] that do not parse.
     fn check_node_settings(&self) -> Result<(), AppError> {
         for (at, task) in self.tasks.iter().enumerate() {
             if self.tasks[..at].iter().any(|t| t.name == task.name) {
                 return Err(AppError::usage(format!("two tasks named {}", task.name)));
+            }
+        }
+        for projection in &self.projections {
+            if let Some(source) = projection.sources.iter().find(|s| !self.types.iter().any(|t| t.name == s.as_str())) {
+                return Err(AppError::usage(format!(
+                    "projection {}: its source {source} is a type that no App::host names",
+                    projection.name
+                )));
             }
         }
         match &self.log_default {
@@ -600,6 +628,7 @@ impl App {
     fn into_parts(self) -> Parts {
         Parts {
             types: self.types,
+            projections: self.projections,
             observers: self.observers,
             http: self.http,
             on_start: self.on_start,

@@ -1,0 +1,123 @@
+//! Projections under `TestActors` (`app-projections`, specs/projections, "Tests run projections on virtual time"),
+//! through the public API only: `run_until_idle` runs the scans once the turns are idle, and a failing actor waits out
+//! its back-off on virtual time.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use cicada::prelude::*;
+use cicada::projection::{Projection, ProjectionState, Rows, SourceActor};
+use cicada::testing::TestActors;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Counter {
+    id: String,
+}
+
+impl ActorRef for Counter {
+    const TYPE: &'static str = "counter";
+    type Message = CounterMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum CounterMsg {
+    Add { amount: i64 },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct CounterState {
+    total: i64,
+}
+
+struct CounterActor;
+
+impl Actor for CounterActor {
+    type Ref = Counter;
+    type State = CounterState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: CounterMsg) -> HandlerResult {
+        let CounterMsg::Add { amount } = message;
+        turn.state_mut().total += amount;
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+struct TotalRow {
+    total: i64,
+}
+
+/// One row per counter; `rows` fails while `broken` is set.
+struct Totals {
+    broken: Arc<AtomicBool>,
+}
+
+impl Projection for Totals {
+    const NAME: &'static str = "totals";
+    const VERSION: u32 = 1;
+    const FILTERS: &'static [&'static str] = &[];
+    type Row = TotalRow;
+
+    fn sources(&self) -> &[&str] {
+        &["counter"]
+    }
+
+    async fn rows(&self, actor: &SourceActor) -> Result<Rows<TotalRow>, HandlerError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(HandlerError::msg("broken"));
+        }
+        let state: CounterState = serde_json::from_value(actor.state.clone())?;
+        Ok(Rows::new().row("total", state.total, TotalRow { total: state.total }))
+    }
+}
+
+async fn test_with(broken: &Arc<AtomicBool>) -> TestActors {
+    let totals = Totals { broken: broken.clone() };
+    TestActors::builder().with(|node| node.host(CounterActor).project(totals)).build().await.unwrap()
+}
+
+async fn rows(test: &TestActors) -> Vec<(String, i64)> {
+    let page = test.system().rows::<Totals>().page().await.unwrap();
+    page.items.into_iter().map(|item| (item.source.to_string(), item.row.total)).collect()
+}
+
+/// Scenario: Rows after the turns.
+#[tokio::test(start_paused = true)]
+async fn run_until_idle_leaves_the_rows_holding_the_state_the_turns_left() {
+    let test = test_with(&Arc::default()).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.send(&counter, CounterMsg::Add { amount: 2 }).await;
+    test.send(&counter, CounterMsg::Add { amount: 3 }).await;
+    assert_eq!(test.run_until_idle().await, 2, "rows are not turns");
+    assert_eq!(rows(&test).await, [("counter/c1".to_owned(), 5)]);
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
+    assert_eq!(test.run_until_idle().await, 0, "and nothing more to do");
+}
+
+/// Scenario: A failing actor in a test.
+#[tokio::test(start_paused = true)]
+async fn a_failing_actor_waits_out_its_back_off_on_virtual_time() {
+    let broken = Arc::new(AtomicBool::new(true));
+    let test = test_with(&broken).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.send(&counter, CounterMsg::Add { amount: 4 }).await;
+    test.run_until_idle().await;
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.failing), (ProjectionState::Building, 1));
+    assert_eq!(status.failing_actors[0].error, "broken");
+    assert!(rows(&test).await.is_empty());
+
+    broken.store(false, Ordering::SeqCst);
+    test.run_until_idle().await;
+    assert!(rows(&test).await.is_empty(), "still waiting out its back-off");
+    test.advance_time_by(Duration::from_secs(1)).await;
+    assert_eq!(rows(&test).await, [("counter/c1".to_owned(), 4)]);
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
+}

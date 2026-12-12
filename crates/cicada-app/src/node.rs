@@ -51,6 +51,13 @@ pub(crate) struct HostedType {
     pub host: Box<dyn FnOnce(Hosting) -> Hosting + Send>,
 }
 
+/// A projection of the binary: its name and sources, for the check of `App`, and how a node declares it.
+pub(crate) struct HostedProjection {
+    pub name: &'static str,
+    pub sources: Vec<String>,
+    pub declare: Box<dyn FnOnce(ActorSystemBuilder) -> ActorSystemBuilder + Send>,
+}
+
 /// What hosts the types of a command: the node of `serve` and of a worker on the store, or the `Worker` of a worker
 /// over HTTP. Each type moves once into the one that runs.
 pub(crate) enum Hosting {
@@ -126,6 +133,7 @@ pub(crate) struct HostTask {
 /// What the host gave `App` for a node.
 pub(crate) struct Parts {
     pub types: Vec<HostedType>,
+    pub projections: Vec<HostedProjection>,
     pub observers: Vec<Arc<dyn TurnObserver>>,
     pub http: Vec<HttpFn>,
     pub on_start: Vec<OnStartFn>,
@@ -345,7 +353,7 @@ pub(crate) async fn serve(
         }
     };
     let context = HttpContext { listen: address, token_check: tokens.is_some() };
-    let system = build(parts.types, parts.observers, &settings, &store);
+    let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
     let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system, tokens, &context))) {
         Ok(routes) => routes,
@@ -402,7 +410,7 @@ async fn serve_and_close(
 /// `worker`: steps 1, 4 and 5 of the start, then work until the stop.
 pub(crate) async fn worker(parts: Parts, settings: Settings, stop: Stop) -> Result<(), AppError> {
     let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
-    let system = build(parts.types, parts.observers, &settings, &store);
+    let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
     if !start(&system, &store, parts.on_start, &stop).await? {
         return Ok(());
     }
@@ -652,14 +660,16 @@ where
     }
 }
 
-/// The node of `settings` on `store`, with the types it picks and the host's observers.
+/// The node of `settings` on `store`, with the types it picks, every projection and the host's observers.
 fn build(
     types: Vec<HostedType>,
+    projections: Vec<HostedProjection>,
     observers: Vec<Arc<dyn TurnObserver>>,
     settings: &Settings,
     store: &Store,
 ) -> ActorSystem {
     let builder = ActorSystem::builder(store.clone()).config(settings.node.clone());
+    let builder = projections.into_iter().fold(builder, |builder, p| (p.declare)(builder));
     match Hosting::System(builder).with(types, &settings.types, observers) {
         Hosting::System(builder) => builder.build(),
         Hosting::Worker(_) => unreachable!("a node builder stays a node builder"),

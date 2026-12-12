@@ -1,0 +1,360 @@
+//! Projections (ADR 0102): rows an app shapes from its actors, kept current by the nodes that declare them, and read
+//! in pages.
+//!
+//! A [`Projection`] is a function from one actor of its source types to any number of rows. A node with a store that
+//! declares it ([`ActorSystemBuilder::project`](crate::runtime::ActorSystemBuilder::project), or `App::project` in
+//! `cicada-app`) calls it soon after a commit changed a source actor, outside the turn, and replaces that actor's rows
+//! in one transaction. A scan at start, after every [`Resync`](crate::ActorChange::Resync) and every 60 seconds finds
+//! every actor whose rows were not made from its current snapshot, so a restart, a missed change and a new version are
+//! the same case. An error for one actor keeps its old rows and is tried again after 1 second, doubling to 5 minutes.
+//!
+//! ```
+//! use cicada::HandlerError;
+//! use cicada::projection::{Projection, Rows, SourceActor};
+//! use schemars::JsonSchema;
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Serialize, Deserialize, JsonSchema)]
+//! struct FindingRow {
+//!     repo: String,
+//!     state: String,
+//!     title: String,
+//! }
+//!
+//! #[derive(Deserialize)]
+//! struct Finding {
+//!     id: String,
+//!     severity: i64,
+//!     state: String,
+//!     title: String,
+//! }
+//!
+//! #[derive(Deserialize)]
+//! struct RepoState {
+//!     name: String,
+//!     findings: Vec<Finding>,
+//! }
+//!
+//! struct CodeFindings;
+//!
+//! impl Projection for CodeFindings {
+//!     const NAME: &'static str = "code-findings";
+//!     const VERSION: u32 = 1; // raise it and the rows are built again
+//!     const FILTERS: &'static [&'static str] = &["repo", "state"];
+//!     type Row = FindingRow;
+//!
+//!     fn sources(&self) -> &[&str] {
+//!         &["sigrid.repo"]
+//!     }
+//!
+//!     async fn rows(&self, repo: &SourceActor) -> Result<Rows<FindingRow>, HandlerError> {
+//!         let state: RepoState = serde_json::from_value(repo.state.clone())?;
+//!         Ok(state.findings.iter().fold(Rows::new(), |rows, f| {
+//!             let row = FindingRow { repo: state.name.clone(), state: f.state.clone(), title: f.title.clone() };
+//!             rows.row(&f.id, f.severity, row)
+//!         }))
+//!     }
+//! }
+//! ```
+//!
+//! An app reads the rows with [`ActorSystem::rows`](crate::ActorSystem::rows) and sees how each projection is doing
+//! with [`ActorSystem::projections`](crate::ActorSystem::projections).
+
+mod read;
+mod runner;
+
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::address::{ActorAddress, TypeName};
+use crate::store::ActorRecord;
+use crate::store::projection::{self as stored, ProjectionRow};
+use crate::time::Timestamp;
+use crate::turn::HandlerError;
+
+pub use read::{ProjectedRow, RowsError, RowsPage, RowsQuery};
+#[cfg(feature = "testing")]
+pub(crate) use runner::Halt;
+pub(crate) use runner::{Runner, Work};
+
+/// A list an app shapes from its actors: one function from an actor of the source types to any number of rows.
+///
+/// Every node with a store that declares it runs it, `worker --store` included, and the store refuses an older
+/// result, so there is no lease: each such node repeats the work. So [`Self::rows`] reads only the actor and what
+/// every node with a store can reach: a node that cannot reach a file fails that actor for good.
+///
+/// **Versions.** Raising [`Self::VERSION`] builds the rows of the new version beside the old ones, which reads serve
+/// until the new version is complete. `VERSION` only rises: a node whose version is below a complete one stops and
+/// writes nothing, so code rolled back to a lower version leaves the higher version's rows served and no longer
+/// updated; roll back by raising `VERSION` again. Dropping a source type or changing [`Self::FILTERS`] without raising
+/// `VERSION` leaves the rows already written as they are, as a scan reads only the types named now.
+///
+/// **Rows.** A key is unique within its actor; the order is one `i64`, and a read sorts by it, then by source and
+/// key. Each declared filter is a top-level field of the row's JSON: a string is its value, a missing field or `null`
+/// gives none, and any other type is an error of that actor. A read decodes every row of the version it serves as
+/// [`Self::Row`], also rows an older version of the code wrote: give a field added to `Row` `#[serde(default)]`, so
+/// that old rows still decode until the new version is complete.
+pub trait Projection: Send + Sync + Sized + 'static {
+    /// The projection's name: 1 to 128 characters of `a-z`, `0-9`, `.`, `-` and `_` that start with a letter.
+    const NAME: &'static str;
+    /// The version of [`Self::rows`], from 1. Raise it when the rows it gives change, and they are built again.
+    const VERSION: u32;
+    /// The top-level string fields of a row that a read may filter on by equality: at most 8, each 1 to 64
+    /// characters of `a-z`, `A-Z`, `0-9` and `_` that start with a letter.
+    const FILTERS: &'static [&'static str];
+    /// One row.
+    type Row: Serialize + DeserializeOwned + JsonSchema + Send + 'static;
+
+    /// The type names of the actors it is made from.
+    fn sources(&self) -> &[&str];
+
+    /// The rows of `actor`, which replace the rows its last call gave. Runs outside the turn, in a task of its own,
+    /// for at most 60 seconds; an error, a panic or a time-out keeps the actor's old rows and is tried again later.
+    fn rows(&self, actor: &SourceActor) -> impl Future<Output = Result<Rows<Self::Row>, HandlerError>> + Send;
+}
+
+/// The snapshot of a source actor that [`Projection::rows`] gets: what the store tracks of it, so that a scan finds
+/// every change to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceActor {
+    /// The actor.
+    pub address: ActorAddress,
+    /// Its state.
+    pub state: Value,
+    /// Its version.
+    pub version: i64,
+    /// Store time of its creation.
+    pub created_at: Timestamp,
+    /// The actor whose turn created it as a child; `None` for an independent actor.
+    pub parent: Option<ActorAddress>,
+    /// Its labels, fixed for its life.
+    pub labels: BTreeMap<String, String>,
+}
+
+impl From<ActorRecord> for SourceActor {
+    fn from(record: ActorRecord) -> Self {
+        Self {
+            address: record.address,
+            state: record.state,
+            version: record.version,
+            created_at: record.created_at,
+            parent: record.parent,
+            labels: record.labels,
+        }
+    }
+}
+
+/// The rows of one actor, collected with [`Self::row`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rows<R> {
+    items: Vec<(String, i64, R)>,
+}
+
+impl<R> Default for Rows<R> {
+    fn default() -> Self {
+        Self { items: Vec::new() }
+    }
+}
+
+impl<R> Rows<R> {
+    /// No rows.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `row` under `key`, unique within its actor (1 to 256 bytes), at `ord` in the order of a read. A key given
+    /// twice is an error of the actor. At most 10,000 rows of at most 64 KiB each, and 16 MiB together.
+    pub fn row(mut self, key: impl Into<String>, ord: i64, row: R) -> Self {
+        self.items.push((key.into(), ord, row));
+        self
+    }
+
+    /// The number of rows.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// True when there are none.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// How a node's projection is doing, from [`ActorSystem::projections`](crate::ActorSystem::projections).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ProjectionStatus {
+    /// Its name.
+    pub name: String,
+    /// The version this node declares.
+    pub version: u32,
+    /// The complete version reads serve, any node's; `None` while none is complete.
+    pub served_version: Option<u32>,
+    /// Building, complete or stopped.
+    pub state: ProjectionState,
+    /// The actors the last scan found behind.
+    pub behind: u64,
+    /// The actors whose last try failed.
+    pub failing: usize,
+    /// Up to 10 of them, in address order.
+    pub failing_actors: Vec<FailingActor>,
+    /// Store time of the end of the last scan; `None` before the first.
+    pub last_scan_at: Option<Timestamp>,
+}
+
+/// The state of a node's projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProjectionState {
+    /// The node's version is not complete yet: reads serve an older one, or the rows built so far.
+    Building,
+    /// The node's version is complete and served.
+    Complete,
+    /// A higher version is complete: the node writes nothing more, as a newer node owns the projection now.
+    Stopped,
+}
+
+/// An actor whose rows could not be made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FailingActor {
+    /// The actor.
+    pub address: ActorAddress,
+    /// Why its last try failed.
+    pub error: String,
+    /// Store time of its next try, about.
+    pub next_try: Timestamp,
+}
+
+/// The most failing actors a status lists.
+const STATUS_FAILING: usize = 10;
+
+/// A projection as a node keeps it, without its types.
+pub(crate) trait Declared: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32;
+    fn filters(&self) -> &'static [&'static str];
+    fn sources(&self) -> Vec<String>;
+    /// The rows of `actor` as the store takes them, or why there are none.
+    fn rows(self: Arc<Self>, actor: SourceActor) -> BoxFuture<'static, Result<Vec<ProjectionRow>, String>>;
+}
+
+/// A [`Projection`] as a [`Declared`].
+struct Declare<P>(P);
+
+impl<P: Projection> Declared for Declare<P> {
+    fn name(&self) -> &'static str {
+        P::NAME
+    }
+
+    fn version(&self) -> u32 {
+        P::VERSION
+    }
+
+    fn filters(&self) -> &'static [&'static str] {
+        P::FILTERS
+    }
+
+    fn sources(&self) -> Vec<String> {
+        self.0.sources().iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn rows(self: Arc<Self>, actor: SourceActor) -> BoxFuture<'static, Result<Vec<ProjectionRow>, String>> {
+        Box::pin(async move {
+            let rows = self.0.rows(&actor).await.map_err(|e| e.to_string())?;
+            store_rows(rows, P::FILTERS)
+        })
+    }
+}
+
+/// `projection` as a node keeps it.
+pub(crate) fn declare<P: Projection>(projection: P) -> Arc<dyn Declared> {
+    Arc::new(Declare(projection))
+}
+
+/// `rows` as the store takes them: each row's JSON, with the declared `filters` taken from its top-level fields.
+fn store_rows<R: Serialize>(rows: Rows<R>, filters: &[&str]) -> Result<Vec<ProjectionRow>, String> {
+    rows.items
+        .into_iter()
+        .map(|(key, ord, row)| {
+            let row = serde_json::to_value(&row).map_err(|e| format!("row '{key}' cannot be encoded: {e}"))?;
+            let mut fields = Map::new();
+            for &name in filters {
+                match row.get(name) {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(value)) => {
+                        fields.insert(name.to_owned(), Value::String(value.clone()));
+                    }
+                    Some(_) => return Err(format!("row '{key}': the filter field '{name}' is not a string")),
+                }
+            }
+            Ok(ProjectionRow { key, ord, filters: fields, row })
+        })
+        .collect()
+}
+
+/// Why the declared projections cannot run: one sentence per fault, each naming its projection. The sources are not
+/// checked against the hosted types, as a node may host none of them.
+pub(crate) fn problems(declared: &[Arc<dyn Declared>]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut names = HashSet::new();
+    for projection in declared {
+        let name = projection.name();
+        let mut problem = |text: String| problems.push(format!("Projection {name}: {text}"));
+        if let Err(e) = stored::check_name(name) {
+            problem(e.to_string());
+        }
+        if !names.insert(name) {
+            problem("declared twice".to_owned());
+        }
+        if projection.version() == 0 {
+            problem("VERSION starts at 1".to_owned());
+        }
+        let filters = projection.filters();
+        if filters.len() > stored::MAX_FILTERS {
+            problem(format!("at most {} FILTERS, got {}", stored::MAX_FILTERS, filters.len()));
+        }
+        for filter in filters {
+            if let Err(e) = stored::check_filter(filter, "") {
+                problem(e);
+            }
+        }
+        for source in projection.sources() {
+            if let Err(e) = TypeName::parse(&source) {
+                problem(format!("source '{}' is no type name: {e}", source.escape_debug()));
+            }
+        }
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Serialize, serde::Deserialize, JsonSchema)]
+    struct Row {
+        state: Option<String>,
+        n: i64,
+    }
+
+    #[test]
+    fn filters_are_the_rows_top_level_strings_and_a_missing_or_null_one_is_none() {
+        let rows =
+            Rows::new().row("a", 2, Row { state: Some("open".into()), n: 1 }).row("b", 1, Row { state: None, n: 2 });
+        let stored = store_rows(rows, &["state", "absent"]).unwrap();
+        assert_eq!(stored[0].filters, json!({"state": "open"}).as_object().unwrap().clone());
+        assert!(stored[1].filters.is_empty());
+        assert_eq!((stored[0].key.as_str(), stored[0].ord, stored[1].ord), ("a", 2, 1));
+        let error = store_rows(Rows::new().row("c", 0, Row { state: None, n: 3 }), &["n"]).unwrap_err();
+        assert!(error.contains("row 'c': the filter field 'n' is not a string"), "{error}");
+    }
+}

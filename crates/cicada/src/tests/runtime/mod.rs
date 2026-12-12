@@ -1,7 +1,7 @@
 //! Runtime tests on the in-memory store that need the store trait: they inject faults through `Faulty`, write to the
 //! store directly (as a node that does not host a type would) or read it underneath the node.
 
-mod common;
+pub(crate) mod common;
 
 mod actor_type;
 mod after_handler;
@@ -18,6 +18,7 @@ mod operations;
 mod operator;
 mod overrun;
 mod placement;
+mod projections;
 mod remote_claim_limit;
 mod remote_completion;
 mod remote_lease;
