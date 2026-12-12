@@ -26,7 +26,12 @@ Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `s
   event of a known kind with fields this reader does not know (a new `role`, `stream` or `of` value) is refused or
   kept as `Unknown`; the design's Q1 wanted newer events kept, and a bad `delta` must still never be stored;
   (d) `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` depends on no Cicada crate; (e) the recordings'
-  `request_id` values become made-up ones, and the recordings' note says so. Verify: `bash scripts/ci/dependency-trees.sh`.
+  `request_id` values become made-up ones, and the recordings' note says so; (f) from `sandbox-process-group`'s code
+  review: `drive` races the prompt's write against the program's exit and drops the writer when the program exits, so
+  a background process that holds stdin open without reading cannot hang the run, and the group guard kills before the
+  program is reaped where it can, so the group id cannot be reused in between. Verify: `bash
+  scripts/ci/dependency-trees.sh`; a test of a program that exits without reading a prompt larger than the pipe while a
+  child holds stdin.
 - [ ] 6. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
   Added; `docs-handoff.md` from the design's Breakage section. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets`; `cargo test -p cicada-sandbox`; `cargo deny check advisories` if a dependency was added;
