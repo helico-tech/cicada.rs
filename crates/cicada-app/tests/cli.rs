@@ -862,7 +862,7 @@ async fn get_tree_stops_at_its_limit_and_says_so() {
     assert!(!all.contains("stopped"), "{all}");
     assert!(json(&s, &["get", "tree", "account/m", "--max", "11"]).await.get("stopped").is_none());
     let one = cicada(&s, &["get", "tree", "account/m", "--max", "1"]).await;
-    assert_eq!(one, "account/m\n… stopped at 1 actors; raise --max\n");
+    assert_eq!(one, "account/m\n… stopped at 1 actor; raise --max\n");
     assert!(usage_error(&["get", "tree", "account/m", "--max", "0"]).await.contains("--max"));
 }
 
@@ -892,7 +892,7 @@ async fn get_tree_from_the_root_holds_the_path_to_the_given_actor_and_marks_it()
     assert_eq!(lines.len(), 7, "{whole}");
     assert_eq!(lines[5..], ["└─ account/g:4", "   └─ account/g:4:x ◀"], "printed in address order: {whole}");
     let top = cicada(&s, &["get", "tree", "account/g", "--root", "--max", "1"]).await;
-    assert_eq!(top, "account/g ◀\n… stopped at 1 actors; raise --max\n");
+    assert_eq!(top, "account/g ◀\n… stopped at 1 actor; raise --max\n");
     assert_eq!(
         cicada(&s, &["get", "tree", "account/g:4:x"]).await,
         "account/g:4:x\n",
@@ -959,7 +959,7 @@ async fn get_tree_from_the_root_fails_past_64_parents() {
     assert!(error.contains("more than 64 parents"), "{error}");
     let below_64 = format!("account/c{}", "d".repeat(64));
     let tree = cicada(&s, &["get", "tree", &below_64, "--root", "--max", "1"]).await;
-    assert_eq!(tree, "account/c\n… stopped at 1 actors; raise --max\n", "64 parents up is the top");
+    assert_eq!(tree, "account/c\n… stopped at 1 actor; raise --max\n", "64 parents up is the top");
 }
 
 #[tokio::test]

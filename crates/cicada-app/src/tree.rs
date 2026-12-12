@@ -100,8 +100,9 @@ impl Tree {
     }
 
     /// The children of `node` not yet read, skipping `skip` (read already), in address order: each page asks for at
-    /// most what `max` still allows, and reading sets `stopped` and ends when a child is left over. With nothing left,
-    /// one page of one child (two with `skip` still unseen) says whether the walk stops.
+    /// most what `max` still allows, plus one while `skip` is unseen, and reading sets `stopped` and ends when a child
+    /// is left over. With nothing left, pages of one child say whether the walk stops: the first that is not `skip`, or
+    /// a next page after `skip`, stops it.
     async fn children(
         &mut self,
         client: &ActorClient,
@@ -150,7 +151,8 @@ impl Tree {
                     writeln!(out, "{}", format!("{head:<width$}  {labels}").trim_end())?;
                 }
                 if self.stopped {
-                    writeln!(out, "… stopped at {} actors; raise --max", self.max)?;
+                    let actors = if self.max == 1 { "actor" } else { "actors" };
+                    writeln!(out, "… stopped at {} {actors}; raise --max", self.max)?;
                 }
                 Ok(())
             }
