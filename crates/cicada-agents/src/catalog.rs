@@ -77,12 +77,19 @@ pub struct ImageConfig {
     /// When to pull it; `ifMissing` when not given.
     #[serde(default)]
     pub pull: Pull,
+    /// The OCI runtime its runs' containers run under, such as gVisor's `runsc`, which the Docker daemon must have;
+    /// the daemon's default when not given. Checked for its form when the catalog is built
+    /// ([`check_runtime_name`](cicada_containers::check_runtime_name)). The daemon's `runsc` must run with
+    /// `--overlay2=none`, or the run's `/out` is empty on the host's side
+    /// ([`ContainerSpec::runtime`](cicada_containers::ContainerSpec::runtime)). Only the host names it: a spec cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 impl ImageConfig {
-    /// The image `reference`, pulled when missing.
+    /// The image `reference`, pulled when missing, under the daemon's default runtime.
     pub fn new(reference: impl Into<String>) -> Self {
-        ImageConfig { reference: reference.into(), pull: Pull::default() }
+        ImageConfig { reference: reference.into(), pull: Pull::default(), runtime: None }
     }
 }
 
@@ -174,10 +181,16 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// The catalog of `config`, checked once. It refuses a default or maximum under the floor, a default over the
-    /// catalog's maximum, and a mount target that is not absolute and normalised (no `.`, `..`, `//` or trailing `/`),
+    /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
+    /// floor, a default over the catalog's maximum, and a mount target that is not absolute and normalised (no `.`, `..`, `//` or trailing `/`),
     /// that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another mount's target.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
+        for (name, image) in &config.images {
+            if let Some(runtime) = &image.runtime {
+                cicada_containers::check_runtime_name(runtime)
+                    .map_err(|error| CatalogError { entry: format!("images.{name}"), message: error.message })?;
+            }
+        }
         let limits = &config.limits;
         floors("limits.default", &partial(&limits.default))?;
         floors("limits.max", &partial(&limits.max))?;
@@ -235,7 +248,9 @@ impl Catalog {
             .as_ref()
             .map(|checkout| ResolvedCheckout::new(&self.config.mounts[&checkout.mount].target, &checkout.commit));
         let limits = self.limits(&spec.limits, &author.groups)?;
-        Ok(Resolved { image: ResolvedImage::new(&image.reference, image.pull), mounts, checkout, limits })
+        let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
+        resolved_image.runtime.clone_from(&image.runtime);
+        Ok(Resolved { image: resolved_image, mounts, checkout, limits })
     }
 
     /// The limits for an author in `groups` who asks for `asked`.

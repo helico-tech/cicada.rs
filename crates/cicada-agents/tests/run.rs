@@ -49,7 +49,10 @@ fn secs(n: u64) -> Duration {
 
 fn catalog() -> Arc<Catalog> {
     let config = json!({
-        "images": {"node-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never"}},
+        "images": {
+            "node-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never"},
+            "gvisor-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never", "runtime": "runsc"}
+        },
         "mounts": {
             "mirror": {"kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror"},
             "host": {"kind": "bind", "source": "relative/dir", "target": "/mnt/host"}
@@ -257,6 +260,7 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     assert!(created.drop_all_capabilities && created.no_new_privileges && !created.init);
     assert_eq!((created.pids_limit, created.command.as_ref(), created.entrypoint.as_ref()), (Some(512), None, None));
     assert!(created.labels.keys().all(|key| key == "cicada.container.prefix"), "no labels of its own");
+    assert_eq!((created.runtime.as_ref(), created.read_only_root), (None, false), "the daemon's default runtime");
 
     let files: Vec<CopyFile> = calls
         .iter()
@@ -305,6 +309,26 @@ async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
     assert!(end.message.unwrap().contains("not an absolute path"));
     assert_eq!(creates(&fake), 0);
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+}
+
+/// Scenario: An image under runsc. A missing `end.json` then says that the runtime may keep the container's writes.
+#[tokio::test(start_paused = true)]
+async fn an_image_under_runsc_runs_its_container_under_runsc() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"image": "gvisor-agent"}))).await;
+    let name = name(&test, "r1").await;
+    let calls = fake.calls();
+    let Some(Call::Create(created)) = calls.iter().find(|call| matches!(call, Call::Create(_))) else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(created.runtime.as_deref(), Some("runsc"));
+    finish(&test, &fake, &name, 0, &[]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
+    let message = end.message.unwrap();
+    assert!(message.contains(r#"the runtime "runsc", which may keep the container's writes"#), "{message}");
+    assert!(message.contains("--overlay2=none"), "{message}");
 }
 
 /// Scenario: A completed command run.
@@ -638,10 +662,10 @@ impl Runs for RaisedRuns {
 fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 0);
-    assert_eq!((flow.version(), job.version()), (1, 1));
+    assert_eq!(AGENTS_VERSION, 1);
+    assert_eq!((flow.version(), job.version()), (2, 2));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version()), (2, 2));
+    assert_eq!((raised.version(), raised_job.version()), (3, 3));
     cicada_test::assert_contracts_match(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"), &[flow, job]);
 }

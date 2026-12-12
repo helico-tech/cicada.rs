@@ -26,8 +26,9 @@ use crate::spec::RunSpec;
 /// The version of Cicada's part of the contracts of an agent run and its container (ADR 0100): the spec, [`RunEnd`] and
 /// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
 /// the release that changes that part, as it raises `FLOW_VERSION` for flows; both only grow, so the sum does. 0 since
-/// the run exists (0.36.0).
-pub const AGENTS_VERSION: u32 = 0;
+/// the run exists (0.36.0); 1 since 0.36.1, which added the image's [`runtime`](crate::ResolvedImage::runtime) to the
+/// resolved run.
+pub const AGENTS_VERSION: u32 = 1;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -333,6 +334,7 @@ impl<R: Runs> Flow for AgentRun<R> {
 
         let container = Self::container(&setup);
         let deadline = end_deadline(&resolved.limits);
+        let runtime = resolved.image.runtime.clone();
         let initial = ContainerState::new(ContainerRequest::new(request.spec.clone(), resolved));
         let mut target = Target::child(&container, &initial);
         if let Some(node) = node {
@@ -352,8 +354,11 @@ impl<R: Runs> Flow for AgentRun<R> {
 
         let store = Arc::clone(&self.outputs);
         let schema = request.spec.output_schema.clone();
-        let run_end: RunEnd =
-            step.run(READ, |_key| async move { Ok(read_end(&*store, &outputs, &end, schema.as_ref()).await) }).await?;
+        let run_end: RunEnd = step
+            .run(READ, |_key| async move {
+                Ok(read_end(&*store, &outputs, &end, schema.as_ref(), runtime.as_deref()).await)
+            })
+            .await?;
         step.send(REMOVE, &container, ContainerMsg::Remove).await?;
         Self::give_back(step, &setup).await?;
         Ok(run_end)

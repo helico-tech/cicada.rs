@@ -74,6 +74,15 @@ fn an_unknown_field_fails_to_parse() {
     assert!(serde_json::from_value::<RunSpec>(json).is_err());
 }
 
+/// Scenario: A spec that names a runtime. Only the host's catalog names one.
+#[test]
+fn a_spec_that_names_a_runtime_fails_to_parse() {
+    let mut json = full();
+    json["runtime"] = json!("runc");
+    let error = serde_json::from_value::<RunSpec>(json).unwrap_err();
+    assert!(error.to_string().contains("unknown field `runtime`"), "{error}");
+}
+
 #[test]
 fn bad_names_are_refused_by_their_rule_and_named() {
     let (rule, message) = refused(&with("inputs", json!({"../etc/passwd": "x"})));

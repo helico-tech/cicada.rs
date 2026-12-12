@@ -177,6 +177,34 @@ fn a_bad_catalog_names_the_entry() {
     Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
 }
 
+/// Scenario: A malformed runtime in the catalog.
+#[test]
+fn a_malformed_runtime_in_the_catalog_names_the_image() {
+    for runtime in ["run sc", "runsc.v1", ""] {
+        let mut config = sample();
+        config["images"]["node-agent"]["runtime"] = json!(runtime);
+        let error = Catalog::new(serde_json::from_value(config).unwrap()).expect_err("a bad catalog");
+        assert_eq!(error.entry, "images.node-agent", "{runtime:?}");
+        assert!(error.message.contains(&format!("runtime {runtime:?}")), "{}", error.message);
+    }
+}
+
+/// Scenario: An image under runsc. The catalog's runtime is the resolved image's, and the JSON names it only when set.
+#[tokio::test]
+async fn an_images_runtime_is_resolved_with_it() {
+    let mut config = sample();
+    config["images"]["gvisor-agent"] =
+        json!({"reference": "registry.example.com/agents/node@sha256:abc", "runtime": "runsc"});
+    let catalog = catalog(config);
+    let resolved = RunPolicy::check(&catalog, &spec(json!({"image": "gvisor-agent"})), &writer()).await.unwrap();
+    assert_eq!(resolved.image.runtime.as_deref(), Some("runsc"));
+    assert_eq!(serde_json::to_value(&resolved.image).unwrap()["runtime"], json!("runsc"));
+    let plain = catalog.resolve(&spec(json!({})), &writer()).unwrap();
+    assert_eq!(plain.image.runtime, None);
+    assert!(serde_json::to_value(&plain.image).unwrap().get("runtime").is_none(), "left out when none");
+    assert_eq!(catalog.config().images["node-agent"].runtime, None);
+}
+
 #[test]
 fn a_config_refuses_unknown_fields_and_pulls_when_missing() {
     let mut json = sample();

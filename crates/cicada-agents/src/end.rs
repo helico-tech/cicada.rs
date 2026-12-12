@@ -243,16 +243,18 @@ pub(crate) enum Stored {
 }
 
 /// Reads the run's files from `store` under the container `outputs`, unless the container never ran, and decides how
-/// the run ended. A store error is tried three times, a second apart.
+/// the run ended; `runtime` is the OCI runtime the container ran under, if the image named one. A store error is tried
+/// three times, a second apart.
 pub(crate) async fn read_end(
     store: &dyn OutputStore,
     outputs: &str,
     end: &ContainerEnd,
     schema: Option<&Value>,
+    runtime: Option<&str>,
 ) -> RunEnd {
     let files =
         if not_started(end) { Ok(Files::default()) } else { read_files(store, outputs, schema.is_some()).await };
-    decide(end, files, schema, outputs)
+    decide(end, files, schema, outputs, runtime)
 }
 
 /// The files, `result.json` only `with_result`, or the last store error after three reads.
@@ -309,12 +311,14 @@ fn not_started(end: &ContainerEnd) -> bool {
 }
 
 /// How a run ended, from its container's `end`, the `files` read from `/out` (or why they could not be), the spec's
-/// output `schema` and the output store's key `outputs`; the first that applies:
+/// output `schema`, the output store's key `outputs` and the container's OCI `runtime`; the first that applies:
 ///
 /// 1. the container `failed` as `notStarted`: `notStarted` (`container`);
 /// 2. another `failed`: `failed` (`container`) with its kind; `timedOut`: `timedOut`; `stopped`: `stopped`;
 /// 3. for an exited container: the files not read: `failed` (`outputs`); `end.json` missing, over 64 KiB or not a
-///    runner's end: `failed` (`noEndFile`); its outcome's exit code not the container's: `failed` (`endMismatch`);
+///    runner's end: `failed` (`noEndFile`), whose message, when `end.json` is missing and the image named a runtime,
+///    says that the runtime may keep the container's writes from the outputs ([`missing_end`]); its outcome's exit
+///    code not the container's: `failed` (`endMismatch`);
 /// 4. the runner's `stopped`: `stopped`; `badInput`, `programFailed` or `runnerFailed`: `failed` with it as the reason;
 ///    `invalidOutput`: `invalidOutput`;
 /// 5. the runner's `completed`: with a schema, `result.json` checked again, as the agent can write it: at most 64 KiB
@@ -324,6 +328,7 @@ pub(crate) fn decide(
     files: Result<Files, String>,
     schema: Option<&Value>,
     outputs: &str,
+    runtime: Option<&str>,
 ) -> RunEnd {
     if not_started(end) {
         return RunEnd::not_started(EndReason::Container, clean(&end.reason)).with_container(end);
@@ -333,7 +338,7 @@ pub(crate) fn decide(
         Err(error) => (Files::default(), Some(error)),
     };
     let runner: Result<RunnerEnd, String> = match &files.end {
-        Stored::Missing => Err(format!("{END_FILE} is missing from the outputs")),
+        Stored::Missing => Err(missing_end(runtime)),
         Stored::TooLarge(size) => Err(format!("{END_FILE} is {size} bytes, over {MAX_END_BYTES}")),
         Stored::Read(bytes) => serde_json::from_slice(bytes)
             .map_err(|e| clean(&format!("{END_FILE} is not a runner's end: {}", one_line(&e.to_string())))),
@@ -378,6 +383,22 @@ pub(crate) fn decide(
         RunnerOutcome::BadInput => failed(EndReason::BadInput, message()),
         RunnerOutcome::ProgramFailed => failed(EndReason::ProgramFailed, message()),
         _ => failed(EndReason::RunnerFailed, message()),
+    }
+}
+
+/// Why `end.json` is missing: with a `runtime`, the hint that it may keep the container's writes inside its sandbox,
+/// where the copy of `/out` does not see them, as gVisor does without `--overlay2=none`.
+fn missing_end(runtime: Option<&str>) -> String {
+    let missing = format!("{END_FILE} is missing from the outputs");
+    match runtime {
+        None => missing,
+        Some(runtime) => {
+            let flag = if runtime == "runsc" { "; the daemon's runsc needs --overlay2=none" } else { "" };
+            format!(
+                "{missing}: the container ran under the runtime {runtime:?}, which may keep the container's writes \
+                 from the outputs{flag}"
+            )
+        }
     }
 }
 
@@ -482,6 +503,7 @@ mod tests {
             files(Some(runner("completed", 0)), Some(br#"{"summary": "ok"}"#)),
             Some(&schema()),
             OUTPUTS,
+            None,
         );
         assert_eq!(end.outcome, RunOutcome::Completed);
         assert_eq!(end.result, Some(json!({"summary": "ok"})));
@@ -490,7 +512,7 @@ mod tests {
         assert_eq!(end.usage.unwrap().cache_write_tokens, 4);
         assert_eq!((end.reason, end.log_tail, end.code), (None, None, None));
 
-        let without = decide(&exited(0), files(Some(runner("completed", 0)), None), None, OUTPUTS);
+        let without = decide(&exited(0), files(Some(runner("completed", 0)), None), None, OUTPUTS, None);
         assert_eq!((without.outcome, without.result), (RunOutcome::Completed, None), "no schema: no result read");
     }
 
@@ -508,15 +530,15 @@ mod tests {
             (b"{", "not JSON"),
         ];
         for (result, why) in cases {
-            let end = decide(&exited(0), files(completed(), Some(result)), Some(&schema()), OUTPUTS);
+            let end = decide(&exited(0), files(completed(), Some(result)), Some(&schema()), OUTPUTS, None);
             assert_eq!(end.outcome, RunOutcome::InvalidOutput, "{why}");
             assert!(end.message.as_deref().unwrap().contains(why), "{:?} has {why}", end.message);
             assert_eq!(end.result, None);
             serde_json::to_vec(&end).unwrap();
         }
-        let missing = decide(&exited(0), files(completed(), None), Some(&schema()), OUTPUTS);
+        let missing = decide(&exited(0), files(completed(), None), Some(&schema()), OUTPUTS, None);
         assert_eq!(missing.outcome, RunOutcome::InvalidOutput);
-        let runner = decide(&exited(4), files(Some(runner("invalidOutput", 4)), None), Some(&schema()), OUTPUTS);
+        let runner = decide(&exited(4), files(Some(runner("invalidOutput", 4)), None), Some(&schema()), OUTPUTS, None);
         assert_eq!(runner.outcome, RunOutcome::InvalidOutput, "the runner's own check");
     }
 
@@ -524,12 +546,12 @@ mod tests {
     #[test]
     fn the_containers_end_decides_first() {
         let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
-        let end = decide(&not_started, Ok(Files::default()), None, OUTPUTS);
+        let end = decide(&not_started, Ok(Files::default()), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::NotStarted, Some(EndReason::Container)));
         assert_eq!((end.kind, end.message.as_deref(), end.outputs), (Some(FailureKind::NotStarted), Some("why"), None));
 
         let oom = container(ContainerOutcome::Failed, Some(137), Some(FailureKind::OutOfMemory));
-        let end = decide(&oom, files(Some(runner("completed", 0)), None), None, OUTPUTS);
+        let end = decide(&oom, files(Some(runner("completed", 0)), None), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::Container)));
         assert_eq!(
             (end.kind, end.code, end.log_tail.as_deref()),
@@ -537,22 +559,22 @@ mod tests {
         );
 
         let timed_out = container(ContainerOutcome::TimedOut, Some(5), None);
-        let end = decide(&timed_out, files(Some(runner("stopped", 5)), None), None, OUTPUTS);
+        let end = decide(&timed_out, files(Some(runner("stopped", 5)), None), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::TimedOut, None));
         assert_eq!(end.last_seq, Some(7), "the usage of a run that started");
 
         let stopped = container(ContainerOutcome::Stopped, Some(143), None);
-        assert_eq!(decide(&stopped, Ok(Files::default()), None, OUTPUTS).outcome, RunOutcome::Stopped);
-        let runner_stopped = decide(&exited(5), files(Some(runner("stopped", 5)), None), None, OUTPUTS);
+        assert_eq!(decide(&stopped, Ok(Files::default()), None, OUTPUTS, None).outcome, RunOutcome::Stopped);
+        let runner_stopped = decide(&exited(5), files(Some(runner("stopped", 5)), None), None, OUTPUTS, None);
         assert_eq!(runner_stopped.outcome, RunOutcome::Stopped);
 
         let program = json!({"outcome": "programFailed", "exitCode": 1, "message": "the program exited with code 1"});
-        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS);
+        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::ProgramFailed)));
         assert_eq!((end.code, end.message.as_deref()), (Some(3), Some("the program exited with code 1")));
         for (outcome, code, why) in [("badInput", 2, EndReason::BadInput), ("runnerFailed", 6, EndReason::RunnerFailed)]
         {
-            let end = decide(&exited(code), files(Some(runner(outcome, code)), None), None, OUTPUTS);
+            let end = decide(&exited(code), files(Some(runner(outcome, code)), None), None, OUTPUTS, None);
             assert_eq!(reason(&end), (RunOutcome::Failed, Some(why)));
         }
     }
@@ -560,24 +582,40 @@ mod tests {
     /// Scenario: No end file.
     #[test]
     fn no_end_file_is_failed_with_the_code_and_the_log_tail() {
-        let end = decide(&exited(6), Ok(Files::default()), None, OUTPUTS);
+        let end = decide(&exited(6), Ok(Files::default()), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
         assert_eq!((end.code, end.log_tail.as_deref()), (Some(6), Some("the tail\n")));
         let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing };
-        assert_eq!(decide(&exited(0), Ok(garbage), None, OUTPUTS).reason, Some(EndReason::NoEndFile));
+        assert_eq!(decide(&exited(0), Ok(garbage), None, OUTPUTS, None).reason, Some(EndReason::NoEndFile));
+        assert_eq!(end.message.as_deref(), Some("/out/end.json is missing from the outputs"), "no runtime, no hint");
+    }
+
+    /// Scenario: An image under runsc, whose daemon keeps the container's writes.
+    #[test]
+    fn no_end_file_under_a_runtime_says_it_may_keep_the_writes() {
+        let end = decide(&exited(0), Ok(Files::default()), None, OUTPUTS, Some("runsc"));
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
+        let message = end.message.unwrap();
+        assert!(message.contains(r#"the runtime "runsc", which may keep the container's writes"#), "{message}");
+        assert!(message.ends_with("; the daemon's runsc needs --overlay2=none"), "{message}");
+        let other = decide(&exited(0), Ok(Files::default()), None, OUTPUTS, Some("kata")).message.unwrap();
+        assert!(other.contains(r#"runtime "kata""#) && !other.contains("overlay2"), "{other}");
+        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing };
+        let message = decide(&exited(0), Ok(garbage), None, OUTPUTS, Some("runsc")).message.unwrap();
+        assert!(!message.contains("runtime"), "only a missing end.json: {message}");
     }
 
     /// Scenario: An end file the agent wrote.
     #[test]
     fn an_end_file_whose_code_is_not_the_containers_is_a_mismatch() {
-        let end = decide(&exited(6), files(Some(runner("completed", 0)), Some(b"{}")), None, OUTPUTS);
+        let end = decide(&exited(6), files(Some(runner("completed", 0)), Some(b"{}")), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::EndMismatch)));
         assert!(end.message.unwrap().contains("exit code is 6"));
     }
 
     #[test]
     fn a_store_error_is_failed_outputs_for_an_exited_container() {
-        let end = decide(&exited(0), Err("down".into()), None, OUTPUTS);
+        let end = decide(&exited(0), Err("down".into()), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::Outputs)));
         assert_eq!(end.outputs.as_deref(), Some(OUTPUTS), "the files stay for the caller");
     }
@@ -586,7 +624,7 @@ mod tests {
     fn texts_from_the_end_file_lose_nul_and_are_cut() {
         let long = format!("a\0{}", "é".repeat(1000));
         let program = json!({"outcome": "programFailed", "exitCode": 1, "message": long, "session": "s\0"});
-        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS);
+        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS, None);
         let message = end.message.unwrap();
         assert!(
             !message.contains('\0') && message.len() <= MAX_TEXT_BYTES && message.len() > 1000,

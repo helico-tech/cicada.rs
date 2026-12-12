@@ -1068,5 +1068,6 @@
     "title": "FlowState",
     "type": "object"
   },
-  "type": "test.agent-run"
+  "type": "test.agent-run",
+  "version": 2
 }

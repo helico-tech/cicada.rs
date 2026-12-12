@@ -614,7 +614,7 @@
         "type": "object"
       },
       "ResolvedImage": {
-        "description": "The resolved image: its reference and when to pull it.",
+        "description": "The resolved image: its reference, when to pull it and the OCI runtime it runs under.",
         "properties": {
           "pull": {
             "$ref": "#/$defs/Pull",
@@ -623,6 +623,13 @@
           "reference": {
             "description": "The image reference, such as `registry.example.com/agents/node@sha256:…`.",
             "type": "string"
+          },
+          "runtime": {
+            "description": "The OCI runtime of its container, such as `runsc`; none for the daemon's default\n([`ContainerSpec::runtime`](cicada_containers::ContainerSpec::runtime)). Left out of the JSON when none.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -890,5 +897,6 @@
     "title": "ContainerState",
     "type": "object"
   },
-  "type": "test.agent-container"
+  "type": "test.agent-container",
+  "version": 2
 }

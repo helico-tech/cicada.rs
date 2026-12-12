@@ -144,7 +144,7 @@ impl Resolved {
     }
 }
 
-/// The resolved image: its reference and when to pull it.
+/// The resolved image: its reference, when to pull it and the OCI runtime it runs under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -153,12 +153,16 @@ pub struct ResolvedImage {
     pub reference: String,
     /// When to pull it.
     pub pull: Pull,
+    /// The OCI runtime of its container, such as `runsc`; none for the daemon's default
+    /// ([`ContainerSpec::runtime`](cicada_containers::ContainerSpec::runtime)). Left out of the JSON when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 impl ResolvedImage {
-    /// The image `reference`, pulled by `pull`.
+    /// The image `reference`, pulled by `pull`, under the daemon's default runtime.
     pub fn new(reference: impl Into<String>, pull: Pull) -> Self {
-        ResolvedImage { reference: reference.into(), pull }
+        ResolvedImage { reference: reference.into(), pull, runtime: None }
     }
 }
 
