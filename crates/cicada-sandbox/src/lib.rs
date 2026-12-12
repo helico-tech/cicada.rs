@@ -13,6 +13,8 @@
 //! - The binary `cicada-sandbox run` ([`runner`], on Unix): one run in the agent's container, from the run's file
 //!   ([`RunFile`], `/in/run.json`) to how it ended ([`RunnerEnd`], `/out/end.json`, and the exit code of its
 //!   [`Outcome`]).
+//! - The binary `cicada-sandbox mcp` ([`mcp`]): Claude Code's local MCP server with the built-in tools
+//!   `submit_result`, `report_progress` and `add_artifact`, which the runner registers as `cicada`.
 //!
 //! ```
 //! use cicada_sandbox::{Draft, EventBody, EventSink, Recorder, Role};
@@ -31,9 +33,11 @@ mod command;
 mod error;
 mod event;
 mod harness;
+pub mod mcp;
 mod run_file;
 #[cfg(unix)]
 pub mod runner;
+mod schema;
 
 pub use claude_code::{ClaudeCode, ClaudeCodeParser};
 pub use command::Command;

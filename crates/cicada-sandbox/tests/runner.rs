@@ -111,8 +111,8 @@ impl Run {
         let end = fs::read_to_string(self.out().join("end.json")).map(|end| serde_json::from_str(&end).unwrap());
         Ended {
             code: status.code(),
-            stdout: lines(&stdout),
-            transcript: lines(&transcript),
+            stdout: lines_of(&stdout),
+            transcript: lines_of(&transcript),
             end: end.unwrap_or(Value::Null),
         }
     }
@@ -126,7 +126,7 @@ impl Run {
     }
 }
 
-fn lines(text: &str) -> Vec<Value> {
+fn lines_of(text: &str) -> Vec<Value> {
     text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
@@ -297,10 +297,12 @@ fn without_a_checkout_the_work_folder_is_created_empty() {
 
 // Claude Code gets the run's own config.
 
-/// A `claude` that keeps its arguments, prompt and config in the work folder, writes the session `s-1`, prints its
-/// `init` and `result` lines and exits 0.
+/// A `claude` that keeps its arguments, prompt, config folder and config in the work folder, writes the session `s-1`,
+/// prints its `init` and `result` lines and exits 0.
 const KEEPS_ITS_CONFIG: &str = r#"printf '%s\n' "$@" > args.txt
 cat > prompt.txt
+echo "$CLAUDE_CONFIG_DIR" > config.txt
+cp "$CLAUDE_CONFIG_DIR/mcp.json" mcp.json
 cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" claude.md
 cp "$CLAUDE_CONFIG_DIR/settings.json" settings.json
 ls "$CLAUDE_CONFIG_DIR/skills" > skills.txt
@@ -339,7 +341,10 @@ fn claude_code_gets_the_instructions_the_skills_and_settings_of_its_own() {
             "--setting-sources",
             "user",
             "--permission-mode",
-            "bypassPermissions"
+            "bypassPermissions",
+            "--mcp-config",
+            &format!("{}/mcp.json", fs::read_to_string(work.join("config.txt")).unwrap().trim_end()),
+            "--strict-mcp-config"
         ]
     );
     assert_eq!(fs::read_to_string(work.join("prompt.txt")).unwrap(), "Review it.");
@@ -368,6 +373,131 @@ fn the_checkout_claude_md_is_imported_after_the_run_instructions() {
     assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
     let instructions = fs::read_to_string(run.work().join("claude.md")).unwrap();
     assert_eq!(instructions, format!("First.\n\n@{}\n", run.work().join("CLAUDE.md").display()));
+}
+
+// The runner registers the MCP server of the built-in tools.
+
+/// Starts the server `cicada` of an MCP config as Claude Code would, sends it `lines`, closes its stdin and returns its
+/// answers.
+fn talk_to_the_server(config: &Value, lines: &[Value]) -> Vec<Value> {
+    use std::io::Write;
+
+    let server = &config["mcpServers"]["cicada"];
+    let args: Vec<&str> = server["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
+    let mut child = std::process::Command::new(server["command"].as_str().unwrap())
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for line in lines {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    lines_of(&String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn the_runner_registers_the_server() {
+    let run = Run::new();
+    run.claude(KEEPS_ITS_CONFIG).input_file("skills/review/SKILL.md", "Review.").file(json!({"format": 1,
+        "harness": {"kind": "claudeCode"}, "prompt": "", "outputSchema": serde_json::from_str::<Value>(SCHEMA).unwrap()}));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "invalidOutput", "{}", run.stderr());
+    let config: Value = serde_json::from_str(&fs::read_to_string(run.work().join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1, "{config}");
+    let server = &config["mcpServers"]["cicada"];
+    assert_eq!(server["type"], "stdio");
+    let binary = fs::canonicalize(env!("CARGO_BIN_EXE_cicada-sandbox")).unwrap();
+    assert_eq!(fs::canonicalize(server["command"].as_str().unwrap()).unwrap(), binary);
+    assert_eq!(server["args"], json!(["mcp", "--in", run.input(), "--out", run.out(), "--work", run.work()]));
+    let instructions = fs::read_to_string(run.work().join("claude.md")).unwrap();
+    assert!(instructions.starts_with("Give your final answer by calling the tool `submit_result`"), "{instructions}");
+    assert!(instructions.ends_with("The last valid answer counts.\n"), "{instructions}");
+
+    let answers = talk_to_the_server(
+        &config,
+        &[
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "submit_result", "arguments": {"result": {"title": "x"}}}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "submit_result", "arguments": {"result": {"summary": "Done."}}}}),
+        ],
+    );
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!((&answers[1]["result"]["isError"], &answers[2]["result"]["isError"]), (&json!(true), &json!(false)));
+    assert_eq!(fs::read_to_string(run.out().join("result.json")).unwrap(), "{\"summary\":\"Done.\"}\n");
+}
+
+#[test]
+fn the_server_cannot_start_without_the_run_file() {
+    let run = Run::new();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"))
+        .args(["mcp", "--in", run.input().to_str().unwrap(), "--out", run.out().to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("run.json"), "{output:?}");
+}
+
+// Progress reaches the event stream.
+
+/// Puts a `claude` on the runner's `PATH` that prints `lines`, and a run's file for it.
+fn prints(run: &Run, lines: &[Value]) {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    run.input_file("lines.jsonl", &text)
+        .claude(&format!("cat > /dev/null; cat '{}'", run.input().join("lines.jsonl").display()))
+        .file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+}
+
+fn progress_call(id: &str, message: &str) -> Value {
+    json!({"type": "assistant", "parent_tool_use_id": "toolu_task", "message": {"id": "msg_1", "content": [
+        {"type": "tool_use", "id": id, "name": "mcp__cicada__report_progress", "input": {"message": message}}]}})
+}
+
+fn tool_result(id: &str, is_error: bool, text: &str) -> Value {
+    json!({"type": "user", "parent_tool_use_id": "toolu_task", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": is_error, "content": [{"type": "text", "text": text}]}]}})
+}
+
+#[test]
+fn a_progress_report() {
+    let run = Run::new();
+    prints(&run, &[progress_call("toolu_1", "tests pass"), tool_result("toolu_1", false, "ok")]);
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(kinds(&ended.stdout), ["started", "toolCall", "toolResult", "progress", "ended"]);
+    let progress = &ended.stdout[3];
+    assert_eq!((&progress["text"], &progress["stream"]), (&json!("tests pass"), &json!("out")));
+    assert_eq!((&progress["item"], &progress["parent"]), (&json!("toolu_1"), &json!("toolu_task")));
+    assert_eq!(ended.transcript, ended.stdout);
+}
+
+#[test]
+fn a_refused_report() {
+    let run = Run::new();
+    let other = json!({"type": "assistant", "message": {"id": "msg_2", "content": [
+        {"type": "tool_use", "id": "toolu_2", "name": "mcp__other__report_progress", "input": {"message": "x"}}]}});
+    prints(
+        &run,
+        &[
+            progress_call("toolu_1", ""),
+            tool_result("toolu_1", true, "`message` must be a string of 1 to 2,000 characters; it has 0."),
+            other,
+            tool_result("toolu_2", false, "ok"),
+        ],
+    );
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(kinds(&ended.stdout), ["started", "toolCall", "toolResult", "toolCall", "toolResult", "ended"]);
 }
 
 // Events go to stdout and the transcript; a Claude Code session is kept.
@@ -455,6 +585,17 @@ fn a_missing_result_is_invalid_output_and_without_a_schema_the_result_is_not_rea
     let script = format!("echo 'not json' > '{}/result.json'", run.out().display());
     run.file(json!({"format": 1, "harness": command(&script), "prompt": ""}));
     assert_eq!(run.run().outcome(), "completed");
+}
+
+#[test]
+fn a_partial_result_left_behind_is_removed() {
+    let run = Run::new();
+    let partial = run.out().join(".result.json.partial");
+    run.file(with_schema(&format!(r#"echo '{{"summary": "ha' > '{}'"#, partial.display())));
+    let ended = run.run();
+    assert_eq!((ended.code, ended.outcome()), (Some(4), "invalidOutput"));
+    assert!(ended.message().contains("missing"), "{}", ended.message());
+    assert!(!partial.exists());
 }
 
 #[test]

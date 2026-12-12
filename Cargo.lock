@@ -790,6 +790,7 @@ dependencies = [
  "clap",
  "jsonschema",
  "nix 0.31.4",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",

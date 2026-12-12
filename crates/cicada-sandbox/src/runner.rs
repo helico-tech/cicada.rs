@@ -7,13 +7,14 @@
 //! Claude Code's session in `<out>/session/`; checks `<out>/result.json` against the schema; and writes
 //! `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
 
-use jsonschema::{Draft as SchemaDraft, Retrieve, Uri, Validator};
+use jsonschema::Validator;
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -103,7 +104,7 @@ async fn execute(folders: Folders) -> RunnerEnd {
             return Failure::BadInput(message).end();
         }
     };
-    let mut sink = RunnerSink { sequence: Sequence::new(), transcript, last_stored: None };
+    let mut sink = RunnerSink::new(transcript);
     let prepared = tokio::select! {
         prepared = prepare(&folders, &mut sink) => Some(prepared),
         _ = terms.recv() => None,
@@ -146,6 +147,8 @@ async fn execute(folders: Folders) -> RunnerEnd {
 
     let mut end = RunnerEnd::new(Outcome::Completed);
     let mut failure = None;
+    // A result `submit_result` did not finish is not the result.
+    let left = crate::mcp::remove_partial_result(&folders.output);
     match result {
         Some(Ok(harness_end)) => {
             end.exit_code = harness_end.exit_code;
@@ -159,6 +162,11 @@ async fn execute(folders: Folders) -> RunnerEnd {
         }
         Some(Err(error)) => failure = Some((Outcome::ProgramFailed, error.to_string())),
         None => {}
+    }
+    if let Err(error) = left
+        && !matches!(failure, Some((Outcome::RunnerFailed, _)))
+    {
+        failure = Some((Outcome::RunnerFailed, format!("cannot remove a partial result: {error}")));
     }
     if let Some(config) = &setup.config {
         match copy_sessions(config.path(), &folders.output) {
@@ -219,7 +227,8 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
     let file = RunFile::parse(&text).map_err(Failure::BadInput)?;
     let schema = match &file.output_schema {
         Some(schema) => Some(
-            validator(schema).map_err(|why| Failure::BadInput(format!("the output schema does not compile: {why}")))?,
+            crate::schema::validator(schema)
+                .map_err(|why| Failure::BadInput(format!("the output schema does not compile: {why}")))?,
         ),
         None => None,
     };
@@ -233,13 +242,17 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
             Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None })
         }
         HarnessSpec::ClaudeCode { model, max_turns } => {
-            let config = claude_config(&instructions, &folders.input.join("skills"), &folders.work)
+            let config = claude_config(&instructions, folders, schema.is_some())
                 .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
+            let mcp_config = config.path().join("mcp.json");
             let mut harness = ClaudeCode::new()
                 .arg("--setting-sources")
                 .arg("user")
                 .arg("--permission-mode")
-                .arg("bypassPermissions");
+                .arg("bypassPermissions")
+                .arg("--mcp-config")
+                .arg(mcp_config.to_string_lossy())
+                .arg("--strict-mcp-config");
             harness.model = model.clone();
             harness.max_turns = *max_turns;
             let ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
@@ -321,8 +334,9 @@ async fn git(args: &[String]) -> Result<(), String> {
 }
 
 /// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json`, `CLAUDE.md` from the
-/// instructions with an import of the checkout's `CLAUDE.md` last, and `skills/` from `<in>/skills`.
-fn claude_config(instructions: &[String], skills: &Path, work: &Path) -> io::Result<tempfile::TempDir> {
+/// instructions with an import of the checkout's `CLAUDE.md` and, with a schema, a last line on `submit_result`;
+/// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`: this binary's `mcp` with the run's folders.
+fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) -> io::Result<tempfile::TempDir> {
     let config = tempfile::Builder::new().prefix("cicada-sandbox-claude-").tempdir()?;
     let settings = json!({
         "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
@@ -330,22 +344,39 @@ fn claude_config(instructions: &[String], skills: &Path, work: &Path) -> io::Res
     });
     fs::write(config.path().join("settings.json"), serde_json::to_string_pretty(&settings)? + "\n")?;
     let mut parts: Vec<String> = instructions.iter().map(|text| text.trim_end().to_owned()).collect();
-    let checkout_instructions = work.join("CLAUDE.md");
+    let checkout_instructions = folders.work.join("CLAUDE.md");
     if checkout_instructions.is_file() {
         // Claude Code reads the import with the file's own imports; `--setting-sources user` reads nothing else of
         // the checkout.
         parts.push(format!("@{}", checkout_instructions.display()));
+    }
+    if with_schema {
+        parts.push(SUBMIT_RESULT_LINE.to_owned());
     }
     let mut text = parts.join("\n\n");
     if !text.is_empty() {
         text.push('\n');
     }
     fs::write(config.path().join("CLAUDE.md"), text)?;
+    let skills = folders.input.join("skills");
     if skills.is_dir() {
-        copy_folder(skills, &config.path().join("skills"))?;
+        copy_folder(&skills, &config.path().join("skills"))?;
     }
+    let folder = |path: &Path| std::path::absolute(path).map(|path| path.to_string_lossy().into_owned());
+    let server = json!({
+        "type": "stdio",
+        "command": std::env::current_exe()?,
+        "args": ["mcp", "--in", folder(&folders.input)?, "--out", folder(&folders.output)?, "--work", folder(&folders.work)?],
+    });
+    let mcp = json!({"mcpServers": {crate::mcp::SERVER_NAME: server}});
+    fs::write(config.path().join("mcp.json"), serde_json::to_string_pretty(&mcp)? + "\n")?;
     Ok(config)
 }
+
+/// The last line of Claude Code's `CLAUDE.md` in a run with an output schema.
+const SUBMIT_RESULT_LINE: &str = "Give your final answer by calling the tool `submit_result` of the MCP server `cicada` \
+    with the answer as `result`. It checks the answer against the run's output schema at once: fix what it names and \
+    call it again. The last valid answer counts.";
 
 /// Copies the folders and files of `from` into `to`; links and other kinds are left out.
 fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
@@ -396,28 +427,6 @@ fn copy_sessions(config: &Path, output: &Path) -> io::Result<Vec<String>> {
     Ok(sessions)
 }
 
-/// A retriever that refuses every address: the schema loads nothing from outside itself.
-struct NoRetriever;
-
-impl Retrieve for NoRetriever {
-    fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-        Err(format!("{uri} is outside the schema, and the runner loads nothing").into())
-    }
-}
-
-/// The validator of the output schema: draft 2020-12, no format asserted, nothing loaded, as `cicada-axum` checks.
-fn validator(schema: &Value) -> Result<Validator, String> {
-    jsonschema::options()
-        .with_draft(SchemaDraft::Draft202012)
-        .should_validate_formats(false)
-        .with_retriever(NoRetriever)
-        .build(schema)
-        .map_err(|error| error.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// The stack of the thread that checks the result: the validator recurses per level of the value.
-const CHECK_STACK: usize = 64 << 20;
-
 /// Checks `<out>/result.json` against the schema; `Err` with why it is missing, not JSON, or the first place that
 /// does not match.
 fn check_result(schema: &Validator, path: &Path) -> Result<(), String> {
@@ -430,21 +439,13 @@ fn check_result(schema: &Validator, path: &Path) -> Result<(), String> {
     }
     let text = fs::read(path).map_err(|error| format!("cannot read {name}: {error}"))?;
     let value: Value = serde_json::from_slice(&text).map_err(|error| format!("{name} is not JSON: {error}"))?;
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().name("cicada-sandbox-result-check".into()).stack_size(CHECK_STACK);
-        let check = thread.spawn_scoped(scope, || match schema.validate(&value) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let place = error.instance_path().to_string();
-                let at = if place.is_empty() { "the top level" } else { &place };
-                Err(format!("{name} does not match the output schema at {at}: {error}"))
-            }
-        });
-        match check {
-            Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(error) => Err(format!("cannot start the check of {name}: {error}")),
-        }
-    })
+    match crate::schema::problems(schema, &value, 1) {
+        Ok(problems) => match problems.first() {
+            None => Ok(()),
+            Some(problem) => Err(format!("{name} does not match the output schema {problem}")),
+        },
+        Err(why) => Err(format!("{why} of {name}")),
+    }
 }
 
 /// Writes `<out>/end.json`, over anything there: a file, a link or a folder of that name is removed first.
@@ -485,10 +486,48 @@ struct RunnerSink {
     transcript: File,
     /// The `seq` of the last event in the transcript.
     last_stored: Option<u64>,
+    /// The message of each call of `report_progress` without its result yet, by tool use id.
+    progress: HashMap<String, String>,
 }
 
 impl EventSink for RunnerSink {
+    /// Writes the event; after a result without an error of a call of `report_progress`, a `progress` of `out` with
+    /// the call's message, its item and the result's parent.
     fn emit(&mut self, draft: Draft) -> Result<(), HarnessError> {
+        let progress = self.progress_after(&draft);
+        self.write(draft)?;
+        match progress {
+            Some(progress) => self.write(progress),
+            None => Ok(()),
+        }
+    }
+}
+
+impl RunnerSink {
+    fn new(transcript: File) -> Self {
+        RunnerSink { sequence: Sequence::new(), transcript, last_stored: None, progress: HashMap::new() }
+    }
+
+    /// The `progress` that follows `draft`: the message of a call of `report_progress` once its result came without
+    /// an error. The call's message is kept until its result.
+    fn progress_after(&mut self, draft: &Draft) -> Option<Draft> {
+        let item = draft.item.as_ref()?;
+        match &draft.body {
+            EventBody::ToolCall { name, input } if name == crate::mcp::PROGRESS_TOOL => {
+                let message = input.get("message").and_then(Value::as_str)?;
+                self.progress.insert(item.clone(), message.to_owned());
+                None
+            }
+            EventBody::ToolResult { is_error, .. } => {
+                let text = self.progress.remove(item)?;
+                let progress = Draft::new(EventBody::Progress { text, stream: Stream::Out });
+                (!is_error).then(|| progress.item(item.clone()).parent(draft.parent.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, draft: Draft) -> Result<(), HarnessError> {
         let fail = |error: io::Error| HarnessError::Sink(Box::new(error));
         let event = self.sequence.stamp(draft);
         if event.body.is_stored() {

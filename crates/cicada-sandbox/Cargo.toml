@@ -29,6 +29,10 @@ tokio.workspace = true
 # other process when the runner is process 1 of its container.
 nix = { workspace = true, features = ["process"] }
 
+[dev-dependencies]
+# A schema with `$defs` and a `$ref`, as `submit_result`'s tool schema must keep its links.
+schemars.workspace = true
+
 [features]
 default = ["cli"]
 # The binary `cicada-sandbox` and its command line; a library user turns it off with `default-features = false`.
