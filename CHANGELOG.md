@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.36.1 — unreleased
+## 0.36.1 — 2026-12-12
 
 Opens of the same new SQLite file at the same moment all succeed. `cicada get tree` prints an actor and everything
 under it, with the labels each actor adds to its parent's. The ready-made actors' own timers no longer fill the
