@@ -22,6 +22,6 @@ After `agent-inputs`. Before `flow-runs-projection`.
 
 ## Impact
 
-Crates: cicada-actors, cicada-agents, cicada-sample-service.
+Crates: cicada-actors, cicada-agents, cicada-sample-service, cicada-examples.
 
 A wire format and every flow's contract hash; ADR 0106. The upgrade and actors guides through the handoff.
