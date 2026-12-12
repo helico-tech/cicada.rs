@@ -21,7 +21,9 @@ A type gets a version (ADR 0100): `Actor::VERSION`, 1 unless it says otherwise. 
 the registered contract at its start, and from then on only executors with the registered contract claim the type's
 turns, so a contract changes with a rolling upgrade instead of a stop of every node. A start checks every type before
 it registers any. Both SQL stores gain the additive migration 13. **Every node runs 0.34 before any type raises its
-version**: a 0.33 node does not check the registered hash in its claims.
+version**: a 0.33 node does not check the registered hash in its claims. The contract snapshots of `cicada-test` ask
+for a raised version when a contract changed, so the mistake shows in a test run instead of at a deploy, and flows and
+container jobs get a `VERSION` of the host's next to the base version of Cicada's part.
 
 **BREAKING** for Rust code that builds `CreateOptions` with a struct literal (use `CreateOptions::new()` and its
 builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`, `CreateActorRequest` or
@@ -68,6 +70,19 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
   12 keeps running, registers and claims as before, and cannot open the migrated store. **Every node runs 0.34 before
   any type raises its version**: a 0.33 node does not check the registered hash in its claims, so it would keep
   claiming a replaced type. Going back to a lower version after a higher one ran is refused at the start.
+- `cicada-test`: `check_contracts` and `assert_contracts_match` compare a changed contract with its snapshot by version
+  and base version, through the new `version_problem` (see Added). A change that raised neither number, or lowered
+  one, fails also with `CICADA_UPDATE_CONTRACTS=true` and writes nothing: `snap: the contract changed and its version
+  did not; raise VERSION to 2, or give the type a new name (delete the snapshot to record a new type)`. A raise fails
+  without update mode, asking to record it, and update mode records it. So update mode **no longer records a changed
+  contract at the same version**: raise `VERSION` first. A snapshot without version fields reads as version 1 and base
+  version 0, so existing snapshots stay valid. The checks of the ready-made actors' references in
+  `docs/reference/contracts` and of the test flow's and the container job's fixtures follow the same rule. Covered by
+  the version tests in `crates/cicada-test/tests/snapshots.rs`,
+  `a_changed_reference_at_the_same_version_fails_with_update_and_stays` in `crates/cicada-actors/tests/wire_formats.rs`
+  and `a_container_job_has_its_version_and_cicadas_base_version` in `crates/cicada-containers/tests/actor.rs`.
+- `cicada`: the rustdoc of `CONTRACT_CONFLICT` says that the version rule refused a replace and that the detail names
+  the rule, and the schema of `TypeView.version` has the minimum 1 (`docs/openapi.json`).
 
 ### Added
 
@@ -177,6 +192,17 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
   `crates/cicada/src/api/tests.rs`, `a_higher_version_is_sent_and_replaces_the_type_and_the_defaults_are_left_out` in
   `crates/cicada-client/tests/client.rs` and `a_type_shows_its_version_and_its_base_version_when_it_has_one` in
   `crates/cicada-app/src/output.rs`. `docs/openapi.json` has the fields.
+- `cicada-test`: `version_problem(old, new)`, the version rule of ADR 0100 as a sentence: what is wrong with a change
+  from a recorded contract to a new one of the same type (the same versions with another hash, or a lower version or
+  base version, naming both pairs), or `None` for an equal hash or a raise.
+- `cicada-actors`, `cicada-containers`: `Flow::VERSION` and `ContainerJob::VERSION` (default 1), the host's version of
+  a flow or a container job type, and `cicada_actors::flow::FLOW_VERSION` and `cicada_containers::CONTAINER_VERSION`
+  (both 0), the version of Cicada's part of their contracts (the messages, and the state besides the host's input,
+  output or request), set as each type's base version. Cicada raises its number when its part changes, so a host never
+  raises its own for a change of Cicada's. Every flow and container job keeps its hash. Covered by
+  `a_flow_has_its_version_and_cicadas_base_version` and the hash of `the_contract_of_a_test_flow_matches_its_fixture`
+  in `crates/cicada-actors/tests/wire_formats.rs`, and `a_container_job_has_its_version_and_cicadas_base_version` in
+  `crates/cicada-containers/tests/actor.rs`.
 
 ## 0.33.3 — 2026-12-09
 

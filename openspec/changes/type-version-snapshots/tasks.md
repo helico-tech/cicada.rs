@@ -20,7 +20,7 @@ Built only after `type-versions` landed: it uses `Actor::VERSION`, `Actor::BASE_
   (0, rustdoc as for flows), set as `ContainerActor`'s `VERSION` and `BASE_VERSION`; `check_fixture` in
   `crates/cicada-containers/tests/actor.rs` goes through `version_problem`. Verify: the job fixture keeps its hash; a
   job with `VERSION = 2` has version 2 and base 0. Run `cargo test -p cicada-containers --features testing`.
-- [ ] 4. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: the versions of flows and container jobs
+- [x] 4. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: the versions of flows and container jobs
   under Added, and under Changed that `CICADA_UPDATE_CONTRACTS=true` no longer records a changed contract at the same
   version. `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the design's Breakage section,
   the skill's section 6 included. No edit to `README.md`, `AGENTS.md`, the guides or the skills. Verify:
