@@ -11,17 +11,16 @@ inside the new crate `cicada-sandbox`, tested without Docker.
 
 - A new crate `cicada-sandbox` with no Cicada runtime in it.
 - `AgentEvent`: a `seq` per run from 1 without gaps, a time, the ids of its item and parent, a kind (`started`,
-  `message`, `thought`, `toolCall`, `toolResult`, `progress`, `usage`, `delta`, `ended`) and the program's own line.
+  `message`, `thought`, `toolCall`, `toolResult`, `progress`, `usage`, `delta`, `ended`) and the kind's own fields (the program's own lines stay in its session file in `/out`).
 - The `Harness` trait: it runs its program to the end in a prepared folder and emits events as they happen.
 - Two harnesses: `ClaudeCode`, which reads Claude Code's `stream-json` (with token deltas as `delta`), and `Command`,
   which runs a program as given and emits its output lines as `progress`.
 - Tests on recorded `stream-json` from a pinned Claude Code version.
 
-## To decide
+## Decided
 
-- The event's JSON shape, so ACP's `session/update` kinds map onto it later.
-- How usage and cost are carried (Claude Code gives dollars, others tokens only).
-- What a `Command` emits besides its lines: its exit code in `ended`.
+In `design.md`: the event's JSON with the kind as a tag; usage as totals so far with a cost only when the program
+gives one; a `Command` reports its exit code in `ended`; the prompt goes on stdin; a reader keeps an unknown kind.
 
 ## Out of scope
 
