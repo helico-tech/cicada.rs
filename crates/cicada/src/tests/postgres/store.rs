@@ -419,10 +419,10 @@ async fn a_store_that_is_open_keeps_working_when_a_column_is_added_to_every_tabl
     db.cleanup().await;
 }
 
-/// A delete of a tree of 40,000 actors takes the advisory locks of at most 256 stripes of sources (ADR 0102), so it
+/// A delete of a tree of 40,000 actors holds the advisory locks of at most 256 stripes of sources (ADR 0102), so it
 /// succeeds where one lock per actor runs PostgreSQL's shared lock table out of memory (`53200`, `out of shared
-/// memory`) on a default server (100 connections; it failed there before the stripes). The compose database's 500
-/// connections hold more locks, so there it is a test of the delete only. It removes the projection data of its actors.
+/// memory`) on a default server (100 connections; it failed there before the stripes). On any server it counts the
+/// advisory locks the deleting transaction holds. The delete removes the projection data of its actors.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     use crate::store::MessageId;
@@ -445,7 +445,40 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     let replaced = store.replace_rows("pg.list", 1, &child, created_at, 0, vec![row]).await.unwrap();
     assert_eq!(replaced, ReplaceResult::Replaced);
 
-    let deleted = store.delete(&root, &MessageId::new("delete-root").unwrap()).await;
+    // A probe holds the lock of the child's row, so the delete waits on it after it took its stripes, and counts the
+    // advisory locks of the transaction it blocks: a regression to one lock per actor fails here on any server.
+    let mut probe = db.connect().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; SELECT 1 FROM \"{}\".projection_rows WHERE source = 'pg/c7' FOR UPDATE",
+        db.schema
+    )))
+    .execute(&mut probe)
+    .await
+    .unwrap();
+    let deleting = {
+        let store = store.clone();
+        let root = root.clone();
+        tokio::spawn(async move { store.delete(&root, &MessageId::new("delete-root").unwrap()).await })
+    };
+    let blocked = "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))";
+    let mut waiting: Vec<i32> = Vec::new();
+    for _ in 0..600 {
+        waiting = sqlx::query_scalar(blocked).fetch_all(&mut probe).await.unwrap();
+        if !waiting.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting.len(), 1, "the delete waits on the probe");
+    let locks: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = $1")
+            .bind(waiting[0])
+            .fetch_one(&mut probe)
+            .await
+            .unwrap();
+    sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+    assert!((1..=256).contains(&locks), "the delete holds {locks} advisory locks");
+    let deleted = deleting.await.unwrap();
     assert!(matches!(deleted, Ok(crate::store::DeleteResult::Deleted { .. })), "{deleted:?}");
     let mut c = db.connect().await;
     let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

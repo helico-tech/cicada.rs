@@ -2402,10 +2402,10 @@ impl Backend for PostgresStore {
             None => (None, "", ""),
         };
         let wanted = serde_json::to_value(filters).expect("a map of strings is JSON");
-        // One statement: the version's record and its rows are of one snapshot. A version without a record gives no
-        // row at all; one with a record and no matching rows gives one row of nulls.
-        // One statement per order and per first or later page: a cursor condition behind `$4 IS NULL OR` is no index
-        // condition under a generic plan, and a later page would filter from the start (code review 1, note 4).
+        // One statement, so the version's record and its rows are of one snapshot: a version without a record gives no
+        // row at all, one with a record and no matching rows one row of nulls. There is one per order and per first or
+        // later page, as a cursor condition behind `$4 IS NULL OR` is no index condition under a generic plan, and a
+        // later page would filter from the start (code review 1, note 4).
         macro_rules! read_rows_sql {
             ($after:literal, $order:literal) => {
                 concat!(
