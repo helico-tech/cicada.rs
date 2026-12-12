@@ -28,6 +28,11 @@ The owner chose a tree view on 2026-12-12 (N2).
 - Whether `-o json` gives a nested or a flat list.
 - Whether it also walks up, so that a run's address shows the work it belongs to.
 
+## Findings to take
+
+- From the code review of `actor-label-filter` (note 1): `Cli::check` builds its usage error from
+  `Cli::command()`, so the usage line may name `cicada` instead of the host's binary; check and fix it here.
+
 ## Out of scope
 
 - One route that gives a whole tree; only when the walk proves too slow.
