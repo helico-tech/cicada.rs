@@ -627,8 +627,9 @@ async fn next_within(follow: &mut LogFollow, limit: Duration) -> Option<Result<F
     tokio::time::timeout(limit, follow.next()).await.unwrap_or_else(|_| panic!("no item within {limit:?}"))
 }
 
-/// Scenario: A long follow. Each line comes as it is written, across a pause longer than a poll, and the stream ends
-/// after the last; the `next` of a followed line gives the same lines to `logs_since` and to a new follow.
+/// Scenario: A long follow; Reading an ended follow again. Each line comes as it is written, across a pause longer
+/// than a poll, and the stream ends after the last, also when read again; the `next` of a followed line gives the
+/// same lines to `logs_since` and to a new follow.
 async fn a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends() {
     let script = r#"for i in 1 2 3; do echo "line $i"; done; echo "err 4" >&2; sleep 4; echo "line 5"; echo "line 6""#;
     let spec = spec("log-follow-stream", script);
@@ -644,6 +645,7 @@ async fn a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends() {
     assert!(before_pause.elapsed() >= Duration::from_secs(2), "line 5 came after the pause");
     lines.push(next_within(&mut follow, secs(30)).await.expect("a line").unwrap());
     assert!(next_within(&mut follow, secs(30)).await.is_none(), "the stream ends after the last line");
+    assert!(next_within(&mut follow, secs(30)).await.is_none(), "a read after the end gives the end again");
     let texts: Vec<(LogStream, &str)> = lines.iter().map(|f| (f.line.stream, f.line.text.as_str())).collect();
     assert_eq!(
         texts,
@@ -753,6 +755,7 @@ async fn a_log_driver_none_is_unsupported_created_and_after_it_ran() {
         let first = next_within(&mut follow, secs(30)).await.expect("an item").expect_err("an error");
         assert_eq!(first.kind, ErrorKind::Unsupported, "{first}");
         assert!(next_within(&mut follow, secs(30)).await.is_none(), "the error is the last item");
+        assert!(next_within(&mut follow, secs(30)).await.is_none(), "a read after the end gives the end again");
     };
     unreadable().await;
     runtime().start(&name).await.unwrap();

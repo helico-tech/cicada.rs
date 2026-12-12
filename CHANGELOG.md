@@ -7,6 +7,21 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.36.2 — unreleased
+
+A follow of a container's log on Docker gives its end again when read after it ended, instead of panicking.
+
+### Fixed
+
+- `cicada-containers`: reading the stream of `DockerRuntime::follow_logs` again after it ended panicked
+  (`Unfold must not be polled after it returned Poll::Ready(None)`); the stream is now fused, so every read after the
+  end gives the end, as `FakeRuntime`'s does. The trait's rustdoc says so for every runtime. The rustdoc of
+  `ErrorKind::Conflict` and `ErrorKind::Unsupported` now names `follow_logs`, and that of `FakeRuntime::fail_follows`
+  says that a follow whose container already ended keeps its unread lines and its end. Covered by
+  `a_follow_gives_the_lines_there_are_then_each_new_one_and_ends_with_the_container` (`fake.rs`) and the steps
+  `a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends` and
+  `a_log_driver_none_is_unsupported_created_and_after_it_ran` of `ContainerDockerTest`.
+
 ## 0.36.1 — 2026-12-12
 
 Opens of the same new SQLite file at the same moment all succeed. `cicada get tree` prints an actor and everything
