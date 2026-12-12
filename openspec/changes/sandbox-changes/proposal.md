@@ -10,7 +10,8 @@ it exists.
 ## What Changes
 
 - When the spec asks, the runner writes the changes in `/work` to `/out/changes/`: one patch against the checked-out
-  commit, untracked files included, built in a fresh repository that never reads the agent's `.git`.
+  commit, untracked files included, built in a fresh repository that runs nothing the agent's repository configures
+  and uses none of its index.
 - The run spec gets the field that asks for it.
 
 ## Decided

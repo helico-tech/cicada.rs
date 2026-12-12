@@ -4,7 +4,8 @@
 
 When the run file asks for changes and the program ended by itself, the runner SHALL write to `/out/changes/` one
 binary patch of the work folder against the checked-out commit, untracked files included, after every other process
-has stopped, built in a fresh repository of its own that uses none of the agent's repository's config, hooks or index,
+has stopped, built in a fresh repository of its own that runs nothing the agent's repository configures and uses none
+of its index,
 and SHALL record the step in `end.json`. It SHALL kill each git's process group, and every other process again after
 the step.
 
@@ -33,13 +34,28 @@ the step.
 #### Scenario: A broken repository
 
 - **WHEN** the program replaces `/work/.git` with a link, and edits a file
-- **THEN** the patch holds the edit, as the step never reads `/work/.git`
+- **THEN** the patch holds the edit, as the step uses none of `/work/.git`'s index nor its config
 
 #### Scenario: The step fails
 
 - **WHEN** the program creates a folder with an empty repository of its own below `/work`
 - **THEN** `end.json`'s `changes` holds an `error` and `patch: none`, `/out/changes/` does not exist, and the run ends
   as its program did
+
+#### Scenario: A filter of the image
+
+- **WHEN** the image's system git config sets a filter for `*.txt`, and the program edits nothing
+- **THEN** `end.json`'s `changes` says `patch: none`
+
+#### Scenario: A long error
+
+- **WHEN** the step's git fails with 100 KiB on stderr
+- **THEN** `end.json`'s `changes.error` is at most 1 KiB
+
+#### Scenario: Changes without a checkout
+
+- **WHEN** a run file asks for changes and has no checkout
+- **THEN** the run ends `badInput`
 
 #### Scenario: A short commit id
 

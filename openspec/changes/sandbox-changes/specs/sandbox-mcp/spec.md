@@ -12,5 +12,6 @@ answered with its `id` when a flat scan finds one.
 
 #### Scenario: A request nested too deep
 
-- **WHEN** a `tools/call` line with `"id": 7` nests its arguments 200 levels deep
+- **WHEN** a `tools/call` line nests its arguments 200 levels deep, with an `"id": 3` inside them, before its
+  top-level `"id": 7`
 - **THEN** the server answers `-32700` with `id` 7
