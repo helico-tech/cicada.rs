@@ -36,6 +36,16 @@ inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forwa
 - **WHEN** a request has the top-level field `thread`
 - **THEN** the door answers 403 naming the field, and sends nothing upstream
 
+#### Scenario: A tool brought in a message
+
+- **WHEN** a user message holds a `tool_addition` block, or the request names a beta the config does not list
+- **THEN** the door answers 403 and sends nothing upstream
+
+#### Scenario: A schema with a field named source
+
+- **WHEN** a tool's `input_schema` has a property `source` of type `object`
+- **THEN** the door forwards the request
+
 #### Scenario: A duplicate key
 
 - **WHEN** a body holds `model` twice, a listed model last and another first
@@ -57,10 +67,10 @@ The door SHALL pass a response through as it streams, count its usage and cost, 
 - **WHEN** the upstream streams a message in ten pieces with 100 input and 50 output tokens
 - **THEN** the client gets the pieces as they come, and the usage file counts 100 input and 50 output tokens
 
-#### Scenario: A stream cut before its end
+#### Scenario: A client that goes away
 
 - **WHEN** the client drops a stream before its last `message_delta`
-- **THEN** the usage file counts that request's `max_tokens` as output
+- **THEN** the door reads the upstream to its end and the usage file counts its real usage
 
 #### Scenario: The budget is spent
 
