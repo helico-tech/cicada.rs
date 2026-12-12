@@ -49,7 +49,33 @@ container from the store's cursor, or elsewhere from the store again until the r
 - **WHEN** a run ended without `/out/transcript.jsonl` in the store
 - **THEN** the reader gives the events of the stored log, skipping a line that does not parse, and the stream ends
 
-#### Scenario: Absent and unstarted runs
+#### Scenario: Absent and refused runs
 
-- **WHEN** a viewer reads an absent run, or a run that was refused
+- **WHEN** a viewer reads an absent run, or a run that ended refused without a container
 - **THEN** the reader answers `None` for the first and an empty stream for the second
+
+#### Scenario: A run waiting for its container
+
+- **WHEN** a viewer reads a run that waits for a permit, before its container exists
+- **THEN** the stream waits, and gives the events once the container runs
+
+#### Scenario: The container ends during a broken follow
+
+- **WHEN** a follow stops on an error and the container's actor has ended by the time the reader looks
+- **THEN** the reader gives the lines after its last `seq` from `/out/transcript.jsonl` or the stored log, and the
+  stream ends without losing any
+
+#### Scenario: Errors
+
+- **WHEN** the store answers `Unavailable` five times in a row and then answers
+- **THEN** the stream goes on; a sixth in a row, or an error of another kind, is its last item
+
+#### Scenario: Too many viewers
+
+- **WHEN** 33 viewers read running runs on their node at once
+- **THEN** 32 follow their containers and the 33rd reads the store as on another node
+
+#### Scenario: A log stored by an older node
+
+- **WHEN** the stored log holds `delta` events and stderr lines
+- **THEN** the reader gives neither
