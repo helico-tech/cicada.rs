@@ -126,7 +126,24 @@ workers that send labels.
 none, and a restart of an actor in one commit by such a node on PostgreSQL keeps the old life's labels. A schema-10
 binary refuses the migrated database, so it cannot restart or roll back.
 
-## 6. Architecture
+## 6. The schema version in the upgrade guide
+
+**Where.** `docs/how-to/upgrading.md`, the paragraph under `Upgrade Cicada` that starts "Stores write schema version
+10".
+
+**Text.** "Stores write schema version 11 and apply any missing migrations in place when they open a database." The
+rest of the paragraph stays.
+
+## 7. Schema 11 in operations
+
+**Where.** `docs/operations.md`, `Upgrading`, after the line for 0.33.0's schema 10 ("Version 0.33.0's schema 10 only
+adds `actors.last_turn_at` …").
+
+**Text.** "Version 0.34.0's schema 11 only adds `actors.labels` and is additive: start new nodes first, then stop old
+ones, and do not restart 0.33 nodes against the migrated schema. Children that old nodes create inherit no labels, and
+an old node's in-place restart on PostgreSQL keeps the old life's labels."
+
+## 8. Architecture
 
 **Where.** `docs/architecture.md`: `Store requirements`, the paragraph on the SQL schema ("it is at version 10");
 `Domain language`; `HTTP contract`, the paragraph on actor views and `pinnedTo`.
