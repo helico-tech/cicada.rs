@@ -45,7 +45,10 @@ this on 2026-12-12.
 
 ## Order
 
-After `type-versions`. Before `container-follow`.
+After `type-version-snapshots`. Before `container-follow`.
+
+It lands only after 0.34.0 is released: it raises the flows' versions, and a running 0.33 node does not check
+the registered hash in its claims (`type-versions`, design review Q1).
 
 ## Impact
 
