@@ -61,6 +61,9 @@ impl Runs for E2eRuns {
 type Run = FlowRun<AgentRun<E2eRuns>>;
 type RunState = FlowState<RunRequest, RunEnd>;
 
+/// The real key of the door test, in the node's secret folder; no part of it reaches the agent.
+const TEST_KEY: &str = "sk-ant-e2e-not-a-key";
+
 /// The uid of the images' user `agent`.
 const AGENT_UID: &str = "10001";
 
@@ -104,7 +107,7 @@ impl Node {
         let config: CatalogConfig = serde_json::from_value(config).unwrap();
         let secrets = dir.path().join("secrets");
         std::fs::create_dir(&secrets).unwrap();
-        std::fs::write(secrets.join("anthropic-key"), "sk-ant-e2e-not-a-key\n").unwrap();
+        std::fs::write(secrets.join("anthropic-key"), format!("{TEST_KEY}\n")).unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
         let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
@@ -414,7 +417,10 @@ fn llm_section() -> Value {
 /// Scenario: The door before the agent, on Docker. A `claudeCode` run of the fake `claude` starts its door on the run's
 /// network, as `door`, and on the egress network; nothing answers on the door's address on the egress network; the
 /// fake's ask of `door:8080/ready` gets the door's `204`, which is in the run's outputs; and nothing of the run is left
-/// after.
+/// after. Scenario: Through the door with the token. The fake, whose image sets `ANTHROPIC_API_KEY=image-key`, gets
+/// the door's URL and the run token instead, and asks the door `GET /v1/models` with it (`404`: the token passed, the
+/// path is refused) and with another key (`401`); the agent container's environment, Claude Code's and the run file
+/// hold no part of the test's key.
 async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
     docker_blocking(&["network", "rm", EGRESS]);
@@ -463,11 +469,34 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     assert!(probed.ok(), "{}", probed.text);
     assert!(probed.text.lines().any(|line| line == "closed"), "nothing answers on the egress network: {}", probed.text);
 
+    let agent = door.replacen("door-", "", 1);
+    let agent_env = eventually("the agent runs", secs(60), async || {
+        let env = docker_blocking(&["inspect", "-f", "{{json .Config.Env}}", &agent]);
+        Ok(env.ok().then_some(env.text))
+    })
+    .await;
+    assert!(!agent_env.contains(TEST_KEY), "no key in the agent container's environment: {agent_env}");
+
     let end = node.end(&run).await;
     let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
-    let ready = node.outputs.read_file(outputs, "/out/door-ready.txt").await.unwrap();
-    let ready = ready.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default();
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let ready = read("/out/door-ready.txt").await;
     assert!(ready.starts_with("HTTP/1.1 204"), "the door's answer: {ready:?}; {end:?}");
+    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
+    let token = secret["token"].as_str().unwrap();
+    assert_eq!(read("/out/door-key.txt").await, format!("{token}\n"), "the run token, not the image's key");
+    let models = read("/out/door-models.txt").await;
+    let statuses: Vec<&str> = models.lines().map(|line| line.split(' ').nth(1).unwrap_or_default()).collect();
+    assert_eq!(statuses, ["404", "401"], "the token passes and the path is refused; another key is not: {models}");
+    let env = read("/out/env.txt").await;
+    assert!(env.lines().any(|line| line == "ANTHROPIC_BASE_URL=http://door:8080"), "{env}");
+    assert!(!env.contains("image-key") && !env.contains(TEST_KEY), "no other key in Claude Code's environment: {env}");
+    let run_json = read("/out/run.json").await;
+    assert!(run_json.contains(r#""door":{"url":"http://door:8080","token":"#), "{run_json}");
+    assert!(!run_json.contains(TEST_KEY), "no key in the run file: {run_json}");
     no_container_left().await;
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);

@@ -20,7 +20,7 @@ section). Follow `design.md`; the specs are `specs/sandbox-runner` and `specs/ag
   regenerated (`CICADA_UPDATE_CONTRACTS=true`; `AGENTS_VERSION` already rose in 0.37.0). Verify, on virtual time with
   the fake runtime: "The run file names the door" with a replay, "A request saved before the upgrade", no key in the
   agent's request, environment or files.
-- [ ] 4. **E2E.** The fake `claude` image sets `ANTHROPIC_API_KEY=image-key`; its script asks the door `GET /v1/models`
+- [x] 4. **E2E.** The fake `claude` image sets `ANTHROPIC_API_KEY=image-key`; its script asks the door `GET /v1/models`
   with the key it sees and with another, and writes the statuses and that key to `/out`; `AgentRunDockerTest` finds
   `404`, `401` and the run's token. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's
   filter) on this Mac's Docker.

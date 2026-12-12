@@ -109,8 +109,8 @@ pub const AGENT_IMAGES: [(&str, &str); 3] = [
     ("door", "cicada-rs-e2e-agent:door"),
 ];
 
-/// The test image of `e2e/images/fake-claude`: the `claude-code` image whose `claude` asks the run's door if it is
-/// ready, built after [`AGENT_IMAGES`].
+/// The test image of `e2e/images/fake-claude`: the `claude-code` image whose `claude` talks to the run's door, with
+/// a key of its own in `ANTHROPIC_API_KEY` that the runner replaces, built after [`AGENT_IMAGES`].
 pub const FAKE_CLAUDE_IMAGE: &str = "cicada-rs-e2e-agent:fake-claude";
 
 /// Builds [`AGENT_IMAGES`] from `images/agent/Dockerfile`, then [`FAKE_CLAUDE_IMAGE`] on the `claude-code` one; the

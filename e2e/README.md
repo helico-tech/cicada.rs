@@ -65,7 +65,9 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   whose TCP connect to `1.1.1.1:443` fails; and a Claude Code run of the fake `claude`, whose door, while the fake
   waits, is on the run's network as `door` and on the egress network `cicada-rs-e2e-egress`, which the test makes with
   the suite's label, and does not answer on its address there, and whose outputs hold the door's `204` to the fake's
-  `door:8080/ready`. Each checks that no container and no run network is left. Agent containers and doors carry no
+  `door:8080/ready`; the fake's image sets `ANTHROPIC_API_KEY=image-key`, yet the fake gets the door's URL and the
+  run token, and the door answers it `404` on `GET /v1/models` with that token and `401` with another, while no part
+  of the test's key is in the agent container's environment, Claude Code's or `/in/run.json`. Each checks that no container and no run network is left. Agent containers and doors carry no
   label, so everything is named `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown
   remove containers and networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
   still comes up first).

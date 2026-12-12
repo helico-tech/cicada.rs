@@ -1,14 +1,33 @@
 #!/bin/bash
-# A fake `claude` for the E2E test of the door: it ignores its arguments and asks `door:8080/ready` over bash's
-# /dev/tcp, again each second for up to 30 s, as the agent may start before the door listens; writes the answer's
-# status line to /out/door-ready.txt; and sleeps 10 s while the test inspects the door. It prints no event, so the
-# runner ends the run without a result.
+# A fake `claude` for the E2E tests of the door: it ignores its arguments and talks to the door that the runner gives
+# it in ANTHROPIC_BASE_URL (`http://<host>:<port>`), over bash's /dev/tcp. It asks `GET /ready`, again each second for
+# up to 30 s, and writes the answer's status line to /out/door-ready.txt; asks `GET /v1/models` with the key it got in
+# ANTHROPIC_API_KEY and with another, and writes the two status lines to /out/door-models.txt; writes that key to
+# /out/door-key.txt, its environment to /out/env.txt and a copy of /in/run.json to /out/run.json; and sleeps 10 s while
+# the test inspects the containers. It prints no event, so the runner ends the run without a result.
+authority=${ANTHROPIC_BASE_URL#http://}
+host=${authority%:*}
+port=${authority##*:}
+
+# The status line of `GET <path>` with the header `<header>`, if any.
+ask() {
+  local status
+  { printf 'GET %s HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n' "$1" "$authority" "$2" >&3 \
+    && IFS= read -r status <&3; } 3<>"/dev/tcp/$host/$port" 2>/dev/null || return 1
+  printf '%s\n' "${status%$'\r'}"
+}
+
 for _ in $(seq 30); do
-  if { printf 'GET /ready HTTP/1.1\r\nHost: door\r\nConnection: close\r\n\r\n' >&3 && IFS= read -r status <&3; } \
-    3<>/dev/tcp/door/8080 2>/dev/null; then
-    printf '%s\n' "${status%$'\r'}" > /out/door-ready.txt
+  if ask /ready '' > /out/door-ready.txt; then
     break
   fi
   sleep 1
 done
+{
+  ask /v1/models "x-api-key: $ANTHROPIC_API_KEY"$'\r\n'
+  ask /v1/models $'x-api-key: another-token\r\n'
+} > /out/door-models.txt
+printf '%s\n' "$ANTHROPIC_API_KEY" > /out/door-key.txt
+env > /out/env.txt
+cp /in/run.json /out/run.json
 sleep 10
