@@ -138,9 +138,9 @@ fn escaped(text: Option<&str>) -> String {
     cell
 }
 
-/// `value` as one line of JSON for one cell of a table: JSON escapes U+0000 to U+001F, and this the controls it leaves
-/// as they are, DEL and the C1 controls, as JSON does (`\u007f`), so that the cell stays JSON and no control reaches
-/// the terminal.
+/// `value` as one line of JSON for one cell of a table. JSON escapes U+0000 to U+001F but leaves DEL and the C1
+/// controls as they are; this escapes those too, in JSON's form (`\u007f`), so that the cell stays JSON and no control
+/// reaches the terminal.
 fn json_cell(value: &Value) -> String {
     let mut cell = String::new();
     for c in value.to_string().chars() {

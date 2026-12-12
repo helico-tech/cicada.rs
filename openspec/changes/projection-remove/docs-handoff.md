@@ -72,7 +72,8 @@ nothing is stored, `409 projection-declared` while the serving node declares it.
 
 **Where.** `docs/guide/app.md`, the command table, the "Control" row.
 **Text.** Add `delete projection NAME` next to `delete type NAME`: removes every stored version of a projection the
-server does not declare, and prints the count of versions removed.
+server does not declare, and prints the count of versions removed. With `-o json` it prints `{"name", "versions"}`;
+the other `delete` commands ignore `-o`.
 
 ## 4. The core guide
 

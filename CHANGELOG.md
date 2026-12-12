@@ -184,7 +184,6 @@ what the run may use, and streams the answer back; no run starts it yet.
 - `cicada-app`: the STATE column of `cicada get actors -o wide` writes DEL and the C1 controls of the state's JSON as
   JSON escapes (`\u007f`), so they no longer reach the terminal. Covered by
   `the_state_column_escapes_del_and_the_c1_controls_as_json` (`output.rs`).
-
 - `cicada-sandbox`: the runner's checkout runs git in a cleared environment: an empty `HOME`, the runner's `PATH`, no
   global or system config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and no hooks, its trust of the
   mirror on its command line. An image's system or user git config no longer applies to the checkout: a filter, a Git
