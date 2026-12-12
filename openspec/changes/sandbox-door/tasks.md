@@ -27,7 +27,7 @@ raw recording stays out of the repository.
   `api_error` for an upstream not reached or failing before its headers; the connect time-out, TCP keep-alive and the
   log line. Build the image's `sandbox` target once (`docker build --target sandbox -f images/agent/Dockerfile .`).
   Verify: "A streamed response", "A JSON answer", "An upstream that cannot be reached".
-- [ ] 5. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
+- [x] 5. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features`; `cargo test -p
   cicada-agents`; `bash scripts/ci/feature-builds.sh` and `bash scripts/ci/dependency-trees.sh` (or as the gate runs

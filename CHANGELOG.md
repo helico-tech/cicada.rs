@@ -137,6 +137,22 @@ node declares a projection**: a node of an earlier version deletes an actor with
   and the C1 controls escaped as in the other cells). A name that breaks the rule of a projection's name is a usage
   error. A page of a version still being built adds a line on stderr; `--all` fails when a newer version completes
   between two pages. Covered by `tests/cli.rs`.
+- `cicada-sandbox`: the command `cicada-sandbox door [--in /in] [--out /out] [--listen 0.0.0.0:8080]`, the LLM half of
+  a run's door (ADR 0097, part 7), and the module `door`. It reads `<in>/door.json` (`DoorFile`, format 1: the run
+  `token`, the `upstream` URL, the `keyFile`, the `serverTools` prefixes and `betas`, none by default, and the `prices`
+  per model, `Price`, whose keys are the models it lets through) and the real key, and exits 2 before it listens on
+  bad input or a port in use. `GET /ready` answers 204; on SIGTERM it stops accepting, waits up to 5 seconds and exits
+  0. It serves `POST /v1/messages` and `POST /v1/messages/count_tokens` (no query, or `beta=true`) behind the run
+  token (`x-api-key` or `Authorization: Bearer`), sends on only `content-type`, `accept`, `anthropic-version`
+  (`2023-06-01` only), the checked betas as one `anthropic-beta`, `user-agent` and `x-app`, with the real key as
+  `x-api-key`, follows no redirect, and passes the answer through as it streams with `content-type`, `request-id`,
+  `retry-after` and `x-should-retry`; an upstream it cannot reach is 502 `api_error`. It answers 401 without the token,
+  404 on another endpoint, 413 over 32 MiB, 400 for a body that is not a JSON object, and 403 `permission_error`,
+  naming the rule, for a model without a price, an unlisted beta, a top-level field, message key, role, content block
+  type or block key outside its lists (walked at every depth), a tool of a server type the config does not name, a
+  server tool's blocks, a `url` or `file` source and a `file_id` in a block or its source; the body it forwards is the
+  one it checked, encoded again. The server is behind the new default feature `door` (`axum`, `reqwest` on rustls with
+  `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
 
 ### Changed
 
