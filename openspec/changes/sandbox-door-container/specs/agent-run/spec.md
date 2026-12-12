@@ -10,8 +10,8 @@ door.
 #### Scenario: The door before the agent
 
 - **WHEN** a `claudeCode` run starts on the fake runtime
-- **THEN** the door container is created and started before the agent's, joins the run's network as `door` and the
-  egress network, and its secret files hold `door.json` and the key
+- **THEN** the run's journal holds the `door` step before `start`, the door container joins the run's network as `door`
+  and the egress network, and its secret files hold `door.json` and the key
 
 #### Scenario: No key in the store
 
@@ -47,8 +47,10 @@ door.
 
 #### Scenario: A door that ends by itself
 
-- **WHEN** the door ends before the run stopped it, and the agent then ends without completing
-- **THEN** the run ends `failed` with the reason `door` and the door's end message
+- **WHEN** the door ends `exited`, `failed` or `timedOut` before the run stopped it, and the agent then ends without
+  completing, not `notStarted`, and in time
+- **THEN** the run ends `failed` with the reason `door`, the door's code, kind, message and log tail, and the agent's
+  outputs, session, usage, model and changes
 
 #### Scenario: A command run
 
