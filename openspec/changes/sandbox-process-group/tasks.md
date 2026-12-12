@@ -9,7 +9,7 @@ the spec is `specs/sandbox-events`.
   example by a pid file and `kill(pid, 0)` through `nix`). The existing `a_failed_emit_kills_the_program` and
   `dropping_the_run_kills_the_program` leave nothing behind.
 - [x] 2. **The prompt, then stdin.** Decision 3. Verify: a test for "A program that reads stdin after its output".
-- [ ] 3. **Changelog and finishing checks** (ADR 0083: no gate). The `cicada-sandbox` entry of 0.35.0 says that a
+- [x] 3. **Changelog and finishing checks** (ADR 0083: no gate). The `cicada-sandbox` entry of 0.35.0 says that a
   harness kills its program's group. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-sandbox` three times, then check that no `sleep` or `sh` it started still runs;
   `cargo deny check advisories`; `bash scripts/ci/dependency-trees.sh`; `openspec validate sandbox-process-group

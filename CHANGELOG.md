@@ -89,6 +89,11 @@ crate, as the sandbox's binary will run inside the agent's container. It breaks 
   `message`, `thought` and `toolCall`, tool results to `toolResult`, text and thinking deltas to `delta`, the result to
   `usage`, and the session, model and result subtype into `ended`. Covered by the crate's unit tests and by
   `tests/claude_code.rs`, which plays streams recorded with Claude Code 2.1.346.
+- `cicada-sandbox`: on Unix a harness runs its program in a process group of its own and kills the whole group when
+  the run ends, fails or is dropped, so a process the program started, in the background too, does not outlive the
+  run; one that starts a session of its own leaves the group. The harness finishes writing the prompt and closes
+  stdin before it waits for the program. Signals go through `nix` 0.31 (Unix only). Covered by the tests of
+  `src/command.rs`.
 
 ## 0.34.0 — 2026-12-12
 
