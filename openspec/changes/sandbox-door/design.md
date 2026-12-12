@@ -1,7 +1,8 @@
 # Design
 
 `cicada-sandbox door`, the LLM half of the door (ADR 0097, part 7), as a program on its own. `sandbox-door-llm` starts
-it in a run. Version: the batch's unreleased version; nothing breaks.
+it in a run. The lists below were checked against what the pinned Claude Code really sends (`recording.md`, the
+owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
 
 ## Decisions
 
@@ -21,9 +22,11 @@ it in a run. Version: the batch's unreleased version; nothing breaks.
 
 3. **The token and the key.** A request carries the run token as `x-api-key` or `Authorization: Bearer`, compared in
    constant time; else 401. The door removes both and every request header but `content-type`, `accept`,
-   `anthropic-version` and `anthropic-beta`, and sets `x-api-key` to the real key. `anthropic-beta` keeps only the
-   names in the config's `betas` (the catalog lists those the pinned Claude Code sends; none by default) and refuses
-   any other, as a beta can open a new shape of the body (round 2 B1). Its client follows no redirect
+   `anthropic-version`, `anthropic-beta`, `user-agent` and `x-app` (the last two name the client honestly; the
+   recording shows Claude Code sends them), and sets `x-api-key` to the real key. `anthropic-beta` keeps only the
+   names in the config's `betas` and refuses any other, as a beta can open a new shape of the body (round 2 B1). None
+   by default: the catalog of `sandbox-door-llm` lists the ten the pinned Claude Code sends (`recording.md`), and
+   refreshes them with each bump of the image. Its client follows no redirect
    (`Policy::none()`), so the key goes to the upstream's host only. The key is never logged nor in a response the door
    makes; upstream answers pass through as they are.
 
@@ -40,7 +43,9 @@ it in a run. Version: the batch's unreleased version; nothing breaks.
    - content blocks, deny by default (round 2 B1, B3): the door walks the blocks of `system`, of each message's
      `content` and of each `tool_result`'s `content`, and nothing else, so a schema or a tool call's `input` holding a
      field named `source` passes. A block's `type` is one of `text`, `image`, `document`, `search_result`, `tool_use`,
-     `tool_result`, `thinking` and `redacted_thinking`, or a server tool's result whose tool `serverTools` allows;
+     `tool_result`, `thinking`, `redacted_thinking` and `tool_reference` (it names a tool the request already
+     carries, and `ToolSearch` returns it whenever it loads a deferred tool, such as `submit_result`: refusing it
+     would fail every run with a schema), or a server tool's result whose tool `serverTools` allows;
      any other type (`tool_addition`, `container_upload`, a `compaction` block and any new one) is refused. An
      `image` or `document` has a `source` of type `base64`, `text` or `content`, and no block has a `file_id`: a URL
      or a file makes the API fetch from outside or read the organisation's files.
@@ -62,11 +67,13 @@ it in a run. Version: the batch's unreleased version; nothing breaks.
    B2). Only a response the upstream cuts, or one under way at SIGTERM, has no usage: it counts the model's context
    window (`contextTokens` in its price) as input and its `max_tokens` as output.
 
-6. **The budget.** Each request under way reserves its `max_tokens` times the model's output price; a request whose
-   reservation would bring the cost plus every reservation over the budget answers 403 `permission_error` "the run's
-   budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true. At the response's end its
-   reservation is replaced by its cost. A response under way is never cut; the input of the requests under way can
-   still pass the budget (review Q1, decided in the loop).
+6. **The budget.** A request is refused with 403 `permission_error` "the run's budget is spent", which Claude Code
+   does not retry, once the cost so far reaches the budget: every finished response's cost, and for each response
+   under way the input of its `message_start`. `budgetExceeded` then turns true. A response under way is never cut,
+   so the requests in flight can pass the budget by their own output: about one answer, as Claude Code's turns run
+   one at a time and only a subagent or a WebSearch overlaps. Not taken: reserving each request's `max_tokens`
+   (review Q1's first pick), as Claude Code asks for 128,000 on every request (`recording.md`): each reservation was a
+   full answer of the model, and a budget refused its last few dollars.
 
 7. **`/out/usage.json`** (`DoorUsage`, `format: 1`): the requests, the refusals per rule, the usage per model, the
    cost and `budgetExceeded`, written after each response and at the end (a temporary file, then a rename). On
@@ -78,12 +85,15 @@ it in a run. Version: the batch's unreleased version; nothing breaks.
 
 ## Tests
 
-In-process: `door::serve` on a loopback port before a fake upstream (`axum`) that records what it gets. A refused path,
+In-process: `door::serve` on a loopback port before a fake upstream (`axum`) that records what it gets. A request
+shaped as `recording.md` describes (its headers, betas, fields, `role: "system"` messages, `tool_reference` blocks)
+passes whole. A refused path,
 token, model, tool type, top-level field (`thread`, `fallbacks`, `mcp_servers`), `url` and `file` sources, a
 `file_id` and a `container_upload`, on both endpoints; a duplicate `model` key forwarded as checked; the key swapped,
 the token never sent on, a redirect not followed; a stream passed through in pieces with its usage counted, input
 grown in its last `message_delta`, `iterations` summed, both cache-write prices; a stream cut before its end counted
-at `max_tokens`; a reservation refusing a request; the budget spent and the next request refused; the usage file;
+at `max_tokens`; a response under way counted at its input; the budget spent and the next request refused, while one
+under way ends whole; the usage file;
 `GET /ready`.
 
 ## Breakage
@@ -92,6 +102,9 @@ at `max_tokens`; a reservation refusing a request; the budget spent and the next
 - Handoff: the door's rules (what passes, the budget's overshoot, the usage file) for the agents guide.
 
 ## Design review
+
+After the recording (D1: B, `recording.md`): `tool_reference` allowed, `user-agent` and `x-app` kept, the catalog's
+betas named, the budget without reservations of `max_tokens`.
 
 Round 2 (`sandbox-door.design.2`, not yet): B1 betas listed in the config and content blocks denied by default;
 B2 the door reads a response to its end when the client goes; B3 only content blocks walked. Notes taken: unsplit

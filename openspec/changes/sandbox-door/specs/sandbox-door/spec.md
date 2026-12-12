@@ -41,6 +41,12 @@ inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forwa
 - **WHEN** a user message holds a `tool_addition` block, or the request names a beta the config does not list
 - **THEN** the door answers 403 and sends nothing upstream
 
+#### Scenario: A request as Claude Code sends it
+
+- **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message and a `tool_result`
+  holding `tool_reference` blocks, as the recording of the pinned Claude Code shows
+- **THEN** the door forwards it, with `user-agent` and `x-app` kept and the other extra headers dropped
+
 #### Scenario: A schema with a field named source
 
 - **WHEN** a tool's `input_schema` has a property `source` of type `object`
@@ -58,9 +64,9 @@ inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forwa
 
 ### Requirement: The door streams, counts and keeps to the budget
 
-The door SHALL pass a response through as it streams, count its usage and cost, reserve each open request's
-`max_tokens` of output against the budget, refuse a request the budget cannot hold, and write its usage to
-`/out/usage.json`.
+The door SHALL pass a response through as it streams, count its usage and cost, refuse a request once the cost of
+the finished responses and the input of those under way reach the budget, never cut a response under way, and write
+its usage to `/out/usage.json`.
 
 #### Scenario: A streamed response
 
@@ -76,6 +82,11 @@ The door SHALL pass a response through as it streams, count its usage and cost, 
 
 - **WHEN** a response brings the cost to the budget
 - **THEN** the next request answers 403 without reaching the upstream, and the usage file says `budgetExceeded`
+
+#### Scenario: A response under way at the budget
+
+- **WHEN** a response under way would bring the cost past the budget
+- **THEN** it ends whole, the cost passes the budget by its output, and the next request answers 403
 
 #### Scenario: Ready
 
