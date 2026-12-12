@@ -14,14 +14,16 @@ use cicada::api::leases::{
 };
 use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
-    MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, PurgeResponse,
-    RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView, WorkerListView, WorkerView, problem_types,
+    MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, ProjectionListView,
+    ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest, RunningTurnView,
+    SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
+    problem_types,
 };
 use cicada::contract::Contract;
+use cicada::projection::{DeclaredProjection, RowsError};
 use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnReport, WatchResult};
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
-use cicada::{ActorAddress, CreateActorResult, CreateOptions, SendOptions, SendResult};
+use cicada::{ActorAddress, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
 use futures::FutureExt;
 use serde_json::Value;
 
@@ -603,6 +605,82 @@ pub(crate) async fn node(State(api): Shared, Path(id): Path<String>, req: Reques
         let node_id = NodeId::new(&id).map_err(|_| no_such_node(&id))?;
         let node = api.system.node(&node_id).await?.ok_or_else(|| no_such_node(&id))?;
         Ok(json(StatusCode::OK, &NodeDetailView::from(node)))
+    })
+    .await
+}
+
+// ---- /projections ----
+
+/// The projection `name` this node declares, or `404 no-such-projection`.
+fn declared(api: &Api, name: &str) -> Result<DeclaredProjection, ApiProblem> {
+    api.system.projection(name).ok_or_else(|| {
+        ApiProblem::new(
+            StatusCode::NOT_FOUND,
+            problem_types::NO_SUCH_PROJECTION,
+            "No such projection",
+            format!("This node declares no projection {name}"),
+        )
+    })
+}
+
+pub(crate) async fn projections(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let mut items = Vec::new();
+        for status in api.system.projections().await? {
+            // Every status is of a declared projection.
+            if let Some(projection) = api.system.projection(&status.name) {
+                items.push(ProjectionView::of(&projection, status));
+            }
+        }
+        Ok(json(StatusCode::OK, &ProjectionListView { items }))
+    })
+    .await
+}
+
+/// `GET /projections/{name}?filter=&order=&cursor=&limit=`: one page of the rows of the version reads serve.
+pub(crate) async fn projection_rows(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let projection = declared(&api, &name)?;
+        let params = Params::of(req.uri())?;
+        let mut query = projection.rows().limit(params.limit()?);
+        for (field, value) in params.projection_filters()? {
+            query = query.filter(field, value);
+        }
+        match params.get("order") {
+            None | Some("asc") => {}
+            Some("desc") => query = query.descending(),
+            Some(other) => return Err(ApiProblem::bad_request(format!("order must be asc or desc: '{other}'")).into()),
+        }
+        if let Some(cursor) = params.cursor() {
+            query = query.after(cursor);
+        }
+        match query.page().await {
+            Ok(page) => Ok(json(StatusCode::OK, &ProjectionRowsView::from(page))),
+            Err(RowsError::Invalid(detail)) => Err(ApiProblem::bad_request(detail).into()),
+            Err(e @ RowsError::VersionChanged { .. }) => Err(ApiProblem::new(
+                StatusCode::CONFLICT,
+                problem_types::PROJECTION_VERSION_CHANGED,
+                "Projection version changed",
+                format!("Projection {name}: {e}"),
+            )
+            .into()),
+            Err(RowsError::Store(e)) => Err(OpError::Store(e).into()),
+            Err(e) => {
+                tracing::error!("Projection {name} could not be read: {e}");
+                Err(ApiProblem::internal().into())
+            }
+        }
+    })
+    .await
+}
+
+pub(crate) async fn projection_schema(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let projection = declared(&api, &name)?;
+        Ok(json(StatusCode::OK, &ProjectionSchemaView { version: projection.version(), schema: projection.schema() }))
     })
     .await
 }

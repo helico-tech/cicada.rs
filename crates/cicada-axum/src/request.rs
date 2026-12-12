@@ -99,6 +99,18 @@ impl Params {
         Ok((filter, !raw.is_empty()))
     }
 
+    /// Every `filter` of a projection read, `field=value` split at the first `=`, so that no field name is reserved and
+    /// a value may hold `=`; one without `=` is `400`. The read checks the fields against the declared ones.
+    pub fn projection_filters(&self) -> Result<Vec<(&str, &str)>, ApiProblem> {
+        self.0
+            .iter()
+            .filter(|(k, _)| k == "filter")
+            .map(|(_, raw)| {
+                raw.split_once('=').ok_or_else(|| ApiProblem::bad_request(format!("A filter is field=value: '{raw}'")))
+            })
+            .collect()
+    }
+
     pub fn cursor(&self) -> Option<PageCursor> {
         self.get("cursor").filter(|c| !c.is_empty()).map(|c| PageCursor(c.to_owned()))
     }

@@ -1744,6 +1744,242 @@
         ]
       }
     },
+    "/projections": {
+      "get": {
+        "summary": "Every projection the serving node declares (ADR 0102), in the order declared, with its status on this node and the version reads serve.",
+        "operationId": "listProjections",
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /projections`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
+    "/projections/{name}": {
+      "get": {
+        "summary": "One page of the rows of a projection the serving node declares, filtered on its declared fields, from the version reads serve: the highest complete one, any node's, or this node's while none is complete. 404 no-such-projection for a name it does not declare. 409 projection-version-changed for a cursor of a version no longer read: read again from the first page.",
+        "operationId": "listProjectionRows",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "description": "The projection's name, e.g. `code-findings`.",
+            "required": true,
+            "schema": {
+              "description": "The projection's name, e.g. `code-findings`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "query",
+            "name": "filter",
+            "description": "Only rows whose field is the value, `field=value`, split at the first `=`, so a value may hold `=`. Repeat it\nfor more fields, all of which must match, each field once. A field the serving node does not declare as a filter\nis `400`, naming those it declares.",
+            "schema": {
+              "description": "Only rows whose field is the value, `field=value`, split at the first `=`, so a value may hold `=`. Repeat it\nfor more fields, all of which must match, each field once. A field the serving node does not declare as a filter\nis `400`, naming those it declares.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "description": "`asc` (by default) or `desc`: the order of `ord`, then source and key.",
+            "schema": {
+              "description": "`asc` (by default) or `desc`: the order of `ord`, then source and key.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "The `next` of the previous page, read with the same filters and order.",
+            "schema": {
+              "description": "The `next` of the previous page, read with the same filters and order.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Items per page, 1 to 1000; 100 by default.",
+            "schema": {
+              "description": "Items per page, 1 to 1000; 100 by default.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /projections/{name}`: one page of rows of the version reads serve.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. A cursor of a\nversion that is no longer read is `409 projection-version-changed`: read again from the first page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionRowsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
+    "/projections/{name}/schema": {
+      "get": {
+        "summary": "The JSON Schema of a row of a projection the serving node declares, and the version it belongs to: this node's. A page whose version differs holds rows of another version.",
+        "operationId": "getProjectionSchema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "description": "The projection's name, e.g. `code-findings`.",
+            "required": true,
+            "schema": {
+              "description": "The projection's name, e.g. `code-findings`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /projections/{name}/schema`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionSchemaView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
     "/watches": {
       "get": {
         "summary": "The stored watches in the order of target and watcher, of one watcher and/or exactly one target.",
@@ -2957,6 +3193,7 @@
               "urn:cicada:problem:no-such-node",
               "urn:cicada:problem:no-running-turn",
               "urn:cicada:problem:no-such-watch",
+              "urn:cicada:problem:no-such-projection",
               "urn:cicada:problem:not-found",
               "urn:cicada:problem:method-not-allowed",
               "urn:cicada:problem:message-running",
@@ -2965,6 +3202,7 @@
               "urn:cicada:problem:message-not-retryable",
               "urn:cicada:problem:type-in-use",
               "urn:cicada:problem:contract-conflict",
+              "urn:cicada:problem:projection-version-changed",
               "urn:cicada:problem:invalid-address",
               "urn:cicada:problem:request-too-large",
               "urn:cicada:problem:internal-error",
@@ -4683,6 +4921,278 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "ProjectionListView": {
+        "description": "Response of `GET /projections`.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "Every projection the serving node declares, in the order declared.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectionView"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ProjectionView": {
+        "description": "A projection the serving node declares (ADR 0102), as listed by `GET /projections`: this node's declaration and\nstatus, and the version reads serve.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "Its name, e.g. `code-findings`.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version this node declares.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "servedVersion": {
+            "description": "The complete version reads serve, any node's; null while none is complete.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "filters": {
+            "description": "The row fields a read may filter on, as this node declares them.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sources": {
+            "description": "The type names of the actors its rows are made from.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "description": "`building` (this node's version is not complete yet), `complete` (it is, and served) or `stopped` (a higher\nversion is complete, so this node writes nothing more). A later version may add states.",
+            "type": "string"
+          },
+          "behind": {
+            "description": "The actors the last scan of this node found behind.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "failing": {
+            "description": "The actors whose last try on this node failed.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionFailingView"
+              }
+            ]
+          },
+          "lastScanAt": {
+            "description": "Store time of the end of this node's last scan; null before the first.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "filters",
+          "sources",
+          "state",
+          "behind",
+          "failing"
+        ]
+      },
+      "ProjectionFailingView": {
+        "description": "The failing actors of a [`ProjectionView`].",
+        "type": "object",
+        "properties": {
+          "count": {
+            "description": "How many there are.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "actors": {
+            "description": "Up to 10 of them, in address order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailingActorView"
+            }
+          }
+        },
+        "required": [
+          "count",
+          "actors"
+        ]
+      },
+      "FailingActorView": {
+        "description": "An actor whose rows could not be made.",
+        "type": "object",
+        "properties": {
+          "source": {
+            "description": "The actor.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "error": {
+            "description": "Why its last try failed.",
+            "type": "string"
+          },
+          "nextTry": {
+            "description": "Store time of its next try, about.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "source",
+          "error",
+          "nextTry"
+        ]
+      },
+      "ProjectionPath": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "The projection's name, e.g. `code-findings`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "ProjectionRowsQuery": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "description": "Only rows whose field is the value, `field=value`, split at the first `=`, so a value may hold `=`. Repeat it\nfor more fields, all of which must match, each field once. A field the serving node does not declare as a filter\nis `400`, naming those it declares.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "order": {
+            "description": "`asc` (by default) or `desc`: the order of `ord`, then source and key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "description": "The `next` of the previous page, read with the same filters and order.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Items per page, 1 to 1000; 100 by default.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
+      "ProjectionRowsView": {
+        "description": "Response of `GET /projections/{name}`: one page of rows of the version reads serve.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. A cursor of a\nversion that is no longer read is `409 projection-version-changed`: read again from the first page.",
+        "type": "object",
+        "properties": {
+          "version": {
+            "description": "The version read: the highest complete one, any node's, or the serving node's while none is complete. Compare\nit with the `version` of `GET /projections/{name}/schema` to know whether the schema is this version's.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "complete": {
+            "description": "Whether that version is complete; false while its rows are still being built.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "The rows, by `ord`, then source and key; the reverse with `order=desc`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectedRowView"
+            }
+          },
+          "next": {
+            "description": "Opaque cursor of the next page, or null when this is the last one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "version",
+          "complete",
+          "items"
+        ]
+      },
+      "ProjectedRowView": {
+        "description": "A row of a projection, as `GET /projections/{name}` serves it.",
+        "type": "object",
+        "properties": {
+          "source": {
+            "description": "The actor it was made from.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "key": {
+            "description": "Its key, unique within that actor.",
+            "type": "string"
+          },
+          "ord": {
+            "description": "Its place in the order.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "row": {
+            "description": "The row, as `GET /projections/{name}/schema` describes it for that version."
+          }
+        },
+        "required": [
+          "source",
+          "key",
+          "ord",
+          "row"
+        ]
+      },
+      "ProjectionSchemaView": {
+        "description": "Response of `GET /projections/{name}/schema`.",
+        "type": "object",
+        "properties": {
+          "version": {
+            "description": "The version the schema belongs to: the one the serving node declares.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "schema": {
+            "description": "The JSON Schema (draft 2020-12) of a row of that version."
+          }
+        },
+        "required": [
+          "version",
+          "schema"
         ]
       },
       "HealthView": {

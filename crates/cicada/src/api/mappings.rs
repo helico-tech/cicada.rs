@@ -1,10 +1,13 @@
 //! Conversions between the runtime model and the HTTP bodies.
 
+use serde_json::Value;
+
 use super::{
-    ActorView, BulkResponse, MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView,
-    NodeView, OutcomeView, PageView, RequestError, RunningTurnView, SendRequest, StatsView, TypeView, WatchView,
-    WorkerView,
+    ActorView, BulkResponse, FailingActorView, MailboxMessageView, MessageState, MessageStatusView, MessageView,
+    NodeDetailView, NodeView, OutcomeView, PageView, ProjectedRowView, ProjectionFailingView, ProjectionRowsView,
+    ProjectionView, RequestError, RunningTurnView, SendRequest, StatsView, TypeView, WatchView, WorkerView,
 };
+use crate::projection::{DeclaredProjection, ProjectionState, ProjectionStatus, RowsPage};
 use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType, WorkerInfo};
 use crate::store::{Delivery, Message, MessageStatus, OutcomeRecord, OutcomeStatus, Page, RunningTurn, StoreStats};
 use crate::watch::Watch;
@@ -225,5 +228,49 @@ impl SendRequest {
             Delivery::After(after) => (None, Some(after)),
         };
         self
+    }
+}
+
+impl ProjectionView {
+    /// The view of `projection`, which this node declares, with its `status` on this node.
+    pub fn of(projection: &DeclaredProjection, status: ProjectionStatus) -> Self {
+        let state = match status.state {
+            ProjectionState::Building => "building",
+            ProjectionState::Complete => "complete",
+            ProjectionState::Stopped => "stopped",
+        };
+        Self {
+            name: status.name,
+            version: status.version,
+            served_version: status.served_version,
+            filters: projection.filters().iter().map(|f| (*f).to_owned()).collect(),
+            sources: projection.sources(),
+            state: state.to_owned(),
+            behind: status.behind,
+            failing: ProjectionFailingView {
+                count: status.failing,
+                actors: status
+                    .failing_actors
+                    .into_iter()
+                    .map(|f| FailingActorView { source: f.address, error: f.error, next_try: f.next_try })
+                    .collect(),
+            },
+            last_scan_at: status.last_scan_at,
+        }
+    }
+}
+
+impl From<RowsPage<Value>> for ProjectionRowsView {
+    fn from(page: RowsPage<Value>) -> Self {
+        Self {
+            version: page.version,
+            complete: page.complete,
+            items: page
+                .items
+                .into_iter()
+                .map(|r| ProjectedRowView { source: r.source, key: r.key, ord: r.ord, row: r.row })
+                .collect(),
+            next: page.next.map(|c| c.0),
+        }
     }
 }

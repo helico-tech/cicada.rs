@@ -35,6 +35,9 @@
 //! | `GET /types/{name}` | 200 | 404 |
 //! | `PUT /types/{name}` body `{state, messages}` (register a contract without hosting the type) | 200 new or equal | 400 a malformed body, another field or a bad name, 409 another hash is registered, 422 an invalid contract |
 //! | `DELETE /types/{name}` | 204 | 404, 409 actors of the type exist |
+//! | `GET /projections` (the projections this node declares, with their status; ADR 0102) | 200 | |
+//! | `GET /projections/{name}?filter=&order=&cursor=&limit=` (rows of the version reads serve) | 200 `{version, complete, items, next}` | 400 a field that is no declared filter, a `filter` without `=`, a field given twice, an `order` other than `asc` or `desc`, a bad cursor, 404 `no-such-projection`, 409 `projection-version-changed` |
+//! | `GET /projections/{name}/schema` | 200 `{version, schema}` | 404 `no-such-projection` |
 //! | `POST /leases` body `{owner, types: {name: hash}, limit}` (lease turns for a trusted worker, ADR 0040) | 200 `{result: "leased", leases}` or `{result: "contractMismatch", type, registered, requested}` | 400, 413, 503 stopping |
 //! | `POST /leases/renew` body `{actor, epoch}` | 200 `{result: "renewed", leaseUntil, ttl, cancelRequested}` or `{result: "leaseLost"}` | 400, 413 |
 //! | `POST /leases/release` body `{actor, epoch}` | 204, also when nothing was held | 400, 413 |
@@ -85,6 +88,13 @@
 //! store ends the body without a final event (a request after the close gets an empty `200`, not `503`); stopping the
 //! node does not. A host whose graceful shutdown waits for open requests ends these streams itself, e.g. by closing
 //! the store in its shutdown future after the node stopped.
+//!
+//! **Projections** (ADR 0102). Both routers serve the projections the serving node declares: their filters, schema and
+//! status are that node's declaration, while the rows are those of the version reads serve, which another node may
+//! have built; a page says its `version`, and `/schema` says its own. `filter` is split at the first `=` and repeats,
+//! as `label` does on `GET /actors`. A cursor of a version no longer read is `409 projection-version-changed`: after a
+//! newer version completed, and, during a first build, when nodes with different versions each serve their own behind
+//! one address; read again from the first page.
 //!
 //! **Mounting.** The routers have no fallback, so a host can [`Router::nest`] or [`Router::merge`] them, and wraps the
 //! API in its own authentication layers:

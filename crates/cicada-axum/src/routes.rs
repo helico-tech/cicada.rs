@@ -25,9 +25,9 @@ use cicada::api::leases::{
 };
 use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
-    MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, PurgeResponse,
-    RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView, WorkerListView, problem_types,
+    MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, ProjectionListView,
+    ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest,
+    SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -205,6 +205,28 @@ struct ListQuery {
     /// A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.
     prefix: Option<String>,
     /// The `next` of the previous page.
+    cursor: Option<String>,
+    /// Items per page, 1 to 1000; 100 by default.
+    limit: Option<u32>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct ProjectionPath {
+    /// The projection's name, e.g. `code-findings`.
+    name: String,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct ProjectionRowsQuery {
+    /// Only rows whose field is the value, `field=value`, split at the first `=`, so a value may hold `=`. Repeat it
+    /// for more fields, all of which must match, each field once. A field the serving node does not declare as a filter
+    /// is `400`, naming those it declares.
+    filter: Option<Vec<String>>,
+    /// `asc` (by default) or `desc`: the order of `ord`, then source and key.
+    order: Option<String>,
+    /// The `next` of the previous page, read with the same filters and order.
     cursor: Option<String>,
     /// Items per page, 1 to 1000; 100 by default.
     limit: Option<u32>,
@@ -503,6 +525,47 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             }),
         )
         .api_route("/types/{name}", type_by_name)
+        .api_route(
+            "/projections",
+            get_with(handlers::projections, |op| {
+                described(
+                    op,
+                    "listProjections",
+                    "Every projection the serving node declares (ADR 0102), in the order declared, with its status on \
+                     this node and the version reads serve.",
+                )
+                .response::<200, Json<ProjectionListView>>()
+            }),
+        )
+        .api_route(
+            "/projections/{name}",
+            get_with(handlers::projection_rows, |op| {
+                described(
+                    op,
+                    "listProjectionRows",
+                    "One page of the rows of a projection the serving node declares, filtered on its declared fields, \
+                     from the version reads serve: the highest complete one, any node's, or this node's while none is \
+                     complete. 404 no-such-projection for a name it does not declare. 409 \
+                     projection-version-changed for a cursor of a version no longer read: read again from the first \
+                     page.",
+                )
+                .input::<(Path<ProjectionPath>, Query<ProjectionRowsQuery>)>()
+                .response::<200, Json<ProjectionRowsView>>()
+            }),
+        )
+        .api_route(
+            "/projections/{name}/schema",
+            get_with(handlers::projection_schema, |op| {
+                described(
+                    op,
+                    "getProjectionSchema",
+                    "The JSON Schema of a row of a projection the serving node declares, and the version it belongs \
+                     to: this node's. A page whose version differs holds rows of another version.",
+                )
+                .input::<Path<ProjectionPath>>()
+                .response::<200, Json<ProjectionSchemaView>>()
+            }),
+        )
         .api_route("/watches", watches)
         .api_route(
             "/health",

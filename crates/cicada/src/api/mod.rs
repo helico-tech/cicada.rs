@@ -625,6 +625,103 @@ pub struct HealthView {
     pub state: String,
 }
 
+/// A projection the serving node declares (ADR 0102), as listed by `GET /projections`: this node's declaration and
+/// status, and the version reads serve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectionView {
+    /// Its name, e.g. `code-findings`.
+    pub name: String,
+    /// The version this node declares.
+    pub version: u32,
+    /// The complete version reads serve, any node's; null while none is complete.
+    pub served_version: Option<u32>,
+    /// The row fields a read may filter on, as this node declares them.
+    pub filters: Vec<String>,
+    /// The type names of the actors its rows are made from.
+    pub sources: Vec<String>,
+    /// `building` (this node's version is not complete yet), `complete` (it is, and served) or `stopped` (a higher
+    /// version is complete, so this node writes nothing more). A later version may add states.
+    pub state: String,
+    /// The actors the last scan of this node found behind.
+    pub behind: u64,
+    /// The actors whose last try on this node failed.
+    pub failing: ProjectionFailingView,
+    /// Store time of the end of this node's last scan; null before the first.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub last_scan_at: Option<Timestamp>,
+}
+
+/// The failing actors of a [`ProjectionView`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectionFailingView {
+    /// How many there are.
+    pub count: u64,
+    /// Up to 10 of them, in address order.
+    pub actors: Vec<FailingActorView>,
+}
+
+/// An actor whose rows could not be made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailingActorView {
+    /// The actor.
+    pub source: ActorAddress,
+    /// Why its last try failed.
+    pub error: String,
+    /// Store time of its next try, about.
+    #[schemars(with = "Timestamp")]
+    #[serde(with = "serde_instant")]
+    pub next_try: Timestamp,
+}
+
+/// Response of `GET /projections`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectionListView {
+    /// Every projection the serving node declares, in the order declared.
+    pub items: Vec<ProjectionView>,
+}
+
+/// A row of a projection, as `GET /projections/{name}` serves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectedRowView {
+    /// The actor it was made from.
+    pub source: ActorAddress,
+    /// Its key, unique within that actor.
+    pub key: String,
+    /// Its place in the order.
+    pub ord: i64,
+    /// The row, as `GET /projections/{name}/schema` describes it for that version.
+    pub row: Value,
+}
+
+/// Response of `GET /projections/{name}`: one page of rows of the version reads serve.
+///
+/// Paging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. A cursor of a
+/// version that is no longer read is `409 projection-version-changed`: read again from the first page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectionRowsView {
+    /// The version read: the highest complete one, any node's, or the serving node's while none is complete. Compare
+    /// it with the `version` of `GET /projections/{name}/schema` to know whether the schema is this version's.
+    pub version: u32,
+    /// Whether that version is complete; false while its rows are still being built.
+    pub complete: bool,
+    /// The rows, by `ord`, then source and key; the reverse with `order=desc`.
+    pub items: Vec<ProjectedRowView>,
+    /// Opaque cursor of the next page, or null when this is the last one.
+    pub next: Option<String>,
+}
+
+/// Response of `GET /projections/{name}/schema`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectionSchemaView {
+    /// The version the schema belongs to: the one the serving node declares.
+    pub version: u32,
+    /// The JSON Schema (draft 2020-12) of a row of that version.
+    pub schema: Value,
+}
+
 /// An RFC 9457 problem detail, the body of every error response (`application/problem+json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
@@ -686,6 +783,8 @@ pub mod problem_types {
         NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
         /// 404: the watch is not stored.
         NO_SUCH_WATCH = "urn:cicada:problem:no-such-watch";
+        /// 404: the serving node declares no projection of this name (ADR 0102).
+        NO_SUCH_PROJECTION = "urn:cicada:problem:no-such-projection";
         /// 404: route or resource not found.
         NOT_FOUND = "urn:cicada:problem:not-found";
         /// 405: the method is not defined on this path.
@@ -704,6 +803,9 @@ pub mod problem_types {
         /// replace it: the version or the base version is lower than the registered one, or both are the same. The
         /// detail names the rule that refused it, the type and both hashes.
         CONTRACT_CONFLICT = "urn:cicada:problem:contract-conflict";
+        /// 409: the `cursor` of a projection read is of a version that is no longer read, as a newer one completed, or
+        /// as nodes with different versions serve their own while none is complete: read again from the first page.
+        PROJECTION_VERSION_CHANGED = "urn:cicada:problem:projection-version-changed";
         /// 422: the address cannot be an instance of its type: its ref does not accept the name (hosting node).
         INVALID_ADDRESS = "urn:cicada:problem:invalid-address";
         /// 413: the request body is larger than the node accepts.
