@@ -28,12 +28,15 @@ so the agent never holds the real key. A Claude Code spec may ask a budget of it
 `max`; the run reads what its door counted into its end (`llm`), and ends `budgetExceeded` when the door refused for
 the budget and the agent then failed or gave no valid result. The door also serves an HTTP `CONNECT` proxy behind the
 run token for the hosts its config's new `egress` lists, by name and port and without breaking TLS, connecting only to
-the global addresses it resolved itself (private ones where an entry allows them) and refusing plain HTTP; no node
-writes these hosts yet. The agents' catalog gains egress profiles, named lists of such hosts that a spec picks with its
+the global addresses it resolved itself (private ones where an entry allows them) and refusing plain HTTP. The agents'
+catalog gains egress profiles, named lists of such hosts that a spec picks with its
 new `egress`, and the trifecta rule: a run whose mounts and profile together bring private data, untrusted content and
 a way out is refused (`trifecta`), for every author and harness; a mount counts as private and a profile as untrusted
-and a way out unless the catalog marks them otherwise. Until a later change gives the profile's hosts to the door, a run
-that names one reaches no host but the door.
+and a way out unless the catalog marks them otherwise. A Claude Code run now uses its profile: the node gives the
+door the profile's hosts, the runner points the agent's programs at the door's proxy with `HTTPS_PROXY`, `HTTP_PROXY`
+and their lowercase names, keeping the door itself in `NO_PROXY`, and turns off WebFetch's preflight, and the run's end
+counts the tunnels and the refused names (`egress`); a `command` spec with a profile is refused (`egress.harness`), as
+only a Claude Code run has a door.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -256,11 +259,36 @@ takes the spec's budget as a third argument; a caller that matches on `RunOutcom
   defaults to `[private]`; a profile without `marks` counts as `untrusted` and `exit`, and `private` too when an entry
   allows private addresses; a profile always counts as `exit`. `Resolved` gains `egress`, a `ResolvedEgress` with the
   profile's name and hosts, and `marks`, a `Marks` that lists the parts behind each mark, whose public `check` is the
-  rule. A run gives the agent no route to the hosts yet. Covered by `tests/egress.rs` and
-  `an_egress_profile_round_trips_and_a_bad_name_is_refused` in `tests/spec.rs`.
+  rule. Covered by `tests/egress.rs` and `an_egress_profile_round_trips_and_a_bad_name_is_refused` in
+  `tests/spec.rs`.
 - `e2e`: the step `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds the run's
   `llm` read through the real `FolderOutputStore`: the fake `claude`'s refused path and wrong token, one each, nothing
   sent upstream, and the door's `usage.json` kept under its name.
+- `cicada-agents`: a Claude Code run uses its egress profile (ADR 0097, part 7). `DoorRequest.egress`, the profile's
+  `EgressEntry`s from the saved check, not written when empty, so a replay gives the door the same hosts, goes into
+  `/in/door.json`'s `egress`. The spec's own check refuses a `command` spec with a profile with the new rule
+  `egress.harness`, after `egress.name`: only a Claude Code run has a door. The run's check refuses, with the new rule
+  `egress.invalid` and the cause, a `claudeCode` spec whose resolved profile has a host the door's `EgressHost::check`
+  refuses or the LLM upstream's host on any port, as a host's own policy may answer one the catalog would not load.
+  `RunEnd.egress`, a `RunEgress` with `tunnels` and `refusedHosts`, is what the door's proxy did, read with the usage
+  by `doorRead`, whose saved result keeps it (none when an older step saved none, or the door wrote no `egress`); the
+  refusals by rule, `egressHost` and `egressPrivate` among them, stay in `llm.refusals`. Covered in `tests/run.rs` by
+  `the_door_gets_the_profiles_hosts`, `a_run_replayed_after_its_check_gives_the_door_the_saved_hosts`,
+  `a_host_policys_bad_profile_is_refused_with_the_cause` and `the_ends_egress_is_what_the_doors_proxy_did`, by
+  `a_command_spec_with_a_profile_is_refused` in `tests/spec.rs`, and by `a_read_without_egress_has_none` in `usage.rs`.
+- `cicada-sandbox`: with a door, whatever the harness, the runner sets the program's `HTTPS_PROXY`, `https_proxy`,
+  `HTTP_PROXY` and `http_proxy` to `http://run:<token>@<door host>:<port>`, over an image's own, and adds the door's
+  host to `NO_PROXY` and `no_proxy` after the image's value of each, so the calls to the door itself never go through a
+  proxy, which the door refuses; without a door it sets none. Claude Code's `settings.json` sets
+  `skipWebFetchPreflight` in every run, as WebFetch would ask `api.anthropic.com`, which no profile may list, and
+  refuse every page without an answer. The pinned Claude Code 2.1.346 was recorded honouring both
+  (`openspec/changes/sandbox-egress-run/recording.md`). Covered by `a_run_with_a_door_points_the_program_at_its_proxy`
+  and `a_run_without_a_door_sets_no_proxy_variable` in `tests/runner.rs`.
+- `e2e`: the step `a_runs_egress_passes_a_listed_host_only` of `AgentRunDockerTest` serves HTTP on the egress network
+  under two names, which the test profile lists with and without `private`; the fake `claude`, whose image gains curl,
+  asks for both and an unlisted name through the proxy the runner gives it: the first passes, the second is refused
+  `egressPrivate`, the third `egressHost`, and the run's end counts one tunnel and the two names. When a check of the
+  door's usage fails, the class's message gives the door actor's phase, errors, end and pending end.
 
 ## 0.36.3 — 2026-12-12
 
