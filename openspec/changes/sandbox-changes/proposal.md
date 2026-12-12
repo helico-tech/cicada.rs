@@ -3,20 +3,21 @@
 ## Why
 
 An agent changes nothing outside its container: a change comes back as files, and the host decides what to do with
-it (ADR 0097, part 10). For a run on a Git checkout, the useful files are a Git bundle of the new commits and a patch
-of what was not committed. Split from `sandbox-runner` (2026-12-12); it follows `agent-run`, so the run that asks for
+it (ADR 0097, part 10). For a run on a Git checkout, the useful file is one patch of the work folder against the
+checked-out commit. Split from `sandbox-runner` (2026-12-12); it follows `agent-run`, so the run that asks for
 it exists.
 
 ## What Changes
 
-- When the spec asks, the runner writes the changes in `/work` to `/out/changes/`: a bundle of the commits after the
-  checked-out one, and a patch of the uncommitted changes, untracked files included.
+- When the spec asks, the runner writes the changes in `/work` to `/out/changes/`: one patch against the checked-out
+  commit, untracked files included, built in a fresh repository that never reads the agent's `.git`.
 - The run spec gets the field that asks for it.
 
 ## Decided
 
 In the change loop on 2026-12-12, under the owner's standing yes: a file over the run's output limit is left out and
-marked `tooLarge`; binary files go into the patch as Git binary patches. `design.md` holds the rest.
+marked `tooLarge`; binary files go into the patch as Git binary patches. After design review 2 the owner chose one
+patch from a clean repository over a bundle of the commits (S1: A). `design.md` holds the rest.
 
 ## Out of scope
 
