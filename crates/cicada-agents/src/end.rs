@@ -41,7 +41,7 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `completed`: `result`, when the spec has an output schema;
 /// - `refused`: `refusal`;
 /// - `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the
-///   container's failure) and `logTail`;
+///   container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;
 /// - `invalidOutput`: `message`;
 /// - every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's
 ///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`;
@@ -135,8 +135,8 @@ pub enum RunOutcome {
     Completed,
     /// The policy refused the spec; nothing ran.
     Refused,
-    /// The run did not start: the policy could not answer, a pool gave no permit or place, or the container was not
-    /// made.
+    /// The run did not start: the policy could not answer, a pool gave no permit or place, the door's key could not be
+    /// read, or the container was not made.
     NotStarted,
     /// The container ran past the run's time limit and was stopped.
     TimedOut,
@@ -175,6 +175,9 @@ pub enum EndReason {
     RunnerFailed,
     /// `notStarted` or `failed`: the container was not made, or the runtime ended it; its `kind` says how.
     Container,
+    /// `notStarted`: the real key of the run's door could not be read: no secret store, no such secret, or the store's
+    /// error; or `failed`: the door ended by itself, and its `code`, `kind`, `message` and `logTail` are the door's.
+    Door,
 }
 
 /// The usage of a run, as the agent program reported it.
@@ -246,6 +249,28 @@ impl RunEnd {
     /// This end with the container's code, kind and log tail.
     fn with_container(self, end: &ContainerEnd) -> Self {
         RunEnd { code: end.code, kind: end.kind, log_tail: Some(end.logs.clone()), ..self }
+    }
+
+    /// This end, or `failed` (`door`) when the run's door ended by itself, with `door`, an end other than `stopped`,
+    /// and this end is neither `completed` nor `notStarted`: then with the door's code, kind, reason and log tail, and
+    /// this end's outputs, usage, session, model, `lastSeq` and changes. `door` is `None` for a run without a door, or
+    /// one whose end did not come.
+    pub(crate) fn with_door(self, door: Option<&ContainerEnd>) -> Self {
+        let Some(door) = door else { return self };
+        let agent_decided = matches!(self.outcome, RunOutcome::Completed | RunOutcome::NotStarted);
+        if door.outcome == ContainerOutcome::Stopped || agent_decided {
+            return self;
+        }
+        let message = clean(&format!("the run's door ended by itself: {}", door.reason));
+        RunEnd {
+            outcome: RunOutcome::Failed,
+            result: None,
+            refusal: None,
+            reason: Some(EndReason::Door),
+            message: Some(message),
+            ..self
+        }
+        .with_container(door)
     }
 
     /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.
@@ -757,5 +782,41 @@ mod tests {
             let run = decide(&exited(code), with_changes(outcome, code, written(), true), None, OUTPUTS, None);
             assert_eq!(run.changes, None, "{outcome}");
         }
+    }
+
+    /// Scenario: A door that ends by itself, decided: only a door's end other than `stopped` changes the run's end, and
+    /// only one that is neither `completed` nor `notStarted`.
+    #[test]
+    fn a_door_that_ended_by_itself_fails_a_run_that_did_not_complete() {
+        let program_failed = decide(&exited(3), files(Some(runner("programFailed", 3)), None), None, OUTPUTS, None);
+        let mut door = exited(2);
+        door.reason = "exited with code 2".into();
+        door.logs = "cicada-sandbox door: bad door.json\n".into();
+        let failed = program_failed.clone().with_door(Some(&door));
+        assert_eq!(reason(&failed), (RunOutcome::Failed, Some(EndReason::Door)));
+        assert_eq!((failed.code, failed.kind), (Some(2), None), "the door's");
+        assert_eq!(failed.message.as_deref(), Some("the run's door ended by itself: exited with code 2"));
+        assert_eq!(failed.log_tail.as_deref(), Some("cicada-sandbox door: bad door.json\n"));
+        let kept = (failed.session.as_deref(), failed.last_seq, failed.outputs.as_deref(), failed.model.as_deref());
+        assert_eq!(kept, (Some("s-1"), Some(7), Some(OUTPUTS), Some("m")), "the agent's");
+        assert_eq!(failed.usage.unwrap().output_tokens, 2);
+
+        let timed_out = container(ContainerOutcome::TimedOut, None, None);
+        let failed_door = container(ContainerOutcome::Failed, None, Some(FailureKind::RuntimeErrors));
+        for door in [&timed_out, &failed_door] {
+            let failed = program_failed.clone().with_door(Some(door));
+            assert_eq!(reason(&failed), (RunOutcome::Failed, Some(EndReason::Door)));
+        }
+        let stopped = container(ContainerOutcome::Stopped, Some(143), None);
+        assert_eq!(program_failed.clone().with_door(Some(&stopped)), program_failed, "stopped by the run");
+        assert_eq!(program_failed.clone().with_door(None), program_failed, "no door, or no end of it");
+
+        let completed = decide(&exited(0), files(Some(runner("completed", 0)), None), None, OUTPUTS, None);
+        assert_eq!(completed.clone().with_door(Some(&door)), completed);
+        let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
+        let not_started = decide(&not_started, files(None, None), None, OUTPUTS, None);
+        assert_eq!(not_started.clone().with_door(Some(&door)), not_started, "a caller may retry it");
+        let agent_timed_out = decide(&timed_out, files(None, None), None, OUTPUTS, None);
+        assert_eq!(reason(&agent_timed_out.with_door(Some(&door))), (RunOutcome::Failed, Some(EndReason::Door)));
     }
 }

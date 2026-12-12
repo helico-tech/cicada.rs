@@ -31,7 +31,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 # The pause between the reads of a run's outputs and of its transcript, and the cap of the follows.
 tokio.workspace = true
-# The random id of a run's container.
+# The warning of a door whose end does not come.
+tracing.workspace = true
+# The random id of a run's container, and its door's token.
 uuid.workspace = true
 
 [dev-dependencies]

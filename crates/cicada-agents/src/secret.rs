@@ -107,6 +107,19 @@ impl SecretStore for FolderSecrets {
     }
 }
 
+/// The secret `name` of `store`, or why there is none, naming the secret: no store, no such secret, or the store's
+/// error.
+pub(crate) fn read_secret(store: Option<&dyn SecretStore>, name: &str) -> Result<Secret, String> {
+    let Some(store) = store else {
+        return Err(format!("the secret {name:?} cannot be read: this node has no secret store"));
+    };
+    match store.get(name) {
+        Ok(Some(secret)) => Ok(secret),
+        Ok(None) => Err(format!("the secret store has no secret {name:?}")),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// The rule of a secret's name: one or more of `A-Za-z0-9._-`, not `.` or `..`; `Err` with why.
 pub(crate) fn check_secret_name(name: &str) -> Result<(), String> {
     let valid = !name.is_empty()

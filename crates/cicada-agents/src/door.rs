@@ -1,0 +1,155 @@
+//! The door's container (ADR 0097, part 7): a container job whose actors each run the door of one Claude Code run,
+//! beside its agent, [`DoorContainer`].
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cicada::prelude::JsonSchema;
+use cicada_containers::{
+    ContainerJob, ContainerSpec, CopyFile, Inputs, NetworkAttachment, NetworkSpec, Networking, Tmpfs,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::container::{CONTAINER_MAX_TURN, PIDS_LIMIT, RunNetwork, pull_policy};
+use crate::llm::ResolvedLlm;
+use crate::run::{AGENTS_VERSION, END_ROOM, Runs};
+use crate::secret::{SecretStore, read_secret};
+
+/// The uid the door runs as, whatever its image says: the user `door` of the image's `door` target, who owns `/out`.
+const DOOR_UID: u32 = 10001;
+
+/// The name of a door on its run's network, which its image's `--listen door:8080` resolves.
+const DOOR_ALIAS: &str = "door";
+
+/// The door's input folder, a tmpfs that holds its secret files.
+const IN: &str = "/in";
+
+/// The size of the door's input tmpfs: 1 MiB, room for `door.json` and the key.
+const IN_BYTES: u64 = 1024 * 1024;
+
+/// The file of the real key in the input folder, as `door.json` names it.
+const KEY_FILE: &str = "key";
+
+/// The least stop grace of a door's container: 10 seconds, above the door's own 5 and its last write of `usage.json`.
+pub(crate) const DOOR_STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// What one door runs: its run's network, the run token, the run's LLM section and the run's time limit. It is the
+/// request of [`DoorContainer`], kept in the container actor's state, from which each create builds the container. It
+/// holds no key: the container job reads that from the host's secret store at each create.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DoorRequest {
+    /// The run's own network, which the door joins as `door`.
+    pub network: RunNetwork,
+    /// The run token the agent sends as its key.
+    pub token: String,
+    /// The run's LLM section: the door's image, the upstream, the key's secret, the egress network, the prices, the
+    /// betas, the budget and the door's limits.
+    pub llm: ResolvedLlm,
+    /// The run's time limit.
+    #[serde(with = "cicada::time::serde_duration")]
+    #[schemars(with = "String")]
+    pub time: Duration,
+}
+
+impl DoorRequest {
+    /// The door of the run on `network` with the token `token`, the section `llm` and the time limit `time`.
+    pub fn new(network: RunNetwork, token: impl Into<String>, llm: ResolvedLlm, time: Duration) -> Self {
+        DoorRequest { network, token: token.into(), llm, time }
+    }
+}
+
+/// The container job of the doors of the agent runs `R`, under [`R::DOOR_TYPE`](Runs::DOOR_TYPE) (ADR 0097, part 7):
+/// each actor runs the door of one Claude Code run, a child of its run, built from a [`DoorRequest`]. A host gets its
+/// actor type from [`AgentRuns::door`](crate::AgentRuns::door), whose settings name its containers
+/// `<prefix>door-<id>`, the agent's prefix followed by `door-` and the run's container id, so an
+/// [`OrphanWatch`](cicada_containers::OrphanWatch) or a [`LogArchiver`](cicada_containers::LogArchiver) of the
+/// agent's prefix never takes a door.
+///
+/// The container has the section's image, pulled as it says, under its runtime when it names one; the run's network,
+/// as `door`, and the section's egress network, both joined at its create; the user 10001, whatever the image says;
+/// the section's door limits; all capabilities dropped, `no_new_privileges`, at most [`PIDS_LIMIT`] processes, and no
+/// init process. The image owns its command: the `door` target's entrypoint listens on `door:8080` and writes
+/// `/out/usage.json`, so an operator's own image needs both.
+///
+/// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
+/// `/in/door.json`, the door's config with the run token and `keyFile` `key`, and `/in/key`, the real key, read from the
+/// host's secret store at each create. Without a store, or without the secret, the container ends `failed` as
+/// `notStarted`. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its job's
+/// network is the run's, which the last container of the run removes.
+///
+/// Its version is `R::VERSION` plus [`AGENTS_VERSION`]; one turn may take [`CONTAINER_MAX_TURN`].
+pub struct DoorContainer<R> {
+    secrets: Option<Arc<dyn SecretStore>>,
+    runs: PhantomData<fn() -> R>,
+}
+
+impl<R> DoorContainer<R> {
+    /// The job of the runs `R`, reading the key from `secrets`.
+    pub fn new(secrets: Option<Arc<dyn SecretStore>>) -> Self {
+        DoorContainer { secrets, runs: PhantomData }
+    }
+}
+
+impl<R: Runs> fmt::Debug for DoorContainer<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DoorContainer").field("type", &R::DOOR_TYPE).field("secrets", &self.secrets.is_some()).finish()
+    }
+}
+
+impl<R: Runs> ContainerJob for DoorContainer<R> {
+    const TYPE: &'static str = R::DOOR_TYPE;
+    const VERSION: u32 = R::VERSION + AGENTS_VERSION;
+    const MAX_TURN: Option<Duration> = Some(CONTAINER_MAX_TURN);
+    type Request = DoorRequest;
+
+    fn spec(&self, name: &str, request: &DoorRequest) -> Result<ContainerSpec, String> {
+        let llm = &request.llm;
+        let mut spec = ContainerSpec::new(name, &llm.image.reference);
+        spec.pull = pull_policy(llm.image.pull);
+        spec.runtime.clone_from(&llm.image.runtime);
+        let mut run = NetworkAttachment::new(&request.network.name);
+        run.aliases.push(DOOR_ALIAS.to_owned());
+        spec.network = Networking::Attach(vec![run, NetworkAttachment::new(&llm.egress_network)]);
+        spec.user = Some(DOOR_UID.to_string());
+        let mut inputs = Tmpfs::new(IN);
+        inputs.size_bytes = Some(IN_BYTES);
+        inputs.mode = Some(0o700);
+        inputs.uid = Some(DOOR_UID);
+        inputs.gid = Some(DOOR_UID);
+        spec.tmpfs.push(inputs);
+        spec.cpu_millis = Some(llm.door_limits.cpu_millis);
+        spec.memory_bytes = Some(llm.door_limits.memory_bytes);
+        spec.drop_all_capabilities = true;
+        spec.no_new_privileges = true;
+        spec.pids_limit = Some(PIDS_LIMIT);
+        spec.init = false;
+        Ok(spec)
+    }
+
+    fn networks(&self, request: &DoorRequest) -> Vec<NetworkSpec> {
+        vec![request.network.spec()]
+    }
+
+    fn timeout(&self, request: &DoorRequest, _settings: Option<Duration>) -> Option<Duration> {
+        Some(request.time.saturating_add(END_ROOM))
+    }
+
+    fn inputs(&self, _name: &str, request: &DoorRequest) -> Result<Inputs, String> {
+        let llm = &request.llm;
+        let key = read_secret(self.secrets.as_deref(), &llm.key_secret)?;
+        let door = llm.door_file(&request.token, KEY_FILE);
+        let door = serde_json::to_vec(&door).map_err(|e| format!("door.json does not encode: {e}"))?;
+        let mut inputs = Inputs::default();
+        for (path, contents) in [(format!("{IN}/door.json"), door), (format!("{IN}/{KEY_FILE}"), key.expose().to_vec())]
+        {
+            let mut file = CopyFile::new(path, contents);
+            file.mode = 0o400;
+            inputs.secret_files.push(file);
+        }
+        Ok(inputs)
+    }
+}

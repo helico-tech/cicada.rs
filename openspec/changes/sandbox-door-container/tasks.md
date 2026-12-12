@@ -6,22 +6,22 @@ section). Follow `design.md`; the spec is `specs/agent-run`. Builds on `sandbox-
 image target `door` with `--listen door:8080`. `AGENTS_VERSION` rises once per release: if the unreleased version
 already raised it, leave it, but regenerate the contract snapshots (`CICADA_UPDATE_CONTRACTS=true`).
 
-- [ ] 1. **The door's container.** Decision 1: `DoorContainer` hosted by `AgentRuns::door()`, under `Runs::DOOR_TYPE`
+- [x] 1. **The door's container.** Decision 1: `DoorContainer` hosted by `AgentRuns::door()`, under `Runs::DOOR_TYPE`
   (default `R::TYPE` and `.door`, joined at compile time in a 128-byte buffer); key the run's saved random id,
   containers `<prefix>door-<id>`; the request (run network, egress network, token, `ResolvedLlm`, time limit, no key);
   `inputs` builds `/in/door.json` and reads the secret for `/in/key`, secret files on a tmpfs owned by uid 10001, the
   spec's user `10001`; `networks`, the alias `door` and the egress network; timeout, hardening, the door limits,
   `CONTAINER_MAX_TURN`, a `stop_grace` of at least 10 s. Verify: the spec and inputs on the fake runtime (no key in the
   request or state), the `DOOR_TYPE` default, "The door's own prefix".
-- [ ] 2. **The secret step.** Decision 2: `AgentRuns::with_secrets`, `Setup.door`, the `secret` step right after
+- [x] 2. **The secret step.** Decision 2: `AgentRuns::with_secrets`, `Setup.door`, the `secret` step right after
   `check` (the secret read and not kept, the token made and journaled), `EndReason::Door`. Verify, on virtual time with
   `TestActors`: "No key in the store" with a missing secret, no store and a store's error, each before any pool;
   "The same token on every turn"; "A run set up before the upgrade"; "A command run".
-- [ ] 3. **The door's steps around the agent.** Decision 2: `door` after the pools and before `start`; `doorStop`,
+- [x] 3. **The door's steps around the agent.** Decision 2: `door` after the pools and before `start`; `doorStop`,
   `doorEnd` (at most 2 minutes, the time-out in its journaled result) and `doorRemove` after the agent, on `noEnd`
   and on cancel, `on_cancel` looking at `door` too. Verify: "The door before the agent" (the journal's order), "The
   door after the agent", "A cancel before the agent", "A door that does not end".
-- [ ] 4. **A door that ends by itself.** Decision 2: an end other than `stopped` fails a run whose agent did not
+- [x] 4. **A door that ends by itself.** Decision 2: an end other than `stopped` fails a run whose agent did not
   complete with `door`, the door's `code`, `kind`, `message` and `logTail`, and the agent's results; `notStarted` and
   `noEnd` keep their reasons. Verify: "A door that ends by itself", and `notStarted` and `noEnd` unchanged.
 - [ ] 5. **E2E.** The suite builds the `door` target; a test image `e2e/images/fake-claude` from the `claude-code`

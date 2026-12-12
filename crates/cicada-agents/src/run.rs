@@ -10,8 +10,8 @@ use cicada::prelude::*;
 use cicada::runtime::ActorSystem;
 use cicada::store::NodeId;
 use cicada_actors::{
-    Cleanup, Flow, FlowActor, FlowRun, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Step,
-    Target, Waited,
+    Cleanup, Flow, FlowActor, FlowRun, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Request,
+    Step, Target, Waited,
 };
 use cicada_containers::{
     ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings,
@@ -21,9 +21,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
+use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest};
 use crate::end::{EndReason, RunEnd, clean, read_end};
+use crate::llm::ResolvedLlm;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
+use crate::secret::{SecretStore, read_secret};
 use crate::spec::{HarnessSpec, RunSpec};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 
@@ -49,10 +52,18 @@ const END: &str = "end";
 const READ: &str = "read";
 const STOP: &str = "stop";
 const REMOVE: &str = "remove";
+const SECRET: &str = "secret";
+const DOOR: &str = "door";
+const DOOR_STOP: &str = "doorStop";
+const DOOR_END: &str = "doorEnd";
+const DOOR_REMOVE: &str = "doorRemove";
 
-/// The names of a host's agent runs: the type name of the run, [`AgentRun`], and of its container, [`AgentContainer`],
-/// with the host's version of both. A host implements it on a type of its own and names that type in
-/// [`AgentRuns`].
+/// The longest a run waits for its door's end after it sent the door `Stop`: 2 minutes, well past its stop grace.
+const DOOR_END_WAIT: Duration = Duration::from_secs(2 * 60);
+
+/// The names of a host's agent runs: the type name of the run, [`AgentRun`], of its container, [`AgentContainer`], and
+/// of its door, [`DoorContainer`], with the host's version of all three. A host implements it on a type of its own and
+/// names that type in [`AgentRuns`].
 ///
 /// ```
 /// use cicada_agents::Runs;
@@ -63,15 +74,53 @@ const REMOVE: &str = "remove";
 ///     const TYPE: &'static str = "factory.agent-run";
 ///     const CONTAINER_TYPE: &'static str = "factory.agent-container";
 /// }
+///
+/// assert_eq!(FactoryRuns::DOOR_TYPE, "factory.agent-run.door");
 /// ```
 pub trait Runs: Send + Sync + 'static {
     /// The type name of the runs.
     const TYPE: &'static str;
     /// The type name of their containers.
     const CONTAINER_TYPE: &'static str;
-    /// The version of the host's part of both types, 1 or more; raise it when both are to be taken over by new code.
+    /// The type name of their doors; by default [`TYPE`](Self::TYPE) followed by `.door`, joined at compile time, which
+    /// fails to compile when the two are longer than 128 bytes: then set it.
+    const DOOR_TYPE: &'static str = DoorType::<Self>::NAME;
+    /// The version of the host's part of the types, 1 or more; raise it when they are to be taken over by new code.
     /// Each type's version is this plus [`AGENTS_VERSION`].
     const VERSION: u32 = 1;
+}
+
+/// The most bytes of the default [`Runs::DOOR_TYPE`].
+const MAX_DOOR_TYPE: usize = 128;
+
+/// The default door type of the runs `R`: `R::TYPE` followed by `.door`.
+struct DoorType<R: ?Sized>(PhantomData<fn() -> *const R>);
+
+impl<R: Runs + ?Sized> DoorType<R> {
+    const JOINED: ([u8; MAX_DOOR_TYPE], usize) = join(R::TYPE, ".door");
+    const BYTES: &'static [u8; MAX_DOOR_TYPE] = &Self::JOINED.0;
+    const NAME: &'static str = match std::str::from_utf8(Self::BYTES.as_slice().split_at(Self::JOINED.1).0) {
+        Ok(name) => name,
+        Err(_) => panic!("a type name joined with .door is UTF-8"),
+    };
+}
+
+/// `first` followed by `second` in a buffer of [`MAX_DOOR_TYPE`] bytes, with their length.
+const fn join(first: &str, second: &str) -> ([u8; MAX_DOOR_TYPE], usize) {
+    let (first, second) = (first.as_bytes(), second.as_bytes());
+    assert!(first.len() + second.len() <= MAX_DOOR_TYPE, "Runs::TYPE with .door is over 128 bytes: set DOOR_TYPE");
+    let mut joined = [0; MAX_DOOR_TYPE];
+    let mut at = 0;
+    while at < first.len() {
+        joined[at] = first[at];
+        at += 1;
+    }
+    let mut next = 0;
+    while next < second.len() {
+        joined[at + next] = second[next];
+        next += 1;
+    }
+    (joined, first.len() + second.len())
 }
 
 /// The input of an agent run: the spec and its author, whom the policy checks it for.
@@ -139,7 +188,8 @@ struct Pools {
 /// );
 /// let node = cicada::runtime::ActorSystem::builder(cicada::store::Store::memory())
 ///     .host(runs.flow())
-///     .host(runs.containers());
+///     .host(runs.containers())
+///     .host(runs.door());
 /// # let _ = node;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -151,6 +201,8 @@ pub struct AgentRuns<R> {
     /// The output store of the containers' logs: `outputs` without the `delta` events.
     events: Arc<dyn OutputStore>,
     pools: Pools,
+    /// Where the real keys of the runs' doors are.
+    secrets: Option<Arc<dyn SecretStore>>,
     /// The archiver's interval, at which a transcript reader reads the store again.
     interval: Duration,
     /// The places of the transcript readers' follows.
@@ -176,6 +228,7 @@ impl<R: Runs> AgentRuns<R> {
             outputs,
             events,
             pools: Pools::default(),
+            secrets: None,
             interval: ArchiveSettings::new().interval,
             follows: Arc::new(Semaphore::new(MAX_FOLLOWS)),
             runs: PhantomData,
@@ -197,6 +250,15 @@ impl<R: Runs> AgentRuns<R> {
         self
     }
 
+    /// These runs, reading the real key of each Claude Code run's door from `store`, by the name its LLM section's
+    /// [`key_secret`](crate::ResolvedLlm::key_secret) gives: the run once before its pools, to end `notStarted`
+    /// (`door`) without it, and the door's container at each create. Every node that hosts the [`flow`](Self::flow) or
+    /// the [`door`](Self::door) needs it.
+    pub fn with_secrets(mut self, store: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(store);
+        self
+    }
+
     /// The flow type of the runs, under `R::TYPE`, to host.
     pub fn flow(&self) -> FlowActor<AgentRun<R>> {
         FlowActor::new(AgentRun {
@@ -204,6 +266,7 @@ impl<R: Runs> AgentRuns<R> {
             prefix: self.settings.prefix.clone(),
             outputs: Arc::clone(&self.outputs),
             pools: self.pools.clone(),
+            secrets: self.secrets.clone(),
             runs: PhantomData,
         })
     }
@@ -213,6 +276,19 @@ impl<R: Runs> AgentRuns<R> {
     pub fn containers(&self) -> ContainerActor<AgentContainer<R>> {
         ContainerActor::new(AgentContainer::new(), Arc::clone(&self.runtime), self.settings.clone())
             .with_store(Arc::clone(&self.events))
+    }
+
+    /// The container actor type of the runs' doors, under `R::DOOR_TYPE`, to host beside
+    /// [`containers`](Self::containers): each Claude Code run starts one before its agent and waits up to 2 minutes
+    /// for its end after the agent's, so a node without it holds each such run that long. It has the settings of the
+    /// runs' containers with the prefix followed by `door-` (`agent-door-3f2a…`), so a watch or an archiver of the
+    /// agents' prefix never takes a door, and a stop grace of at least 10 seconds; no output store and no log
+    /// archiver: a failed door's log tail is in its end.
+    pub fn door(&self) -> ContainerActor<DoorContainer<R>> {
+        let mut settings = self.settings.clone();
+        settings.prefix = format!("{}door-", settings.prefix);
+        settings.stop_grace = settings.stop_grace.max(DOOR_STOP_GRACE);
+        ContainerActor::new(DoorContainer::new(self.secrets.clone()), Arc::clone(&self.runtime), settings)
     }
 
     /// The [`LogArchiver`] of the runs' containers (those whose label [`PREFIX_LABEL`](cicada_containers::PREFIX_LABEL)
@@ -335,7 +411,8 @@ impl<R: Runs> AgentRuns<R> {
     /// );
     /// // First: the router copies the archiver's interval.
     /// let archiver = runs.archiver(ArchiveSettings::new())?;
-    /// let system = ActorSystem::builder(Store::memory()).host(runs.flow()).host(runs.containers()).build();
+    /// let system =
+    ///     ActorSystem::builder(Store::memory()).host(runs.flow()).host(runs.containers()).host(runs.door()).build();
     /// let transcripts = runs.transcript_router(&system).route_layer(middleware::from_fn(signed_in));
     /// // With an `App`: `.http(move |router, system| router.merge(runs.transcript_router(system).route_layer(…)))`.
     /// # let _ = (archiver, transcripts);
@@ -367,17 +444,28 @@ impl<R: Runs> AgentRuns<R> {
 /// `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`). A refusal answers `refused`, and a policy that
 /// cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run whose check
-/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model. With pools, `permit` and
-/// `place` take a permit and a place; one not granted answers `notStarted` (`pool`). `start` creates the container as
-/// the run's child, pinned to the place's node when there is one, on the run's own network, named after the container
-/// with `-net`; and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers `failed`
-/// (`noEnd`). `read` reads `/out/end.json` and `/out/result.json` from the output store and decides the outcome. Then
-/// `remove` removes the container and its network, the place and the permit are given back, and the run answers. It
-/// never retries.
+/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model.
 ///
-/// A cancelled run ends cancelled, as every flow does: its cleanup stops the container when the start was sent and its
-/// end had not come, waits for that end as long as the main wait does, so the pools are held while the container runs,
-/// then removes it and gives back the place and the permit.
+/// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret once from
+/// the host's [`SecretStore`] ([`AgentRuns::with_secrets`]), without keeping it, and saves a random run token; without
+/// a store, without the secret or on the store's error the run answers `notStarted` (`door`), naming the secret and
+/// the error, before any pool is asked. A run set up before 0.37.0 has no door.
+///
+/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a
+/// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, and
+/// goes on without waiting for it to be up. `start` creates the container as the run's child, pinned so too, on the
+/// run's own network, named after the container with `-net`; and `end` waits for its end, at most the time limit plus
+/// [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door, `doorStop` stops the door
+/// and `doorEnd` waits for its end at most 2 minutes, going on without it. `read` reads `/out/end.json` and
+/// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
+/// `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with
+/// the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and changes.
+/// Then `remove` removes the container and its network, `doorRemove` the door, the place and the permit are given
+/// back, and the run answers. It never retries.
+///
+/// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
+/// was sent and their end had not come, waits for the container's end as long as the main wait does and for the
+/// door's 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
 pub struct AgentRun<R> {
@@ -385,6 +473,7 @@ pub struct AgentRun<R> {
     prefix: String,
     outputs: Arc<dyn OutputStore>,
     pools: Pools,
+    secrets: Option<Arc<dyn SecretStore>>,
     runs: PhantomData<fn() -> R>,
 }
 
@@ -394,7 +483,8 @@ impl<R: Runs> fmt::Debug for AgentRun<R> {
     }
 }
 
-/// What a run saves at its start: its container's random id and the host's pools of that moment.
+/// What a run saves at its start: its container's random id, the host's pools of that moment, and whether it may have a
+/// door: false for a run set up before 0.37.0, which replays as it started.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Setup {
@@ -405,6 +495,27 @@ pub(crate) struct Setup {
     placement: Option<Placement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     needs: Vec<String>,
+    #[serde(default)]
+    door: bool,
+}
+
+/// The saved result of the `secret` step: the run token, and why the secret could not be read, if it could not. The
+/// secret itself is never saved.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DoorSecret {
+    token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing: Option<String>,
+}
+
+impl DoorSecret {
+    /// Reads the secret `name` of `store` and drops it, and makes a run token.
+    fn read(store: Option<&dyn SecretStore>, name: &str) -> DoorSecret {
+        let missing = read_secret(store, name).err().map(|why| clean(&why));
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        DoorSecret { token, missing }
+    }
 }
 
 /// The saved answer of the check.
@@ -467,6 +578,48 @@ impl<R: Runs> AgentRun<R> {
         Container::named(setup.container.clone())
     }
 
+    /// The door of the run's `setup`, keyed as its container.
+    fn door(setup: &Setup) -> Container<DoorContainer<R>> {
+        Container::named(setup.container.clone())
+    }
+
+    /// The LLM section of a run that has a door: one set up with doors, of a `claudeCode` spec, with a section.
+    fn door_llm(setup: &Setup, spec: &RunSpec, resolved: &Resolved) -> Option<ResolvedLlm> {
+        match (setup.door, &spec.harness) {
+            (true, HarnessSpec::ClaudeCode { .. }) => resolved.llm.clone(),
+            _ => None,
+        }
+    }
+
+    /// Stops the run's door, when it has one, and waits for its end, at most [`DOOR_END_WAIT`]; `None` when it has none
+    /// or its end did not come, which is logged once.
+    async fn stop_door(
+        step: &mut Step,
+        setup: &Setup,
+        door: Option<&Request<ContainerEnd>>,
+    ) -> Result<Option<ContainerEnd>, HandlerError> {
+        let Some(door) = door else { return Ok(None) };
+        step.send(DOOR_STOP, &Self::door(setup), ContainerMsg::Stop).await?;
+        match step.wait_timeout(DOOR_END, door, DOOR_END_WAIT).await? {
+            Waited::Received(end) => Ok(Some(end)),
+            Waited::TimedOut => {
+                if !step.replaying() {
+                    tracing::warn!(run = %step.address(), "the door's end did not come within 2 minutes of its stop");
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Removes the agent's container, then the door when the run has one.
+    async fn remove(step: &mut Step, setup: &Setup, door: bool) -> HandlerResult {
+        step.send(REMOVE, &Self::container(setup), ContainerMsg::Remove).await?;
+        if door {
+            step.send(DOOR_REMOVE, &Self::door(setup), ContainerMsg::Remove).await?;
+        }
+        Ok(())
+    }
+
     /// Gives back what the run holds: the place, then the permit.
     async fn give_back(step: &mut Step, setup: &Setup) -> HandlerResult {
         if setup.placement.is_some() {
@@ -495,6 +648,7 @@ impl<R: Runs> Flow for AgentRun<R> {
                     permits: pools.permits,
                     placement,
                     needs: needs.unwrap_or_default(),
+                    door: true,
                 })
             })
             .await?;
@@ -507,6 +661,17 @@ impl<R: Runs> Flow for AgentRun<R> {
             Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
             Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
         };
+        let door_llm = Self::door_llm(&setup, &request.spec, &resolved);
+        let mut token = None;
+        if let Some(llm) = &door_llm {
+            let (secrets, name) = (self.secrets.clone(), llm.key_secret.clone());
+            let secret: DoorSecret =
+                step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), &name)) }).await?;
+            if let Some(why) = secret.missing {
+                return Ok(RunEnd::not_started(EndReason::Door, why));
+            }
+            token = Some(secret.token);
+        }
 
         if let Some(permits) = &setup.permits {
             let notice = step.take_permit(PERMIT, permits).await?;
@@ -532,13 +697,24 @@ impl<R: Runs> Flow for AgentRun<R> {
             }
         }
 
-        let container = Self::container(&setup);
         let deadline = end_deadline(&resolved.limits);
         let runtime = resolved.image.runtime.clone();
         // The container's name, also the key of its outputs; its network is named after it, so no two runs share one.
         let outputs = format!("{}{}", self.prefix, setup.container);
+        let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
+        let mut door = None;
+        if let (Some(llm), Some(token)) = (door_llm, token) {
+            let initial = ContainerState::new(DoorRequest::new(network.clone(), token, llm, resolved.limits.time));
+            let door_container = Self::door(&setup);
+            let mut target = Target::child(&door_container, &initial);
+            if let Some(node) = &node {
+                target = target.pinned_to(node.clone());
+            }
+            door = Some(step.request(DOOR, target, |reply| ContainerMsg::StartWithReply { reply }).await?);
+        }
+        let container = Self::container(&setup);
         let mut container_request = ContainerRequest::new(request.spec.clone(), resolved);
-        container_request.network = Some(RunNetwork::new(format!("{outputs}-net"), step.address().as_str()));
+        container_request.network = Some(network);
         let initial = ContainerState::new(container_request);
         let mut target = Target::child(&container, &initial);
         if let Some(node) = node {
@@ -548,12 +724,14 @@ impl<R: Runs> Flow for AgentRun<R> {
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {
-                step.send(REMOVE, &container, ContainerMsg::Remove).await?;
+                Self::stop_door(step, &setup, door.as_ref()).await?;
+                Self::remove(step, &setup, door.is_some()).await?;
                 Self::give_back(step, &setup).await?;
                 let why = "the container's end did not come within the time limit plus 90 minutes";
                 return Ok(RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) });
             }
         };
+        let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
 
         let store = Arc::clone(&self.outputs);
         let schema = request.spec.output_schema.clone();
@@ -562,25 +740,50 @@ impl<R: Runs> Flow for AgentRun<R> {
                 Ok(read_end(&*store, &outputs, &end, schema.as_ref(), runtime.as_deref()).await)
             })
             .await?;
-        step.send(REMOVE, &container, ContainerMsg::Remove).await?;
+        Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(run_end)
+        Ok(run_end.with_door(door_end.as_ref()))
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {
-        if let Some(start) = cleanup.main_request::<ContainerEnd>(START)? {
+        let start = cleanup.main_request::<ContainerEnd>(START)?;
+        let door = cleanup.main_request::<ContainerEnd>(DOOR)?;
+        if start.is_some() || door.is_some() {
             let Some(setup) = cleanup.main_result::<Setup>(SETUP)? else {
-                return Err(HandlerError::permanent("the main journal has a start and no setup"));
+                return Err(HandlerError::permanent("the main journal has a start or a door and no setup"));
             };
-            let container = Self::container(&setup);
-            if matches!(cleanup.main_reply(&start)?, MainReply::Open) {
+            let (container, door_container) = (Self::container(&setup), Self::door(&setup));
+            let mut start_open = None;
+            if let Some(start) = &start
+                && matches!(cleanup.main_reply(start)?, MainReply::Open)
+            {
                 let Some(Checked::Resolved { resolved }) = cleanup.main_result::<Checked>(CHECK)? else {
                     return Err(HandlerError::permanent("the main journal has a start and no resolved check"));
                 };
-                cleanup.send(STOP, &container, ContainerMsg::Stop).await?;
-                let _waited = cleanup.wait_timeout(END, &start, end_deadline(&resolved.limits)).await?;
+                start_open = Some((start, end_deadline(&resolved.limits)));
             }
-            cleanup.send(REMOVE, &container, ContainerMsg::Remove).await?;
+            let door_open = match &door {
+                Some(door) if matches!(cleanup.main_reply(door)?, MainReply::Open) => Some(door),
+                _ => None,
+            };
+            if start_open.is_some() {
+                cleanup.send(STOP, &container, ContainerMsg::Stop).await?;
+            }
+            if door_open.is_some() {
+                cleanup.send(DOOR_STOP, &door_container, ContainerMsg::Stop).await?;
+            }
+            if let Some((start, deadline)) = start_open {
+                let _waited = cleanup.wait_timeout(END, start, deadline).await?;
+            }
+            if let Some(door) = door_open {
+                let _waited = cleanup.wait_timeout(DOOR_END, door, DOOR_END_WAIT).await?;
+            }
+            if start.is_some() {
+                cleanup.send(REMOVE, &container, ContainerMsg::Remove).await?;
+            }
+            if door.is_some() {
+                cleanup.send(DOOR_REMOVE, &door_container, ContainerMsg::Remove).await?;
+            }
         }
         cleanup.give_back(PLACE).await?;
         cleanup.give_back(PERMIT).await

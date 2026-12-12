@@ -82,6 +82,24 @@ impl RunNetwork {
     pub fn new(name: impl Into<String>, run: impl Into<String>) -> Self {
         RunNetwork { name: name.into(), run: run.into() }
     }
+
+    /// The network as the container actor ensures it: internal, isolated and labelled with the run.
+    pub(crate) fn spec(&self) -> NetworkSpec {
+        let mut spec = NetworkSpec::new(&self.name);
+        spec.internal = true;
+        spec.isolated = true;
+        spec.labels.insert(RUN_LABEL.to_owned(), self.run.clone());
+        spec
+    }
+}
+
+/// The container runtime's pull policy of `pull`.
+pub(crate) fn pull_policy(pull: Pull) -> PullPolicy {
+    match pull {
+        Pull::IfMissing => PullPolicy::IfMissing,
+        Pull::Never => PullPolicy::Never,
+        Pull::Always => PullPolicy::Always,
+    }
 }
 
 /// The container job of the agent runs `R`, under `R::CONTAINER_TYPE` (ADR 0097): each actor runs one agent container,
@@ -140,11 +158,7 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     fn spec(&self, name: &str, request: &ContainerRequest) -> Result<ContainerSpec, String> {
         let resolved = &request.resolved;
         let mut spec = ContainerSpec::new(name, &resolved.image.reference);
-        spec.pull = match resolved.image.pull {
-            Pull::IfMissing => PullPolicy::IfMissing,
-            Pull::Never => PullPolicy::Never,
-            Pull::Always => PullPolicy::Always,
-        };
+        spec.pull = pull_policy(resolved.image.pull);
         spec.runtime.clone_from(&resolved.image.runtime);
         spec.network = match &request.network {
             Some(network) => {
@@ -179,12 +193,7 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     }
 
     fn networks(&self, request: &ContainerRequest) -> Vec<NetworkSpec> {
-        let Some(network) = &request.network else { return Vec::new() };
-        let mut spec = NetworkSpec::new(&network.name);
-        spec.internal = true;
-        spec.isolated = true;
-        spec.labels.insert(RUN_LABEL.to_owned(), network.run.clone());
-        vec![spec]
+        request.network.iter().map(RunNetwork::spec).collect()
     }
 
     fn timeout(&self, request: &ContainerRequest, _settings: Option<Duration>) -> Option<Duration> {

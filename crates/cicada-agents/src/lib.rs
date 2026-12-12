@@ -39,6 +39,7 @@
 
 mod catalog;
 mod container;
+mod door;
 mod end;
 mod llm;
 mod policy;
@@ -50,6 +51,7 @@ mod transcript;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
+pub use door::{DoorContainer, DoorRequest};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
 pub use llm::{DoorLimits, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm};
 pub use policy::{

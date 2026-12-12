@@ -16,14 +16,15 @@ use cicada_actors::{
     PlacementMsg, PlacementState,
 };
 use cicada_agents::{
-    AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, EndReason, PatchState,
-    PolicyError, RUN_LABEL, Resolved, RunEnd, RunNetwork, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
+    AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, DoorContainer, DoorRequest,
+    EndReason, PatchState, PolicyError, RUN_LABEL, Resolved, RunEnd, RunNetwork, RunOutcome, RunPolicy, RunRequest,
+    RunSpec, Runs, Secret, SecretError, SecretStore,
 };
 use cicada_containers::{
-    Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerState,
-    ContainerStatus, CopyFile, CopyLimits, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind,
-    NetworkAttachment, Networking, OutputError, OutputErrorKind, OutputStore, Phase, PullPolicy, StoredFile,
-    StoredLine,
+    Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
+    ContainerState, ContainerStatus, CopyFile, CopyLimits, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
+    MemoryOutputStore, MountKind, NetworkAttachment, Networking, OrphanSettings, OrphanWatch, Outcome, OutputError,
+    OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -42,6 +43,7 @@ impl Runs for TestRuns {
 
 type Run = AgentRun<TestRuns>;
 type Job = AgentContainer<TestRuns>;
+type Door = DoorContainer<TestRuns>;
 type RunState = FlowState<RunRequest, RunEnd>;
 
 fn secs(n: u64) -> Duration {
@@ -119,21 +121,57 @@ impl RunPolicy for Down {
     }
 }
 
+/// The real key in the test's secret store.
+const KEY: &str = "sk-ant-api03-the-real-key";
+
+/// The test's secret store: it holds `anthropic-key`, holds nothing, or cannot be read.
+#[derive(Clone, Copy)]
+enum Keys {
+    Holds,
+    Empty,
+    Sealed,
+}
+
+impl SecretStore for Keys {
+    fn get(&self, name: &str) -> Result<Option<Secret>, SecretError> {
+        match self {
+            Keys::Holds if name == "anthropic-key" => Ok(Some(Secret::new(KEY))),
+            Keys::Holds | Keys::Empty => Ok(None),
+            Keys::Sealed => {
+                Err(SecretError::Read { name: name.to_owned(), source: std::io::Error::other("the vault is sealed") })
+            }
+        }
+    }
+}
+
 /// How a test node hosts the runs.
 struct Host {
     policy: Arc<dyn RunPolicy>,
     store: Arc<dyn OutputStore>,
     pooled: bool,
+    secrets: Option<Keys>,
+    stop_grace: Duration,
 }
 
 impl Host {
     fn new(store: &MemoryOutputStore) -> Self {
-        Host { policy: catalog(), store: Arc::new(store.clone()), pooled: false }
+        Host {
+            policy: catalog(),
+            store: Arc::new(store.clone()),
+            pooled: false,
+            secrets: Some(Keys::Holds),
+            stop_grace: secs(10),
+        }
     }
 
     fn runs(&self, fake: &FakeRuntime) -> AgentRuns<TestRuns> {
-        let settings = ContainerSettings::new(PREFIX).unwrap();
-        let runs = AgentRuns::new(Arc::clone(&self.policy), Arc::new(fake.clone()), settings, Arc::clone(&self.store));
+        let mut settings = ContainerSettings::new(PREFIX).unwrap();
+        settings.stop_grace = self.stop_grace;
+        let mut runs =
+            AgentRuns::new(Arc::clone(&self.policy), Arc::new(fake.clone()), settings, Arc::clone(&self.store));
+        if let Some(keys) = self.secrets {
+            runs = runs.with_secrets(Arc::new(keys));
+        }
         if self.pooled {
             runs.with_permits(Permits::named("agents")).with_placement(Placement::named("dockers"), ["docker"])
         } else {
@@ -145,10 +183,10 @@ impl Host {
     /// this node, labelled `docker`.
     async fn build(self, fake: &FakeRuntime) -> TestActors {
         let runs = self.runs(fake);
-        let (flow, containers, pooled) = (runs.flow(), runs.containers(), self.pooled);
+        let (flow, containers, door, pooled) = (runs.flow(), runs.containers(), runs.door(), self.pooled);
         let test = TestActors::builder()
             .with(move |node| {
-                let node = node.host(flow).host(containers);
+                let node = node.host(flow).host(containers).host(door);
                 if pooled { node.host(PermitsActor).host(PlacementActor) } else { node }
             })
             .build()
@@ -240,6 +278,16 @@ fn creates(fake: &FakeRuntime) -> usize {
     fake.calls().iter().filter(|call| matches!(call, Call::Create(_))).count()
 }
 
+/// The spec the container `name` was created with.
+fn created(fake: &FakeRuntime, name: &str) -> ContainerSpec {
+    let calls = fake.calls();
+    let created = calls.iter().find_map(|call| match call {
+        Call::Create(spec) if spec.name == name => Some(spec.as_ref().clone()),
+        _ => None,
+    });
+    created.unwrap_or_else(|| panic!("no create of {name}: {calls:?}"))
+}
+
 async fn container_phase(test: &TestActors, key: &str) -> Phase {
     let state: ContainerState<ContainerRequest> = test.state(&container(test, key).await).await;
     state.phase
@@ -276,10 +324,8 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     assert_eq!(name.len(), PREFIX.len() + 32, "a random id of 32 hex digits");
 
     let calls = fake.calls();
-    let Some(Call::Create(created)) = calls.iter().find(|call| matches!(call, Call::Create(_))) else {
-        panic!("{calls:?}")
-    };
-    assert_eq!((created.name.as_str(), created.image.as_str()), (name.as_str(), "registry.example.com/agents/node:1"));
+    let created = created(&fake, &name);
+    assert_eq!(created.image, "registry.example.com/agents/node:1");
     assert_eq!(created.pull, PullPolicy::Never);
     let mut attachment = NetworkAttachment::new(format!("{name}-net"));
     attachment.aliases.push("agent".into());
@@ -980,6 +1026,360 @@ async fn a_cancel_whose_container_never_ends_removes_and_gives_back_after_the_de
     assert_eq!(held(&test).await, (0, 0));
 }
 
+/// The door's container name of the run `key`.
+async fn door_name(test: &TestActors, key: &str) -> String {
+    format!("{PREFIX}door-{}", container_id(test, key).await)
+}
+
+/// The door of the run `key`.
+async fn door(test: &TestActors, key: &str) -> Container<Door> {
+    Container::named(container_id(test, key).await)
+}
+
+/// The run token the run `key` saved in its `secret` step.
+async fn token(test: &TestActors, key: &str) -> String {
+    let secret: Value = state(test, key).await.result("secret").unwrap().unwrap();
+    secret["token"].as_str().unwrap().to_owned()
+}
+
+/// The JSON of the actor states of the run `key`, its container and its door.
+async fn states_json(test: &TestActors, key: &str) -> String {
+    let run = test.state_json(&run(key)).await.unwrap();
+    let agent = test.state_json(&container(test, key).await).await.unwrap();
+    let door = test.state_json(&door(test, key).await).await.unwrap();
+    format!("{run} {agent} {door}")
+}
+
+/// Whether `fake` was asked to stop the container `name`, with its grace.
+fn stopped(fake: &FakeRuntime, name: &str) -> Option<Duration> {
+    fake.calls().iter().find_map(|call| match call {
+        Call::Stop { name: stopped, grace } if stopped == name => Some(*grace),
+        _ => None,
+    })
+}
+
+/// The result of a completed run of `spec()`'s schema.
+fn summary() -> (&'static str, Value) {
+    ("/out/result.json", json!({"summary": "done"}))
+}
+
+/// Scenarios: The door before the agent, No key in the store, and the door's own prefix. A pooled `claudeCode` run
+/// reads its secret before the pools, then starts its door before its agent: a hardened child pinned to the place's
+/// node, on the run's network as `door` and on the egress network, with `door.json` and the key as secret files.
+#[tokio::test(start_paused = true)]
+async fn a_claude_code_run_starts_its_door_before_its_agent() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({"limits": {"time": "PT1H"}}))).await;
+    let ids = journal(&test, "r1").await;
+    let at = |id: &str| ids.iter().position(|entry| entry == id).unwrap_or_else(|| panic!("{id} in {ids:?}"));
+    assert!(at("check") < at("secret") && at("secret") < at("permit"), "the secret before the pools: {ids:?}");
+    assert!(at("place:wait") < at("door") && at("door") < at("start"), "the door before the agent: {ids:?}");
+
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    assert_eq!(door_name, name.replacen(PREFIX, "agent-door-", 1));
+    let spec = created(&fake, &door_name);
+    assert_eq!((spec.image.as_str(), spec.pull), ("registry.example.com/agents/door:1", PullPolicy::Never));
+    let mut on_run = NetworkAttachment::new(format!("{name}-net"));
+    on_run.aliases.push("door".into());
+    assert_eq!(spec.network, Networking::Attach(vec![on_run, NetworkAttachment::new("agents-egress")]));
+    assert_eq!(spec.user.as_deref(), Some("10001"), "whatever the image says");
+    let tmpfs: Vec<_> = spec.tmpfs.iter().map(|t| (t.target.as_str(), t.uid, t.gid, t.mode)).collect();
+    assert_eq!(tmpfs, [("/in", Some(10001), Some(10001), Some(0o700))]);
+    assert_eq!((spec.cpu_millis, spec.memory_bytes), (Some(500), Some(256 * MIB)), "the default door limits");
+    assert!(spec.drop_all_capabilities && spec.no_new_privileges && !spec.init && spec.secret_files);
+    assert_eq!((spec.pids_limit, spec.command.as_ref(), spec.entrypoint.as_ref()), (Some(512), None, None));
+    assert_eq!(spec.labels.get(PREFIX_LABEL).map(String::as_str), Some("agent-door-"), "the door's own prefix");
+
+    let files = fake.secret_files(&door_name);
+    let paths: Vec<(&str, u32)> = files.iter().map(|file| (file.path.as_str(), file.mode)).collect();
+    assert_eq!(paths, [("/in/door.json", 0o400), ("/in/key", 0o400)]);
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    let token = token(&test, "r1").await;
+    assert_eq!((door_json["token"].as_str(), door_json["keyFile"].as_str()), (Some(token.as_str()), Some("key")));
+    assert_eq!(
+        (door_json["upstream"].clone(), door_json["budget"].clone()),
+        (json!("https://api.anthropic.com"), json!(20.0))
+    );
+    let models: Vec<&String> = door_json["prices"].as_object().unwrap().keys().collect();
+    assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    assert_eq!(door_json["betas"], json!(["claude-code-20250219"]));
+    assert_eq!(files[1].contents, KEY.as_bytes());
+    assert!(!states_json(&test, "r1").await.contains(KEY), "the key is in no state or journal");
+    assert!(!format!("{:?}", fake.calls()).contains(KEY), "nor in a call but the start's files");
+
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    let run_address = run("r1").address().unwrap();
+    assert_eq!(state.request.network, RunNetwork::new(format!("{name}-net"), run_address.as_str()));
+    assert_eq!((state.request.token.as_str(), state.request.time), (token.as_str(), secs(3600)));
+    assert_eq!(state.deadline, Some(cicada::time::add(test.now(), secs(3600 + 90 * 60)).unwrap()), "as the agent");
+    let agent: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    assert_eq!(Door::new(None).networks(&state.request), Job::new().networks(&agent.request), "the run's network");
+    let record = test.system().get_actor(&door(&test, "r1").await.address().unwrap()).await.unwrap().unwrap();
+    assert_eq!((record.parent, record.pinned_to.as_ref()), (Some(run_address), Some(test.system().node_id())));
+}
+
+/// `Runs::DOOR_TYPE` defaults to the run's type with `.door`, and a host may set its own.
+#[test]
+fn the_door_type_defaults_to_the_runs_type_with_door() {
+    struct Named;
+    impl Runs for Named {
+        const TYPE: &'static str = "factory.agent-run";
+        const CONTAINER_TYPE: &'static str = "factory.agent-container";
+        const DOOR_TYPE: &'static str = "factory.door";
+    }
+    assert_eq!(TestRuns::DOOR_TYPE, "test.agent-run.door");
+    assert_eq!(<Door as ContainerJob>::TYPE, "test.agent-run.door");
+    assert_eq!(<DoorContainer<Named> as ContainerJob>::TYPE, "factory.door");
+}
+
+/// Scenario: The door after the agent. The door gets its `Stop` with a grace of 10 s, also when the settings' is
+/// shorter, and both containers and the run's network are removed.
+#[tokio::test(start_paused = true)]
+async fn the_door_is_stopped_after_the_agent_and_both_are_removed() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { stop_grace: secs(1), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+    let expected =
+        ["setup", "check", "secret", "door", "start", "end", "doorStop", "doorEnd", "read", "remove", "doorRemove"];
+    assert_eq!(journal(&test, "r1").await, expected);
+    assert_eq!(stopped(&fake, &door_name), Some(secs(10)), "at least 10 s");
+    assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(fake.inspect_network(&format!("{name}-net")).await.unwrap(), None, "the last container removed it");
+    let door: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert_eq!((door.phase, door.end.unwrap().outcome), (Phase::Removed, Outcome::Stopped));
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A missing secret. No secret, no store and a store's error each end the run `notStarted` (`door`), naming
+/// the secret and the error, before any pool is asked and with no container.
+#[tokio::test(start_paused = true)]
+async fn a_missing_secret_ends_the_run_before_its_pools() {
+    let cases = [
+        (Some(Keys::Empty), r#"the secret store has no secret "anthropic-key""#),
+        (None, r#"the secret "anthropic-key" cannot be read: this node has no secret store"#),
+        (Some(Keys::Sealed), r#"cannot read the secret "anthropic-key": the vault is sealed"#),
+    ];
+    for (secrets, message) in cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host { pooled: true, secrets, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+        assert_eq!(end.message.as_deref(), Some(message));
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+    }
+}
+
+/// Scenario: The same token on every turn. A run whose journal holds its `secret` step goes on with that token.
+#[tokio::test(start_paused = true)]
+async fn a_run_replayed_after_its_secret_step_keeps_its_token() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = claude_code(json!({}));
+    let resolved = catalog().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let journal = [
+        ("setup", json!({"container": container, "door": true})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+        ("secret", json!({"token": "the-saved-token"})),
+    ];
+    create_with(&test, "r1", spec, &journal).await;
+    let door: ContainerState<DoorRequest> = test.state(&Container::<Door>::named(container)).await;
+    assert_eq!(door.request.token, "the-saved-token");
+    let files = fake.secret_files(&format!("{PREFIX}door-{container}"));
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    assert_eq!(door_json["token"], "the-saved-token");
+}
+
+/// Creates the run `key` of `spec` whose journal holds the steps `journal`, and runs it until it waits.
+async fn create_with(test: &TestActors, key: &str, spec: RunSpec, journal: &[(&str, Value)]) {
+    let mut initial = FlowRun::<Run>::initial(RunRequest::new(spec, author()));
+    for (id, result) in journal {
+        initial.journal.push(serde_json::from_value(json!({"kind": "step", "id": id, "result": result})).unwrap());
+    }
+    test.create(&run(key), &initial).await;
+    test.send(&run(key), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+/// Scenario: A run set up before the upgrade, which has no door whatever its check holds; and a run whose saved check
+/// has no LLM section, which has none either.
+#[tokio::test(start_paused = true)]
+async fn a_run_set_up_before_the_upgrade_or_checked_without_a_section_has_no_door() {
+    let spec = claude_code(json!({}));
+    let with_llm = catalog().resolve(&spec, &author()).unwrap();
+    let without_llm = catalog_without_llm().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let cases =
+        [(json!({"container": container}), with_llm), (json!({"container": container, "door": true}), without_llm)];
+    for (setup, resolved) in cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        let check = json!({"kind": "resolved", "resolved": resolved});
+        create_with(&test, "r1", spec.clone(), &[("setup", setup), ("check", check)]).await;
+        assert_eq!(creates(&fake), 1, "the agent alone");
+        finish(&test, &fake, &format!("{PREFIX}{container}"), 0, &[end_file("completed", 0), summary()]).await;
+        assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
+    }
+}
+
+/// Scenario: A command run. Under the catalog, and under a host's policy that answers a section for it, a command run
+/// has no door.
+#[tokio::test(start_paused = true)]
+async fn a_command_run_has_no_door() {
+    let policies: [Arc<dyn RunPolicy>; 2] = [catalog(), Arc::new(WithLlm(Some(resolved_llm("claude-opus-5-5", 500))))];
+    for policy in policies {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", spec(json!({}))).await;
+        let name = name(&test, "r1").await;
+        assert_eq!(creates(&fake), 1, "the agent alone");
+        finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+        assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
+    }
+}
+
+/// Scenario: A cancel before the agent. The run is cancelled once its journal holds the door and before its start:
+/// the cleanup stops the door, waits for its end, removes it and gives the pools back.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    test.create(&run("r1"), &FlowRun::<Run>::initial(RunRequest::new(claude_code(json!({})), author()))).await;
+    test.send(&run("r1"), FlowMsg::Continue).await;
+    while journal(&test, "r1").await.last().map(String::as_str) != Some("door") {
+        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(&test, "r1").await);
+    }
+    // The armed continuation would start the agent: cancel it, so the run's Cancel comes first.
+    let armed = state(&test, "r1").await.armed.unwrap();
+    test.system().cancel(&armed).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.advance_time_by(secs(30)).await;
+
+    let cancelled = state(&test, "r1").await;
+    assert_eq!((cancelled.status, cancelled.output), (FlowStatus::Cancelled, None));
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    assert!(stopped(&fake, &door_name).is_some(), "the door is stopped");
+    assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Missing, "and removed");
+    assert!(!fake.calls().iter().any(|call| matches!(call, Call::Create(spec) if spec.name == name)), "no agent");
+    assert!(!test.exists(&container(&test, "r1").await).await);
+    assert_eq!(held(&test).await, (0, 0));
+}
+
+/// Scenario: The door after the agent, on cancel. A run cancelled while both run stops both, waits for both ends,
+/// and removes both.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_run_stops_and_removes_its_door_too() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    for name in [name(&test, "r1").await, door_name(&test, "r1").await] {
+        assert!(stopped(&fake, &name).is_some(), "{name} stopped");
+        assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing, "{name} removed");
+    }
+    assert_eq!(held(&test).await, (0, 0));
+}
+
+/// Scenario: The door after the agent, on `noEnd`. The agent's end never comes: the run stops the door, waits for its
+/// end, removes both and answers `noEnd`, also when the door ended by itself.
+#[tokio::test(start_paused = true)]
+async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"limits": {"time": "PT10M"}}))).await;
+    let door_name = door_name(&test, "r1").await;
+    test.system().pause_mailbox(&container(&test, "r1").await.address().unwrap()).await.unwrap();
+    fake.exit_with(&door_name, ContainerStatus::Exited { code: 2 });
+    test.advance_time_by(secs(101 * 60)).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "its own reason");
+    let ids = journal(&test, "r1").await;
+    assert_eq!(&ids[ids.len() - 5..], ["end", "doorStop", "doorEnd", "remove", "doorRemove"]);
+    assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
+    assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Missing, "the door is removed");
+}
+
+/// Scenario: A door that does not end. Its end does not come within 2 minutes of its `Stop`: the run removes both
+/// containers and answers.
+#[tokio::test(start_paused = true)]
+async fn a_door_that_does_not_end_is_removed_and_the_run_answers() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let (name, door) = (name(&test, "r1").await, door(&test, "r1").await);
+    test.system().pause_mailbox(&door.address().unwrap()).await.unwrap();
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "waiting for the door's end");
+    test.advance_time_by(secs(80)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "for 2 minutes");
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+    let pending: Vec<String> = test.pending(&door).await.into_iter().map(|m| m.message_type).collect();
+    assert!(pending.contains(&"Stop".to_owned()) && pending.contains(&"Remove".to_owned()), "{pending:?}");
+    assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
+}
+
+/// Scenario: A door that ends by itself. The door exits 2 before the agent, which then fails: the run fails with the
+/// door's end and the agent's results; an agent that completes keeps its `completed`.
+#[tokio::test(start_paused = true)]
+async fn a_door_that_ends_by_itself_fails_a_run_that_did_not_complete() {
+    for (code, end_json, outcome) in
+        [(3, end_file("programFailed", 3), RunOutcome::Failed), (0, end_file("completed", 0), RunOutcome::Completed)]
+    {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+        fake.set_logs(&door_name, "cicada-sandbox door: bad door.json");
+        fake.exit_with(&door_name, ContainerStatus::Exited { code: 2 });
+        test.advance_time_by(secs(10)).await;
+        finish(&test, &fake, &name, code, &[end_json, summary()]).await;
+        let end = output(&test, "r1").await;
+        assert_eq!(end.outcome, outcome);
+        if outcome == RunOutcome::Completed {
+            assert_eq!((end.reason, end.code), (None, None), "{end:?}");
+            continue;
+        }
+        assert_eq!((end.reason, end.code, end.kind), (Some(EndReason::Door), Some(2), None));
+        assert_eq!(end.message.as_deref(), Some("the run's door ended by itself: exited with code 2"));
+        assert_eq!(end.log_tail.as_deref(), Some("cicada-sandbox door: bad door.json\n"));
+        assert_eq!(
+            (end.outputs.as_deref(), end.session.as_deref(), end.last_seq),
+            (Some(name.as_str()), Some("s-1"), Some(12))
+        );
+        assert_eq!(end.usage.unwrap().output_tokens, 20, "the agent's");
+    }
+}
+
+/// Scenario: The door's own prefix. An `OrphanWatch` of the agent type does not report a living run's door, which it
+/// would as `door-<id>` under the agent's prefix.
+#[tokio::test(start_paused = true)]
+async fn an_orphan_watch_of_the_agents_does_not_report_a_door() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"limits": {"time": "PT1H"}}))).await;
+    assert_eq!(fake.inspect(&door_name(&test, "r1").await).await.unwrap(), ContainerStatus::Running);
+    let orphans = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&orphans);
+    let report = move |name: &str| seen.lock().unwrap().push(name.to_owned());
+    let watch = OrphanWatch::<Job>::new(Arc::new(fake.clone()), PREFIX, OrphanSettings::new(), report).unwrap();
+    watch.run(test.system().clone(), tokio::time::sleep(secs(11 * 60))).await;
+    assert!(orphans.lock().unwrap().is_empty(), "{:?}", orphans.lock().unwrap());
+    let listed = fake.list(&Label::new(PREFIX_LABEL, PREFIX)).await.unwrap();
+    assert_eq!(listed.len(), 1, "the agent alone: {listed:?}");
+}
+
 /// A raised host version.
 struct RaisedRuns;
 
@@ -989,15 +1389,18 @@ impl Runs for RaisedRuns {
     const VERSION: u32 = 2;
 }
 
-/// The contracts of the test host's run and container, with their versions: the host's plus `AGENTS_VERSION`.
+/// The contracts of the test host's run, container and door, with their versions: the host's plus `AGENTS_VERSION`.
 #[test]
 fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
+    let door = contract_of::<ContainerActor<Door>>().unwrap();
     assert_eq!(AGENTS_VERSION, 3);
-    assert_eq!((flow.version(), job.version()), (4, 4));
+    assert_eq!((flow.version(), job.version(), door.version()), (4, 4, 4));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version()), (5, 5));
-    cicada_test::assert_contracts_match(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"), &[flow, job]);
+    let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (5, 5, 5));
+    let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
+    cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

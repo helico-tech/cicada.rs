@@ -330,7 +330,9 @@ impl ResolvedLlm {
                 format!("doorLimits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}", limits.memory_bytes);
             return Err(LlmError::new(why));
         }
-        self.door_file().check().map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
+        self.door_file(CHECK_TOKEN, &self.key_secret)
+            .check()
+            .map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
         upstream_base(&self.upstream).map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
         if !self.models.contains_key(&self.model) {
             return Err(LlmError::new(format!("model {}: not one of the priced models", quoted(&self.model))));
@@ -338,9 +340,10 @@ impl ResolvedLlm {
         Ok(())
     }
 
-    /// The door's file this gives, with the check's token and the key in the file of the secret's name.
-    fn door_file(&self) -> DoorFile {
-        let mut file = DoorFile::new(CHECK_TOKEN, &self.upstream, &self.key_secret, dollars(self.budget));
+    /// The door's file this gives, with the run token `token` and the key in `key_file`, relative to the door's input
+    /// folder.
+    pub(crate) fn door_file(&self, token: &str, key_file: &str) -> DoorFile {
+        let mut file = DoorFile::new(token, &self.upstream, key_file, dollars(self.budget));
         for (model, prices) in &self.models {
             file = file.price(model, prices.price());
         }
