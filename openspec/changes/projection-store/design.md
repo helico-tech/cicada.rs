@@ -22,15 +22,20 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
 2. **The end of an actor's life removes its projection data**, in the same transaction, wherever a life ends: SQLite's
    delete of an actor, the in-memory store's removal, and on PostgreSQL both `remove_tree` and the restart in place of
    an instance a commit removes and creates again (`store.rs`, the `again` loop, which keeps the row; round 2 B1).
-   Each deletes the source's `projection_rows`, then its `projection_sources` (the order `complete_projection` keeps
-   too, so the two cannot deadlock); on PostgreSQL it first takes the source's exclusive advisory lock (decision 3).
+   Each deletes the source's `projection_rows`, then its `projection_sources`, the order `complete_projection` keeps
+   too; on PostgreSQL it first takes the source's exclusive advisory lock (decision 3). A completion (the name's lock)
+   and an actor's delete (the source's) share no lock and can still deadlock on PostgreSQL, through different indexes
+   over the same lower-version rows: the store's re-run of a transaction that fails on a deadlock (8 tries) covers it
+   (round 3, note 1).
    The rows go with the actor (H1) at once. One case stays: a result made from an old life's first snapshot `(t, 0)`
    and written after a delete and a create at the same store time `t` is taken for the new life's first snapshot,
-   until the new life's next commit.
+   until the new life's next commit: with a frozen store clock, under `TestActors`' paused virtual time, or after a
+   SQLite clock that stepped back.
 
 3. **`replace_rows(name, version, source, created_at, source_version, rows)`** writes only the result of the actor's
    current snapshot, in one transaction, in this order (review B1):
-   1. PostgreSQL: transaction advisory locks, keyed by the schema and the value, always in this order: `name` shared
+   1. PostgreSQL: transaction advisory locks, keyed by a hash of the schema, the kind (`name` or `source`) and the
+      value, so a name and a source never share a key, always in this order: `name` shared
       (`complete_projection` takes it exclusive), then `source` exclusive (an actor's delete takes it too). So writers
       of one source go one at a time, and a delete waits for a write in progress or the write sees the delete. The
       actor's row is not locked: every write of an actor takes it `FOR UPDATE` and claims skip locked rows, so a lock
@@ -64,25 +69,33 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    version's range; PostgreSQL uses `filters @> $n::jsonb`.
 
 7. **Bounds**, checked in `Store` before any backend, as `StoreError::Invalid`: a name of 1–128 characters of `a-z`,
-   `0-9`, `.`, `-`, `_`; a version from 1; a key of 1–256 bytes; at most 10,000 rows per source (a CVE list holds up to
+   `0-9`, `.`, `-`, `_`; a version from 1; a key of 1–256 bytes without NUL, unique within one call (a duplicate is `Invalid`, not a
+   constraint error the runner would take for an outage; round 3, B2); at most 10,000 rows per source (a CVE list holds up to
    5,000) and at most 16 MiB of rows per source, so a delete never waits long on a write; a row of at most 64 KiB of canonical JSON, nested at most `MAX_DEPTH`, without NUL; at most 8 filter
    fields per row, each named by 1–64 characters of `a-z`, `0-9`, `_` (the SQLite path is built from it) with a string
-   value of at most 256 bytes; `ord` an `i64`.
+   value of at most 256 bytes without NUL; `ord` an `i64`.
 
 ## Not done
 
 - No lease for which node runs a projection: the conditional write makes each node safe, at the cost of each node
   doing the work. A lease can come later without a schema change to rows.
-- Removing a projection the app no longer declares: an operator command in `projection-api`.
+- Removing a projection the app no longer declares: `projection-remove`.
 
 ## Breakage
 
-- Nothing breaks. Schema version 14; a node of version 13 ignores the new tables.
-- Handoff: the three tables in the operations guide's list of what the store holds, and migration 14 in the
-  migrations paragraph of `docs/architecture.md`.
+- Nothing breaks. Schema version 14; a node of version 13 ignores the new tables, and so deletes an actor without its
+  projection data, whose rows then stay until a higher version completes (round 3, B1). So every node runs schema 14
+  before any node declares a projection, as 0.34's rule for type versions: migration 14's notes in `schema.rs` say so.
+- Handoff: the three tables and schema 14 where the docs name the schema (the migrations paragraph of
+  `docs/architecture.md`, `docs/how-to/upgrading.md`, the "Upgrading" section of `docs/operations.md`), and the rule
+  above in the upgrade guide.
 
 ## Design review
 
+Round 3 (`projection-store.design.3`, not yet): B1 older nodes delete without the projection data: every node runs
+schema 14 before any declares a projection (Breakage, option (a); (b) would bring back the gone case); B2 duplicate
+keys are `Invalid` (decision 7). Notes taken: the deadlock left to the re-run, the locks' key spaces, no NUL, the
+handoff's places; the snapshot fields the scan misses go to `app-projections`.
 Round 1 (`projection-store.design.1`, not yet): B1 advisory locks in one order on PostgreSQL, not the actor's row,
 and the actor's current snapshot decides (decision 3); B2 an actor's delete removes its projection data, so `drop_source` and the gone case go (decision 2); B3
 the answers of a lower completion, a completion without rows and a read of a removed version (decisions 5 and 6).

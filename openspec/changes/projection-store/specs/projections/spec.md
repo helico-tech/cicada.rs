@@ -98,5 +98,6 @@ descending, holding every given filter value, in pages that continue from a curs
 
 #### Scenario: Bounds
 
-- **WHEN** a row holds a filter field that is not a string, or an actor gives 10,001 rows or more than 16 MiB
+- **WHEN** a row holds a filter field that is not a string, an actor gives 10,001 rows or more than 16 MiB, or two
+  rows of one call share a key
 - **THEN** the store refuses it as invalid and writes nothing
