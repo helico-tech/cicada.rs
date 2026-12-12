@@ -16,13 +16,13 @@ use cicada_actors::{
     PlacementMsg, PlacementState,
 };
 use cicada_agents::{
-    AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, EndReason, PolicyError,
-    Resolved, RunEnd, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
+    AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, EndReason, PatchState,
+    PolicyError, Resolved, RunEnd, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
 };
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerRuntime, ContainerSettings, ContainerState, ContainerStatus, CopyFile,
-    FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind, Networking, OutputError, OutputErrorKind,
-    OutputStore, Phase, PullPolicy, StoredFile, StoredLine,
+    CopyLimits, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind, Networking, OutputError,
+    OutputErrorKind, OutputStore, Phase, PullPolicy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -352,6 +352,91 @@ async fn a_completed_command_run_answers_its_result_and_removes_its_container() 
     assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
     assert!(store.read_file(&name, "/out/end.json").await.unwrap().is_some(), "the outputs stay");
     assert!(test.failures().await.is_empty());
+}
+
+/// A run on a checkout of the mirror that asks for changes, with `limits`.
+fn asks_for_changes(limits: Value) -> RunSpec {
+    spec(json!({"mounts": ["mirror"], "checkout": {"mount": "mirror", "commit": "4f2a9c1"}, "changes": true,
+        "limits": limits}))
+}
+
+/// `end.json` of a completed run with the step's record.
+fn end_with_changes(patch: &str) -> (&'static str, Value) {
+    let (path, mut end) = end_file("completed", 0);
+    end["changes"] = json!({"base": "4f2a9c1e00", "patch": patch});
+    (path, end)
+}
+
+/// The limits of the copy of `/out` the container actor asked for.
+fn copy_limits(fake: &FakeRuntime) -> CopyLimits {
+    fake.calls()
+        .iter()
+        .find_map(|call| match call {
+            Call::CopyOut { limits, .. } => Some(*limits),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Scenario: The changes in the answer.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_asks_answers_its_changes() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", asks_for_changes(json!({"outputBytes": 4000}))).await;
+    let key = name(&test, "r1").await;
+    let run_json = fake
+        .calls()
+        .iter()
+        .find_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(files[0].contents.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let run_file = RunFile::parse(std::str::from_utf8(&run_json).unwrap()).unwrap();
+    assert_eq!(run_file.changes.map(|changes| changes.max_bytes), Some(1000), "a quarter of outputBytes");
+    let result = ("/out/result.json", json!({"summary": "done"}));
+    let patch = ("/out/changes/changes.patch", Value::String("diff --git a/a.txt b/a.txt\n".into()));
+    finish(&test, &fake, &key, 0, &[end_with_changes("written"), result.clone(), patch]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    let changes = end.changes.unwrap();
+    assert_eq!((changes.base.as_str(), changes.patch), ("4f2a9c1e00", PatchState::Written));
+    assert!(store.read_file(&key, "/out/changes/changes.patch").await.unwrap().is_some());
+
+    start(&test, "r2", asks_for_changes(json!({}))).await;
+    let key = name(&test, "r2").await;
+    finish(&test, &fake, &key, 0, &[end_with_changes("written"), result]).await;
+    assert_eq!(output(&test, "r2").await.changes.unwrap().patch, PatchState::Lost, "the store lacks the patch");
+}
+
+/// Scenario: Room for the patch.
+#[tokio::test(start_paused = true)]
+async fn the_copy_has_room_for_the_patch_and_the_end() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", asks_for_changes(json!({"outputBytes": 4000}))).await;
+    let key = name(&test, "r1").await;
+    // The agent's own files fill the entry limit and outputBytes, and come first in the archive.
+    for n in 0..1000 {
+        fake.put_file(&key, CopyFile::new(format!("/out/agent/{n:04}"), "abcd"));
+    }
+    let patch = ("/out/changes/changes.patch", Value::String("p".repeat(1000)));
+    let result = ("/out/result.json", json!({"summary": "done"}));
+    finish(&test, &fake, &key, 0, &[end_with_changes("written"), patch, result]).await;
+    let limits = copy_limits(&fake);
+    assert_eq!((limits.max_files, limits.max_bytes), (1002, 4000 + 1000 + 64 * 1024));
+    assert!(store.read_file(&key, "/out/changes/changes.patch").await.unwrap().is_some());
+    assert!(store.read_file(&key, "/out/end.json").await.unwrap().is_some());
+    assert_eq!(output(&test, "r1").await.changes.unwrap().patch, PatchState::Written);
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"limits": {"outputBytes": 4000}}))).await;
+    let key = name(&test, "r1").await;
+    finish(&test, &fake, &key, 0, &[end_file("completed", 0)]).await;
+    let limits = copy_limits(&fake);
+    assert_eq!((limits.max_files, limits.max_bytes), (1000, 4000), "a run that does not ask keeps the limits");
 }
 
 /// Scenario: A refused spec. The policy's refusal, and the spec's own check before it.

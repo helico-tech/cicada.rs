@@ -45,7 +45,7 @@ mod transcript;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT};
-pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, RunEnd, RunOutcome, Usage};
+pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,

@@ -18,7 +18,7 @@ section). Follow `design.md`; the specs are `specs/agent-spec`, `specs/sandbox-r
   "The agent's repository is not read", "A broken repository", "The step fails", "A long error", "A step that does
   not end", "A new ignored file", "A process started during the step", "A stopped run", "A stop during the step", "A
   tracked file that `.gitignore` matches", "A detached process", with `tests/runner.rs`.
-- [ ] 4. **The node.** Decisions 6 and 7: `RunEnd.changes` from a trusted end only, `lost` when the store lacks the
+- [x] 4. **The node.** Decisions 6 and 7: `RunEnd.changes` from a trusted end only, `lost` when the store lacks the
   patch, the copy's room. Verify: "The changes in the answer", "A forged record", "Room for the patch", on the fake
   runtime.
 - [ ] 5. **`sandbox-mcp`'s notes.** Decision 8: the rustdoc, each problem cut at 1 KiB, the top-level `id` of a line too

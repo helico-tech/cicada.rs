@@ -26,6 +26,9 @@ pub const CONTAINER_MAX_TURN: Duration = Duration::from_secs(35 * 60);
 /// The most entries of an agent container's `/out` that its copy keeps.
 const OUTPUT_FILES: u32 = 1000;
 
+/// The room past `outputBytes` for `end.json` in the copy of a run that asks for changes, besides the patch's.
+const END_ROOM_BYTES: u64 = 64 * 1024;
+
 /// The most bytes of a run's patch of its changes: a quarter of its `outputBytes`.
 pub(crate) fn changes_max_bytes(resolved: &Resolved) -> u64 {
     resolved.limits.output_bytes / 4
@@ -63,7 +66,9 @@ impl ContainerRequest {
 /// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
 /// mount's target; `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its
 /// outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits' `outputBytes`
-/// bytes. The copy keeps Docker's archive order and stops at its limits, so a large `/out` can lose `end.json`. Its
+/// bytes; for a run that asks for changes 1002 entries and `outputBytes` plus the patch's `maxBytes` (a quarter of
+/// `outputBytes`) plus 64 KiB, so the patch and `end.json` fit when the agent's own files keep within the first limits.
+/// The copy keeps Docker's archive order and stops at its limits, so a large `/out` can lose `end.json`. Its
 /// root file system stays writable: `/in`, `/out`, `/work` and `/tmp` would each need a writable mount, and
 /// [`copy_in`](cicada_containers::ContainerRuntime::copy_in) cannot write into a tmpfs.
 ///
@@ -172,7 +177,14 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
 
     fn outputs(&self, request: &ContainerRequest) -> Option<Outputs> {
         let mut outputs = Outputs::new("/out");
-        outputs.limits = CopyLimits::new(OUTPUT_FILES, request.resolved.limits.output_bytes);
+        let bytes = request.resolved.limits.output_bytes;
+        outputs.limits = if request.spec.changes {
+            // The patch, its folder and `end.json` fit whenever the agent's own files keep within the limits.
+            let room = changes_max_bytes(&request.resolved).saturating_add(END_ROOM_BYTES);
+            CopyLimits::new(OUTPUT_FILES + 2, bytes.saturating_add(room))
+        } else {
+            CopyLimits::new(OUTPUT_FILES, bytes)
+        };
         Some(outputs)
     }
 }

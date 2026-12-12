@@ -31,7 +31,7 @@ use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, Tran
 /// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
 /// the release that changes that part, as it raises `FLOW_VERSION` for flows; both only grow, so the sum does. 0 since
 /// the run exists (0.36.0); 1 since 0.36.1, which added the image's [`runtime`](crate::ResolvedImage::runtime) to the
-/// resolved run; 2 since 0.36.3, which added the spec's [`changes`](RunSpec::changes).
+/// resolved run; 2 since 0.36.3, which added the spec's [`changes`](RunSpec::changes) and [`RunEnd::changes`].
 pub const AGENTS_VERSION: u32 = 2;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cicada::prelude::JsonSchema;
 use cicada_containers::{ContainerEnd, FailureKind, Outcome as ContainerOutcome, OutputError, OutputStore, StoredFile};
-use cicada_sandbox::{Outcome as RunnerOutcome, RunnerEnd};
+use cicada_sandbox::{ChangesEnd, Outcome as RunnerOutcome, PatchState as RunnerPatch, RunnerEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +32,9 @@ const END_FILE: &str = "/out/end.json";
 /// The runner's result file in the container.
 const RESULT_FILE: &str = "/out/result.json";
 
+/// The runner's patch of the changes in the container.
+const PATCH_FILE: &str = "/out/changes/changes.patch";
+
 /// How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that
 /// is not set is left out of the JSON.
 ///
@@ -41,7 +44,9 @@ const RESULT_FILE: &str = "/out/result.json";
 ///   container's failure) and `logTail`;
 /// - `invalidOutput`: `message`;
 /// - every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's
-///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`.
+///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`;
+/// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
+///   `changes`, from the runner's `end.json` once it matched the container's exit.
 ///
 /// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +91,39 @@ pub struct RunEnd {
     /// The `seq` of the last event in `/out/transcript.jsonl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
+    /// The changes the run gave back, when its spec asks for them and the runner's end is trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<RunChanges>,
+}
+
+/// The changes a run gave back (ADR 0105): one patch of `/work` against `base`, in the outputs as
+/// `/out/changes/changes.patch`, which `git apply` applies to that commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunChanges {
+    /// The full id of the checked-out commit.
+    pub base: String,
+    /// Where the patch is.
+    pub patch: PatchState,
+    /// Why the runner's step failed, cut at 1 KiB; the patch is then `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Where a run's patch is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PatchState {
+    /// In the output store, at `/out/changes/changes.patch`.
+    Written,
+    /// None: nothing changed, or the runner's step failed.
+    None,
+    /// Over its limit, a quarter of `outputBytes`, so not kept.
+    TooLarge,
+    /// The runner wrote it, but the output store does not hold it.
+    Lost,
 }
 
 /// How an agent run ended.
@@ -186,6 +224,7 @@ impl RunEnd {
             model: None,
             outputs: None,
             last_seq: None,
+            changes: None,
         }
     }
 
@@ -223,11 +262,13 @@ impl RunEnd {
     }
 }
 
-/// The files of `/out` the run reads: `end.json`, and `result.json` with an output schema.
+/// The files of `/out` the run reads: `end.json`, and `result.json` with an output schema; and whether the store holds
+/// the patch of the changes.
 #[derive(Debug, Default)]
 pub(crate) struct Files {
     pub(crate) end: Stored,
     pub(crate) result: Stored,
+    pub(crate) patch: bool,
 }
 
 /// A file of `/out` as the run found it in the output store.
@@ -281,7 +322,8 @@ async fn read_once(store: &dyn OutputStore, outputs: &str, with_result: bool) ->
         true => read_capped(store, outputs, &listed, RESULT_FILE, MAX_RESULT_BYTES).await?,
         false => Stored::Missing,
     };
-    Ok(Files { end, result })
+    let patch = listed.iter().any(|file| file.path == PATCH_FILE);
+    Ok(Files { end, result, patch })
 }
 
 /// The file `path` of the listing `listed`, read only when it has at most `cap` bytes.
@@ -323,6 +365,9 @@ fn not_started(end: &ContainerEnd) -> bool {
 ///    `invalidOutput`: `invalidOutput`;
 /// 5. the runner's `completed`: with a schema, `result.json` checked again, as the agent can write it: at most 64 KiB
 ///    of JSON, no NUL in a string or key, at most 32 levels deep, and valid against the schema, else `invalidOutput`.
+///
+/// Only an end of 4 or 5 is trusted: `completed`, `invalidOutput` and `failed` (`programFailed`) take the runner's
+/// `changes`, with a patch it wrote reported `lost` when the store does not hold it.
 pub(crate) fn decide(
     end: &ContainerEnd,
     files: Result<Files, String>,
@@ -371,19 +416,31 @@ pub(crate) fn decide(
         return failed(EndReason::EndMismatch, why);
     }
     let message = || runner.message.as_deref().map(clean).unwrap_or_else(|| name(runner.outcome));
+    let changes = runner.changes.as_ref().map(|changes| changes_of(changes, files.patch));
     match runner.outcome {
         RunnerOutcome::Completed => match check_result(&files.result, schema) {
-            Ok(result) => RunEnd { outcome: RunOutcome::Completed, result, ..started },
-            Err(why) => RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(clean(&why)), ..started },
+            Ok(result) => RunEnd { outcome: RunOutcome::Completed, result, changes, ..started },
+            Err(why) => RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(clean(&why)), changes, ..started },
         },
         RunnerOutcome::InvalidOutput => {
-            RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(message()), ..started }
+            RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(message()), changes, ..started }
         }
         RunnerOutcome::Stopped => RunEnd { outcome: RunOutcome::Stopped, ..started },
         RunnerOutcome::BadInput => failed(EndReason::BadInput, message()),
-        RunnerOutcome::ProgramFailed => failed(EndReason::ProgramFailed, message()),
+        RunnerOutcome::ProgramFailed => RunEnd { changes, ..failed(EndReason::ProgramFailed, message()) },
         _ => failed(EndReason::RunnerFailed, message()),
     }
+}
+
+/// The run's changes from the runner's record: a patch it wrote is `lost` unless the store holds it (`stored`).
+fn changes_of(changes: &ChangesEnd, stored: bool) -> RunChanges {
+    let patch = match changes.patch {
+        RunnerPatch::Written if stored => PatchState::Written,
+        RunnerPatch::Written => PatchState::Lost,
+        RunnerPatch::TooLarge => PatchState::TooLarge,
+        _ => PatchState::None,
+    };
+    RunChanges { base: clean(&changes.base), patch, error: changes.error.as_deref().map(clean) }
 }
 
 /// Why `end.json` is missing: with a `runtime`, the hint that it may keep the container's writes inside its sandbox,
@@ -480,6 +537,7 @@ mod tests {
         Ok(Files {
             end: stored(end.map(|end| end.to_string().into_bytes())),
             result: stored(result.map(<[u8]>::to_vec)),
+            patch: false,
         })
     }
 
@@ -585,7 +643,7 @@ mod tests {
         let end = decide(&exited(6), Ok(Files::default()), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
         assert_eq!((end.code, end.log_tail.as_deref()), (Some(6), Some("the tail\n")));
-        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing };
+        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing, patch: false };
         assert_eq!(decide(&exited(0), Ok(garbage), None, OUTPUTS, None).reason, Some(EndReason::NoEndFile));
         assert_eq!(end.message.as_deref(), Some("/out/end.json is missing from the outputs"), "no runtime, no hint");
     }
@@ -600,7 +658,7 @@ mod tests {
         assert!(message.ends_with("; the daemon's runsc needs --overlay2=none"), "{message}");
         let other = decide(&exited(0), Ok(Files::default()), None, OUTPUTS, Some("kata")).message.unwrap();
         assert!(other.contains(r#"runtime "kata""#) && !other.contains("overlay2"), "{other}");
-        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing };
+        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing, patch: false };
         let message = decide(&exited(0), Ok(garbage), None, OUTPUTS, Some("runsc")).message.unwrap();
         assert!(!message.contains("runtime"), "only a missing end.json: {message}");
     }
@@ -632,5 +690,72 @@ mod tests {
             message.len()
         );
         assert_eq!(end.session.as_deref(), Some("s"));
+    }
+
+    /// `end.json` of `outcome` with the step's record `changes`, and whether the store holds the patch.
+    fn with_changes(outcome: &str, code: i64, changes: Value, patch: bool) -> Result<Files, String> {
+        let mut end = runner(outcome, code);
+        end["changes"] = changes;
+        files(Some(end), Some(br#"{"summary": "ok"}"#)).map(|files| Files { patch, ..files })
+    }
+
+    fn written() -> Value {
+        json!({"base": "4f2a9c1e", "patch": "written"})
+    }
+
+    /// Scenario: The changes in the answer.
+    #[test]
+    fn a_trusted_end_gives_its_changes() {
+        let completed =
+            decide(&exited(0), with_changes("completed", 0, written(), true), Some(&schema()), OUTPUTS, None);
+        assert_eq!(completed.outcome, RunOutcome::Completed);
+        assert_eq!(
+            completed.changes,
+            Some(RunChanges { base: "4f2a9c1e".into(), patch: PatchState::Written, error: None })
+        );
+        let json = serde_json::to_value(&completed).unwrap();
+        assert_eq!(json["changes"], json!({"base": "4f2a9c1e", "patch": "written"}));
+
+        let lost = decide(&exited(0), with_changes("completed", 0, written(), false), None, OUTPUTS, None);
+        assert_eq!(lost.changes.unwrap().patch, PatchState::Lost, "the store does not hold the patch");
+
+        let invalid =
+            decide(&exited(0), with_changes("completed", 0, written(), true), Some(&json!(false)), OUTPUTS, None);
+        assert_eq!((invalid.outcome, invalid.changes.is_some()), (RunOutcome::InvalidOutput, true));
+        let runner_invalid = decide(&exited(4), with_changes("invalidOutput", 4, written(), true), None, OUTPUTS, None);
+        assert_eq!((runner_invalid.outcome, runner_invalid.changes.is_some()), (RunOutcome::InvalidOutput, true));
+
+        let error = json!({"base": "4f2a9c1e", "patch": "none", "error": format!("git add: \0{}", "é".repeat(1000))});
+        let failed = decide(&exited(3), with_changes("programFailed", 3, error, false), None, OUTPUTS, None);
+        assert_eq!(reason(&failed), (RunOutcome::Failed, Some(EndReason::ProgramFailed)));
+        let changes = failed.changes.unwrap();
+        assert_eq!(changes.patch, PatchState::None);
+        let error = changes.error.unwrap();
+        assert!(error.starts_with("git add: é") && error.len() <= MAX_TEXT_BYTES, "{error}");
+
+        let too_large = json!({"base": "4f2a9c1e", "patch": "tooLarge"});
+        let end = decide(&exited(0), with_changes("completed", 0, too_large, false), None, OUTPUTS, None);
+        assert_eq!(end.changes.unwrap().patch, PatchState::TooLarge);
+    }
+
+    /// Scenario: A forged record. The agent can write `end.json` when the runner does not: on a stop, a timeout or a
+    /// failure of the container, and when its outcome is not the container's exit.
+    #[test]
+    fn an_end_that_is_not_trusted_gives_no_changes() {
+        let forged = || with_changes("completed", 0, written(), true);
+        let untrusted = [
+            container(ContainerOutcome::Stopped, Some(143), None),
+            container(ContainerOutcome::TimedOut, Some(5), None),
+            container(ContainerOutcome::Failed, Some(137), Some(FailureKind::OutOfMemory)),
+            exited(6),
+        ];
+        for end in untrusted {
+            let run = decide(&end, forged(), None, OUTPUTS, None);
+            assert_eq!(run.changes, None, "{:?}", run.outcome);
+        }
+        for (outcome, code) in [("stopped", 5), ("badInput", 2), ("runnerFailed", 6)] {
+            let run = decide(&exited(code), with_changes(outcome, code, written(), true), None, OUTPUTS, None);
+            assert_eq!(run.changes, None, "{outcome}");
+        }
     }
 }
