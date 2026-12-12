@@ -38,8 +38,11 @@ impl Seam {
     /// The system's resolver and TCP.
     pub(super) fn system() -> Seam {
         Seam::new(
+            // The name as absolute, with its trailing dot, so the resolver's search domains (such as Kubernetes'
+            // `<ns>.svc.cluster.local` with `ndots:5`) are never tried before it.
             |name, port| async move {
-                Ok(tokio::net::lookup_host((name.as_str(), port)).await?.map(|address| address.ip()).collect())
+                let absolute = format!("{name}.");
+                Ok(tokio::net::lookup_host((absolute.as_str(), port)).await?.map(|address| address.ip()).collect())
             },
             TcpStream::connect,
         )
@@ -185,23 +188,21 @@ async fn open(run: &Run, request: &Parts) -> Result<(TcpStream, OwnedSemaphorePe
         let message = format!("the door refuses: {name} has no address the run may reach");
         return Err(Denied::new(StatusCode::FORBIDDEN, Some("egressPrivate"), message).host(Some(name)));
     }
-    let connected = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        for address in allowed {
-            if let Ok(stream) = (door.seam().connect)(SocketAddr::new(address, target.port)).await {
-                return Some(stream);
-            }
-        }
-        None
-    })
-    .await;
-    match connected {
-        Ok(Some(stream)) => Ok((stream, place)),
-        _ => {
-            let message = format!("the door cannot connect to {name}:{} within {CONNECT_TIMEOUT:?}", target.port);
-            Err(Denied::new(StatusCode::GATEWAY_TIMEOUT, None, message))
+    // Each attempt has its own time-out, so an address that drops packets leaves the next its whole time.
+    for address in allowed.into_iter().take(CONNECT_ADDRESSES) {
+        let attempt = (door.seam().connect)(SocketAddr::new(address, target.port));
+        if let Ok(Ok(stream)) = tokio::time::timeout(CONNECT_TIMEOUT, attempt).await {
+            return Ok((stream, place));
         }
     }
+    let port = target.port;
+    let message =
+        format!("the door cannot connect to {name}:{port}: no allowed address answered in {CONNECT_TIMEOUT:?}");
+    Err(Denied::new(StatusCode::GATEWAY_TIMEOUT, None, message))
 }
+
+/// The most allowed addresses of a name the proxy tries, in the order they resolved.
+const CONNECT_ADDRESSES: usize = 3;
 
 /// Whether `headers` carry the run token as the password of `Proxy-Authorization: Basic`, with any user name, on
 /// every such header they have; none without one. Compared in constant time.

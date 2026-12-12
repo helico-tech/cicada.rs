@@ -195,14 +195,18 @@ the runner of an older image does not know the run file's `door` and ends every 
   and with another token (`egressToken`); `403` for an IP address or a name and port no entry matches (`egressHost`),
   for a name none of whose addresses is allowed (`egressPrivate`) and for a request in absolute form, plain HTTP
   (`egressPlainHttp`); `503` past `door::TUNNELS`, 64 tunnels at once (`egressBusy`), or once it stops (`stopping`);
-  `502` for a name that does not resolve and `504` when no allowed address answers within 10 seconds, neither
-  counted. It resolves each name itself and connects only to the allowed addresses: global ones by IANA's
+  `502` for a name that does not resolve and `504` when none of the first 3 allowed addresses answers, each within 10
+  seconds, neither counted. A refusal's message says why, such as `the door refuses: <host>:<port> is not a host the
+  run may reach`; its rule is counted in `usage.json`. It resolves each name itself, as absolute (with a trailing
+  dot, so no search domain is tried), and connects only to the allowed addresses: global ones by IANA's
   special-purpose registries, and with a matching entry's `private` also RFC 1918, `100.64.0.0/10` and `fc00::/7`;
-  IPv4 in IPv6 is checked as IPv4. `DoorUsage.egress`, an `EgressUsage` with `tunnels` (opened) and `refusedHosts`
-  (per refused name or IP address, at most `door::REFUSED_HOSTS`, 32, and no name that fails the rule), is there
-  once the config lists a host or a `CONNECT` came, and read as none when absent. Tunnels are not priced; the door's
-  stop waits up to its 5-second grace for them, then cuts them. Covered by the unit tests of `door/egress.rs` and
-  `door/proxy.rs` and by `tests/egress.rs`, on loopback through the door's hidden test seam (`Door::with_seam`).
+  IPv4 in IPv6 is checked as IPv4. Every request in absolute form is refused, the door's own endpoints included, so
+  a client reaches those directly, not through its proxy. `DoorUsage.egress`, an `EgressUsage` with `tunnels`
+  (opened) and `refusedHosts` (per refused name or IP address, at most `door::REFUSED_HOSTS`, 32, and no name that
+  fails the rule), is there once the config lists a host or a `CONNECT` came, and read as none when absent. Tunnels
+  are not priced; the door's stop waits up to its 5-second grace for them, then cuts them. Covered by the unit tests
+  of `door/egress.rs` and `door/proxy.rs`, by `tests/egress.rs`, on loopback through the door's hidden test seam
+  (`Door::with_seam`), and by `a_bad_config_exits_2_before_it_listens` in `tests/door.rs`.
 
 ## 0.36.3 — 2026-12-12
 

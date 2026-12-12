@@ -1484,6 +1484,11 @@ fn a_bad_config_exits_2_before_it_listens() {
             config["keyFile"] = json!("../anthropic.key");
             config
         }),
+        ("is a wildcard with private", {
+            let mut config = config("https://api.anthropic.com");
+            config["egress"] = json!([{"host": "*.example.com", "private": true}]);
+            config
+        }),
     ];
     for (needle, config) in cases {
         let input = tempfile::tempdir().unwrap();

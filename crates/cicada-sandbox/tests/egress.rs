@@ -17,8 +17,13 @@ use tokio::net::{TcpListener, TcpStream};
 
 const TOKEN: &str = "run-token-7f3a";
 
-/// The address the seam's connect never answers.
+/// An address the seam's connect never answers, as none of `93.184.215.0/24`.
 const SILENT: &str = "93.184.215.14";
+
+/// Whether the seam's connect never answers `address`.
+fn silent(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V4(address) if address.octets()[..3] == [93, 184, 215])
+}
 
 fn config(egress: Value) -> Value {
     let price = json!({"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
@@ -42,6 +47,7 @@ fn hosts() -> Value {
         {"host": "metadata.example.com", "private": true},
         {"host": "mapped.example.com"},
         {"host": "slow.example.com"},
+        {"host": "many.example.com"},
         {"host": "nowhere.example.com"},
     ])
 }
@@ -57,6 +63,10 @@ fn names() -> BTreeMap<&'static str, Vec<IpAddr>> {
         ("metadata.example.com", vec![parse("169.254.169.254")]),
         ("mapped.example.com", vec![parse("::ffff:10.0.0.5"), parse("::ffff:127.0.0.1")]),
         ("slow.example.com", vec![parse(SILENT)]),
+        (
+            "many.example.com",
+            vec![parse("93.184.215.1"), parse("93.184.215.2"), parse("93.184.215.3"), parse("1.1.1.1")],
+        ),
     ])
 }
 
@@ -123,7 +133,7 @@ async fn serve(config: Value) -> Served {
         move |address: SocketAddr| {
             seen.lock().unwrap().push(address);
             async move {
-                if address.ip() == SILENT.parse::<IpAddr>().unwrap() {
+                if silent(address.ip()) {
                     std::future::pending::<()>().await;
                 }
                 TcpStream::connect(echo).await
@@ -302,6 +312,18 @@ async fn an_address_that_does_not_answer_is_504_after_10_seconds() {
     assert!(start.elapsed() >= Duration::from_secs(10), "{:?}", start.elapsed());
     let usage = door.end().await;
     assert!(usage.refusals.is_empty(), "{:?}", usage.refusals);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_attempt_has_its_own_10_seconds_and_at_most_3_addresses_are_tried() {
+    let door = serve(config(hosts())).await;
+    let start = tokio::time::Instant::now();
+    assert_eq!(connect(&door, "many.example.com:443").await.0, 504);
+    assert!(start.elapsed() >= Duration::from_secs(30), "{:?}", start.elapsed());
+    let tried: Vec<SocketAddr> =
+        ["93.184.215.1:443", "93.184.215.2:443", "93.184.215.3:443"].map(|address| address.parse().unwrap()).into();
+    assert_eq!(door.connected(), tried, "the fourth address is not tried");
+    door.end().await;
 }
 
 #[tokio::test]

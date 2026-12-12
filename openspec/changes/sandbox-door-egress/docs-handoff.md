@@ -14,7 +14,7 @@ Public items, all in `cicada_sandbox::door`: `DoorFile.egress: Vec<EgressHost>` 
 without the feature `door`; `DoorUsage.egress: Option<EgressUsage>` with `EgressUsage` (`tunnels`, `refused_hosts`)
 and `REFUSED_HOSTS` (32); `TUNNELS` (64). `Door::with_seam` is `#[doc(hidden)]`, for tests only.
 
-Proven by `crates/cicada-sandbox/tests/egress.rs` (11 tests, on loopback through the seam to a local echo server),
+Proven by `crates/cicada-sandbox/tests/egress.rs` (12 tests, on loopback through the seam to a local echo server),
 the unit tests of `src/door/egress.rs` (the name rule, the wildcard, the addresses) and `src/door/proxy.rs` (the
 token, the target), and the doc example of `EgressHost`. Checked by hand with curl 8 through the binary
 (`curl -x http://run:<token>@127.0.0.1:<port> https://example.com/`: 200; a wrong token, another host and
@@ -50,10 +50,16 @@ the feature `door`) and, behind the feature `door`, `proxy` (the `CONNECT` proxy
 **Text.** None yet: the guide's text on egress waits for `sandbox-egress-run`, when a run's profile reaches the door
 and the runner sets `HTTPS_PROXY`. The facts for it then: a client sends `CONNECT` with the token in the proxy URL
 (`HTTPS_PROXY=http://run:<token>@door:8080`, which curl, git, npm, pip and Node's proxy agents send); `407` without
-it; `403` with the rule in the JSON error's message for a host the profile lacks; `502` for a name that does not
-resolve and `504` when none of its allowed addresses answers within 10 seconds, neither counted; `http://` through the
-door is always refused.
-**Caveats.** No credentials for these hosts are passed (ADR 0097: not in the first version).
+it; `403` for a host the profile lacks, whose JSON error's message says why, such as `the door refuses:
+registry.example.com:443 is not a host the run may reach`, without the rule's name: the rule (`egressHost`,
+`egressPrivate`, …) is counted only in `usage.json`'s `refusals`, and the name in its `egress.refusedHosts`; `502` for
+a name that does not resolve and `504` when none of its first 3 allowed addresses answers, each within 10 seconds,
+neither counted; `http://` through the door is always refused. The door looks each name up as absolute (with a
+trailing dot), so the container's search domains are never tried.
+**Caveats.** No credentials for these hosts are passed (ADR 0097: not in the first version). Every request in absolute
+form is refused before the door routes it, its own `GET /ready` and `POST /v1/messages` included: a client must reach
+the door's own endpoints directly, never through its proxy, so `sandbox-egress-run` sets `NO_PROXY` to the door's
+host (as its proposal says) beside `HTTPS_PROXY`.
 
 ## Blocking
 

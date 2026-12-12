@@ -23,8 +23,9 @@
 //! a name none of whose addresses is allowed (`egressPrivate`: only global addresses, and with the entry's `private`
 //! also RFC 1918, `100.64.0.0/10` and `fc00::/7`), and plain HTTP, a request in absolute form (`egressPlainHttp`);
 //! with 503 a tunnel past [`TUNNELS`] (`egressBusy`). It resolves each name itself and connects only to the addresses
-//! it checked; a name that does not resolve is 502, and no address that answers within 10 seconds 504. It counts the
-//! tunnels it opened and the names it refused in [`DoorUsage::egress`]; tunnels are not priced.
+//! it checked; a name that does not resolve is 502, and none of its first 3 allowed addresses answering, each within 10
+//! seconds, 504. It counts the tunnels it opened and the names it refused in [`DoorUsage::egress`]; tunnels are not
+//! priced.
 //!
 //! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` and `DoorUsage` are always built, for
 //! the node that writes the one and reads the other, and so are the rules the node checks its catalog by:

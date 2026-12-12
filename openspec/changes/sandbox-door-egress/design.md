@@ -39,6 +39,8 @@ without breaking TLS. The catalog's profiles (`sandbox-egress-catalog`) and thei
    the connection. Not taken: refusing a host when any of its addresses is private; connecting only to checked
    addresses is as safe and keeps a host with one internal record usable.
 
+   Each attempt its own 10 s, at most 3 addresses; code review 1.
+
 4. **No plain HTTP.** A request in absolute form (`GET http://…`), as a client sends through an `HTTP_PROXY`, is
    answered `403`, rule `egressPlainHttp`. Not taken: passing plain HTTP, which a profile cannot keep to its hosts
    once a redirect or a path is in play, and which TLS-only registries do not need.
