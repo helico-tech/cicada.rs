@@ -19,7 +19,8 @@ no longer declares with `cicada delete projection`, and a page hears when to rea
 `GET /projections/{name}/changes`. **Every node runs 0.36.3 before any node declares a projection**:
 a node of an earlier version deletes an actor without its projection data. The agent sandbox's binary gains
 `cicada-sandbox door`, the LLM half of a run's door: behind the run token it swaps in the real key, lets through only
-what the run may use, and streams the answer back; no run starts it yet.
+what the run may use, streams the answer back, counts what each answer costs and keeps the run to its budget, writing
+the usage to `/out/usage.json`; no run starts it yet.
 
 ### Added
 
@@ -196,6 +197,27 @@ what the run may use, and streams the answer back; no run starts it yet.
   One line per request but `GET /ready` on stderr gives the method, path, model and status; a model without a price
   is escaped and cut to 64 characters. The server is behind the new default feature `door` (`axum`, `reqwest` on
   rustls with `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
+- `cicada-sandbox`: the door counts what each answer costs and keeps the run to its budget. `DoorFile` gains the
+  required `budget` in USD (above 0, read exactly to the nano-dollar; `DoorFile::new` takes it), and each `Price` is
+  read exactly to the micro-dollar; more decimal places, a missing, zero or negative budget exit 2. Each answer is
+  counted to its end, whether its client stays or not, by its last `usage` (`usage.iterations` summed, a cache write
+  not split priced at the 1-hour rate), each counter rounded up to whole nano-dollars: not lower than the bill while
+  `serverTools` is empty, an estimate that can be low with server tools. Free: token counting, an upstream it cannot
+  reach, a status that is not 2xx and an SSE `error` before `message_start`. Any other failure after the request went
+  out is a cut, counted at its `max_tokens` of output (at most the model's `contextTokens`) and its last input, or the
+  model's `contextTokens` as 1-hour cache writes when it saw none. A message request without a positive `max_tokens`
+  is refused (403). At most 8 requests are under way at once (`PLACES`), token counting included; each takes its place
+  before it goes out, and holds it until its answer is counted. Once the cost so far (the answers under way at their
+  last input included) reaches the budget, the next message request is refused with 403 `permission_error` "the run's
+  budget is spent"; token counting and the answers under way go on. It writes `<out>/usage.json` (`DoorUsage`, format
+  1: `requests` per endpoint, `refusals` per rule, per model the tokens, server-tool requests and `costNanoUsd`, the
+  total `costNanoUsd` and `budgetExceeded`) empty before it is ready (an `<out>` it cannot write exits 2), after each
+  counted answer and refusal, and at the end, through a temporary file and a rename; a later write that fails is
+  logged and tried again. On SIGTERM a request that waits for a place or comes answers 503 `api_error`; after 5
+  seconds each answer still under way is counted as a cut, and a final write that fails exits 1. `door::serve` takes
+  the output folder and answers the final `DoorUsage` or a `ServeError`. The log line of a forwarded request comes at
+  its end, with its tokens and cost, and a method or a path the client chose freely is escaped and cut to 64
+  characters, as the model is. Covered by `tests/door.rs` and the unit tests of `door`.
 
 ### Changed
 

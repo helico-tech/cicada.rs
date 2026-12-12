@@ -26,7 +26,7 @@ section). Follow `design.md`; the spec is `specs/sandbox-door`. Builds on `sandb
   "Token counting after the budget", "A request that waited for a place", "A response under way at the budget", "An
   output folder that cannot be written", "A later write that fails", "A request that waits at SIGTERM", "SIGTERM",
   "SIGTERM with an answer that does not end", "A final write that fails".
-- [ ] 5. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
+- [x] 5. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox
   --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features`; `cargo test -p
   cicada-agents`; `bash scripts/ci/feature-builds.sh`; `cargo test -p cicada-examples --test docs`; `openspec validate
