@@ -9,6 +9,7 @@ use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -84,6 +85,8 @@ struct Inner {
     rates: BTreeMap<String, Rates>,
     /// The budget in nano-dollars.
     budget: u64,
+    /// The requests that wait for a place.
+    waiting: AtomicUsize,
 }
 
 impl fmt::Debug for Door {
@@ -128,12 +131,18 @@ impl Door {
             .tcp_keepalive(KEEP_ALIVE)
             .build()
             .map_err(|error| format!("cannot build the upstream's client: {error}"))?;
-        Ok(Door { inner: Arc::new(Inner { file, base, key, client, rates, budget }) })
+        let waiting = AtomicUsize::new(0);
+        Ok(Door { inner: Arc::new(Inner { file, base, key, client, rates, budget, waiting }) })
     }
 
     /// The door's config.
     pub fn file(&self) -> &DoorFile {
         &self.inner.file
+    }
+
+    /// How many requests wait for a place now, as all [`PLACES`](super::PLACES) are taken.
+    pub fn waiting(&self) -> usize {
+        self.inner.waiting.load(Ordering::SeqCst)
     }
 
     /// Whether `headers` carry the run token, as `x-api-key` or `Authorization: Bearer`, on every credential header
@@ -242,8 +251,9 @@ impl Run {
 /// before the first request is answered, after each counted answer and refusal, and at the end. `GET /ready` answers
 /// 204 without a token.
 ///
-/// At `shutdown` it stops accepting, answers 503 to a request that waits for a place or comes, waits up to 5 seconds
-/// for the exchanges under way, counts each still under way as cut, writes the usage and answers it.
+/// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
+/// that waits for a place answers 503. It waits up to 5 seconds for the exchanges under way, counts each still under
+/// way as cut, writes the usage and answers it.
 pub async fn serve(
     door: Door,
     listener: TcpListener,
@@ -251,13 +261,16 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<DoorUsage, ServeError> {
     let usage = DoorUsage::new();
-    write_usage(&output, &usage).map_err(|source| ServeError::Output { path: output.join(USAGE_FILE), source })?;
+    write_usage(&output, &usage)
+        .await
+        .map_err(|source| ServeError::Output { path: output.join(USAGE_FILE), source })?;
     let (published, changes) = watch::channel(usage);
     let (stop, stopping) = watch::channel(false);
     let ledger = Ledger::new(door.inner.rates.clone(), door.inner.budget);
     let places = Arc::new(Semaphore::new(PLACES));
     let run = Arc::new(Run { door, places: places.clone(), stopping, ledger: Mutex::new(ledger), published });
-    let writer = tokio::spawn(write_changes(changes, output.clone()));
+    let (end_writes, writes_end) = oneshot::channel::<()>();
+    let writer = tokio::spawn(write_changes(changes, writes_end, output.clone()));
     let router = Router::new().fallback(handle).with_state(run.clone());
     let (graceful, stopped) = oneshot::channel::<()>();
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
@@ -286,21 +299,29 @@ pub async fn serve(
         }
         ledger.usage.clone()
     };
-    writer.abort();
+    // The writer ends after the write under way, if one is: the last write is this one.
+    let _ = end_writes.send(());
     let _ = writer.await;
-    write_usage(&output, &usage).map_err(|source| ServeError::FinalWrite { path: output.join(USAGE_FILE), source })?;
+    write_usage(&output, &usage)
+        .await
+        .map_err(|source| ServeError::FinalWrite { path: output.join(USAGE_FILE), source })?;
     match served {
         Some(Err(error)) => Err(ServeError::Server(error)),
         _ => Ok(usage),
     }
 }
 
-/// The one writer of `usage.json`: writes each usage it is sent; a write that fails is logged, and the next tries
-/// again.
-async fn write_changes(mut changes: watch::Receiver<DoorUsage>, output: PathBuf) {
-    while changes.changed().await.is_ok() {
+/// The one writer of `usage.json` until `end`: writes each usage it is sent; a write that fails is logged, and the next
+/// tries again.
+async fn write_changes(mut changes: watch::Receiver<DoorUsage>, mut end: oneshot::Receiver<()>, output: PathBuf) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut end => return,
+            changed = changes.changed() => if changed.is_err() { return },
+        }
         let usage = changes.borrow_and_update().clone();
-        if let Err(error) = write_usage(&output, &usage) {
+        if let Err(error) = write_usage(&output, &usage).await {
             eprintln!(
                 "cicada-sandbox door: cannot write {}: {error}; the next write tries again",
                 output.join(USAGE_FILE).display()
@@ -309,8 +330,14 @@ async fn write_changes(mut changes: watch::Receiver<DoorUsage>, output: PathBuf)
     }
 }
 
+/// Writes `usage` whole to `<output>/usage.json`, through a temporary file and a rename, off the async runtime.
+async fn write_usage(output: &Path, usage: &DoorUsage) -> io::Result<()> {
+    let (output, usage) = (output.to_path_buf(), usage.clone());
+    tokio::task::spawn_blocking(move || write_usage_now(&output, &usage)).await.map_err(io::Error::other)?
+}
+
 /// Writes `usage` whole to `<output>/usage.json`, through a temporary file and a rename.
-fn write_usage(output: &Path, usage: &DoorUsage) -> io::Result<()> {
+fn write_usage_now(output: &Path, usage: &DoorUsage) -> io::Result<()> {
     let temporary = output.join(USAGE_TEMPORARY);
     std::fs::write(&temporary, serde_json::to_vec_pretty(usage)?)?;
     std::fs::rename(&temporary, output.join(USAGE_FILE))
@@ -464,6 +491,10 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
 
 /// A place for a request, once one is free; none once the door stops, also while it waits.
 async fn take_place(run: &Run) -> Option<OwnedSemaphorePermit> {
+    if let Ok(place) = run.places.clone().try_acquire_owned() {
+        return (!*run.stopping.borrow()).then_some(place);
+    }
+    let _waits = Waiting::new(&run.door.inner.waiting);
     let mut stopping = run.stopping.clone();
     let place = tokio::select! {
         biased;
@@ -471,6 +502,22 @@ async fn take_place(run: &Run) -> Option<OwnedSemaphorePermit> {
         place = run.places.clone().acquire_owned() => place.ok()?,
     };
     (!*run.stopping.borrow()).then_some(place)
+}
+
+/// One request counted in [`Door::waiting`] while it lives, also when its handler is dropped with its client.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Waiting(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The checked request to the upstream, with the real key.

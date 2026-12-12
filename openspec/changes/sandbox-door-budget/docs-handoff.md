@@ -9,9 +9,9 @@ in the same unreleased version, so nothing breaks for a released user. Public it
 USD), `DoorFile::new(token, upstream, key_file, budget)`, `door::PLACES` (8), `door::DoorUsage` and
 `door::ModelUsage` with `door::USAGE_FILE` (`usage.json`), always built; behind the feature `door`,
 `door::serve(door, listener, output, shutdown)`, which now takes the output folder and answers the final `DoorUsage`
-or a `door::ServeError` (`Output`, `Server`, `FinalWrite`). The command's exit codes: 2 before it is ready (also for an
+or a `door::ServeError` (`Output`, `Server`, `FinalWrite`), and `Door::waiting()`, the requests that wait for a place. The command's exit codes: 2 before it is ready (also for an
 `--out` it cannot write), 0 after SIGTERM, 1 when the last `usage.json` cannot be written, 6 otherwise. Still no run
-starts the door (`sandbox-door-container`). Proven by `crates/cicada-sandbox/tests/door.rs` (53 tests, 20 of them new: in
+starts the door (`sandbox-door-container`). Proven by `crates/cicada-sandbox/tests/door.rs` (54 tests, 21 of them new: in
 process before a fake upstream, and the binary for its start, stop and writes), the unit tests of `door::usage` and
 `door::count`, and the doc example of `src/door/mod.rs`. No guarantee row changes.
 
@@ -60,8 +60,8 @@ a run starts the door (`sandbox-door-container`, `sandbox-door-llm`).
   an answer still under way 5 seconds after SIGTERM. A cut counts the request's `max_tokens` as output (at most the
   model's `contextTokens`) and the last input counters it saw, or, when none came, the model's `contextTokens` as
   1-hour cache writes. So a reset before `message_start` costs a whole context window: with a window of a million
-  tokens and a `max_tokens` of 128,000 (what Claude Code asks for), about $10 a cut on the largest model; network
-  errors alone can so end a small budget.
+  tokens and a `max_tokens` of 128,000 (what Claude Code asks for), at $10 per million 1-hour cache-write tokens and
+  $25 per million output tokens, a cut costs $10 + $3.20 = $13.20; network errors alone can so end a small budget.
 - `max_tokens`: a `/v1/messages` request without a positive integer `max_tokens` is refused, 403 `permission_error`
   naming the rule, before it goes out.
 - Places: at most 8 requests under way at once, token counting included; more wait for a place. A request whose client
@@ -71,7 +71,7 @@ a run starts the door (`sandbox-door-container`, `sandbox-door-llm`).
   `permission_error` "the run's budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true.
   The budget never cuts an answer under way, so the cost can pass the budget by the output of each answer in flight.
   The worst case: 8 places taken before any `message_start`, each at `contextTokens` of input and its `max_tokens` of
-  output, so about 8 times a cut's cost past the budget; more with server tools, whose `iterations` can bill several
+  output, so 8 times a cut's cost past the budget ($105.60 at the rates above); more with server tools, whose `iterations` can bill several
   context windows.
 - `/out/usage.json` (`DoorUsage`, format 1): `requests` sent upstream per endpoint; `refusals`, every answer the door
   made itself, per rule (`token`, `path`, `body`, `query`, `anthropicVersion`, `beta`, `field`, `model`,
@@ -81,7 +81,8 @@ a run starts the door (`sandbox-door-container`, `sandbox-door-llm`).
   `/out` that cannot be written exits 2), after each counted answer and each refusal, and at the end, each time whole
   through a temporary file and a rename. A later write that fails is logged on stderr and the next tries again; a final
   write that fails exits 1.
-- SIGTERM: no request starts any more: one that waits for a place, or comes, answers 503 `api_error` "the door is
+- SIGTERM: no request starts any more. The door stops accepting and closes its idle connections, so a new request
+  finds the door closed (a connection error); a request that waits for a place answers 503 `api_error` "the door is
   stopping". The door waits up to 5 seconds for the answers under way, counts each still under way as a cut, writes
   the usage and exits 0.
 - The log line: a forwarded request's line comes at its end, with its counted tokens and cost (`in=… out=… cw5m=…

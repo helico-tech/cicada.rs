@@ -226,6 +226,7 @@ fn write_inputs(folder: &Path, config: &Value) {
 /// A door served in-process on a loopback port, its usage in its own output folder.
 struct Served {
     url: String,
+    door: Door,
     _input: tempfile::TempDir,
     out: tempfile::TempDir,
     stop: tokio::sync::oneshot::Sender<()>,
@@ -236,6 +237,15 @@ impl Served {
     /// The usage file once `ready` holds for it, within 5 seconds.
     async fn usage_when(&self, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage {
         usage_when(self.out.path(), ready).await
+    }
+
+    /// Waits until `count` requests wait for a place, within 5 seconds.
+    async fn waiting_reaches(&self, count: usize) {
+        let start = Instant::now();
+        while self.door.waiting() != count {
+            assert!(start.elapsed() < Duration::from_secs(5), "{} requests wait, not {count}", self.door.waiting());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Stops the door, which waits for its exchanges: the usage it wrote last, which the file holds.
@@ -271,8 +281,8 @@ async fn serve(config: Value) -> Served {
     let shutdown = async move {
         let _ = stopped.await;
     };
-    let served = tokio::spawn(cicada_sandbox::door::serve(door, listener, out.path().to_owned(), shutdown));
-    Served { url, _input: input, out, stop, served }
+    let served = tokio::spawn(cicada_sandbox::door::serve(door.clone(), listener, out.path().to_owned(), shutdown));
+    Served { url, door, _input: input, out, stop, served }
 }
 
 /// What the door answered.
@@ -1017,9 +1027,8 @@ async fn a_client_that_hangs_up_before_the_headers_is_counted_and_holds_its_plac
     for client in &clients {
         client.abort();
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let ninth = spawn_post(&door.url, request());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    door.waiting_reaches(1).await;
     assert_eq!(upstream.seen().len(), 8, "a 9th request went out while 8 answers were under way");
     gate.add_permits(1);
     let usage = door.usage_when(|usage| opus(usage).input_tokens == 10).await;
@@ -1039,9 +1048,10 @@ async fn a_client_that_hangs_up_while_it_waits_is_never_sent() {
     let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
     seen_reaches(&upstream, 8).await;
     let ninth = spawn_post(&door.url, request());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    door.waiting_reaches(1).await;
     ninth.abort();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The handler is dropped with its client: it waits no more.
+    door.waiting_reaches(0).await;
     gate.add_permits(8);
     for client in clients {
         assert_eq!(client.await.unwrap().0, StatusCode::OK);
@@ -1219,7 +1229,7 @@ async fn a_request_that_waited_for_a_place_is_refused_once_the_budget_is_spent()
     let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
     seen_reaches(&upstream, 8).await;
     let ninth = spawn_post(&door.url, request());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    door.waiting_reaches(1).await;
     // One answer spends the budget and frees the place the 9th takes.
     gate.add_permits(1);
     let (status, body) = ninth.await.unwrap();
@@ -1374,8 +1384,11 @@ fn wait_end(mut child: Child, limit: Duration) -> (Option<i32>, String) {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
+            // Empty when `follow_stderr` took it.
             let mut stderr = String::new();
-            child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+            if let Some(mut pipe) = child.stderr.take() {
+                pipe.read_to_string(&mut stderr).unwrap();
+            }
             return (status.code(), stderr);
         }
         if start.elapsed() > limit {
@@ -1383,6 +1396,29 @@ fn wait_end(mut child: Child, limit: Duration) -> (Option<i32>, String) {
             panic!("the door did not end within {limit:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Reads `child`'s stderr as it comes, in a thread of its own: what it wrote so far.
+fn follow_stderr(child: &mut Child) -> Arc<Mutex<String>> {
+    let written = Arc::new(Mutex::new(String::new()));
+    let mut pipe = child.stderr.take().unwrap();
+    let into = written.clone();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read @ 1..) = pipe.read(&mut buffer) {
+            into.lock().unwrap().push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    });
+    written
+}
+
+/// Waits until `written` holds `needle`, within 10 seconds.
+async fn stderr_shows(written: &Arc<Mutex<String>>, needle: &str) {
+    let start = Instant::now();
+    while !written.lock().unwrap().contains(needle) {
+        assert!(start.elapsed() < Duration::from_secs(10), "no {needle:?} in {}", written.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -1505,10 +1541,14 @@ async fn sigterm_waits_for_the_response_under_way_and_exits_0() {
     pieces.send(start.clone()).unwrap();
     assert_eq!(response.chunk().await.unwrap().unwrap(), start);
     sigterm(&child);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Once the door took SIGTERM, it accepts no more, and waits for the response under way.
+    let start = Instant::now();
+    while reqwest::get(format!("http://{address}/ready")).await.is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(5), "the door still accepts");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let mut child = child;
     assert!(child.try_wait().unwrap().is_none(), "the door ended with a response under way");
-    assert!(reqwest::get(format!("http://{address}/ready")).await.is_err(), "the door still accepts");
     pieces.send(message_stop()).unwrap();
     drop(pieces);
     assert_eq!(response.chunk().await.unwrap().unwrap(), message_stop());
@@ -1522,36 +1562,51 @@ async fn sigterm_waits_for_the_response_under_way_and_exits_0() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_answers_503_to_a_waiting_request_and_cuts_what_does_not_end_in_5_seconds() {
+async fn at_the_stop_a_waiting_request_answers_503_and_what_does_not_end_in_5_seconds_is_cut() {
+    let (upstream, _gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    let ninth = spawn_post(&door.url, request());
+    door.waiting_reaches(1).await;
+    let started = Instant::now();
+    let ended = tokio::spawn(door.end());
+    let (status, body) = ninth.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("api_error") && body.contains("the door is stopping"), "{body}");
+    let usage = ended.await.unwrap();
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8), "{waited:?}");
+    // In this process the cut exchanges' tasks outlive the door, so their clients never end; the binary exits.
+    for client in clients {
+        client.abort();
+    }
+    assert_eq!(upstream.seen().len(), 8, "the waiting request went out");
+    assert_eq!((usage.requests["/v1/messages"], usage.refusals["stopping"]), (8, 1));
+    // Eight cuts, none of which saw its input: the context window and max_tokens each.
+    assert_eq!(opus_counts(&usage), (0, 8 * 1024, 8 * 200_000, 8 * (200_000 * 10_000 + 1024 * 25_000)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_with_an_answer_that_does_not_end_counts_it_cut_and_exits_0() {
     let (upstream, _gate) = Upstream::gated().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
     let address = free_address();
     let child = start_door(input.path(), &address.to_string());
     wait_ready(address).await;
-    let url = format!("http://{address}");
-    let clients: Vec<_> = (0..8).map(|_| spawn_post(&url, request())).collect();
-    seen_reaches(&upstream, 8).await;
-    let ninth = spawn_post(&url, request());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let client = spawn_post(&format!("http://{address}"), request());
+    seen_reaches(&upstream, 1).await;
     let started = Instant::now();
     sigterm(&child);
-    let (status, body) = ninth.await.unwrap();
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("api_error") && body.contains("the door is stopping"), "{body}");
     let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8), "{waited:?}");
-    for client in clients {
-        let _ = client.await;
-    }
-    assert_eq!(upstream.seen().len(), 8, "the waiting request went out");
+    let _ = client.await;
     let usage = usage_when(input.path(), |_| true).await;
-    assert_eq!((usage.requests["/v1/messages"], usage.refusals["stopping"]), (8, 1));
-    // Eight cuts, none of which saw its input: the context window and max_tokens each.
-    assert_eq!(opus_counts(&usage), (0, 8 * 1024, 8 * 200_000, 8 * (200_000 * 10_000 + 1024 * 25_000)));
-    assert_eq!(stderr.matches(" cut at the stop").count(), 8, "{stderr}");
+    assert_eq!(opus_counts(&usage), (0, 1024, 200_000, 200_000 * 10_000 + 1024 * 25_000));
+    assert_eq!(stderr.matches(" cut at the stop").count(), 1, "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1572,21 +1627,21 @@ async fn a_later_write_that_fails_is_logged_and_the_next_writes_it_all() {
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
     let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
+    let mut child = start_door(input.path(), &address.to_string());
+    let stderr = follow_stderr(&mut child);
     wait_ready(address).await;
     // A folder where the temporary file goes fails each write until it is gone.
     let blocker = input.path().join(".usage.json.tmp");
     std::fs::create_dir(&blocker).unwrap();
     let refuse = || reqwest::Client::new().post(format!("http://{address}/v1/messages")).send();
     assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    stderr_shows(&stderr, "the next write tries again").await;
     std::fs::remove_dir(&blocker).unwrap();
     assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     usage_when(input.path(), |usage| usage.refusals.get("token") == Some(&2)).await;
     sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stderr.contains("the next write tries again"), "{stderr}");
+    let (code, _) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{}", stderr.lock().unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]
