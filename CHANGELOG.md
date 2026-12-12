@@ -12,11 +12,15 @@ moves: a correction is a new version.
 Actors get labels: name and value pairs set at the create and fixed for the actor's life, so a key only has to
 identify its actor and the labels say what it is about (ADR 0098). A child has its parent's labels and its own. A create
 takes them in a turn, from `ActorSystem`, a flow's `Target`, `PUT /actors/{type}/{key}`, a worker's report and
-`cicada create actor --label`; the actor views show them. Both SQL stores gain an additive migration 11.
+`cicada create actor --label`; the actor views show them. The actor listings filter by labels, across types: an
+`ActorFilter` in Rust, `label=name=value` over HTTP and `cicada get actors --label`. Both SQL stores gain the additive
+migrations 11 and 12.
 
 **BREAKING** for Rust code that builds `CreateOptions` with a struct literal (use `CreateOptions::new()` and its
 builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`, `CreateActorRequest` or
-`ActorCreateView` by all their fields, or matches them by every field: add `labels: Default::default()`, or `..`.
+`ActorCreateView` by all their fields, or matches them by every field: add `labels: Default::default()`, or `..`. A
+call of `list_actors` or `list_actors_with_state` with a prefix of another type than `&str`, `&String` or `String`
+adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels.
 
 ### Changed
 
@@ -31,6 +35,19 @@ builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`,
   node on PostgreSQL keeps the old life's labels; a schema-10 binary refuses the migrated store. Start the new nodes
   before stopping the old ones, and upgrade servers before clients and workers that send labels: an older server
   answers a `PUT` with labels with `400` and refuses a report whose creates carry them.
+- **BREAKING** `cicada`, `cicada-client`: `ActorSystem::list_actors` and `list_actors_with_state`, and
+  `ActorClient::list_actors` and `list_actors_with_state`, take `filter: impl Into<ActorFilter>` where they took
+  `prefix: &str`. A `&str`, `&String` or `String` converts, so `list_actors("runs.", None, 100)` still compiles; a
+  call with another type that derefs to `str` (`&Arc<str>`, `&Box<str>`), or with `p.as_ref()` in generic code, adds
+  `.as_str()` or `&*`. Migration 12 adds the GIN index `actors_labels` on `actors.labels` on PostgreSQL, and is empty
+  on SQLite, which filters without an index. It is additive: nodes of schema 11 keep running and never use the index;
+  a schema-11 binary refuses the migrated store. On PostgreSQL the index is built inside the migration's transaction,
+  not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the table. Upgrade every server
+  before a client filters by labels: an older server ignores `label` and lists every actor under the prefix, which the
+  client then refuses (see Added).
+- `cicada-app`: `cicada create actor --label` refuses a name given twice (exit 2), and checks a value against
+  `MAX_LABEL_VALUE_LENGTH` of the core. Covered by
+  `a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_both_commands` in `crates/cicada-app/src/cli.rs`.
 
 ### Added
 
@@ -71,6 +88,35 @@ builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`,
   error (exit 2). `describe actor` and `get actor -o json|yaml` show `labels`; the tables leave them out. Covered by
   `labels_of_a_create_repeat_and_split_at_the_first_equals_sign` in `crates/cicada-app/src/cli.rs` and
   `an_actor_created_with_labels_shows_them_and_a_bad_label_is_a_usage_error` in `crates/cicada-app/tests/cli.rs`.
+  `docs/reference/cli.md` has the option.
+- `cicada`: the actor listings filter by labels. `cicada::ActorFilter` (at the crate root) has `new()`,
+  `prefix(..)`, `label(name, value)` (a name given again replaces its value) and the public fields `prefix` and
+  `labels`; an actor is listed when its address starts with the prefix and it has every label with that value, across
+  types, with the order, cursors and limit of a listing without labels. `ActorSystem::list_actors` and
+  `list_actors_with_state` refuse a label beyond the bounds of a label, or more than 16, with `OpError::Invalid`.
+  PostgreSQL tests the labels with `labels @> $n::jsonb` through the index of migration 12; SQLite tests each with
+  `json_extract` and scans the prefix range, the whole table on every page when there is no prefix. Covered by the
+  conformance module `label_filter.rs` (every backend),
+  `a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_labels` (SQLite and PostgreSQL), and
+  `both_listings_filter_by_labels_and_still_take_a_prefix` and
+  `a_listing_refuses_a_filter_beyond_the_bounds_of_a_label` in `crates/cicada/src/tests/runtime/labels.rs`.
+- `cicada-axum`: `GET /actors` and `GET /actors/states` take `label=name=value`, repeated, split at the first `=`; one
+  without `=`, a bad name or value, a name twice or more than 16 is `400`. With a `label`, the answer has the header
+  `Cicada-Label-Filter: applied` (`cicada::api::LABEL_FILTER_HEADER` and `LABEL_FILTER_APPLIED`). `docs/openapi.json`
+  has the parameter and the header. Covered by
+  `both_listings_filter_by_labels_refuse_a_malformed_filter_and_say_they_applied_it` in
+  `crates/cicada-axum/tests/api.rs` and `both_routers_describe_the_label_filter_and_its_header_on_both_listings` in
+  `crates/cicada-axum/tests/openapi.rs`.
+- `cicada-client`: the listings send each label as `label=name=value`, percent-encoded; with labels, a `200` without
+  `Cicada-Label-Filter: applied` is a `ClientError::Body` that says the server ignored the label filter, so a server
+  before 0.34.0 never yields an unfiltered list. Covered by
+  `both_listings_send_a_label_filter_and_the_server_refuses_a_bad_one` and `a_filtered_listing_fails_when_the_server_did_not_apply_the_filter_and_one_without_labels_does_not` in
+  `crates/cicada-client/tests/client.rs`.
+- `cicada-app`: `cicada get actors --label name=value`, repeated; a bad one or a name twice is a usage error (exit 2),
+  and a server that ignored the filter makes the command fail (exit 1). Covered by
+  `labels_of_a_listing_repeat_and_split_at_the_first_equals_sign` in `crates/cicada-app/src/cli.rs`, and
+  `get_actors_lists_only_the_actors_with_every_label` and
+  `get_actors_with_a_label_fails_against_a_server_that_ignores_the_filter` in `crates/cicada-app/tests/cli.rs`.
   `docs/reference/cli.md` has the option.
 
 ## 0.33.3 — 2026-12-09

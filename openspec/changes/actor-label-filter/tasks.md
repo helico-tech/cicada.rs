@@ -42,7 +42,7 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
   commit `docs/reference/cli.md`. Verify: parse tests in `cli.rs`; an operator test in `crates/cicada-app/tests/`
   that `get actors --label` lists only the matching actors, and parse tests that a name twice exits 2 for both
   commands. Run `cargo test -p cicada-app --features tui`.
-- [ ] 5. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: the filter under Added (naming the
+- [x] 5. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: the filter under Added (naming the
   tests), and on the **BREAKING** list the calls that stop compiling (design, Breakage) and "upgrade every server
   before a client filters by labels". `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the
   design's Breakage section. No edit to `README.md`, `AGENTS.md` or the guides. Verify:
