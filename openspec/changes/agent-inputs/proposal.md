@@ -32,7 +32,7 @@ errors and sends a generic detail (`crates/cicada-axum/src/problem.rs`). Send a 
 
 ## Order
 
-After `agent-transcript-route`. Before `flow-ended-at`.
+After `sandbox-app-tools`. Before `flow-ended-at`.
 
 ## Impact
 

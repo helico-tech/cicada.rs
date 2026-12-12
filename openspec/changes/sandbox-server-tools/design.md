@@ -20,7 +20,7 @@ unreleased one.
    tools; an unknown one is refused with `llm.serverTool`, after `llm.model`, and a name given twice is used once, as
    a mount is; the spec's size cap bounds the list (round 1, B2). They sit in the harness, not in ADR 0097's
    top-level `tools`, as they are the LLM's and mean nothing to a `command` run; the top-level `tools` stay for the
-   host app's MCP tools (`sandbox-door-mcp`) (round 1, note 5). Not taken: every catalog tool for every run, which
+   host app's MCP tools (`sandbox-mcp-catalog`) (round 1, note 5). Not taken: every catalog tool for every run, which
    puts the web in runs that never asked for it.
 
 3. **The answer.** `ResolvedLlm.server_tools: Vec<String>`, set by `ResolvedLlm::server_tools(self, config:
