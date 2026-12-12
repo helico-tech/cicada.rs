@@ -21,7 +21,7 @@ starts): the door's steps, `DoorContainer`, and the E2E's fake `claude` that ask
 - [x] 4. **E2E.** `AgentRunDockerTest`'s Claude Code run ends with `llm` read through the real output store, its
   `refusals` holding the fake `claude`'s refused path and wrong token. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e
   -- --nocapture` (or the class's filter) on this Mac's Docker.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries and the **Breaking** line for
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries and the **Breaking** line for
   `HarnessSpec::ClaudeCode`'s `budget`. The contract snapshots regenerated (`CICADA_UPDATE_CONTRACTS=true`; delete and
   record again an unreleased one the tool refuses). `docs-handoff.md` as the Breakage section says. `cargo fmt --all
   --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `bash

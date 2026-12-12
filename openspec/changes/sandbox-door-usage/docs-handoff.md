@@ -107,7 +107,9 @@ None.
 
 ## Status
 
-Base: `main` at `1a6296fa`. Checks run on this branch: `cargo fmt --all --check`, `cargo clippy -p cicada-agents
---all-targets --all-features -- -D warnings`, `cargo clippy -p cicada-e2e --all-targets -- -D warnings`, `cargo test -p
-cicada-agents --all-features`, and the E2E class `AgentRunDockerTest`; the workspace checks are in the change's last
-task. All text above is proposed; no protected file was edited.
+Base: `main` at `1a6296fa`. Checks run on this branch, all passing: `cargo fmt --all --check`, `cargo clippy
+--workspace --all-targets -- -D warnings`, `cargo clippy -p cicada-agents --all-targets --all-features -- -D
+warnings`, `cargo test --workspace` with PostgreSQL (5103 passed, 0 failed), `bash scripts/ci/feature-builds.sh`,
+`openspec validate sandbox-door-usage --strict`, and the E2E class `AgentRunDockerTest` on Docker 29.4 (three passing
+runs; an earlier run, alongside a workspace clippy, saw the door's end come later than 2 minutes, so the end had no
+`llm`). All text above is proposed; no protected file was edited.
