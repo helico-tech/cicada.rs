@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.34.0 — unreleased
+## 0.34.0 — 2026-12-12
 
 Actors get labels: name and value pairs set at the create and fixed for the actor's life, so a key only has to
 identify its actor and the labels say what it is about (ADR 0098). A child has its parent's labels and its own. A create
@@ -56,8 +56,8 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
   not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the table. Upgrade every server
   before a client filters by labels: an older server ignores `label` and lists every actor under the prefix, which the
   client then refuses (see Added).
-- `cicada-app`: `cicada create actor --label` refuses a name given twice (exit 2), and checks a value against
-  `MAX_LABEL_VALUE_LENGTH` of the core. Covered by
+- `cicada-app`: `cicada create actor --label` refuses a name given twice or more than 16 labels (exit 2), and checks a
+  value against `MAX_LABEL_VALUE_LENGTH` of the core. Covered by
   `a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_both_commands` in `crates/cicada-app/src/cli.rs`.
 
 - **BREAKING** `cicada`: a version per type (ADR 0100). `TypeDef` gains `version` and `base_version`,
