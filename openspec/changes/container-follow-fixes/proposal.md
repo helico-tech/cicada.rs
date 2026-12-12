@@ -15,8 +15,7 @@ The code review of `container-follow` (2026-12-12) found small faults in `follow
 
 ## Decided
 
-In the change loop on 2026-12-12, under the owner's standing yes: `.fuse()` and the rustdoc (`design.md`); no
-design review, as the design is three small decisions in one crate with no API change.
+In the change loop on 2026-12-12, under the owner's standing yes: `.fuse()` and the rustdoc (`design.md`).
 
 ## Order
 
