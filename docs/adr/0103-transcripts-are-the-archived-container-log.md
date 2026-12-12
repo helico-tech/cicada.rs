@@ -18,9 +18,9 @@ log, which the container actor and a `LogArchiver` keep in the output store with
 
 - The stored transcript of a running run is its container's archived log, without `delta` events (an output-store
   wrapper drops them); after the run, `/out/transcript.jsonl`, which holds every stored event whole.
-- A viewer on the run's node reads the store up to its cursor and then follows the container's log from that cursor,
-  one follow per viewer, at most 32 per node; there is no follower task and no hub. A viewer elsewhere, or past the
-  32, reads the store again at the archiver's interval.
+- A viewer on the run's node reads the store up to its cursor and then follows the container's log from that cursor, one
+  follow per viewer, at most 32 per `AgentRuns` (one per host type on a node); there is no follower task and no hub. A
+  viewer elsewhere, or past the 32, reads the store again at the archiver's interval.
 
 ## Consequences
 
