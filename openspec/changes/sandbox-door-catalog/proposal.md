@@ -22,7 +22,7 @@ exists.
 
 ## Order
 
-After `sandbox-network`. Before `sandbox-door-container`.
+After `sandbox-network`. Before `sandbox-door-image`.
 
 ## Impact
 
