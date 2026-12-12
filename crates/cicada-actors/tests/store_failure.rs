@@ -1,5 +1,6 @@
 //! A read of the store that fails during a turn of a ready-made actor. The public API has no way to make one read fail,
-//! so the registry of a SQLite store is made unreadable for a turn: its table is renamed underneath the node. Real time:
+//! so the registry of a SQLite store is made unreadable for a turn: its table is renamed underneath the node, and a view
+//! of the names and hashes that a claim reads takes its place (ADR 0100). Real time:
 //! SQLite works on threads of its own, which tokio's paused clock does not wait for.
 
 mod common;
@@ -52,14 +53,22 @@ impl Sqlite {
         Self { system, store, pool }
     }
 
-    /// Makes every read of the registry fail, or work again.
+    /// Makes every read of the contracts in the registry fail, or work again. A claim still reads the names and
+    /// hashes (ADR 0100), so a view keeps those and leaves the contracts out.
     async fn registry(&self, readable: bool) {
-        let sql = if readable {
-            "ALTER TABLE actor_types_away RENAME TO actor_types"
+        let sql: &[&'static str] = if readable {
+            &["DROP VIEW actor_types", "ALTER TABLE actor_types_away RENAME TO actor_types"]
         } else {
-            "ALTER TABLE actor_types RENAME TO actor_types_away"
+            &[
+                "ALTER TABLE actor_types RENAME TO actor_types_away",
+                "CREATE VIEW actor_types AS SELECT name, contract_hash FROM actor_types_away",
+            ]
         };
-        sqlx::query(sql).execute(&self.pool).await.unwrap();
+        // One connection: another one of the pool could still see the schema before the first statement.
+        let mut connection = self.pool.acquire().await.unwrap();
+        for sql in sql {
+            sqlx::query(*sql).execute(&mut *connection).await.unwrap();
+        }
     }
 
     async fn run_until_idle(&self) {
@@ -88,6 +97,9 @@ impl Sqlite {
     }
 }
 
+/// The error of a read of a contract while the registry is taken away.
+const REGISTRY_ERROR: &str = "no such column: contract";
+
 /// Scenario: The store fails during a restart.
 #[tokio::test]
 async fn a_read_of_the_store_that_fails_during_a_restart_commits_nothing_and_the_child_keeps_running() {
@@ -114,7 +126,7 @@ async fn a_read_of_the_store_that_fails_during_a_restart_commits_nothing_and_the
 
     let (status, error) = db.outcome(&failed[0]).await;
     assert_eq!(status, OutcomeStatus::Failed, "the Failed ends failed: a failed read of the store, the cause node");
-    assert!(error.contains("actor_types"), "{error}");
+    assert!(error.contains(REGISTRY_ERROR), "{error}");
     let held: SupervisorState = db.state(&addr(&sup)).await;
     let entry = &held.children[&addr(&worker("a"))];
     assert!(entry.restarts.is_empty() && entry.restart_id.is_none() && entry.running, "nothing committed: {entry:?}");
@@ -145,7 +157,7 @@ async fn a_delivery_whose_read_of_the_store_fails_is_tried_again_and_arrives_onc
     db.registry(true).await;
     let retried = db.pending(&addr(&topic)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, deliver[0].id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     assert!(db.state::<WorkerState>(&addr(&worker("a"))).await.log.is_empty(), "nothing was sent");
 
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
@@ -177,7 +189,7 @@ async fn a_run_of_a_scheduler_whose_read_of_the_store_fails_is_tried_again_and_d
     db.registry(true).await;
     let retried = db.pending(&addr(&nightly)).await.into_iter().find(|m| m.id == run.id).expect("pending again");
     assert_eq!(retried.failures, 1);
-    assert!(retried.last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried.last_error);
+    assert!(retried.last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried.last_error);
     assert!(db.state::<WorkerState>(&addr(&worker("a"))).await.log.is_empty(), "nothing was sent");
 
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
@@ -211,7 +223,7 @@ async fn a_submission_to_a_rate_limiter_whose_read_of_the_store_fails_is_tried_a
     db.registry(true).await;
     let retried = db.pending(&addr(&api)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, submission.id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     assert_eq!(db.state::<RateLimiterState>(&addr(&api)).await.idle_at, None, "nothing was reserved");
     assert!(db.pending(&addr(&worker("a"))).await.is_empty(), "nothing was sent");
 
@@ -238,7 +250,7 @@ async fn a_flush_of_a_debouncer_whose_read_of_the_store_fails_is_tried_again_and
     db.registry(true).await;
     let retried = db.pending(&addr(&deb)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, timer.id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     let held: DebouncerState = db.state(&addr(&deb)).await;
     assert!(held.pending.is_some() && held.armed == Some(timer.id.clone()), "nothing cleared: {held:?}");
     assert!(db.pending(&addr(&worker("a"))).await.is_empty(), "nothing was sent");
@@ -294,7 +306,7 @@ async fn a_flush_of_a_batcher_whose_read_of_the_store_fails_is_tried_again_and_f
     db.registry(true).await;
     let retried = db.pending(&addr(&bat)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, timer.id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     let held: BatcherState = db.state(&addr(&bat)).await;
     assert!(held.items.len() == 1 && held.armed == Some(timer.id.clone()), "nothing cleared: {held:?}");
     assert!(db.pending(&addr(&worker("a"))).await.is_empty(), "nothing was sent");
@@ -338,7 +350,7 @@ async fn a_timer_of_a_heartbeat_watch_whose_read_of_the_store_fails_is_tried_aga
     db.registry(true).await;
     let retried = db.pending(&addr(&watch)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, timer.id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     assert_eq!(db.state::<HeartbeatWatchState>(&addr(&watch)).await, before, "nothing committed");
     assert!(db.pending(&addr(&worker("a"))).await.is_empty(), "nothing was sent");
 
@@ -438,7 +450,7 @@ async fn a_publication_whose_read_of_the_store_fails_starts_no_run_and_its_retry
     db.registry(true).await;
     let retried = db.pending(&addr(&event)).await;
     assert_eq!((retried.len(), retried[0].id.clone(), retried[0].failures), (1, publication.id.clone(), 1));
-    assert!(retried[0].last_error.as_deref().unwrap().contains("actor_types"), "{:?}", retried[0].last_error);
+    assert!(retried[0].last_error.as_deref().unwrap().contains(REGISTRY_ERROR), "{:?}", retried[0].last_error);
     for run in [&mail, &ship] {
         assert!(db.system.get_actor(run).await.unwrap().is_none(), "no partial run: {run}");
     }
@@ -499,7 +511,7 @@ async fn a_flow_send_whose_read_of_the_registry_fails_is_retried_and_commits_not
         assert_eq!(retried.len(), 1);
         let error = retried[0].last_error.clone().unwrap();
         let why = format!("{kind} `go` to worker/{to} could not be checked");
-        assert!(error.contains(&why) && error.contains("actor_types"), "{error}");
+        assert!(error.contains(&why) && error.contains(REGISTRY_ERROR), "{error}");
         assert_eq!(retried[0].failures, 1, "an ordinary failure, retried by the flow's policy");
         tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
         assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1, "the second and last attempt");
