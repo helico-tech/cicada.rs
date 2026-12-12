@@ -15,7 +15,7 @@ Normal lane. Version: 0.36.0 (open on main as `## 0.36.0 — unreleased`; add to
   key", "No end in time".
 - [x] 4. **Pools and cancel.** Decisions 3 and 7. Verify: "A placed run", "A refused pool", "Pools added while a run
   waits", "A cancelled run", "A cancel whose container never ends".
-- [ ] 5. **Contract, changelog, handoff and finishing checks** (ADR 0083: no gate). A test `Runs` type's contract
+- [x] 5. **Contract, changelog, handoff and finishing checks** (ADR 0083: no gate). A test `Runs` type's contract
   snapshots in `crates/cicada-agents/tests/contracts` (both types); an `Added` entry in 0.36.0; `docs-handoff.md` as
   the design's Breakage says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test -p cicada-agents --all-features`; `cargo test -p cicada-examples --test docs` and `--test skill`;

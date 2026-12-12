@@ -339,19 +339,18 @@ impl<R: Runs> Flow for AgentRun<R> {
             target = target.pinned_to(node);
         }
         let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
+        let outputs = format!("{}{}", self.prefix, setup.container);
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {
                 step.send(REMOVE, &container, ContainerMsg::Remove).await?;
                 Self::give_back(step, &setup).await?;
-                let why = format!("the container's end did not come within the time limit plus {END_ROOM:?}");
-                let failed = RunEnd::failed(EndReason::NoEnd, why);
-                return Ok(RunEnd { outputs: Some(format!("{}{}", self.prefix, setup.container)), ..failed });
+                let why = "the container's end did not come within the time limit plus 90 minutes";
+                return Ok(RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) });
             }
         };
 
         let store = Arc::clone(&self.outputs);
-        let outputs = format!("{}{}", self.prefix, setup.container);
         let schema = request.spec.output_schema.clone();
         let run_end: RunEnd =
             step.run(READ, |_key| async move { Ok(read_end(&*store, &outputs, &end, schema.as_ref()).await) }).await?;
