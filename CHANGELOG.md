@@ -14,7 +14,8 @@ identify its actor and the labels say what it is about (ADR 0098). A child has i
 takes them in a turn, from `ActorSystem`, a flow's `Target`, `PUT /actors/{type}/{key}`, a worker's report and
 `cicada create actor --label`; the actor views show them. The actor listings filter by labels, across types: an
 `ActorFilter` in Rust, `label=name=value` over HTTP and `cicada get actors --label`. Both SQL stores gain the additive
-migrations 11 and 12.
+migrations 11 and 12. `ActorAddress::child_key` gives a child a short, stable key from its parent's address and a
+name (ADR 0099).
 
 **BREAKING** for Rust code that builds `CreateOptions` with a struct literal (use `CreateOptions::new()` and its
 builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`, `CreateActorRequest` or
@@ -118,6 +119,14 @@ adds `.as_str()` or `&*`. Upgrade every server before a client filters by labels
   `get_actors_lists_only_the_actors_with_every_label` and
   `get_actors_with_a_label_fails_against_a_server_that_ignores_the_filter` in `crates/cicada-app/tests/cli.rs`.
   `docs/reference/cli.md` has the option.
+- `cicada`: `ActorAddress::child_key(name)`, a short, stable key for a child from its parent's address and a name the
+  parent chooses (ADR 0099): the first 60 bits of SHA-256 over the canonical address, one `0x00` byte and the name,
+  as 12 characters of lower-case base32 (`a-z2-7`). The same address and name give the same key on every node and
+  after a restart, so a turn that runs again reaches the same child; the rule never changes. Two children of one type
+  collide with a chance of about n²/2⁶¹. `fixtures/canonical.json` gains the list `childKeys` for other
+  implementations. Covered by `a_child_key_is_twelve_base32_characters_and_the_same_for_the_same_input` and
+  `a_ref_with_one_string_field_takes_a_child_key_unchanged` in `crates/cicada/src/address/mod.rs`, and
+  `every_child_key_case_gives_its_key_from_its_canonical_address_and_child_name` in `crates/cicada/tests/fixtures.rs`.
 
 ## 0.33.3 — 2026-12-09
 

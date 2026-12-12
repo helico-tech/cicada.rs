@@ -14,7 +14,7 @@ are `specs/actor-addressing` and `specs/conformance-fixtures`; ADR 0099 is writt
   `crates/cicada/tests/fixtures.rs` that each case's key equals `child_key` and its `name` is unique. Prove drift
   detection once by changing one expected key locally and seeing the test fail, then undo it. Verify:
   `cargo test -p cicada --test fixtures` and `python3 -m unittest discover -s scripts -p 'test_package_fixtures.py'`.
-- [ ] 3. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`, `ActorAddress::child_key` under Added
+- [x] 3. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`, `ActorAddress::child_key` under Added
   (naming the tests and ADR 0099). `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the
   design's Breakage section and decision 5. No edit to `README.md`, `AGENTS.md` or the guides. Verify:
   `cargo test -p cicada-examples --test docs`.
