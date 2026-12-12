@@ -13,14 +13,18 @@ pub const UPDATE_CONTRACTS_ENV: &str = "CICADA_UPDATE_CONTRACTS";
 
 /// Asserts that `contracts` equal the snapshots in `directory`, so that a contract change shows up in a test run instead
 /// of failing node start against the registry during a deploy (a node refuses a contract that differs from the one
-/// registered for its type name). Rewrites differing snapshots when `CICADA_UPDATE_CONTRACTS=true`.
+/// registered for its type name at the same version). With `CICADA_UPDATE_CONTRACTS=true` it records a changed
+/// contract whose version was raised.
 ///
 /// Each type has one file, `<directory>/<type name>.json`, holding its contract as `GET /types` serves it
-/// (pretty printed, keys sorted). A missing file is written and the type passes, so the first run records the
-/// snapshots; commit them. A file that differs fails the assertion with what changed: the state schema, and which
-/// message types were added, removed or changed. A snapshot of an earlier version with a `key` entry reads as the same
-/// contract. Formatting does not matter: contracts are compared by their
-/// hash. Get a type's contract with [`cicada::actor::contract_of`].
+/// (pretty printed, keys sorted), with its version and base version when they are not 1 and 0. A missing file is
+/// written and the type passes, so the first run records the snapshots; commit them. A file that differs fails the
+/// assertion with what changed: the state schema, and which message types were added, removed or changed. A changed
+/// contract also follows the rule of [`version_problem`]: one whose versions were raised fails with a request to
+/// record it, which update mode does; any other change fails also in update mode and writes nothing, so raise
+/// `VERSION` first. A snapshot of an earlier version with a `key` entry, or without version fields, reads as the same
+/// contract at version 1 and base version 0. Formatting does not matter: contracts are compared by their hash. Get a
+/// type's contract with [`cicada::actor::contract_of`].
 ///
 /// ```no_run
 /// # use cicada::actor::contract_of;
@@ -30,7 +34,7 @@ pub const UPDATE_CONTRACTS_ENV: &str = "CICADA_UPDATE_CONTRACTS";
 ///
 /// # Panics
 ///
-/// Listing every type whose contract differs, or when two contracts map to the same file.
+/// Listing every type whose contract differs and is not recorded, or when two contracts map to the same file.
 pub fn assert_contracts_match(directory: impl AsRef<Path>, contracts: &[Contract]) {
     let update = std::env::var(UPDATE_CONTRACTS_ENV).is_ok_and(|v| v == "true");
     if let Err(e) = check_contracts(directory.as_ref(), contracts, update) {
@@ -53,15 +57,29 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
     for contract in contracts {
         let file = directory.join(snapshot_file_name(contract));
         let recorded = if file.exists() { Some(read_snapshot(&file)?) } else { None };
-        match recorded {
-            Some(r) if r.hash() == contract.hash() => {}
-            Some(r) if !update => problems.push(format!(
-                "{} ({}):\n{}",
-                contract.type_name(),
+        let problem = match &recorded {
+            Some(r) if r.hash() == contract.hash() => continue,
+            Some(r) => match version_problem(r, contract) {
+                Some(problem) => Some((problem, r)),
+                None if update => None,
+                None => Some((
+                    format!(
+                        "{}: the contract changed with {}; run with {UPDATE_CONTRACTS_ENV}=true to record it",
+                        contract.type_name(),
+                        versions(contract)
+                    ),
+                    r,
+                )),
+            },
+            None => None,
+        };
+        match problem {
+            Some((problem, r)) => problems.push(format!(
+                "{problem}\n  in {}:\n{}",
                 file.display(),
-                describe_changes(&r, contract).iter().map(|c| format!("  - {c}")).collect::<Vec<_>>().join("\n")
+                describe_changes(r, contract).iter().map(|c| format!("  - {c}")).collect::<Vec<_>>().join("\n")
             )),
-            _ => {
+            None => {
                 let text = serde_json::to_string_pretty(&sorted(&contract.to_json())).expect("JSON") + "\n";
                 fs::write(&file, text).map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
             }
@@ -70,12 +88,52 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
     if problems.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "Contracts differ from their snapshots:\n{}\nIf the change is intended, delete the snapshot or run with \
-             {UPDATE_CONTRACTS_ENV}=true.",
-            problems.join("\n")
-        ))
+        Err(format!("Contracts differ from their snapshots:\n{}", problems.join("\n")))
     }
+}
+
+/// What is wrong with the change from the recorded contract `old` to `new` of the same type, by the version rule of
+/// ADR 0100, or `None` when there is nothing wrong: the hashes are equal, or the change raised the version or the base
+/// version and lowered neither. A raise is still a change to record (a snapshot) or to register (a node).
+///
+/// - Both numbers equal and another hash: `billing.invoice: the contract changed and its version did not; raise
+///   VERSION to 2, or give the type a new name (delete the snapshot to record a new type)`.
+/// - Either number lower: a sentence that names both pairs, as neither may go down.
+///
+/// [`check_contracts`] refuses such a change also in update mode; the check of the ready-made actors' references and
+/// of the container job fixtures go through it too.
+pub fn version_problem(old: &Contract, new: &Contract) -> Option<String> {
+    let name = new.type_name();
+    let (old_v, old_b, new_v, new_b) = (old.version(), old.base_version(), new.version(), new.base_version());
+    if old.hash() == new.hash() {
+        None
+    } else if (old_v, old_b) == (new_v, new_b) {
+        Some(format!(
+            "{name}: the contract changed and its version did not; raise VERSION to {}, or give the type a new name \
+             (delete the snapshot to record a new type)",
+            u64::from(old_v) + 1
+        ))
+    } else if new_v < old_v || new_b < old_b {
+        Some(format!(
+            "{name}: the contract went from {} to {}; neither number may go down",
+            versions_pair(old_v, old_b),
+            versions_pair(new_v, new_b)
+        ))
+    } else {
+        None
+    }
+}
+
+/// `version 2`, or `version 2 and base version 1` when the base version is not 0.
+fn versions(contract: &Contract) -> String {
+    match contract.base_version() {
+        0 => format!("version {}", contract.version()),
+        base => versions_pair(contract.version(), base),
+    }
+}
+
+fn versions_pair(version: u32, base_version: u32) -> String {
+    format!("version {version} and base version {base_version}")
 }
 
 /// What changed from `old` to `new`, one line per change.

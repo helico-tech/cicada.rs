@@ -3,7 +3,7 @@
 use cicada::actor::contract_of;
 use cicada::contract::{Contract, canonical_json};
 use cicada::prelude::*;
-use cicada_test::{check_contracts, check_state_decodes, record_state_sample};
+use cicada_test::{check_contracts, check_state_decodes, record_state_sample, version_problem};
 use serde::{Deserialize, Serialize};
 
 macro_rules! actor_ref {
@@ -65,6 +65,17 @@ actor!(V1, SnapV1, SnapStateV1, SnapV1Msg);
 actor!(V2, SnapV2, SnapStateV2, SnapV2Msg);
 actor!(EmptyV1, SnapV1, NoState, SnapV1Msg);
 
+/// `V2` with its version raised to 2.
+struct V2Raised;
+impl Actor for V2Raised {
+    type Ref = SnapV2;
+    type State = SnapStateV2;
+    const VERSION: u32 = 2;
+    async fn handle(&self, _: &mut Turn<Self>, _: SnapV2Msg) -> HandlerResult {
+        Ok(())
+    }
+}
+
 fn v1() -> Contract {
     contract_of::<V1>().unwrap()
 }
@@ -101,7 +112,7 @@ fn a_snapshot_of_an_earlier_version_with_key_fields_still_passes() {
 fn a_changed_contract_fails_naming_every_change() {
     let dir = tempfile::tempdir().unwrap();
     check_contracts(dir.path(), &[v1()], false).unwrap();
-    let text = check_contracts(dir.path(), &[contract_of::<V2>().unwrap()], false).unwrap_err();
+    let text = check_contracts(dir.path(), &[contract_of::<V2Raised>().unwrap()], false).unwrap_err();
     for expected in [
         "snap",
         "- state schema changed",
@@ -114,6 +125,118 @@ fn a_changed_contract_fails_naming_every_change() {
     }
 }
 
+/// The snapshot in `dir` of the type `snap`, as text.
+fn snapshot(dir: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(dir.path().join("snap.json")).unwrap()
+}
+
+/// Scenario: A changed contract with the same version.
+#[test]
+fn a_changed_contract_with_the_same_version_fails_also_in_update_mode_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    let before = snapshot(&dir);
+    let v2 = contract_of::<V2>().unwrap();
+    let sentence = "snap: the contract changed and its version did not; raise VERSION to 2, or give the type a new \
+                    name (delete the snapshot to record a new type)";
+    for update in [false, true] {
+        let text = check_contracts(dir.path(), std::slice::from_ref(&v2), update).unwrap_err();
+        assert!(text.contains(sentence), "{text}");
+        assert!(text.contains("- state schema changed"), "{text}");
+        assert!(!text.contains("CICADA_UPDATE_CONTRACTS"), "{text}");
+        assert_eq!(snapshot(&dir), before, "update {update}");
+    }
+}
+
+/// Scenario: A raised version.
+#[test]
+fn a_raised_version_is_recorded_only_in_update_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    let raised = contract_of::<V2Raised>().unwrap();
+    assert_eq!((raised.version(), raised.base_version()), (2, 0));
+    let text = check_contracts(dir.path(), std::slice::from_ref(&raised), false).unwrap_err();
+    assert!(
+        text.contains("snap: the contract changed with version 2; run with CICADA_UPDATE_CONTRACTS=true to record it"),
+        "{text}"
+    );
+    check_contracts(dir.path(), std::slice::from_ref(&raised), true).unwrap();
+    assert!(snapshot(&dir).contains("\"version\": 2"), "{}", snapshot(&dir));
+    check_contracts(dir.path(), &[raised], false).unwrap();
+}
+
+/// Scenario: A lower version.
+#[test]
+fn a_lower_version_fails_also_in_update_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[contract_of::<V2Raised>().unwrap()], false).unwrap();
+    let before = snapshot(&dir);
+    for update in [false, true] {
+        let text = check_contracts(dir.path(), &[contract_of::<V2>().unwrap()], update).unwrap_err();
+        assert!(
+            text.contains(
+                "snap: the contract went from version 2 and base version 0 to version 1 and base version 0; neither \
+                 number may go down"
+            ),
+            "{text}"
+        );
+        assert_eq!(snapshot(&dir), before, "update {update}");
+    }
+}
+
+/// Scenario: One number higher and one lower.
+#[test]
+fn one_number_higher_and_one_lower_fails_naming_both_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[v1().versioned(1, 1)], false).unwrap();
+    let before = snapshot(&dir);
+    for update in [false, true] {
+        let text = check_contracts(dir.path(), &[v1().versioned(2, 0)], update).unwrap_err();
+        assert!(
+            text.contains("from version 1 and base version 1 to version 2 and base version 0; neither number"),
+            "{text}"
+        );
+        assert_eq!(snapshot(&dir), before, "update {update}");
+    }
+}
+
+#[test]
+fn a_raised_base_version_is_named_and_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    let text = check_contracts(dir.path(), &[v1().versioned(1, 1)], false).unwrap_err();
+    assert!(text.contains("the contract changed with version 1 and base version 1; run with"), "{text}");
+    check_contracts(dir.path(), &[v1().versioned(1, 1)], true).unwrap();
+    assert!(snapshot(&dir).contains("\"baseVersion\": 1"), "{}", snapshot(&dir));
+}
+
+/// A snapshot written before versions existed reads as version 1 and base version 0.
+#[test]
+fn a_snapshot_without_version_fields_reads_as_version_1_and_base_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = v1().to_json();
+    assert!(json.get("version").is_none() && json.get("baseVersion").is_none(), "{json}");
+    std::fs::write(dir.path().join("snap.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    let text = check_contracts(dir.path(), &[contract_of::<V2>().unwrap()], true).unwrap_err();
+    assert!(text.contains("raise VERSION to 2"), "{text}");
+    check_contracts(dir.path(), &[contract_of::<V2Raised>().unwrap()], true).unwrap();
+}
+
+#[test]
+fn version_problem_follows_the_rule() {
+    let (v1, v2) = (v1(), contract_of::<V2>().unwrap());
+    assert_eq!(version_problem(&v1, &v1), None, "an equal hash");
+    assert_eq!(version_problem(&v1, &v1.clone().versioned(1, 0)), None, "the defaults");
+    assert!(version_problem(&v1, &v2).unwrap().contains("raise VERSION to 2"));
+    assert!(version_problem(&v1.clone().versioned(7, 0), &v2.clone().versioned(7, 0)).unwrap().contains("to 8"));
+    assert_eq!(version_problem(&v1, &v2.clone().versioned(2, 0)), None, "a raise");
+    assert_eq!(version_problem(&v1, &v2.clone().versioned(1, 1)), None, "a raised base");
+    assert_eq!(version_problem(&v1, &v1.clone().versioned(2, 0)), None, "only the version raised");
+    assert!(version_problem(&v1.clone().versioned(2, 0), &v2).unwrap().contains("may go down"));
+    assert!(version_problem(&v1.clone().versioned(1, 1), &v2.clone().versioned(2, 0)).unwrap().contains("go down"));
+}
+
 #[test]
 fn a_type_that_now_keeps_no_data_has_a_changed_state_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -123,13 +246,13 @@ fn a_type_that_now_keeps_no_data_has_a_changed_state_schema() {
 }
 
 #[test]
-fn update_mode_rewrites_a_snapshot_that_differs() {
+fn update_mode_rewrites_a_snapshot_of_a_raised_version() {
     let dir = tempfile::tempdir().unwrap();
-    let v2 = contract_of::<V2>().unwrap();
+    let v2 = contract_of::<V2Raised>().unwrap();
     check_contracts(dir.path(), &[v1()], false).unwrap();
     check_contracts(dir.path(), std::slice::from_ref(&v2), true).unwrap();
     check_contracts(dir.path(), &[v2], false).unwrap();
-    assert!(check_contracts(dir.path(), &[v1()], false).is_err());
+    assert!(check_contracts(dir.path(), &[v1()], true).is_err(), "back to version 1");
 }
 
 #[test]

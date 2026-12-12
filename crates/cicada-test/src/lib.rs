@@ -14,5 +14,5 @@ pub use cicada::testing::{
 pub use probe::{Probe, ProbeReply, Received};
 pub use snapshots::{
     UPDATE_CONTRACTS_ENV, assert_contracts_match, assert_state_decodes, check_contracts, check_state_decodes,
-    describe_changes, record_state_sample, snapshot_file_name,
+    describe_changes, record_state_sample, snapshot_file_name, version_problem,
 };
