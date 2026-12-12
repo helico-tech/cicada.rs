@@ -11,7 +11,43 @@ moves: a correction is a new version.
 
 A container's log can be followed as a stream: `ContainerRuntime::follow_logs` gives each line as it is written, with
 the cursor after it, so a live view shows a run's output within a second instead of polling `logs_since`. Nothing
-breaks: the method has a default that fails with `Unsupported`.
+breaks there: the method has a default that fails with `Unsupported`.
+
+A flow run can remove itself a set time after its end, as Kubernetes removes a finished job (ADR 0101). A flow says how
+long with `Flow::keep`, the same time for every end; without it a run stays until it is deleted, as before. The time
+starts once the caller has its outcome: the run sends itself a `FlowMsg::Remove` due at that turn's time plus the keep
+and saves the instant as `removesAt`. The run then goes with its children and their mailboxes, and its watchers get
+`Stopped`. A run a flow requested never removes itself, and runs that ended before this release stay: delete them. The
+message and the field change the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 0
+to 1 and every flow type replaces its registration in a rolling upgrade, with no change in the host's code. **Every
+node runs 0.34 before any node runs 0.35**: a 0.33 node does not check the registered hash in its claims. 0.35 reads
+every flow state saved since 0.17.
+
+**BREAKING** for Rust code that builds `FlowState` by all its fields, or matches `FlowMsg` or `FlowState` exhaustively:
+add `removes_at: None`, or `..`, and an arm for `FlowMsg::Remove`. Record the contract snapshots of flows again
+(`CICADA_UPDATE_CONTRACTS=true`): each shows base version 1.
+
+### Changed
+
+- **BREAKING** `cicada-actors`: `FlowMsg` gains `Remove` (`{"type":"Remove"}`), and `FlowState` gains
+  `removes_at: Option<Timestamp>`, `removesAt` on the wire, written only when set and refused by the typed check on a
+  running or cancelling run (ADR 0101). `cicada_actors::flow::FLOW_VERSION` is 1, so the contract of every flow type
+  changes and replaces a registration of 0.34 or earlier at a node's start, by the version rule of ADR 0100; the host
+  raises nothing. A host or a worker of 0.34 does not know `Remove`: upgrade every node of a flow type before its flow
+  gets a keep. A message of 0.17 still in a mailbox at the upgrade fails its turn; a host `Continue` recovers the run.
+  Covered by `removes_at_belongs_to_ended_runs_and_round_trips`, `a_flow_has_its_version_and_cicadas_base_version`
+  and the contract fixture `tests/contracts/test.sign-up.json` of `cicada-actors`, the snapshots `e2e.flow.json` and
+  `flows.onboarding.json` of the sample service, and in `examples/tests/flow_onboarding.rs`
+  `an_upgraded_binary_takes_over_a_registration_of_0_17_and_finishes_its_run`, which replaces the test that the
+  registration of 0.17 kept a 0.18 binary out, and `an_upgraded_binary_replaces_a_registration_at_base_version_0`.
+- `cicada-actors`: the rustdoc of `FlowRun::key`, `FlowRun::start`, `start_in` and `start_child_in` says a key is safe
+  to repeat while its run exists: once the run is deleted or removed, the key starts a new run whose step keys repeat
+  the old ones.
+- `cicada-test`: `version_problem` no longer ends its same-version sentence with "(delete the snapshot to record a new
+  type)", which read oddly from the checks of references and fixtures; `check_contracts` still adds it for a snapshot.
+  `describe_changes` lists `version 1 -> 2` and `base version 0 -> 1` when they differ, so a raise without a schema
+  change no longer shows only the hashes. The check of the ready-made actors' references ends with "If the change is
+  meant, rewrite them with `CICADA_UPDATE_CONTRACTS=true`", also right for a changed doc comment.
 
 ### Added
 
@@ -24,6 +60,15 @@ breaks: the method has a default that fails with `Unsupported`.
   `push_log` until the container ends, with `Method::FollowLogs`, `Call::FollowLogs` and `fail_follows(name, kind)`,
   which breaks the open follows of a container. `futures-core` becomes a dependency of the crate. Covered by the
   fake's follow tests in `src/fake.rs` and the follow scenarios of the E2E class `ContainerDockerTest`.
+- `cicada-actors`: `Flow::keep(&self) -> Option<Duration>`, `None` by default (ADR 0101). With a keep, the turn that
+  sends the outcome to an actor route, or the turn that ends a run without a route, done, cancelled or failed, sends
+  the run `FlowMsg::Remove` due at the turn's time plus the keep, with the flow's retry policy, and saves that instant
+  as `removes_at`. A run whose route is a flow's (`Step::request_flow`) arms nothing: its caller's cleanup may still
+  send it `Cancel`, and it goes with its caller. A keep that would end after `MAX_INSTANT` arms nothing, and a
+  `Continue` never arms a removal. `Remove` stops the run (`Turn::stop`) with its descendants and their mailboxes,
+  without their cleanup, only when `removes_at` is set and due; otherwise it writes nothing. The saved instant decides,
+  also when the keep changes later, and a lost `Remove` (purged, or failed for good) leaves the run until it is deleted.
+  Covered by `crates/cicada-actors/tests/flow_keep.rs`.
 
 ## 0.34.0 — 2026-12-12
 

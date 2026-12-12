@@ -1,4 +1,5 @@
 {
+  "baseVersion": 1,
   "messages": {
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12,6 +13,13 @@
       "description": "Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it, unless it has a saved\nroute whose outcome is not sent yet: then it sends the outcome (ADR 0081). Sent by a host, it\ncancels the armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the\narmed one replays the flow, or its cleanup once the run is cancelling, and executes its next step.",
       "properties": {},
       "title": "Continue",
+      "type": "object"
+    },
+    "Remove": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Removes the ended run (ADR 0101): the run sends it to itself at [`FlowState::removes_at`], once its caller has\nits outcome, when its flow has a [`Flow::keep`]. When `removes_at` is set and the turn's time is at or after it,\nit stops the run ([`Turn::stop`]) with its descendants and their mailboxes, without their cleanup, and their\nwatchers get `Stopped`; otherwise, on a running or cancelling run, before its time, or on a run that never armed\none, it changes nothing. A host or a worker of 0.34 or earlier does not know it: upgrade them all first.",
+      "properties": {},
+      "title": "Remove",
       "type": "object"
     },
     "Reply": {
@@ -164,17 +172,17 @@
           },
           {
             "const": "done",
-            "description": "The flow returned its output after replaying every saved entry; the run keeps its state, the output included,\nuntil it is deleted, and ignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.",
+            "description": "The flow returned its output after replaying every saved entry; the run keeps its state, the output included,\nuntil it is deleted or removes itself ([`Flow::keep`]), and ignores `Continue`, `Reply` and `Cancel`, except to\nsend its outcome to a caller.",
             "type": "string"
           },
           {
             "const": "cancelled",
-            "description": "A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted, and ignores\n`Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.",
+            "description": "A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted or removes itself, and\nignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.",
             "type": "string"
           },
           {
             "const": "failed",
-            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted, and ignores `Continue`, `Reply` and\n`Cancel`, except to send its outcome to a caller: a new job needs a new run key.",
+            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores\n`Continue`, `Reply` and `Cancel`, except to send its outcome to a caller: a new job needs a new run key.",
             "type": "string"
           }
         ]
@@ -457,7 +465,7 @@
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the\nreplies it kept, the journal of its cleanup, how it ended: the output `O` of a done run, or the reason of a failed\none, and the caller's reply route with whether the outcome was sent.\n\nOn the wire: `{\"input\":{\"user\":\"u1\"},\"journal\":[{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\"}],\n\"status\":\"running\",\"armed\":\"m1\",\"replies\":[],\"cleanup\":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`\ndefault to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`\nare written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of\none cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are\nwritten only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome\nwas sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. Each entry of\nboth journals holds `at`, the store time of the turn that saved it, or that closed it for a wait, such as\n`{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\",\"at\":\"2026-12-08T10:00:00Z\"}`; it is written only when set, and an\nentry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A\ndecoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and\ndeadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name\nearlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,\nonly a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run\nwith a route has replied, and an ended run has an armed `Continue` only while its route waits for the outcome. The\nschema describes field types, presence, lengths, patterns and names; the checks across fields are typed checks, not\npart of it. A journal given at the create is trusted as progress: replay checks its order and result types against\nthe flow's code, not whether its effects happened.",
+    "description": "The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the\nreplies it kept, the journal of its cleanup, how it ended: the output `O` of a done run, or the reason of a failed\none, and the caller's reply route with whether the outcome was sent.\n\nOn the wire: `{\"input\":{\"user\":\"u1\"},\"journal\":[{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\"}],\n\"status\":\"running\",\"armed\":\"m1\",\"replies\":[],\"cleanup\":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`\ndefault to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`\nare written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of\none cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are\nwritten only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome\nwas sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,\nwhen an ended run removes itself, is written only when set (ADR 0101). Each entry of both journals holds `at`, the\nstore time of the turn that saved it, or that closed it for a wait, such as\n`{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\",\"at\":\"2026-12-08T10:00:00Z\"}`; it is written only when set, and an\nentry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A\ndecoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and\ndeadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name\nearlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,\nonly a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run\nwith a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only\nan ended run has a removal time. The schema describes field types, presence, lengths, patterns and names; the checks\nacross fields are typed checks, not part of it. A journal given at the create is trusted as progress: replay checks\nits order and result types against the flow's code, not whether its effects happened.",
     "properties": {
       "armed": {
         "description": "The id of the armed `Continue`; absent or null when none is armed, and on a done, cancelled or failed run\nunless its outcome is still to be sent.",
@@ -502,6 +510,14 @@
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
+      },
+      "removesAt": {
+        "description": "When the ended run removes itself; absent or null: never, and always on a running or cancelling run.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "replied": {
         "default": false,

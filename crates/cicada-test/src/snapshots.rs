@@ -70,7 +70,11 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
                     ),
                     r,
                 )),
-            },
+            }
+            .map(|(problem, r)| {
+                let hint = if same_versions(r, contract) { " (delete the snapshot to record a new type)" } else { "" };
+                (format!("{problem}{hint}"), r)
+            }),
             None => None,
         };
         match problem {
@@ -97,7 +101,7 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
 /// version and lowered neither. A raise is still a change to record (a snapshot) or to register (a node).
 ///
 /// - Both numbers equal and another hash: `billing.invoice: the contract changed and its version did not; raise
-///   VERSION to 2, or give the type a new name (delete the snapshot to record a new type)`.
+///   VERSION to 2, or give the type a new name`. [`check_contracts`] adds `(delete the snapshot to record a new type)`.
 /// - Either number lower: a sentence that names both pairs, as neither may go down.
 ///
 /// [`check_contracts`] refuses such a change also in update mode; the check of the ready-made actors' references and
@@ -109,8 +113,7 @@ pub fn version_problem(old: &Contract, new: &Contract) -> Option<String> {
         None
     } else if (old_v, old_b) == (new_v, new_b) {
         Some(format!(
-            "{name}: the contract changed and its version did not; raise VERSION to {}, or give the type a new name \
-             (delete the snapshot to record a new type)",
+            "{name}: the contract changed and its version did not; raise VERSION to {}, or give the type a new name",
             u64::from(old_v) + 1
         ))
     } else if new_v < old_v || new_b < old_b {
@@ -122,6 +125,11 @@ pub fn version_problem(old: &Contract, new: &Contract) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Whether `old` and `new` have the same version and base version.
+fn same_versions(old: &Contract, new: &Contract) -> bool {
+    (old.version(), old.base_version()) == (new.version(), new.base_version())
 }
 
 /// `version 2`, or `version 2 and base version 1` when the base version is not 0.
@@ -136,7 +144,9 @@ fn versions_pair(version: u32, base_version: u32) -> String {
     format!("version {version} and base version {base_version}")
 }
 
-/// What changed from `old` to `new`, one line per change.
+/// What changed from `old` to `new`, one line per change: the type name, the state schema, each message type added,
+/// removed or changed, and the version and the base version, such as `version 1 -> 2`; the hashes when nothing else
+/// differs.
 pub fn describe_changes(old: &Contract, new: &Contract) -> Vec<String> {
     let mut changes = Vec::new();
     if old.type_name() != new.type_name() {
@@ -154,6 +164,12 @@ pub fn describe_changes(old: &Contract, new: &Contract) -> Vec<String> {
             .filter(|(k, v)| new_m.get(*k).is_some_and(|n| n != *v))
             .map(|(k, _)| format!("message type changed: {k}")),
     );
+    if old.version() != new.version() {
+        changes.push(format!("version {} -> {}", old.version(), new.version()));
+    }
+    if old.base_version() != new.base_version() {
+        changes.push(format!("base version {} -> {}", old.base_version(), new.base_version()));
+    }
     if changes.is_empty() {
         changes.push(format!("contract hash changed: {} -> {}", old.hash(), new.hash()));
     }

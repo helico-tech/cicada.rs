@@ -102,8 +102,8 @@ fn check_references(dir: &Path, contracts: &[Contract], update: bool) -> Result<
         Ok(())
     } else if recordable {
         Err(format!(
-            "Contracts differ from their references:\n{}\nIf a change is meant and its version raised, rewrite them \
-             with {UPDATE_CONTRACTS_ENV}=true and commit them.",
+            "Contracts differ from their references:\n{}\nIf the change is meant, rewrite them with \
+             {UPDATE_CONTRACTS_ENV}=true and commit them.",
             problems.join("\n")
         ))
     } else {
@@ -205,6 +205,7 @@ fn a_renamed_field_of_the_state_of_the_supervisor_names_the_change() {
     let raised = renamed.versioned(2, 0);
     let error = check_references(dir.path(), std::slice::from_ref(&raised), false).unwrap_err();
     assert!(error.contains("state schema changed") && error.contains("CICADA_UPDATE_CONTRACTS=true"), "{error}");
+    assert!(error.contains("- version 1 -> 2"), "{error}");
     check_references(dir.path(), std::slice::from_ref(&raised), true).unwrap();
     assert_eq!(check_references(dir.path(), &[raised], false), Ok(()));
 }
@@ -230,6 +231,7 @@ fn a_changed_reference_at_the_same_version_fails_with_update_and_stays() {
         "{error}"
     );
     assert!(!error.contains("CICADA_UPDATE_CONTRACTS"), "{error}");
+    assert!(!error.contains("snapshot"), "a reference is no snapshot: {error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
@@ -252,6 +254,8 @@ fn a_reworded_doc_comment_of_the_topic_fails_and_the_update_writes_the_new_text(
     let dir = folder_with(&topic);
     let error = check_references(dir.path(), std::slice::from_ref(&reworded), false).unwrap_err();
     assert!(error.contains("cicada.topic") && error.contains("a description (doc comment) changed"), "{error}");
+    assert!(error.contains("If the change is meant, rewrite them with CICADA_UPDATE_CONTRACTS=true"), "{error}");
+    assert!(!error.contains("version raised"), "no version to raise for a description: {error}");
 
     check_references(dir.path(), std::slice::from_ref(&reworded), true).unwrap();
     let rewritten = std::fs::read_to_string(dir.path().join("cicada.topic.json")).unwrap();

@@ -116,6 +116,7 @@ fn a_changed_contract_fails_naming_every_change() {
     for expected in [
         "snap",
         "- state schema changed",
+        "- version 1 -> 2",
         "- message type added: Pong",
         "- message type removed: Reset",
         "- message type changed: Ping",
@@ -206,6 +207,7 @@ fn a_raised_base_version_is_named_and_recorded() {
     check_contracts(dir.path(), &[v1()], false).unwrap();
     let text = check_contracts(dir.path(), &[v1().versioned(1, 1)], false).unwrap_err();
     assert!(text.contains("the contract changed with version 1 and base version 1; run with"), "{text}");
+    assert!(text.contains("- base version 0 -> 1") && !text.contains("hash changed"), "a raise only: {text}");
     check_contracts(dir.path(), &[v1().versioned(1, 1)], true).unwrap();
     assert!(snapshot(&dir).contains("\"baseVersion\": 1"), "{}", snapshot(&dir));
 }
@@ -229,6 +231,7 @@ fn version_problem_follows_the_rule() {
     assert_eq!(version_problem(&v1, &v1), None, "an equal hash");
     assert_eq!(version_problem(&v1, &v1.clone().versioned(1, 0)), None, "the defaults");
     assert!(version_problem(&v1, &v2).unwrap().contains("raise VERSION to 2"));
+    assert!(!version_problem(&v1, &v2).unwrap().contains("snapshot"), "also for references and fixtures");
     assert!(version_problem(&v1.clone().versioned(7, 0), &v2.clone().versioned(7, 0)).unwrap().contains("to 8"));
     assert_eq!(version_problem(&v1, &v2.clone().versioned(2, 0)), None, "a raise");
     assert_eq!(version_problem(&v1, &v2.clone().versioned(1, 1)), None, "a raised base");

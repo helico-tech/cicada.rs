@@ -17,7 +17,7 @@ landed: it raises `cicada_actors::flow::FLOW_VERSION`.
 - [x] 3. **Remove.** Decision 4: `Remove` stops the run only when `removes_at` is set and due; otherwise nothing.
   Decision 7: the rustdoc of `FlowRun::key`, `start`, `start_in` and `start_child_in`. Verify: tests for every
   scenario of "Remove acts only when it is due" and "Started again after the removal".
-- [ ] 4. **Upgrade and snapshots.** Decision 8: rewrite the snapshots the design names with
+- [x] 4. **Upgrade and snapshots.** Decision 8: rewrite the snapshots the design names with
   `CICADA_UPDATE_CONTRACTS=true` (each shows base version 1); change the 0.17 test in
   `examples/tests/flow_onboarding.rs` so a binary of this release takes over the registration of 0.17 and finishes the
   old run after a host `Continue`, and add a test that a registration at base version 0 is replaced. If a saved state

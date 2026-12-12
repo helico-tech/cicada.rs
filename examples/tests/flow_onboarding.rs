@@ -1,16 +1,17 @@
-//! Example 13: the onboarding as a durable flow; and its type name next to a registration of 0.17 (ADR 0044).
+//! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17 and
+//! 0.34 (ADR 0101).
 
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::RegisterContractResult;
 use cicada::{Store, time};
 use cicada_actors::JournalEntry;
-use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Step};
+use cicada_actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_examples::flow_onboarding::{COOL_OFF, OnboardingFlow, OnboardingInput, onboarding};
 use cicada_examples::steps::{OnboardingServices, ServiceError};
 use cicada_test::{TestActors, TokioClock, default_start};
@@ -153,76 +154,77 @@ async fn a_step_that_fails_on_every_attempt_ends_the_run_failed_keeping_the_comm
     assert!(workspace.iter().all(|c| *c == "workspace flows.onboarding/bob/provision-workspace"), "one key: {calls:?}");
 }
 
-/// The code of `flows.onboarding` under a new type name, as a host of 0.18.0 registers it next to a pinned binary of
-/// 0.17 that keeps hosting `flows.onboarding` (ADR 0044, "Upgrade and staged rollout").
-struct OnboardingV2(OnboardingFlow<FakeServices>);
-
-impl Flow for OnboardingV2 {
-    const TYPE: &'static str = "flows.onboarding-v2";
-    type Input = OnboardingInput;
-    type Output = String;
-
-    fn retry() -> RetryPolicy {
-        OnboardingFlow::<FakeServices>::retry()
-    }
-
-    fn run(
-        &self,
-        step: &mut Step,
-        input: OnboardingInput,
-    ) -> impl Future<Output = Result<String, HandlerError>> + Send {
-        self.0.run(step, input)
-    }
-}
-
 /// The contract of `flows.onboarding` as 0.17 registered it: the snapshot of the sample service at 0.17.4.
 fn contract_of_0_17() -> Contract {
     let json = serde_json::from_str(include_str!("fixtures/flows.onboarding-0.17.json")).unwrap();
     Contract::from_json(&json).unwrap()
 }
 
-/// The flow wire changed in 0.18.0, so every hosted flow's contract did. A state saved by 0.17 decodes with 0.18.0,
-/// but that does not make the registrations compatible: a binary of 0.18.0 that hosts `flows.onboarding` does not start
-/// against the registration of 0.17. The same code under a new type name registers on its own and runs next to it,
-/// while the old registration and the old run stay as they were, for the pinned old binary.
-#[tokio::test(start_paused = true)]
-async fn a_new_type_name_runs_next_to_a_registration_of_0_17_that_an_upgraded_binary_cannot_host() {
+/// The contract of `flows.onboarding` as 0.34 registered it, at base version 0: the snapshot of the sample service at
+/// 0.34.0.
+fn contract_of_0_34() -> Contract {
+    let json = serde_json::from_str(include_str!("fixtures/flows.onboarding-0.34.json")).unwrap();
+    Contract::from_json(&json).unwrap()
+}
+
+/// A store where an earlier release registered `flows.onboarding` with `old` and saved bob's run as `saved`, after its
+/// first step: a binary of this release takes the registration over, as Cicada's base version of flows went up (ADR
+/// 0101), and finishes the old run after a host `Continue`, without running its saved step again. The old contract is
+/// refused from then on, so a node that still has it claims no more turns of the type.
+async fn an_upgraded_binary_takes_over(old: Contract, saved: serde_json::Value) {
+    assert_eq!((old.version(), old.base_version()), (1, 0), "a registration before base versions went up");
     let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
     let manage = ActorSystem::builder(store.clone()).build();
-    assert!(matches!(
-        manage.register_contract(&contract_of_0_17()).await.unwrap(),
-        RegisterContractResult::Registered(_)
-    ));
-    let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null,
-        "journal": [{"kind": "step", "id": "create-account", "result": "acc-1"}]});
+    assert!(matches!(manage.register_contract(&old).await.unwrap(), RegisterContractResult::Registered(_)));
     let old_run = bob().address().unwrap();
     manage.create_actor(&old_run, saved.clone()).await.unwrap();
-    let decoded: State = serde_json::from_value(saved.clone()).unwrap();
+    let decoded: State = serde_json::from_value(saved).unwrap();
     assert_eq!(decoded.result::<String>("create-account").unwrap().unwrap(), "acc-1", "the old state decodes");
 
     let services = FakeServices::default();
-    let upgraded =
+    let node =
         ActorSystem::builder(store.clone()).host(FlowActor::new(OnboardingFlow { services: services.clone() })).build();
-    assert!(upgraded.initialize().await.is_err(), "the old name keeps the contract of 0.17");
-
-    let flow = OnboardingV2(OnboardingFlow { services: services.clone() });
-    let node = ActorSystem::builder(store.clone()).host(FlowActor::new(flow)).build();
     node.initialize().await.unwrap();
-    let run = FlowRun::<OnboardingV2>::named("bob");
-    node.create(&run, &FlowState::<_>::new(OnboardingInput { email: "bob@example.test".into() })).await.unwrap();
-    node.send(&run, FlowMsg::Continue).await.unwrap();
+    let new = contract_of::<FlowActor<OnboardingFlow<FakeServices>>>().unwrap();
+    assert_eq!((new.version(), new.base_version()), (1, cicada_actors::flow::FLOW_VERSION));
+    let types = manage.types().await.unwrap();
+    let registered = types.iter().find(|t| t.name().as_str() == "flows.onboarding").unwrap();
+    assert_eq!(registered.contract.hash(), new.hash(), "the registration is replaced");
+    assert!(
+        matches!(manage.register_contract(&old).await.unwrap(), RegisterContractResult::Conflict { .. }),
+        "the old contract is refused"
+    );
+
+    node.send(&bob(), FlowMsg::Continue).await.unwrap();
     for _ in 0..2 {
         while node.run_due_turns(10).await.unwrap() > 0 {}
         tokio::time::advance(COOL_OFF).await;
     }
-    let done: State =
-        serde_json::from_value(node.get_actor(&run.address().unwrap()).await.unwrap().unwrap().state).unwrap();
-    assert_eq!(done.status, FlowStatus::Done);
-    assert!(services.calls().iter().all(|c| c.contains("flows.onboarding-v2/bob/")), "{:?}", services.calls());
-
-    assert!(
-        matches!(manage.register_contract(&contract_of_0_17()).await.unwrap(), RegisterContractResult::Registered(_)),
-        "the registration of 0.17 stays"
+    let done: State = serde_json::from_value(node.get_actor(&old_run).await.unwrap().unwrap().state).unwrap();
+    assert_eq!((done.status, done.output.as_deref()), (FlowStatus::Done, Some("ws-1")));
+    assert_eq!(
+        services.calls(),
+        ["welcome flows.onboarding/bob/send-welcome", "workspace flows.onboarding/bob/provision-workspace"],
+        "the saved account is not created again"
     );
-    assert_eq!(manage.get_actor(&old_run).await.unwrap().unwrap().state, saved, "the old run is untouched");
+}
+
+/// The flow wire changed in 0.18.0, and the registration of 0.17 stayed in the way of an upgraded binary of the same
+/// type name until Cicada's base version of flows went up in 0.35.0: since then a binary of this release takes it over
+/// and finishes a run that 0.17 saved.
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_binary_takes_over_a_registration_of_0_17_and_finishes_its_run() {
+    let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null,
+        "journal": [{"kind": "step", "id": "create-account", "result": "acc-1"}]});
+    an_upgraded_binary_takes_over(contract_of_0_17(), saved).await;
+}
+
+/// Scenario: An upgrade. A registration of 0.34, at base version 0, is replaced by a binary of this release, and the
+/// run that 0.34 saved runs on.
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_binary_replaces_a_registration_at_base_version_0() {
+    let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null, "replies": [],
+        "cleanup": [], "journal": [{"kind": "step", "id": "create-account", "result": "acc-1",
+        "at": "2026-12-12T10:00:00Z"}]});
+    an_upgraded_binary_takes_over(contract_of_0_34(), saved).await;
 }
