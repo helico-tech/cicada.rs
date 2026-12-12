@@ -11,10 +11,11 @@ moves: a correction is a new version.
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
 after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
-stored without `delta` events. A run on a Git checkout can give back its changes as one patch against the commit. The
-store side of projections (ADR 0102): both SQL stores gain the additive migration 14. Nothing public uses it yet.
-**Every node runs 0.36.3 before any node declares a projection**: a node of an earlier version deletes an actor without
-its projection data.
+stored without `delta` events. A run on a Git checkout can give back its changes as one patch against the commit.
+Projections (ADR 0102): an app declares a function from one actor to rows, every node with a store that declares it
+keeps the rows current soon after each commit, and the app reads them in pages; both SQL stores gain the additive
+migration 14 for them. **Every node runs 0.36.3 before any node declares a projection**: a node of an earlier version
+deletes an actor without its projection data.
 
 ### Added
 
@@ -87,6 +88,33 @@ its projection data.
   `committed_and_loose_changes_come_back_as_one_patch` to `a_stop_during_the_step_kills_its_git`), the `changes` tests
   of `crates/cicada-agents/src/end.rs`, `tests/run.rs` and `tests/spec.rs`, and the E2E step
   `a_run_gives_back_its_changes_as_a_patch` of `AgentRunDockerTest`.
+- `cicada`: projections (ADR 0102), in the new module `cicada::projection`. A `Projection` names its `NAME`, `VERSION`
+  (from 1), `FILTERS` (top-level string fields of a row), its `Row` type, its source types (`sources`) and `rows`, an
+  async function from a `SourceActor` (address, state, version, creation time, parent and labels) to `Rows` (`row(key,
+  ord, row)`). `ActorSystemBuilder::project` declares it; `initialize` refuses a name or filter the store's bounds
+  refuse, `VERSION` 0, a source that is no type name and a name declared twice. A started node runs one runner per
+  declared projection, also when it hosts none of the source types: a scan at start, after every `Resync` and every 60
+  seconds replaces, one actor at a time, the rows of every source actor whose rows were not made from its current
+  snapshot, and completes the version once a scan went through all its pages with no actor failing, which removes the
+  older versions; between pages and while idle it does the change hints already received, each address once. `rows`
+  runs in a task of its own for at most 60 seconds; an error, a panic, a time-out, rows the store refuses or an actor
+  it reads as corrupt keep the actor's old rows and are tried again after 1 second, doubling to 5 minutes, and a
+  failing actor keeps the version from completing. A store error ends the work under way, and a scan follows after the
+  same back-off. A node whose version is below a complete one stops and writes nothing. `ActorSystem::stop` ends the
+  runners and aborts the call of `rows` under way. `ActorSystem::rows::<P>()` reads the highest complete version, any
+  node's, or `P::VERSION` as far as it is built: `.filter(name, value)` on declared filters, `.descending()`,
+  `.after(cursor)`, `.limit(n)` (1 to 1,000, default 100), and `.page()` gives `RowsPage { version, complete, items,
+  next }` of `ProjectedRow { source, key, ord, row }`, or a `RowsError` (`Invalid`, `VersionChanged` for a cursor of
+  another version, `Store`). `ActorSystem::projections()` gives a `ProjectionStatus` per declared projection: its
+  version, the served version, `Building`, `Complete` or `Stopped`, the actors the last scan found behind, the failing
+  ones with their error and next try, and the time of the last scan. `TestActors::run_until_idle` runs a scan of each
+  declared projection once the turns are idle, until a scan does nothing; a failing actor waits out its back-off on
+  virtual time. The pool warning counts one connection per declared projection, also on a node without hosted types.
+  Covered by `src/tests/runtime/projections.rs`, `src/tests/projection_reads.rs` (memory, SQLite and PostgreSQL) and
+  `tests/projections.rs`.
+- `cicada-app`: `App::project(p)` declares a projection on the node of `serve` and of a `worker` on the store, also
+  under `--types none`; a worker over HTTP runs none. `serve` and `worker` refuse, before they open the store and with
+  exit code 2, a projection whose source type no `App::host` names. Covered by `tests/projections.rs`.
 
 ### Changed
 

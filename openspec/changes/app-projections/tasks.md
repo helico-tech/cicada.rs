@@ -23,7 +23,7 @@ must be on `main` first; drop their `allow(dead_code)` as this change calls them
 - [x] 5. **Status and tests.** Decisions 6 and 7: `system.projections()` with `ProjectionStatus`; `TestActors` running
   the scans in `run_until_idle`, declared through `TestActorsBuilder::with`. Verify: "The status", "Rows after the
   turns", "A failing actor in a test".
-- [ ] 6. **Rustdoc, changelog, handoff and finishing checks.** The rustdoc of decisions 5 and the Breakage section
+- [x] 6. **Rustdoc, changelog, handoff and finishing checks.** The rustdoc of decisions 5 and the Breakage section
   (`ActorSystem`'s "send-only" line, `--types none`'s help, `CICADA_UPDATE_CLI=true` for `docs/reference/cli.md`). An
   `Added` entry. `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `CICADA_PG_URL=… cargo test --workspace`; `cargo check -p cicada` and `-p
