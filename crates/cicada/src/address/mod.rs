@@ -8,6 +8,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 pub use actor_ref::{ActorRef, RefBinding};
 
@@ -155,6 +156,41 @@ impl ActorAddress {
     pub fn has_prefix(&self, prefix: &str) -> bool {
         self.value.starts_with(prefix)
     }
+
+    /// A short, stable key for a child of this actor, from this address and a `name` the parent chooses (ADR 0099):
+    /// the same address and name give the same key on every node and after every restart, so a turn that runs again
+    /// reaches the same child.
+    ///
+    /// The key is the first 60 bits of SHA-256 over the UTF-8 bytes of [`Self::as_str`], one `0x00` byte and the UTF-8
+    /// bytes of `name`, written as 12 characters of lower-case base32 (`a-z2-7`), most significant bits first. The
+    /// rule never changes; `fixtures/canonical.json` holds cases for other implementations. Any name is taken, an empty
+    /// one too, and the key needs no percent-encoding.
+    ///
+    /// Keys of one type share one space: two children of a type collide with a chance of about n²/2⁶¹, one in two
+    /// million at a million children. A collision across parents rejects the commit when both are made as children
+    /// (ADR 0019); an independent create with a colliding key reaches the other actor, and two names of one parent
+    /// that collide reach one child. The name must be unique across every life of this address: after a delete and a
+    /// create the same name gives the same key, so it holds something unique to the work, not a counter that restarts.
+    ///
+    /// ```
+    /// use cicada::ActorAddress;
+    ///
+    /// let parent = ActorAddress::parse("runs.run/monorepo-5924").unwrap();
+    /// let key = parent.child_key("triage-3");
+    /// assert_eq!(key.len(), 12);
+    /// assert_eq!(key, parent.child_key("triage-3"));
+    /// assert_ne!(key, parent.child_key("triage-4"));
+    /// ```
+    pub fn child_key(&self, name: &str) -> String {
+        const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+        let digest = Sha256::new()
+            .chain_update(self.value.as_bytes())
+            .chain_update([0u8])
+            .chain_update(name.as_bytes())
+            .finalize();
+        let bits = u64::from_be_bytes(digest[..8].try_into().expect("a SHA-256 digest has 32 bytes")) >> 4;
+        (0..12).rev().map(|i| char::from(ALPHABET[((bits >> (5 * i)) & 31) as usize])).collect()
+    }
 }
 
 impl fmt::Display for ActorAddress {
@@ -253,5 +289,47 @@ mod tests {
         let a = ActorAddress::of(&name("cleanup"), ActorAddress::SINGLETON_KEY).unwrap();
         assert_eq!(a.as_str(), "cleanup/_");
         assert!(ActorAddress::of(&name("x"), "").is_err());
+    }
+
+    fn is_child_key(key: &str) -> bool {
+        key.len() == 12 && key.bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    }
+
+    #[test]
+    fn a_child_key_is_twelve_base32_characters_and_the_same_for_the_same_input() {
+        let parent = ActorAddress::parse("runs.run/monorepo-5924").unwrap();
+        let key = parent.child_key("triage-3");
+        assert!(is_child_key(&key), "{key}");
+        assert_eq!(key, ActorAddress::parse("runs.run/monorepo-5924").unwrap().child_key("triage-3"));
+        assert_ne!(key, parent.child_key("triage-4"));
+        assert_ne!(key, ActorAddress::parse("runs.run/monorepo-5925").unwrap().child_key("triage-3"));
+        assert_ne!(key, ActorAddress::parse("runs.other/monorepo-5924").unwrap().child_key("triage-3"));
+        for odd in ["", "\0", "a\0b", "a/b", "ü✓"] {
+            let k = parent.child_key(odd);
+            assert!(is_child_key(&k), "{odd:?}: {k}");
+            assert_ne!(k, key, "{odd:?}");
+        }
+        assert_ne!(parent.child_key(""), parent.child_key("\0"));
+        // The NUL ends the address: moving a character across it gives another input.
+        let a = ActorAddress::parse("t/ab").unwrap();
+        let b = ActorAddress::parse("t/a").unwrap();
+        assert_ne!(a.child_key("c"), b.child_key("bc"));
+    }
+
+    #[test]
+    fn a_ref_with_one_string_field_takes_a_child_key_unchanged() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct Run {
+            id: String,
+        }
+        impl ActorRef for Run {
+            const TYPE: &'static str = "runs.run";
+            type Message = ();
+        }
+        let key = ActorAddress::parse("runs.run/monorepo-5924").unwrap().child_key("triage-3");
+        let address = Run { id: key.clone() }.address().unwrap();
+        assert_eq!(address.key(), key);
+        assert_eq!(address.name(), key);
+        assert_eq!(RefBinding::<Run>::new().unwrap().from_address(&address).unwrap().id, key);
     }
 }
