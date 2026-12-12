@@ -13,6 +13,10 @@ The code review of `container-follow` (2026-12-12) found small faults in `follow
 - Not the cursor's `Counter`: keeping only the current second's count gives wrong cursors when Docker's stamps of
   stdout and stderr go back (the design review of `agent-transcripts`); one entry per second is a small cost.
 
+## Decided
+
+In the change loop on 2026-12-12, under the owner's standing yes: `.fuse()` and the rustdoc (`design.md`).
+
 ## Order
 
 After `agent-transcript-route`. Before `agent-inputs`.
