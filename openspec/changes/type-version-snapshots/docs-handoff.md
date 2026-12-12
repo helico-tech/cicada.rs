@@ -109,5 +109,5 @@ None.
 
 ## Status
 
-Ran `cargo test -p cicada-examples --test docs` and `--test skill`, and `cargo test -p cicada-examples --doc`: all
-pass without prose changes. All prose above is proposed text; nothing written in protected files.
+Ran `cargo test -p cicada-examples --test docs` and `--test skill`, and `cargo test --workspace` with PostgreSQL
+(4524 passed, 0 failed; the doctests of the guides included): all pass without prose changes. All prose above is proposed text; nothing written in protected files.

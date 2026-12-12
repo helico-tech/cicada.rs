@@ -29,6 +29,6 @@ Built only after `type-versions` landed: it uses `Actor::VERSION`, `Actor::BASE_
   says the version rule refused a replace and the detail names the rule. `TypeView.version` gets the bound of 1 in its
   schema (`#[schemars(range(min = 1))]`), and `docs/openapi.json` is regenerated with `CICADA_UPDATE_OPENAPI=true`.
   Verify: `cargo test -p cicada-axum`.
-- [ ] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
+- [x] 6. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test -p cicada-examples --doc`; `cargo test --workspace`; `openspec validate type-version-snapshots
   --strict`; commit.
