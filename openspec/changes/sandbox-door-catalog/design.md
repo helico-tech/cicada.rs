@@ -7,18 +7,23 @@ the secret store the key comes from. Nothing starts a door yet: `sandbox-door-co
 ## Decisions
 
 1. **The catalog's LLM section.** `CatalogConfig.llm: Option<LlmConfig>`, with public fields, serde: `image` (an
-   `ImageConfig` of its own, so a spec cannot name the door's image as its agent; its name checked with
-   `check_runtime_name` as the agents' images are), `upstream`, `keySecret` (the secret's name, not empty),
-   `egressNetwork` (an existing Docker network with a route out, the operator's; not empty, `check_runtime_name`),
-   `models` (`BTreeMap<String, ModelPrices>`: each model's prices per million input, output, 5-minute and 1-hour
-   cache-write and cache-read tokens, per server-tool request, and its `contextTokens`), `defaultModel` (a key of
-   `models`), `betas`, `budget` (`LlmBudget`: `default` and `max`, USD), and `doorLimits` (`DoorLimits`: `cpuMillis`
-   and `memoryBytes` of the door's container: 500 and 256 MiB by default, at least 100 and 64 MiB; round 2, note 3).
-   No server tools: `sandbox-door-egress` adds them with their exit marks. Amounts are written as JSON numbers in USD,
-   as in `door.json`, in the catalog and in `Resolved`'s journal, read exactly by the door's own `decimal` (at most 6
-   places), and kept as whole micro-dollars (`u64`), so `CatalogConfig` and `Resolved` keep `Eq` (round 1, note 2);
-   they are written as the micro-dollars divided by 1e6, never multiplied by 1e-6, which gives extra places that
-   `decimal` refuses and a journal entry that does not decode (round 2, note 4).
+   `ImageConfig` of its own, so a spec cannot name the door's image as its agent; checked as `Catalog::new` checks the
+   agents' images: a `reference` that is not empty, and a `runtime`, when set, by `check_runtime_name`; round 3, B1),
+   `upstream`, `keySecret` (the secret's name: one or more of `[A-Za-z0-9._-]`, not `.` or `..`, the name rule of
+   `FolderSecrets`, so a catalog that loads names a secret the shipped store can read; round 3, note 2), `egressNetwork`
+   (an existing Docker network with a route out, the operator's: Docker's network-name rule,
+   `[A-Za-z0-9][A-Za-z0-9_.-]*`, with an error that names the network; round 3, note 1), `models` (`BTreeMap<String,
+   ModelPrices>`, keyed by full model IDs as the API names them, not aliases such as `opus`, which the door would
+   refuse; each model's prices per million input, output, 5-minute and 1-hour cache-write and cache-read tokens, per
+   server-tool request, and its `contextTokens`), `defaultModel` (a key of `models`), `betas`, `budget` (`LlmBudget`:
+   `default`, USD, above 0; `sandbox-door-usage` adds an optional `max` with its reader; round 3, note 4), and
+   `doorLimits` (`DoorLimits`: `cpuMillis` and `memoryBytes` of the door's container: 500 and 256 MiB by default, at
+   least 100 and 64 MiB; round 2, note 3). No server tools: `sandbox-door-egress` adds them with their exit marks.
+   Amounts are written as JSON numbers in USD, as in `door.json`, in the catalog and in `Resolved`'s journal (their
+   schemas say `number`, `schemars(with = "f64")`; round 3, note 3), read exactly by the door's own `decimal` (at most 6
+   places), and kept as whole micro-dollars (`u64`), so `CatalogConfig` and `Resolved` keep `Eq` (round 1, note 2); they
+   are written as the micro-dollars divided by 1e6, never multiplied by 1e-6, which gives extra places that `decimal`
+   refuses and a journal entry that does not decode (round 2, note 4).
 
 2. **One check, the door's.** `ResolvedLlm::check` makes the `DoorFile` the section gives (a placeholder token) and runs
    the door's own check on it, its upstream URL rule included, and checks that `model` is one of the priced models and
@@ -29,13 +34,15 @@ the secret store the key comes from. Nothing starts a door yet: `sandbox-door-co
    Docker when the catalog loads.
 
 3. **Carried in `Resolved`, built checked.** `Resolved.llm: Option<ResolvedLlm>` (`serde(default)`): the door's image,
-   upstream, key secret, egress network, prices, betas, budget (the catalog's `default`; `sandbox-door-usage` adds a
-   spec's own), door limits, and `model`. `ResolvedLlm` is `#[non_exhaustive]` and built by `ResolvedLlm::new(config:
-   &LlmConfig, model: &str) -> Result<ResolvedLlm, LlmError>`, which runs the check and takes the image, the budget's
-   `default` and the model's prices from the config, so a host's own `RunPolicy` builds it from an `LlmConfig` as the
-   catalog does (round 1, B2; round 2, note 3). The `check` step journals it as it journals `Resolved`, so a run keeps
-   the section it started with. `sandbox-door-container` marks the runs it sets up (`Setup.door`), so a run saved by
-   this change alone replays without a door step (round 2, note 1).
+   upstream, key secret, egress network, the prices of every model of the catalog's section (the door lets through only
+   priced models, and Claude Code's subagent asks another model than the main one; the budget bounds them all; round 3,
+   B2), betas, budget (the catalog's `default`; `sandbox-door-usage` adds a spec's own), door limits, and `model`.
+   `ResolvedLlm` is `#[non_exhaustive]` and built by `ResolvedLlm::new(config: &LlmConfig, model: &str) ->
+   Result<ResolvedLlm, LlmError>`, which runs the check and takes the image, the budget's `default` and every model's
+   prices from the config, with `model` as the main model, so a host's own `RunPolicy` builds it from an `LlmConfig` as
+   the catalog does (round 1, B2; round 2, note 3). The `check` step journals it as it journals `Resolved`, so a run
+   keeps the section it started with. `sandbox-door-container` marks the runs it sets up (`Setup.door`), so a run saved
+   by this change alone replays without a door step (round 2, note 1).
 
 4. **The model the agent runs** (round 1, B1). `model` is the spec's, or the catalog's `defaultModel` when the spec
    names none; `AgentContainer::inputs` writes `Resolved.llm.model` into the run file, and the spec's model only for a
@@ -62,22 +69,25 @@ the secret store the key comes from. Nothing starts a door yet: `sandbox-door-co
    run, is `sandbox-door-container`'s, the change that reads it (round 2, note 5).
 
 7. **The documented catalog** (the findings of `sandbox-door`'s reviews): the rustdoc example and the handoff give
-   each model's highest price tier (long context included), the ten betas of `sandbox-door/recording.md`, the models
+   each model's highest price tier (long context included), the ten betas of
+   `openspec/changes/archive/2026-12-12-sandbox-door/recording.md`, the models
    Claude Code picks, the subagent's `haiku` included, and say that every request asks `max_tokens` 128,000, which the
    budget's worst case uses.
 
 ## Tests
 
-`Catalog::new`: an `llm` section loads into `ResolvedLlm`; no model, a `contextTokens` of 0, a `default` above `max`, a
+`Catalog::new`: an `llm` section loads into `ResolvedLlm`; no model, a `contextTokens` of 0, a budget of 0, a
 `defaultModel` not in `models`, a bad upstream URL, an empty beta or limits under their floors fail with the cause;
-amounts with 7 places fail; an empty `keySecret` or `egressNetwork`, or a door image name `check_runtime_name` refuses,
-fails; every amount of 6 places up to $1,000 survives `Resolved`'s JSON exactly (a proptest). `ResolvedLlm::new` refuses
-a model without a price. Runs on the fake runtime: a `claudeCode` spec without `llm` ends `refused` (`llm.missing`) from
-the run's check; a host policy's deserialized bad `ResolvedLlm` ends `refused` (`llm.invalid`); an unlisted model is
-refused (`llm.model`); a spec without a model gets `defaultModel`, and its run file names it; a `command` spec under a
-catalog with `llm`, or under a host policy that answers a bad `llm`, runs with none and is not refused; a journal
-checked before the upgrade replays without `llm` and its run file names the spec's model. `FolderSecrets`: a file read,
-a missing one `None`, a bad name an error; `Secret`'s `Debug` shows no bytes.
+amounts with 7 places fail; a `keySecret` outside the secret-name rule (as `anthropic/key`), an `egressNetwork` outside
+Docker's rule, a door image with an empty `reference` or a `runtime` `check_runtime_name` refuses, fails; a
+`ResolvedLlm` carries every model's prices, its `model` the main one; every amount of 6 places up to $1,000 survives
+`Resolved`'s JSON exactly (a proptest). `ResolvedLlm::new` refuses a model without a price. Runs on the fake runtime: a
+`claudeCode` spec without `llm` ends `refused` (`llm.missing`) from the run's check; a host policy's deserialized bad
+`ResolvedLlm` ends `refused` (`llm.invalid`); an unlisted model is refused (`llm.model`); a spec without a model gets
+`defaultModel`, and its run file names it; a `command` spec under a catalog with `llm`, or under a host policy that
+answers a bad `llm`, runs with none and is not refused; a journal checked before the upgrade replays without `llm` and
+its run file names the spec's model. `FolderSecrets`: a file read, a missing one `None`, a bad name an error; `Secret`'s
+`Debug` shows no bytes.
 
 ## Breakage
 
@@ -102,3 +112,9 @@ checked, and gives no door; a catalog without `llm` leads to `llm.missing` whate
 by this change alone replay without a door (`Setup.door` in `sandbox-door-container`); the upgrade's scenario and guide;
 the types named, `ResolvedLlm::new(config, model)`, the image's name and empty names checked; micro-dollars divided by
 1e6; `with_secrets` moved to `sandbox-door-container`; the untestable "without blocking for long" left to the rustdoc.
+
+Round 3 (`sandbox-door-catalog.design.3`, not yet): B1 the door image checked as the agents' (`reference` not empty,
+`runtime` by `check_runtime_name`); B2 `ResolvedLlm` carries every model's prices, `model` only the main one. Notes
+taken: Docker's network-name rule for `egressNetwork`, the secret-name rule for `keySecret`, the amounts' schemas and
+the existing `claudeCode` test's catalog (tasks), `max` left to `sandbox-door-usage`, the recording's path and full
+model IDs. No round 4: each fix is a line.

@@ -4,8 +4,8 @@
 
 The catalog SHALL hold an optional LLM section (the door's own image, upstream, key secret, egress network, models with
 prices, default model, betas, budget and door limits), checked when the catalog is made by the door's own check of the
-`door.json` it gives, and carried to the run in `Resolved.llm` with the model the agent runs; a spec whose `model` is
-not one of its models SHALL be refused, and a spec without a model SHALL run the default model.
+`door.json` it gives, and carried to the run in `Resolved.llm` with every model's prices and the model the agent runs; a
+spec whose `model` is not one of its models SHALL be refused, and a spec without a model SHALL run the default model.
 
 #### Scenario: An unlisted model
 
@@ -19,9 +19,9 @@ not one of its models SHALL be refused, and a spec without a model SHALL run the
 
 #### Scenario: A bad LLM section
 
-- **WHEN** the catalog's `llm` has no model, a model's `contextTokens` of 0, a budget `default` above its `max`, a
-  `defaultModel` that is not one of its models, door limits under their floors, or an upstream the door's URL rule
-  refuses
+- **WHEN** the catalog's `llm` has no model, a model's `contextTokens` of 0, a budget of 0, a key secret's name the
+  folder store refuses, an egress network's name Docker refuses, a `defaultModel` that is not one of its models, door
+  limits under their floors, or an upstream the door's URL rule refuses
 - **THEN** making the catalog fails with the cause
 
 #### Scenario: Exact amounts
