@@ -11,7 +11,7 @@ node.
 - **WHEN** a run of a `command` spec with an output schema ends with exit 0, `end.json` `completed` and a valid
   `result.json`
 - **THEN** the run answers `completed` with the result, the usage, the session, the output store's key and `lastSeq`,
-  and the container is removed
+  and the container, keyed by the run's saved random id, is removed
 
 #### Scenario: A refused spec
 
@@ -20,8 +20,19 @@ node.
 
 #### Scenario: A result the agent changed
 
-- **WHEN** `end.json` says `completed` but `result.json` does not match the schema
-- **THEN** the run answers `invalidOutput`
+- **WHEN** `end.json` says `completed` but `result.json` does not match the schema, holds a NUL character, or is over
+  64 KiB
+- **THEN** the run answers `invalidOutput`, and the run's commit succeeds
+
+#### Scenario: No answer from the policy or the store
+
+- **WHEN** the policy answers `Unavailable`, or the output store fails when the run reads `/out`
+- **THEN** the run answers `notStarted`, or `failed` with the reason `outputs`
+
+#### Scenario: A reused run key
+
+- **WHEN** a run ends, is deleted, and a new run with the same key runs whose container writes no `end.json`
+- **THEN** the new run answers `failed` and reads nothing of the old run's outputs
 
 #### Scenario: Ends of the container
 
@@ -46,15 +57,26 @@ with the spec's files under `/in`.
 
 ### Requirement: Pools and cancel
 
-A run with pools SHALL hold a permit and a place for the container's life and pin it to the place's node; a cancelled
-run SHALL remove its container and give both back.
+A run with pools SHALL hold a permit and a place for the container's life and pin it to the place's node, with the
+pools saved in its journal at its start; a cancelled run SHALL stop its container and give both back after its end.
 
 #### Scenario: A placed run
 
 - **WHEN** a host gives a permit pool and a placement pool
 - **THEN** the container is pinned to the granted node, and the permit and place are given back after its removal
 
+#### Scenario: A refused pool
+
+- **WHEN** the permit pool refuses the run
+- **THEN** the run answers `notStarted`, and no container is created
+
+#### Scenario: Pools added while a run waits
+
+- **WHEN** a host restarts with pools while a run without pools waits for its container
+- **THEN** that run goes on without pools and answers as before
+
 #### Scenario: A cancelled run
 
 - **WHEN** a running run is cancelled
-- **THEN** its container gets `Remove`, and the permit and place are given back
+- **THEN** its container gets `Stop`, the place and permit are given back only after its end, and the run ends
+  cancelled
