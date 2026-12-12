@@ -22,7 +22,8 @@ landed: it raises `cicada_actors::flow::FLOW_VERSION`.
   `examples/tests/flow_onboarding.rs` so a binary of this release takes over the registration of 0.17 and finishes the
   old run after a host `Continue`, and add a test that a registration at base version 0 is replaced. If a saved state
   of an earlier release does not decode, stop and report. `CHANGELOG.md`: a section for this version, **BREAKING**,
-  with the upgrade order (every node on 0.34 first). `docs-handoff.md` from the design's Breakage section. Run
+  with the upgrade order (every node on 0.34 first). The three messages of the proposal's Findings to take, in `crates/cicada-test` and
+  `crates/cicada-actors/tests/wire_formats.rs`. `docs-handoff.md` from the design's Breakage section. Run
   `cargo test -p cicada-examples --doc`, `--test docs`, `--test skill`; a guide block that breaks is named as blocking.
 - [ ] 5. **Finishing checks** (ADR 0083: no gate). `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`;
   `cargo test --workspace` with `CICADA_PG_URL`; `openspec validate flow-keep --strict`. The sample service changes:

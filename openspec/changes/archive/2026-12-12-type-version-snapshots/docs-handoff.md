@@ -39,7 +39,7 @@ Also: the rustdoc of `CONTRACT_CONFLICT` says the version rule refused a replace
 
 Proved by the version tests in `crates/cicada-test/tests/snapshots.rs`
 (`a_changed_contract_with_the_same_version_fails_also_in_update_mode_and_writes_nothing`,
-`a_raised_version_is_recorded_only_in_update_mode`, `a_lower_version_fails_also_in_update_mode`,
+`a_raised_version_is_recorded_only_in_update_mode`, `a_raised_base_version_is_named_and_recorded`, `a_lower_version_fails_also_in_update_mode`,
 `one_number_higher_and_one_lower_fails_naming_both_pairs`,
 `a_snapshot_without_version_fields_reads_as_version_1_and_base_0`, `version_problem_follows_the_rule`),
 `a_flow_has_its_version_and_cicadas_base_version` and

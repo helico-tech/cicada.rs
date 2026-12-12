@@ -33,6 +33,14 @@ In `design.md`: one keep for every end; a run a flow requested never removes its
 deleted by the host; a container left behind is reported by the orphan watch; a removed run's key may start a new
 run (ADR 0101).
 
+## Findings to take
+
+From the code review of `type-version-snapshots` (2026-12-12), as flow-keep rewrites flow snapshots with those
+checks: the same-version sentence's "(delete the snapshot to record a new type)" reads oddly from the reference and
+fixture checks; `check_references` ends with "If a change is meant and its version raised" also when only a doc
+comment differs; a raise without a schema change lists only "contract hash changed", where a "version 1 -> 2" line
+would be clearer.
+
 ## Out of scope
 
 - Files in an output store: a container actor removed with its run before its output retention leaves them, so a
