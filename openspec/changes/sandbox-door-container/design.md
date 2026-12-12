@@ -21,7 +21,8 @@ A Claude Code run starts the door (ADR 0097, part 7) in a container of its own, 
    create time for `/in/key`, both as secret files on a tmpfs at `/in` owned by uid 10001, and the spec's `user` is
    `10001`, whatever the operator's image says (round 4, note 5), so the key is in no state, journal or log. Its
    `networks` is the run's network (`sandbox-network`: the last container of the run removes it); it joins the run's
-   network with the alias `door`, and the egress network. Its `timeout` is the run's time limit plus `END_ROOM`, as long
+   network with the alias `door`, and the egress network, both at create, so `door` resolves when the door starts and
+   looks it up once (`sandbox-door-image`). Its `timeout` is the run's time limit plus `END_ROOM`, as long
    as the agent may live. It is hardened as the agent is (capabilities dropped, `no_new_privileges`, a pids limit), with
    `ResolvedLlm`'s door limits. A missing egress network fails the door's create like any runtime error the runtime does
    not class: it is retried until the door ends `failed` (`runtimeErrors`, about 6 minutes with the default settings);

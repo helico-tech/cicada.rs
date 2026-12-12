@@ -26,8 +26,9 @@ already raised it, leave it, but regenerate the contract snapshots (`CICADA_UPDA
   `noEnd` keep their reasons. Verify: "A door that ends by itself", and `notStarted` and `noEnd` unchanged.
 - [ ] 5. **E2E.** The suite builds the `door` target; a test image `e2e/images/fake-claude` from the `claude-code`
   target as the design's Tests say; `AgentRunDockerTest` creates the labelled egress network, runs a `claudeCode` run
-  with that image, inspects the door on both networks while the fake waits, and finds the door's `204` in the outputs
-  and nothing of the run left after. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's
+  with that image, inspects the door on both networks while the fake waits, checks that nothing answers on the door's
+  address on the egress network (from a probe container on it), and finds the door's `204` in the outputs and nothing
+  of the run left after. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's
   filter) on this Mac's Docker.
 - [ ] 6. **Changelog, handoff and finishing checks.** `Added` entries and a **Breaking** line only if `Runs` or
   `RunEnd` broke. `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
