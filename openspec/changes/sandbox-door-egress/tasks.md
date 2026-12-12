@@ -4,7 +4,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 section). Follow `design.md`; the spec is `specs/sandbox-door`. Crate: `cicada-sandbox` only, the proxy behind its
 feature `door`.
 
-- [ ] 1. **The config.** Decision 1: `EgressHost` and `DoorFile.egress`, with `EgressHost::check` built without the
+- [x] 1. **The config.** Decision 1: `EgressHost` and `DoorFile.egress`, with `EgressHost::check` built without the
   feature `door`. Verify: "A bad entry" (a bad name, port, an IP literal, `private` on `*.`), a file without `egress`
   parses and writes as before, a wildcard matches names below it and not itself.
 - [ ] 2. **The tunnel.** Decisions 2 and 6: `CONNECT` with the token in `Proxy-Authorization: Basic`, the `200` and

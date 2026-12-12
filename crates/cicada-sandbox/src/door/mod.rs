@@ -49,6 +49,7 @@ use url::Url;
 
 #[cfg(feature = "door")]
 mod count;
+mod egress;
 #[cfg(feature = "door")]
 mod rules;
 #[cfg(feature = "door")]
@@ -57,6 +58,7 @@ mod usage;
 
 #[cfg(feature = "door")]
 pub use server::{Door, ServeError, serve, serve_all};
+pub use egress::{EGRESS_PORT, EgressHost};
 pub use usage::{BUDGET_PLACES, DoorUsage, ModelUsage, PRICE_PLACES, USAGE_FILE, decimal};
 
 /// The name of the door's config in its input folder.
@@ -74,7 +76,7 @@ pub const PLACES: usize = 8;
 /// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
 /// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
 /// at most 6 decimal places, with a `contextTokens` above 0, a `keyFile` relative to the input folder and below it,
-/// and no empty server-tool prefix or beta.
+/// no empty server-tool prefix or beta, and egress hosts that pass [`EgressHost::check`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
@@ -100,6 +102,10 @@ pub struct DoorFile {
     pub betas: Vec<String>,
     /// The price of each model the run may use; its keys are the models the door lets through.
     pub prices: BTreeMap<String, Price>,
+    /// The hosts besides the LLM the agent may reach through the door's `CONNECT` proxy; none by default, and not
+    /// written when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<EgressHost>,
 }
 
 /// What a model costs, in USD per million tokens, per server-tool request, and how many tokens its context holds.
@@ -146,6 +152,7 @@ impl DoorFile {
             server_tools: Vec::new(),
             betas: Vec::new(),
             prices: BTreeMap::new(),
+            egress: Vec::new(),
         }
     }
 
@@ -164,6 +171,12 @@ impl DoorFile {
     /// Lets through the beta `name`.
     pub fn beta(mut self, name: impl Into<String>) -> Self {
         self.betas.push(name.into());
+        self
+    }
+
+    /// Lets the agent reach `host` through the door's `CONNECT` proxy.
+    pub fn egress(mut self, host: EgressHost) -> Self {
+        self.egress.push(host);
         self
     }
 
@@ -186,8 +199,8 @@ impl DoorFile {
 
     /// Checks what the types do not: a token, a budget above 0 of at most 9 decimal places, at least one model, every
     /// price's rates finite, not negative and of at most 6 decimal places, with a `contextTokens` above 0, a `keyFile`
-    /// below the input folder, and no empty server-tool prefix or beta. The upstream's URL is checked by the door when
-    /// it starts.
+    /// below the input folder, no empty server-tool prefix or beta, and every egress host by [`EgressHost::check`].
+    /// The upstream's URL is checked by the door when it starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());
@@ -236,7 +249,7 @@ impl DoorFile {
         if let Some(beta) = self.betas.iter().find(|beta| beta.is_empty() || beta.contains([',', ' '])) {
             return Err(format!("door.json's betas holds {beta:?}, which is not one beta's name"));
         }
-        Ok(())
+        self.egress.iter().try_for_each(EgressHost::check)
     }
 
     /// The path of the key file in the input folder `input`.
