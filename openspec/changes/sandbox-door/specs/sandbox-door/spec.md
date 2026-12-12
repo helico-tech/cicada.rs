@@ -17,7 +17,7 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 
 ### Requirement: The door lets through only what the run may use
 
-The door SHALL refuse a path other than messages and token counting, a model not in its config, a top-level field
+The door SHALL refuse a path other than messages and token counting, a model without a price in its config, a top-level field
 outside its list, a tool of a server type its config does not allow, an MCP server, a `source` object that is not
 inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forward the body it checked.
 
@@ -99,6 +99,11 @@ its usage to `/out/usage.json`.
 - **WHEN** the upstream refuses the connection
 - **THEN** the client gets 502 with an `api_error` body, and the usage file counts no cost
 
+#### Scenario: A request that waited for a place
+
+- **WHEN** 8 requests are under way, a 9th waits for a place, and the budget is spent before it gets one
+- **THEN** the 9th answers 403 without reaching the upstream
+
 #### Scenario: A response under way at the budget
 
 - **WHEN** a response under way would bring the cost past the budget
@@ -114,6 +119,11 @@ its usage to `/out/usage.json`.
 
 - **WHEN** `door.json` has an unknown field, or names a model without a price
 - **THEN** the door exits 2 with the cause on stderr and never listens
+
+#### Scenario: An output folder that cannot be written
+
+- **WHEN** `/out` cannot be written
+- **THEN** the door exits 2 before `GET /ready` answers
 
 #### Scenario: SIGTERM
 
