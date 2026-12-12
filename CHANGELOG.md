@@ -11,9 +11,10 @@ moves: a correction is a new version.
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
 after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
-stored without `delta` events. The store side of projections (ADR 0102): both SQL stores gain the additive migration 14.
-Nothing public uses it yet. **Every node runs 0.36.3 before any node declares a projection**: a node of an earlier
-version deletes an actor without its projection data.
+stored without `delta` events. A run on a Git checkout can give back its changes as one patch against the commit. The
+store side of projections (ADR 0102): both SQL stores gain the additive migration 14. Nothing public uses it yet.
+**Every node runs 0.36.3 before any node declares a projection**: a node of an earlier version deletes an actor without
+its projection data.
 
 ### Added
 
@@ -59,6 +60,46 @@ version deletes an actor without its projection data.
   (`[a-z][a-z0-9._-]*`); keys of 1 to 256 bytes, unique per call; at most 10,000 rows and 16 MiB per actor (filter
   fields counted), 64 KiB per row; at most 8 string filter fields per row, named `[a-zA-Z][a-zA-Z0-9_]*` (so `endedAt`
   is one). Rolling upgrade: every node runs schema 14 before any node declares a projection.
+- `cicada-agents`, `cicada-sandbox`: a run on a checkout gives back its changes in `/work` as one binary patch against
+  the checked-out commit, untracked files included and ignored ones left out (ADR 0105, which replaces ADR 0097's
+  bundle of commits). The spec asks with `changes: true` (`RunSpec::changes`); without a checkout it is refused as
+  `changes.checkout`, after `checkout.mount`. The node writes `changes: {maxBytes}` into `run.json` (`RunFile::changes`,
+  `Changes`), a quarter of the run's `outputBytes`; an older image refuses the field, so only a run that asks fails
+  there, with `badInput`, and the runner itself ends a file with `changes` and no checkout as `badInput`. When the
+  program ended by itself, the runner builds the patch in a bare clone of the checkout's mirror in a fresh folder, with
+  `/work` as its work tree and an index of its own: it runs nothing the agent's repository configures (no hook,
+  filter, driver or fsmonitor) and uses none of its index. Each git has an empty `HOME`, the runner's `PATH`, no
+  global or system config and no hooks, runs in a process group of its own that is killed when it ends, and the step
+  has 60 seconds of the run's time; as process 1 the runner then kills every other process again. It clears
+  `/out/changes/` without following a link and moves in `changes.patch`, which `git apply` applies to the commit; none
+  when nothing changed or the patch is over `maxBytes`. The record is `end.json`'s `changes` (`RunnerEnd::changes`,
+  `ChangesEnd`: `base`, the full id the checkout resolved, `patch` `written`, `none` or `tooLarge`, and `error`, git's
+  stderr cut at 1 KiB, with `patch: none`). A failed step leaves no `/out/changes/`, and the run ends as its program
+  did. A stopped run gives back none, and its `/out/changes/` is removed. A nested folder with its own `.git` that is
+  not ignored is in the patch as a gitlink; one without a commit fails the step with an `error`. The agent's commits
+  and their messages are not kept: only the folder as it is. `RunEnd::changes` (`RunChanges`, `PatchState`) holds the
+  record only for an end the node trusts: the container exited, `end.json` matched its exit, and the run ended
+  `completed`, `invalidOutput`, or `failed` with `programFailed`; a written patch the output store does not hold is
+  `lost`. For a run that asks, the copy of `/out` keeps 1,002 entries and `outputBytes` plus `maxBytes` plus 64 KiB,
+  so the patch and `end.json` fit when the agent's own files keep within the usual limits. `AGENTS_VERSION` goes from
+  1 to 2, so both agent types' versions rise by one and their registrations are replaced in a rolling upgrade, with no
+  host action. Covered by the change tests of `crates/cicada-sandbox/tests/runner.rs` (from
+  `committed_and_loose_changes_come_back_as_one_patch` to `a_stop_during_the_step_kills_its_git`), the `changes` tests
+  of `crates/cicada-agents/src/end.rs`, `tests/run.rs` and `tests/spec.rs`, and the E2E step
+  `a_run_gives_back_its_changes_as_a_patch` of `AgentRunDockerTest`.
+
+### Changed
+
+- `cicada-sandbox`: the runner's checkout runs git in a cleared environment: an empty `HOME`, the runner's `PATH`, no
+  global or system config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and no hooks, its trust of the
+  mirror on its command line. An image's system or user git config no longer applies to the checkout: a filter, a Git
+  LFS smudge or `core.autocrlf` set there no longer changes the files written into `/work`, and a file stored through
+  LFS stays its pointer. The commit is resolved to its full id before the program. This holds for every checkout,
+  with or without `changes`.
+- `cicada-sandbox`: each problem of a refused `submit_result` is cut at 1 KiB, so a large wrong value cannot make a
+  tool result of megabytes; a request line nested deeper than the parser's 128 levels answers `-32700` with the `id`
+  that a flat scan finds at its top level, so Claude Code's call does not wait for its timeout. `runner::run`'s rustdoc
+  says that it registers its own binary (`std::env::current_exe`) as the `mcp` server.
 
 ## 0.36.2 — 2026-12-12
 

@@ -11,7 +11,8 @@ use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
 use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, RunEnd, RunOutcome, RunRequest, RunSpec, Runs, Transcript,
+    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, PatchState, RunEnd, RunOutcome, RunRequest, RunSpec, Runs,
+    Transcript,
 };
 use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
@@ -36,6 +37,7 @@ pub fn class() -> Class {
                 step!(a_cancelled_run_stops_and_removes_its_container),
                 step!(claude_code_runs_in_its_image),
                 step!(a_runs_transcript_is_read_while_it_runs_and_after),
+                step!(a_run_gives_back_its_changes_as_a_patch),
             ],
         )
     }
@@ -70,14 +72,21 @@ struct Node {
 
 impl Node {
     async fn start() -> Node {
+        Node::with_mounts(json!({})).await
+    }
+
+    /// A node whose catalog has `mounts`.
+    async fn with_mounts(mounts: Value) -> Node {
         let dir = tempfile::tempdir().unwrap();
         let images: serde_json::Map<String, Value> = AGENT_IMAGES
             .iter()
             .map(|(target, tag)| ((*target).to_owned(), json!({"reference": tag, "pull": "never"})))
             .collect();
         let limits = json!({"time": "PT2M", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 10u64 << 20});
-        let config: CatalogConfig =
-            serde_json::from_value(json!({"images": images, "limits": {"default": limits, "max": limits}})).unwrap();
+        let config: CatalogConfig = serde_json::from_value(
+            json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}}),
+        )
+        .unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
         let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
@@ -258,6 +267,65 @@ async fn a_runs_transcript_is_read_while_it_runs_and_after() {
     let mut late = node.transcript("transcript", 1).await;
     let after = read_to_end(&mut late, secs(30)).await;
     assert_eq!(after, events, "the same events from the transcript file");
+    no_container_left().await;
+    node.stop().await;
+}
+
+/// Runs git in `dir` without the machine's own config.
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=E2E", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Scenarios: Committed and loose changes, and A detached process, on Docker: the image's git, a mirror that belongs
+/// to another user, read-only, the kills as process 1, and the move into `/out`. The command edits a tracked file,
+/// adds one, and starts a process outside its group that would write into `/work` and `/out` later; the patch in the
+/// outputs applies to the commit on the host, and `end.json` says it is written.
+async fn a_run_gives_back_its_changes_as_a_patch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(repo.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(repo.path(), &["init", "--quiet"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    git(repo.path(), &["add", "a.txt"]);
+    git(repo.path(), &["commit", "--quiet", "-m", "first"]);
+    let commit = git(repo.path(), &["rev-parse", "HEAD"]);
+    let mounts = json!({"repo": {"kind": "bind", "source": repo.path(), "target": "/mnt/repo"}});
+    let node = Node::with_mounts(mounts).await;
+
+    let script = "echo two >> a.txt && echo new > b.txt \
+        && setsid sh -c 'sleep 2; echo late > /work/late.txt; echo late > /out/late.txt' > /dev/null 2>&1 &";
+    let spec = json!({"harness": {"kind": "command", "argv": ["sh", "-c", script]}, "image": "command",
+        "prompt": "Change", "mounts": ["repo"], "checkout": {"mount": "repo", "commit": commit}, "changes": true});
+    let run = FlowRun::named("changes");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+    let end = node.end(&run).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
+    let changes = end.changes.clone().expect("the changes");
+    assert_eq!((changes.base.as_str(), changes.patch, &changes.error), (commit.as_str(), PatchState::Written, &None));
+
+    let outputs = end.outputs.as_deref().unwrap();
+    let end_json = node.outputs.read_file(outputs, "/out/end.json").await.unwrap().expect("end.json");
+    let end_json: Value = serde_json::from_slice(&end_json.contents).unwrap();
+    assert_eq!(end_json["changes"], json!({"base": commit, "patch": "written"}));
+    assert!(node.outputs.read_file(outputs, "/out/late.txt").await.unwrap().is_none(), "the detached process");
+    let patch = node.outputs.read_file(outputs, "/out/changes/changes.patch").await.unwrap().expect("the patch");
+    let text = String::from_utf8(patch.contents.clone()).unwrap();
+    assert!(text.contains("+two") && text.contains("b.txt") && !text.contains("late.txt"), "{text}");
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("changes.patch");
+    std::fs::write(&file, &patch.contents).unwrap();
+    git(repo.path(), &["apply", "--check", file.to_str().unwrap()]);
     no_container_left().await;
     node.stop().await;
 }
