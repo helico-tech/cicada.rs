@@ -2,7 +2,8 @@
 //! the run's own files.
 //!
 //! - `submit_result` takes `{"result"}`, checks it against the run's output schema at once, and writes a valid one to
-//!   `<out>/result.json`; an invalid one is a tool error naming its first 20 problems, and nothing is written.
+//!   `<out>/result.json`; an invalid one is a tool error naming its first 20 problems, each cut at 1 KiB, and nothing
+//!   is written.
 //! - `report_progress` takes `{"message"}` of 1 to 2,000 characters and answers `ok`; the runner reads the call in
 //!   Claude Code's stream and emits it as `progress`.
 //! - `add_artifact` takes `{"path", "name"?}` and copies a regular file at or below `<work>` to
@@ -54,6 +55,9 @@ pub const PROGRESS_MAX_CHARS: usize = 2000;
 
 /// The most problems an invalid result's tool error names.
 const MOST_PROBLEMS: usize = 20;
+
+/// The most bytes of one problem an invalid result's tool error names: it quotes the wrong value.
+const PROBLEM_MAX_BYTES: usize = 1024;
 
 /// The file a valid result is written to before it is renamed to `result.json`; the runner removes one left behind.
 pub(crate) const PARTIAL_RESULT: &str = ".result.json.partial";
@@ -128,7 +132,9 @@ impl Server {
 
     /// The answer to one line: none for an empty line, a notification or a response of the client; `-32700` for a
     /// line that is not JSON, `-32600` for one that is not a request, `-32601` for a method the server does not know,
-    /// and `-32602` for a call of a tool it does not have.
+    /// and `-32602` for a call of a tool it does not have. A line nested deeper than the parser's 128 levels answers
+    /// `-32700` with the `id` that a flat scan finds at its top level, so the client's call does not wait for its
+    /// timeout.
     pub fn answer(&self, line: &[u8]) -> Option<Value> {
         if line.trim_ascii().is_empty() {
             return None;
@@ -136,7 +142,11 @@ impl Server {
         let message = match serde_json::from_slice::<Value>(line) {
             Ok(Value::Object(message)) => message,
             Ok(_) => return Some(error(Value::Null, -32600, "a message is one JSON object".into())),
-            Err(why) => return Some(error(Value::Null, -32700, format!("the line is not JSON: {why}"))),
+            Err(why) => {
+                let id =
+                    if why.to_string().starts_with("recursion limit exceeded") { top_level_id(line) } else { None };
+                return Some(error(id.unwrap_or(Value::Null), -32700, format!("the line is not JSON: {why}")));
+            }
         };
         let id = message.get("id").cloned();
         let Some(method) = message.get("method").and_then(Value::as_str) else {
@@ -259,7 +269,8 @@ impl Server {
                                 and call submit_result again.\n"
                     .to_owned();
                 for problem in problems {
-                    text += &format!("- {problem}\n");
+                    let cut = problem.floor_char_boundary(PROBLEM_MAX_BYTES);
+                    text += &format!("- {}\n", &problem[..cut]);
                 }
                 if more {
                     text += &format!("- and more after these {MOST_PROBLEMS}\n");
@@ -350,6 +361,64 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// A JSON-RPC error answer.
+/// The `id` of the top-level object of `line`, a string or a number, found without parsing the rest: its keys at the
+/// first level are read, everything inside them is skipped.
+fn top_level_id(line: &[u8]) -> Option<Value> {
+    let start = line.iter().position(|b| !b.is_ascii_whitespace())?;
+    if line[start] != b'{' {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut at = start;
+    while at < line.len() {
+        match line[at] {
+            b'"' => {
+                let end = string_end(line, at)?;
+                if depth == 1 && &line[at..end] == b"\"id\"" {
+                    let colon = end + line[end..].iter().position(|b| !b.is_ascii_whitespace())?;
+                    if line[colon] == b':' {
+                        return value_at(line, colon + 1);
+                    }
+                }
+                at = end;
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The index past the end of the string that starts with the quote at `start`.
+fn string_end(line: &[u8], start: usize) -> Option<usize> {
+    let mut at = start + 1;
+    while at < line.len() {
+        match line[at] {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The string or number that starts at `start`, after whitespace.
+fn value_at(line: &[u8], start: usize) -> Option<Value> {
+    let start = start + line[start..].iter().position(|b| !b.is_ascii_whitespace())?;
+    let end = match line[start] {
+        b'"' => string_end(line, start)?,
+        b'-' | b'0'..=b'9' => {
+            let more = line[start..].iter().position(|b| !matches!(b, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'));
+            start + more.unwrap_or(line.len() - start)
+        }
+        _ => return None,
+    };
+    serde_json::from_slice(&line[start..end]).ok()
+}
+
 fn error(id: Value, code: i64, message: String) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -574,6 +643,22 @@ mod tests {
         assert_eq!((code(&answer), &answer["id"]), (-32600, &json!(4)));
     }
 
+    /// Scenario: A request nested too deep.
+    #[test]
+    fn a_line_too_deep_is_answered_with_its_top_level_id() {
+        let fixture = fixture(None);
+        let deep = format!(r#"{}{{"id": 3}}{}"#, r#"{"a": "#.repeat(200), "}".repeat(200));
+        let line = format!(
+            r#"{{"jsonrpc": "2.0", "method": "tools/call", "params": {{"name": "submit_result", "arguments": {{"result": {deep}}}}}, "id": 7}}"#
+        );
+        let answer = fixture.server.answer(line.as_bytes()).unwrap();
+        assert_eq!((code(&answer), &answer["id"]), (-32700, &json!(7)), "{answer}");
+        let line = format!(r#"{{"id": "seven", "params": {deep}}}"#);
+        assert_eq!(fixture.server.answer(line.as_bytes()).unwrap()["id"], "seven");
+        let line = format!(r#"{{"params": {deep}, "note": ""id": 9"}}"#);
+        assert_eq!(fixture.server.answer(line.as_bytes()).unwrap()["id"], Value::Null, "no id at the top level");
+    }
+
     #[test]
     fn the_server_answers_line_by_line_until_its_input_ends() {
         let fixture = fixture(None);
@@ -611,6 +696,20 @@ mod tests {
         assert_eq!(fs::read_to_string(fixture.out("result.json")).unwrap(), "{\"summary\":\"Later.\"}\n");
         let error = fixture.call("submit_result", json!({"summary": "Done."})).unwrap_err();
         assert!(error.contains("`result` is missing"), "{error}");
+    }
+
+    /// Scenario: A large wrong value.
+    #[test]
+    fn each_problem_is_cut_at_1_kib() {
+        let fixture = fixture(Some(json!({"type": "object", "properties": {"count": {"type": "number"}}})));
+        let error = fixture.call("submit_result", json!({"result": {"count": "é".repeat(512 * 1024)}})).unwrap_err();
+        let problems: Vec<&str> = error.lines().skip(1).collect();
+        assert_eq!(problems.len(), 1, "{}", &error[..200]);
+        assert!(
+            problems[0].len() <= 2 + PROBLEM_MAX_BYTES && problems[0].starts_with("- at /count: "),
+            "{}",
+            problems[0].len()
+        );
     }
 
     /// Every `$ref` in `schema`, in order.
