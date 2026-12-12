@@ -11,12 +11,13 @@ use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
 use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, RunEnd, RunOutcome, RunRequest, RunSpec, Runs,
+    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, RunEnd, RunOutcome, RunRequest, RunSpec, Runs, Transcript,
 };
 use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{AGENT_IMAGES, docker_blocking};
 use cicada_e2e::{AGENT_PREFIX, Class, agent_containers, remove_agent_containers, step};
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -34,6 +35,7 @@ pub fn class() -> Class {
                 step!(a_result_the_schema_refuses_is_invalid_output),
                 step!(a_cancelled_run_stops_and_removes_its_container),
                 step!(claude_code_runs_in_its_image),
+                step!(a_runs_transcript_is_read_while_it_runs_and_after),
             ],
         )
     }
@@ -61,6 +63,7 @@ async fn remove_containers() {
 /// `claude-code`, never pulled.
 struct Node {
     system: ActorSystem,
+    runs: AgentRuns<E2eRuns>,
     outputs: Arc<FolderOutputStore>,
     _dir: TempDir,
 }
@@ -88,7 +91,7 @@ impl Node {
         let store = Store::sqlite(dir.path().join("actors.db"), SqliteOptions::default()).await.unwrap();
         let system: ActorSystem = ActorSystem::builder(store).host(runs.flow()).host(runs.containers()).build();
         system.start().await.unwrap();
-        Node { system, outputs, _dir: dir }
+        Node { system, runs, outputs, _dir: dir }
     }
 
     /// Starts the run `key` of a command run of `argv` on the image `image`, with `schema` as its output schema.
@@ -101,6 +104,11 @@ impl Node {
         let run = FlowRun::named(key);
         assert!(run.start(&self.system, RunRequest::new(spec, Author::new("e2e", ["agents"]))).await.unwrap());
         run
+    }
+
+    /// The transcript of the run `key` from `from`.
+    async fn transcript(&self, key: &str, from: u64) -> Transcript {
+        self.runs.transcript(&self.system, key, from).await.unwrap().expect("the run")
     }
 
     async fn state(&self, run: &Run) -> anyhow::Result<RunState> {
@@ -199,6 +207,57 @@ async fn claude_code_runs_in_its_image() {
     let transcript = node.outputs.read_file(outputs, "/out/transcript.jsonl").await.unwrap().expect("a transcript");
     let transcript = String::from_utf8(transcript.contents).unwrap();
     assert!(transcript.contains("2.1.346 (Claude Code)"), "{transcript}");
+    no_container_left().await;
+    node.stop().await;
+}
+
+/// Reads `transcript` to its end, at most `within`: each event's `seq` and JSON.
+async fn read_to_end(transcript: &mut Transcript, within: Duration) -> Vec<(u64, Value)> {
+    let mut events = Vec::new();
+    let read = async {
+        while let Some(item) = transcript.next().await {
+            let line = item.unwrap_or_else(|e| panic!("the transcript failed: {e}"));
+            events.push((line.seq, serde_json::from_str::<Value>(&line.line).unwrap()));
+        }
+    };
+    tokio::time::timeout(within, read).await.expect("the transcript's end");
+    events
+}
+
+/// Scenarios: Live on the run's node, and Late viewer, on Docker. A command run writes `one`, then `two` after 4
+/// seconds: a reader on its node gets `one` while the run still runs, then every event to the end, in `seq` order;
+/// a reader after the end gets the same events from `/out/transcript.jsonl`.
+async fn a_runs_transcript_is_read_while_it_runs_and_after() {
+    let node = Node::start().await;
+    let run = node.run("transcript", "command", &["sh", "-c", "echo one; sleep 4; echo two"], None).await;
+    let mut live = node.transcript("transcript", 1).await;
+    let mut events = Vec::new();
+    let first = async {
+        while let Some(item) = live.next().await {
+            let line = item.unwrap_or_else(|e| panic!("the transcript failed: {e}"));
+            let event: Value = serde_json::from_str(&line.line).unwrap();
+            let one = event["text"] == "one";
+            events.push((line.seq, event));
+            if one {
+                return;
+            }
+        }
+        panic!("the transcript ended before `one`: {events:?}");
+    };
+    tokio::time::timeout(secs(90), first).await.expect("`one` while the run runs");
+    let state = node.state(&run).await.unwrap();
+    assert_eq!(state.status, FlowStatus::Running, "read live, before the run's end");
+    events.extend(read_to_end(&mut live, secs(60)).await);
+
+    let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+    assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "each seq once, in order: {seqs:?}");
+    assert!(events.iter().any(|(_, event)| event["text"] == "two"), "{events:?}");
+    assert_eq!(events.last().map(|(_, event)| event["kind"].clone()), Some(json!("ended")), "{events:?}");
+    assert_eq!(node.end(&run).await.outcome, RunOutcome::Completed);
+
+    let mut late = node.transcript("transcript", 1).await;
+    let after = read_to_end(&mut late, secs(30)).await;
+    assert_eq!(after, events, "the same events from the transcript file");
     no_container_left().await;
     node.stop().await;
 }

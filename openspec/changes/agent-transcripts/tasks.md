@@ -17,7 +17,7 @@ Normal lane. Version: 0.36.3 (the batch's unreleased version; add to its section
   back-off. Verify: "Live on the run's node", "A host without placement", "A container that is not running yet", "A
   follow that ends while the container runs", "The container ends during a broken follow", "Errors", "Too many
   viewers", with the fake runtime's follow.
-- [ ] 4. **E2E, changelog, handoff and finishing checks.** A step in `AgentRunDockerTest` that reads a run's transcript
+- [x] 4. **E2E, changelog, handoff and finishing checks.** A step in `AgentRunDockerTest` that reads a run's transcript
   while it runs and after it ended, run with `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e
   -- --nocapture` (the batch gate runs the whole suite). An `Added` entry. `docs-handoff.md` as the design's Breakage
   says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;

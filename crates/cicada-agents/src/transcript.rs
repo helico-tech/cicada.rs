@@ -19,11 +19,11 @@ use cicada_containers::{
 };
 use cicada_sandbox::AgentEvent;
 use futures::{Stream, StreamExt};
+use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::container::AgentContainer;
-use crate::end::RunEnd;
-use crate::run::{RunRequest, Runs, SETUP, Setup};
+use crate::run::{Runs, SETUP, Setup};
 
 /// The most follows of containers' logs one [`AgentRuns`](crate::AgentRuns) holds at once for its transcript readers:
 /// a reader past them reads the store, as on another node.
@@ -299,7 +299,8 @@ impl<R: Runs> Reader<R> {
             self.state = if self.name.is_some() { State::Ended } else { State::Done };
             return Ok(());
         };
-        let state: FlowState<RunRequest, RunEnd> = serde_json::from_value(run.state).map_err(Failure::run)?;
+        // Its input and output as JSON: only its status and its setup matter here.
+        let state: FlowState<Value, Value> = serde_json::from_value(run.state).map_err(Failure::run)?;
         if self.name.is_none()
             && let Some(setup) = state.result::<Setup>(SETUP)
         {

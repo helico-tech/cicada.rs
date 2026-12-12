@@ -7,6 +7,29 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.36.3 — unreleased
+
+A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
+after the end. The agent containers' logs are stored without `delta` events.
+
+### Added
+
+- `cicada-agents`: `AgentRuns::transcript(system, run, from_seq)` gives a run's events as a stream of
+  `TranscriptLine { seq, line }`, each `seq` once and in order, the line as the agent container wrote it, or `None` for
+  an absent run (ADR 0103). After the run's end it reads `/out/transcript.jsonl` from the output store, whole and
+  without `delta`, else the stored log, and ends. While the run works, on its node (its container pinned here or not
+  pinned) it reads the stored lines up to the store's cursor and then follows the container from that cursor,
+  `delta`s included; it follows again after a follow ends while the container runs, and looks again every interval
+  while the container is not running yet. Elsewhere, past `MAX_FOLLOWS` (32) follows per `AgentRuns`, or on a runtime
+  that cannot follow, it reads the store every interval until the run ends. A run waiting for its container is looked
+  at every interval. An `Unavailable` of the output store, a `DaemonUnavailable` of the runtime, an unavailable actors'
+  store, or a broken follow, is tried again after 1 second, doubling to 30; the sixth in a row, and any other error,
+  is the stream's last item (`TranscriptError`). `AgentRuns::archiver(settings)` gives the `LogArchiver` of the runs'
+  containers and keeps its interval for the readers (2 seconds without it). The container actor and the archiver now
+  store the containers' logs without the stdout lines that are `delta` events; stderr lines and every other line stay
+  as they came. Covered by `tests/transcript.rs` and the step `a_runs_transcript_is_read_while_it_runs_and_after` of
+  `AgentRunDockerTest`.
+
 ## 0.36.2 — 2026-12-12
 
 A follow of a container's log on Docker gives its end again when read after it ended, instead of panicking.

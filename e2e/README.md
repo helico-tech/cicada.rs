@@ -56,7 +56,10 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   the owners of `/work` and `/out` answers `completed` with uid 10001, process 1 `/usr/local/bin/cicada-sandbox run`
   and both folders owned by 10001; a run whose result the schema refuses answers `invalidOutput`; a `sleep 300` run
   cancelled once its container runs ends cancelled; and `claude --version` on the `claude-code` image answers
-  `completed`, its transcript showing `2.1.346 (Claude Code)`. Each checks that no container is left. Agent containers
+  `completed`, its transcript showing `2.1.346 (Claude Code)`; a run that writes `one`, then `two` 4 seconds later,
+  has its transcript read on its node through `AgentRuns::transcript`: `one` comes while the run runs, then every
+  event to `ended` in `seq` order, and a read after the end gives the same events from `/out/transcript.jsonl`. Each
+  checks that no container is left. Agent containers
   carry no label, so everything is named `cicada-rs-e2e-agent-*`: the class's hooks and the suite's teardown remove
   containers by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack still comes up
   first).
