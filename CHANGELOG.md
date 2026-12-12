@@ -15,7 +15,8 @@ stored without `delta` events. A run on a Git checkout can give back its changes
 Projections (ADR 0102): an app declares a function from one actor to rows, every node with a store that declares it
 keeps the rows current soon after each commit, and the app reads them in pages, as do clients over HTTP and operators
 on the command line; both SQL stores gain the additive migration 14 for them. An operator removes a projection the app
-no longer declares with `cicada delete projection`. **Every node runs 0.36.3 before any node declares a projection**:
+no longer declares with `cicada delete projection`, and a page hears when to read a projection again from
+`GET /projections/{name}/changes`. **Every node runs 0.36.3 before any node declares a projection**:
 a node of an earlier version deletes an actor without its projection data. The agent sandbox's binary gains
 `cicada-sandbox door`, the LLM half of a run's door: behind the run token it swaps in the real key, lets through only
 what the run may use, and streams the answer back; no run starts it yet.
@@ -160,6 +161,23 @@ what the run may use, and streams the answer back; no run starts it yet.
   a server without the route (a plain `404`) is an error. Covered by `tests/projections.rs`.
 - `cicada-app`: `cicada delete projection NAME`, which prints `projection NAME removed: N versions` and fails for a
   projection the server declares or one with no version stored. Covered by `tests/cli.rs`.
+- `cicada`: a projection's hints, sent by the node's own runner (ADR 0102). `DeclaredProjection::changes()` gives a
+  `ProjectionChanges` stream of `cicada::projection::ProjectionChange`: first `Resync`; `Changed { source }` after a
+  write that replaced a source's rows while this node's version is the one reads serve (a first build included), for
+  a source found deleted whatever version it builds, and for a failing actor a scan no longer finds behind because
+  another node wrote it; `Resync` when a scan finds that the version reads serve or its completeness changed (this
+  node's completion at once), after the scan that follows a store error or a `Resync` of the actor feed, and to a
+  reader that lags. A `Stale` write and the writes of a version built beside a complete older one send nothing. The
+  stream ends after a last `Resync` when a newer version stops the runner, and when the node stops; while no runner
+  runs it ends at once without an item. Under `TestActors` the scans of `run_until_idle` send the hints, with none for
+  a deleted source. Covered by `src/tests/runtime/projection_changes.rs`.
+- `cicada-axum`: `GET /projections/{name}/changes` on both routers, with the `operator` scope: the hints as
+  Server-Sent Events, framed as `GET /changes` frames its own, with `changed` carrying `{"source"}`; `404
+  no-such-projection` for a name the node does not declare, and a `200` with an empty body while no runner runs.
+  `docs/openapi.json` has `streamProjectionChanges`. Covered by `tests/projections.rs`.
+- `cicada-client`: `ActorClient::projection_changes(name)` gives a `ProjectionChangeStream` of
+  `cicada_client::ProjectionChange { Changed { source }, Resync }` with the timeouts and errors of `changes`, or
+  `None` for `404 no-such-projection`. Covered by `tests/projections.rs` and the unit tests of the stream.
 - `cicada-sandbox`: the command `cicada-sandbox door [--in /in] [--out /out] [--listen 0.0.0.0:8080]`, the LLM half of
   a run's door (ADR 0097, part 7), and the module `door`. It reads `<in>/door.json` (`DoorFile`, format 1: the run
   `token`, the `upstream` URL, the `keyFile`, the `serverTools` prefixes and `betas`, none by default, and the `prices`

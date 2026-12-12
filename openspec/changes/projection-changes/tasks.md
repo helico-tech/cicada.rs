@@ -23,7 +23,7 @@ section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `a
   paragraph in `crates/cicada-axum/src/lib.rs`; `docs/openapi.json` (`CICADA_UPDATE_OPENAPI=true`);
   `ActorClient::projection_changes` with `cicada_client::ProjectionChange` and `None` for `no-such-projection`.
   Verify: "A name the node does not declare", and the client against the route in-process.
-- [ ] 4. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
+- [x] 4. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`;
   `cargo test -p cicada-examples --test docs` and `--test skill`; `openspec validate projection-changes --strict`. The
   HTTP crates change: the batch gate's E2E class is `ClusterApiTest`. Commit.
