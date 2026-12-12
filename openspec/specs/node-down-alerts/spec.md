@@ -132,3 +132,12 @@ portable fixture cases and node-schema behavior.
 - **AND** the example watches monitor Failed/Stopped and separately inspects lastProblem for caught read failures
 - **AND** operational guidance names whole-sample refusal, the row cap/read cost, startup dead-row bursts, unlimited
   flapping alerts and pruning/race limits while distinguishing observations from claim authority
+
+### Requirement: The node-down monitor's poll leaves no outcome when done
+
+The node-down monitor SHALL send its `Poll` with `Retention::REMOVE_ON_DONE`.
+
+#### Scenario: A poll
+
+- **WHEN** the node-down monitor's `Poll` ends `done`
+- **THEN** the monitor's outcomes do not list it

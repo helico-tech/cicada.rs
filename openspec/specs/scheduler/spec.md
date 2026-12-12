@@ -253,3 +253,12 @@ not exactly in the form the scheduler writes: UTC to the second, as `2026-11-13T
 - **WHEN** a message carries `cicada-slot` with `tomorrow`, `2026-11-13T02:00:00+00:00`, `2026-11-13T02:00:00.5Z`,
   `2026-11-13T2:0:0Z` or `2026-12-31T23:59:60Z`
 - **THEN** `Scheduler::slot` of it gives none
+
+### Requirement: The scheduler's tick leaves no outcome when done
+
+The scheduler SHALL send its `Tick` with `Retention::REMOVE_ON_DONE`, and its `Run` as before.
+
+#### Scenario: A tick
+
+- **WHEN** a scheduler's `Tick` fires and its `Run` delivers the scheduled message
+- **THEN** the scheduler's outcomes list the `Run` and not the `Tick`

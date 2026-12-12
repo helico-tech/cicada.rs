@@ -488,3 +488,12 @@ time. A zero timeout SHALL be refused. Without a timeout, a member SHALL wait fo
 
 - **WHEN** a member has no probe timeout and its probe answers with a capacity after one minute
 - **THEN** the member waits for it and sends the offer
+
+### Requirement: The pool's checks and offers leave no outcome when done
+
+The placement pool SHALL send its `Check`, and each node's member task its `Offer`, with `Retention::REMOVE_ON_DONE`.
+
+#### Scenario: Checks and offers
+
+- **WHEN** a pool's `Check` and a node's `Offer` end `done`
+- **THEN** the pool's outcomes list neither, and the armed `Check` in its mailbox carries the retention
