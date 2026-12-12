@@ -19,7 +19,7 @@ Normal lane. Version: 0.36.3 (nothing is unreleased: add the section to `CHANGEL
   cursor and `Superseded`; on PostgreSQL the races "A write against a delete", "A write against a completion" and "Two
   writers of one snapshot" with two connections. Verify: the remaining scenarios in `projections.rs`, on the three
   stores.
-- [ ] 4. **Changelog, handoff and finishing checks.** An `Added` entry (the store side of projections, migration 14,
+- [x] 4. **Changelog, handoff and finishing checks.** An `Added` entry (the store side of projections, migration 14,
   the rule for a rolling upgrade). `docs-handoff.md` as the design's Breakage says. `cargo fmt --all --check`;
   `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` with `CICADA_PG_URL` set;
   `cargo check -p cicada` with each of `sqlite`, `postgres`, `testing` alone; `cargo test -p cicada-examples --test

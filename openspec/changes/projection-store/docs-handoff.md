@@ -64,5 +64,8 @@ None.
 
 ## Status
 
-All text above is proposed; none of it is written. Checks: see the builder's report (fmt, clippy, workspace tests with
-PostgreSQL, the feature checks, `cicada-examples --test docs`, `openspec validate projection-store --strict`).
+All text above is proposed; none of it is written. Checks run on the branch: `cargo fmt --all --check`; `cargo clippy
+--workspace --all-targets -- -D warnings`; `cargo test --workspace --no-fail-fast` with `CICADA_PG_URL` (4,806 passed,
+0 failed, before the last change of the name bounds); after it, `cargo test -p cicada --all-features` with PostgreSQL
+(2,155 passed); `cargo check -p cicada` with each of `sqlite`, `postgres`, `testing` alone (no warnings);
+`cargo test -p cicada-examples --test docs` and `--test skill`; `openspec validate projection-store --strict`.
