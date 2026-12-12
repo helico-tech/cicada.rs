@@ -37,7 +37,8 @@ container, no flow contract yet. Version: the next patch, nothing breaks.
    - `input.name`, `instruction.name`, `skill.name`: a name matches `[A-Za-z0-9][A-Za-z0-9._-]{0,99}`; an instruction
      name also ends in `.md`, as the runner reads only those. `input.reserved`: `run.json`, `instructions` and `skills`
      are the runner's own in `/in` (review B5). `skill.path`: a path is such names joined by `/`, at most 4 deep, and
-     no file of a skill is a folder of another (`a` and `a/b`).
+     no file of a skill is a folder of another (`a` and `a/b`); a skill has `SKILL.md`, as Claude Code ignores a
+     folder without one.
    - `harness.argv`: not empty. `checkout.commit`: 7 to 64 hex digits. `checkout.mount`: one of the spec's mounts.
    - `schema.invalid`: the output schema compiles (draft 2020-12, no formats asserted, no remote references, as
      `cicada-axum`'s check).
@@ -90,11 +91,13 @@ container, no flow contract yet. Version: the next patch, nothing breaks.
    `limits.output`). The floor exists because Docker reads 0 as no limit (review B1): time and output above 0,
    `cpuMillis` at least 10, `memoryBytes` at least 6 MiB. An author's maximum per limit is the largest of their
    groups' that set it, else the catalog's; an unset limit takes the lower of the default and that maximum, so a
-   group can lower it (review B4).
+   group can lower it (review B4). A group with a lower maximum lowers it for its members on purpose: put guests in
+   no other group that sets the limit.
 
    `Catalog::new` refuses, naming the entry: a default or maximum under the floor, a default over the catalog's
    maximum, a mount target that is not absolute and normalised (no `.`, `..`, `//` or trailing `/`), that is `/`, or
-   that is, holds or lies in `/in`, `/out`, `/work` or another mount's target.
+   that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` (where the runner keeps Claude Code's config) or another
+   mount's target. `CatalogConfig` refuses unknown fields too; an image's `pull` defaults to `ifMissing`.
 
    Images and mounts are open to every author (review Q1, decided in the loop): a host that keeps one for a group
    wraps `Catalog` in its own `RunPolicy`; the trifecta rule of `sandbox-door-egress` covers private data.
@@ -111,5 +114,6 @@ container, no flow contract yet. Version: the next patch, nothing breaks.
 
 Round 1 (`agent-spec.design.1`, not yet): B1 the floor of each limit; B2 the whole JSON capped, NUL and depth; B3 no
 `cicada-containers` yet, own enums; B4 an unset limit takes the lower; B5 the runner's names refused; B6 the rules
-listed, with scenarios. Notes taken: `Unavailable` left to `agent-run`, `#[non_exhaustive]`, normalised mount targets,
+listed, with scenarios. Round 2 (`agent-spec.design.2`, not yet): the new rules got scenarios; notes taken: a group
+that lowers a limit, `/tmp`, `SKILL.md`, the config's unknown fields and `pull`. Round 1 notes taken: `Unavailable` left to `agent-run`, `#[non_exhaustive]`, normalised mount targets,
 the crate lists, the first refusal in order, an input shape that can grow. Q1 decided in the loop: no access per group.

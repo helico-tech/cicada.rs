@@ -3,8 +3,9 @@
 ### Requirement: A run spec is plain JSON that checks itself
 
 A `RunSpec` SHALL be camelCase JSON that fails to parse with an unknown field, and its check SHALL answer the first
-refusal, with a fixed rule name, for a spec over 256 KiB, a bad or reserved name, an empty command, a bad commit, an
-unknown checkout mount or an output schema that does not compile.
+refusal, with a fixed rule name, for a spec over 256 KiB, with a NUL character or nested too deep, a bad or reserved
+name, a bad skill, an empty command, a bad commit, an unknown checkout mount or an output schema that does not
+compile.
 
 #### Scenario: A command spec round-trips
 
@@ -21,10 +22,17 @@ unknown checkout mount or an output schema that does not compile.
 - **WHEN** a spec has an input named `../etc/passwd`, an input named `run.json`, or an instruction named `NOTES.txt`
 - **THEN** the check refuses with `input.name`, `input.reserved` or `instruction.name`, and the message names the item
 
+#### Scenario: Bad skills
+
+- **WHEN** a spec has a skill named `my skill`, a skill with the files `SKILL.md`, `a` and `a/b`, or a skill without
+  `SKILL.md`
+- **THEN** the check refuses with `skill.name`, `skill.path` or `skill.path`
+
 #### Scenario: Too much
 
-- **WHEN** a spec's JSON is over 256 KiB, or its output schema is nested 40 deep
-- **THEN** the check refuses with `spec.size` or `spec.depth`
+- **WHEN** a spec's JSON is over 256 KiB, has a NUL character in an input's key, or has an output schema nested 40
+  deep
+- **THEN** the check refuses with `spec.size`, `spec.text` or `spec.depth`
 
 #### Scenario: A bad command or checkout
 
@@ -68,5 +76,6 @@ unknown name, or a limit over the author's maximum or under its floor, with the 
 
 #### Scenario: A bad catalog
 
-- **WHEN** a catalog's mount target is `/out/x` or `/`, or a default is over its maximum
+- **WHEN** a catalog's mount target is `/out/x`, `/`, `/tmp` or inside another mount's target, a default is over its
+  maximum, or a maximum `memoryBytes` is 1 MiB
 - **THEN** `Catalog::new` fails and names the entry
