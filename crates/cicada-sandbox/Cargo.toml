@@ -12,6 +12,8 @@ publish.workspace = true
 async-trait.workspace = true
 # The door's server (feature `door`).
 axum = { workspace = true, optional = true }
+# The password of a `CONNECT`'s `Proxy-Authorization: Basic` to the door (feature `door`).
+base64 = { workspace = true, optional = true }
 # The event's time, RFC 3339 in UTC with milliseconds.
 chrono.workspace = true
 # The binary's command line (feature `cli`).
@@ -20,6 +22,9 @@ clap = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 # The door's limit of a request's body (feature `door`).
 http-body-util = { workspace = true, optional = true }
+# The door's tunnel: the upgrade of a `CONNECT`, and its connection as tokio's I/O (feature `door`).
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true, features = ["tokio"] }
 # The run's output schema, compiled before the program starts and checked against `/out/result.json` after it.
 jsonschema.workspace = true
 # The door's client of the LLM upstream, on rustls, with the answer streamed (feature `door`).
@@ -46,13 +51,24 @@ nix = { workspace = true, features = ["process"] }
 futures.workspace = true
 # A schema with `$defs` and a `$ref`, as `submit_result`'s tool schema must keep its links.
 schemars.workspace = true
+# The egress tests' connect time-out on virtual time.
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 default = ["cli", "door"]
 # The binary `cicada-sandbox` and its command line; a library user turns it off with `default-features = false`.
 cli = ["dep:clap"]
 # The door's server, `door::serve`, and with `cli` the command `cicada-sandbox door`; `DoorFile` is built without it.
-door = ["dep:axum", "dep:futures-core", "dep:http-body-util", "dep:reqwest", "dep:subtle"]
+door = [
+  "dep:axum",
+  "dep:base64",
+  "dep:futures-core",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:reqwest",
+  "dep:subtle",
+]
 
 [[bin]]
 name = "cicada-sandbox"
@@ -66,6 +82,10 @@ required-features = ["cli"]
 [[test]]
 name = "door"
 required-features = ["cli", "door"]
+
+[[test]]
+name = "egress"
+required-features = ["door"]
 
 [lints]
 workspace = true

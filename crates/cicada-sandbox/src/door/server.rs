@@ -26,9 +26,10 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 use super::count::{Counters, End, Flight, Ledger, Progress, Sse};
+use super::proxy::{self, Seam};
 use super::rules::{self, Refused, refused};
 use super::usage::{BUDGET_PLACES, DoorUsage, Rates, USAGE_FILE, decimal};
-use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES, upstream_base};
+use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES, TUNNELS, upstream_base};
 
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
@@ -52,13 +53,14 @@ const LOGGED_CHARS: usize = 64;
 const RESPONSE_HEADERS: [HeaderName; 4] =
     [CONTENT_TYPE, HeaderName::from_static("request-id"), RETRY_AFTER, HeaderName::from_static("x-should-retry")];
 
-/// How long the door waits to reach the upstream; an answer has no limit, as the run's time limit ends it.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the door waits to reach the upstream, and its proxy to resolve a name and to connect to one of its
+/// addresses; an answer or a tunnel has no limit, as the run's time limit ends it.
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The TCP keep-alive of the connections to the upstream.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 
-/// How long the door waits for the exchanges under way after its shutdown starts.
+/// How long the door waits for the exchanges under way and the tunnels open after its shutdown starts.
 const GRACE: Duration = Duration::from_secs(5);
 
 /// The pieces of an answer the relay holds before the exchange waits for its client.
@@ -67,11 +69,12 @@ const RELAY_PIECES: usize = 16;
 /// The name of the temporary file `usage.json` is written to before its rename.
 const USAGE_TEMPORARY: &str = ".usage.json.tmp";
 
-/// A door ready to serve: its config, the real key, the upstream's base and the client that reaches it, and the
-/// prices and the budget in exact units.
+/// A door ready to serve: its config, the real key, the upstream's base and the client that reaches it, the prices
+/// and the budget in exact units, and how its proxy resolves a name and connects to an address.
 #[derive(Clone)]
 pub struct Door {
     inner: Arc<Inner>,
+    seam: Seam,
 }
 
 struct Inner {
@@ -130,7 +133,28 @@ impl Door {
             .build()
             .map_err(|error| format!("cannot build the upstream's client: {error}"))?;
         let waiting = AtomicUsize::new(0);
-        Ok(Door { inner: Arc::new(Inner { file, base, key, client, rates, budget, waiting }) })
+        let inner = Arc::new(Inner { file, base, key, client, rates, budget, waiting });
+        Ok(Door { inner, seam: Seam::system() })
+    }
+
+    /// The same door, whose proxy resolves a name with `resolve` and connects to an address with `connect` instead of
+    /// the system's resolver and TCP. For tests, which resolve a name to an address of their choice and connect it to
+    /// a local server; not part of the door's API.
+    #[doc(hidden)]
+    pub fn with_seam<R, RF, C, CF>(mut self, resolve: R, connect: C) -> Door
+    where
+        R: Fn(String, u16) -> RF + Send + Sync + 'static,
+        RF: Future<Output = io::Result<Vec<std::net::IpAddr>>> + Send + 'static,
+        C: Fn(std::net::SocketAddr) -> CF + Send + Sync + 'static,
+        CF: Future<Output = io::Result<tokio::net::TcpStream>> + Send + 'static,
+    {
+        self.seam = Seam::new(resolve, connect);
+        self
+    }
+
+    /// How the proxy resolves and connects.
+    pub(super) fn seam(&self) -> &Seam {
+        &self.seam
     }
 
     /// The door's config.
@@ -192,11 +216,15 @@ pub enum ServeError {
     },
 }
 
-/// The door at work: its config, its places, its account, and whether it stops.
-struct Run {
-    door: Door,
+/// The door at work: its config, its places and its tunnels' places, its account, whether it stops, and whether its
+/// tunnels are cut.
+pub(super) struct Run {
+    pub(super) door: Door,
     places: Arc<Semaphore>,
-    stopping: watch::Receiver<bool>,
+    pub(super) tunnels: Arc<Semaphore>,
+    pub(super) stopping: watch::Receiver<bool>,
+    /// True once the grace after the stop is over: the tunnels still open end.
+    pub(super) cut: watch::Receiver<bool>,
     ledger: Mutex<Ledger>,
     /// The usage to write, sent to the one task that writes it.
     published: watch::Sender<DoorUsage>,
@@ -219,7 +247,7 @@ impl Run {
     }
 
     /// Changes the ledger with `change`, and publishes its usage.
-    fn account<T>(&self, change: impl FnOnce(&mut Ledger) -> T) -> T {
+    pub(super) fn account<T>(&self, change: impl FnOnce(&mut Ledger) -> T) -> T {
         let mut ledger = self.ledger();
         let result = change(&mut ledger);
         self.publish(&ledger);
@@ -228,12 +256,12 @@ impl Run {
 }
 
 /// Serves `door` on `listener` until `shutdown` resolves, and keeps its usage in `<output>/usage.json`: written empty
-/// before the first request is answered, after each counted answer and refusal, and at the end. `GET /ready` answers
-/// 204 without a token.
+/// before the first request is answered, after each counted answer, tunnel and refusal, and at the end. `GET /ready`
+/// answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of [`DoorFile::egress`].
 ///
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
-/// that waits for a place answers 503. It waits up to 5 seconds for the exchanges under way, counts each still under
-/// way as cut, writes the usage and answers it.
+/// that waits for a place answers 503. It waits up to 5 seconds for the exchanges under way and the tunnels open,
+/// counts each exchange still under way as cut and cuts each tunnel still open, writes the usage and answers it.
 ///
 /// The exchanges counted as cut are not aborted when `serve` returns: their tasks run on in the runtime. In the
 /// binary, the process's exit ends them; a host that runs `serve` in its own process ends them by ending its runtime.
@@ -255,15 +283,28 @@ pub async fn serve_all(
     output: PathBuf,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<DoorUsage, ServeError> {
-    let usage = DoorUsage::new();
+    let mut ledger = Ledger::new(door.inner.rates.clone(), door.inner.budget);
+    if !door.inner.file.egress.is_empty() {
+        ledger.usage.egress_mut();
+    }
+    let usage = ledger.usage.clone();
     write_usage(&output, &usage)
         .await
         .map_err(|source| ServeError::Output { path: output.join(USAGE_FILE), source })?;
     let (published, changes) = watch::channel(usage);
     let (stop, stopping) = watch::channel(false);
-    let ledger = Ledger::new(door.inner.rates.clone(), door.inner.budget);
+    let (cut_tunnels, cut) = watch::channel(false);
     let places = Arc::new(Semaphore::new(PLACES));
-    let run = Arc::new(Run { door, places: places.clone(), stopping, ledger: Mutex::new(ledger), published });
+    let tunnels = Arc::new(Semaphore::new(TUNNELS));
+    let run = Arc::new(Run {
+        door,
+        places: places.clone(),
+        tunnels: tunnels.clone(),
+        stopping,
+        cut,
+        ledger: Mutex::new(ledger),
+        published,
+    });
     let (end_writes, writes_end) = oneshot::channel::<()>();
     let writer = tokio::spawn(write_changes(changes, writes_end, output.clone()));
     let router = Router::new().fallback(handle).with_state(run.clone());
@@ -281,12 +322,14 @@ pub async fn serve_all(
     if served.is_none() {
         let drained = async {
             let served = (&mut server).await;
-            // Every place free: no exchange is under way.
+            // Every place free: no exchange is under way, and no tunnel open.
             let _ = places.acquire_many(PLACES as u32).await;
+            let _ = tunnels.acquire_many(TUNNELS as u32).await;
             served
         };
         served = tokio::time::timeout(GRACE, drained).await.ok();
     }
+    let _ = cut_tunnels.send(true);
     let usage = {
         let mut ledger = run.ledger();
         for line in ledger.settle_all() {
@@ -411,10 +454,17 @@ impl Refusal {
     }
 }
 
-/// One request: `/ready`; then the token (401), the endpoint (404), the body (413, 400), the rules (403), a place
-/// (503 once the door stops) and the budget (403), and the upstream's answer, or 502. One line on stderr per request:
-/// a refusal's at once, an exchange's at its end, with what it counted.
+/// One request: a `CONNECT`, the proxy's; one in absolute form, plain HTTP, refused (403); `/ready`; then the token
+/// (401), the endpoint (404), the body (413, 400), the rules (403), a place (503 once the door stops) and the budget
+/// (403), and the upstream's answer, or 502. One line on stderr per request: a refusal's at once, an exchange's at its
+/// end, with what it counted.
 async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
+    if request.method() == Method::CONNECT {
+        return proxy::connect(&run, request).await;
+    }
+    if request.uri().scheme().is_some() {
+        return proxy::plain_http(&run, &request);
+    }
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     if method == Method::GET && path == "/ready" {
@@ -441,7 +491,7 @@ async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
 }
 
 /// `text` as it is when `known`, else escaped and cut to [`LOGGED_CHARS`] characters.
-fn logged(text: &str, known: bool) -> String {
+pub(super) fn logged(text: &str, known: bool) -> String {
     if known { text.to_owned() } else { format!("{:?}", text.chars().take(LOGGED_CHARS).collect::<String>()) }
 }
 
@@ -727,7 +777,7 @@ impl futures_core::Stream for Relay {
 }
 
 /// An error as the API answers one: `{"type": "error", "error": {"type", "message"}}`.
-fn error(status: StatusCode, kind: &str, message: &str) -> Response {
+pub(super) fn error(status: StatusCode, kind: &str, message: &str) -> Response {
     let body = json!({"type": "error", "error": {"type": kind, "message": message}});
     (status, [(CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }

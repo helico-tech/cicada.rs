@@ -36,7 +36,8 @@ pub struct DoorUsage {
     /// The requests sent upstream, per endpoint (`/v1/messages`, `/v1/messages/count_tokens`).
     pub requests: BTreeMap<String, u64>,
     /// The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`
-    /// or `maxTokens`), `budget`, and `stopping` after SIGTERM.
+    /// or `maxTokens`), `budget`, and `stopping` after SIGTERM; for its proxy `egressToken`, `egressHost`,
+    /// `egressBusy`, `egressPrivate` and `egressPlainHttp`.
     pub refusals: BTreeMap<String, u64>,
     /// The tokens and cost of each model, by the model the request named.
     pub models: BTreeMap<String, ModelUsage>,
@@ -44,6 +45,38 @@ pub struct DoorUsage {
     pub cost_nano_usd: u64,
     /// Whether the door refused a request for the budget.
     pub budget_exceeded: bool,
+    /// What the door's `CONNECT` proxy did: there once the config lists a host or a `CONNECT` came, else not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<EgressUsage>,
+}
+
+/// The most names [`EgressUsage::refused_hosts`] lists; a refusal of another name is counted under its rule only.
+pub const REFUSED_HOSTS: usize = 32;
+
+/// What the door's `CONNECT` proxy did: the tunnels it opened, and the names it refused. Tunnels are not priced and do
+/// not count against the budget; their refusals are counted in [`DoorUsage::refusals`] by their rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct EgressUsage {
+    /// The tunnels opened.
+    pub tunnels: u64,
+    /// How often each name, lowercase, or IP address was refused, by the rules `egressHost` and `egressPrivate`: at
+    /// most [`REFUSED_HOSTS`] of them, and only a name that passes [`EgressHost::check`](super::EgressHost::check)'s
+    /// name rule or an IP address, so the file stays small and shows which host a run's egress lacks.
+    pub refused_hosts: BTreeMap<String, u64>,
+}
+
+impl EgressUsage {
+    /// Counts a refusal of `host`, unless [`REFUSED_HOSTS`] other names are listed already.
+    #[cfg(feature = "door")]
+    pub(super) fn refuse(&mut self, host: &str) {
+        if self.refused_hosts.len() >= REFUSED_HOSTS && !self.refused_hosts.contains_key(host) {
+            return;
+        }
+        let count = self.refused_hosts.entry(host.to_owned()).or_default();
+        *count = count.saturating_add(1);
+    }
 }
 
 /// The tokens one model used and what they cost. Sums saturate at the largest number rather than wrap.
@@ -80,7 +113,14 @@ impl DoorUsage {
             models: BTreeMap::new(),
             cost_nano_usd: 0,
             budget_exceeded: false,
+            egress: None,
         }
+    }
+
+    /// The proxy's usage, there from now on.
+    #[cfg(feature = "door")]
+    pub(super) fn egress_mut(&mut self) -> &mut EgressUsage {
+        self.egress.get_or_insert_with(EgressUsage::default)
     }
 
     /// Adds `usage`, its cost included, to its model's and to the total.

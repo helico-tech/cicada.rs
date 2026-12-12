@@ -230,9 +230,26 @@ mod tests {
     #[test]
     fn a_bad_entry_is_refused() {
         let bad = [
-            "", ".", "example.com.", ".example.com", "a..b", "-a.com", "a-.com", "a_b.com", "a b.com", "10.0.0.5",
-            "127.1", "::1", "[::1]", "example.com:443", "*", "*.", "**.example.com", "a.*.example.com",
-            "*.10.0.0.5", "http://example.com",
+            "",
+            ".",
+            "example.com.",
+            ".example.com",
+            "a..b",
+            "-a.com",
+            "a-.com",
+            "a_b.com",
+            "a b.com",
+            "10.0.0.5",
+            "127.1",
+            "::1",
+            "[::1]",
+            "example.com:443",
+            "*",
+            "*.",
+            "**.example.com",
+            "a.*.example.com",
+            "*.10.0.0.5",
+            "http://example.com",
         ];
         for host in bad {
             assert!(EgressHost::new(host).check().is_err(), "{host:?}");
@@ -265,7 +282,8 @@ mod tests {
         let entry: EgressHost = serde_json::from_str(r#"{"host": "example.com"}"#).unwrap();
         assert_eq!(entry, EgressHost::new("example.com"));
         assert_eq!(serde_json::to_string(&entry).unwrap(), r#"{"host":"example.com","port":443}"#);
-        let private: EgressHost = serde_json::from_str(r#"{"host": "git.internal", "port": 22, "private": true}"#).unwrap();
+        let private: EgressHost =
+            serde_json::from_str(r#"{"host": "git.internal", "port": 22, "private": true}"#).unwrap();
         assert_eq!(private, EgressHost::new("git.internal").port(22).private());
         assert!(serde_json::from_str::<EgressHost>(r#"{"host": "example.com", "port": 70000}"#).is_err());
         assert!(serde_json::from_str::<EgressHost>(r#"{"host": "example.com", "scheme": "https"}"#).is_err());
@@ -319,17 +337,43 @@ mod tests {
             assert!(allowed(parse(global), false), "{global}");
             assert!(allowed(parse(global), true), "{global}");
         }
-        for private in ["10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "fd00::1", "::ffff:10.0.0.5"]
+        for private in
+            ["10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "fd00::1", "::ffff:10.0.0.5"]
         {
             assert!(!allowed(parse(private), false), "{private}");
             assert!(allowed(parse(private), true), "{private}");
         }
         let never = [
-            "127.0.0.1", "169.254.169.254", "0.0.0.0", "0.1.2.3", "192.0.0.8", "192.0.2.1", "192.88.99.1",
-            "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1", "239.1.1.1", "240.0.0.1",
-            "255.255.255.255", "::", "::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::127.0.0.1", "fe80::1",
-            "ff02::1", "64:ff9b::a00:5", "64:ff9b:1::1", "100::1", "2001::1", "2001:db8::1", "2002:a00:5::1",
-            "3fff::1", "5f00::1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "0.1.2.3",
+            "192.0.0.8",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "239.1.1.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "fe80::1",
+            "ff02::1",
+            "64:ff9b::a00:5",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002:a00:5::1",
+            "3fff::1",
+            "5f00::1",
         ];
         for address in never {
             assert!(!allowed(parse(address), true), "{address}");

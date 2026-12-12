@@ -17,9 +17,18 @@
 //! requests at once, a message request refused with 403 once the cost reaches the budget, and the usage written to
 //! `<out>/usage.json` ([`DoorUsage`], which says what is counted and how).
 //!
+//! On the same listener it serves an HTTP `CONNECT` proxy for the hosts [`DoorFile::egress`] lists, by name and port,
+//! without breaking TLS: the run token is the password of `Proxy-Authorization: Basic` (407 without it or with
+//! another). It refuses with 403, naming the rule, an IP address or a name and port no entry matches (`egressHost`),
+//! a name none of whose addresses is allowed (`egressPrivate`: only global addresses, and with the entry's `private`
+//! also RFC 1918, `100.64.0.0/10` and `fc00::/7`), and plain HTTP, a request in absolute form (`egressPlainHttp`);
+//! with 503 a tunnel past [`TUNNELS`] (`egressBusy`). It resolves each name itself and connects only to the addresses
+//! it checked; a name that does not resolve is 502, and no address that answers within 10 seconds 504. It counts the
+//! tunnels it opened and the names it refused in [`DoorUsage::egress`]; tunnels are not priced.
+//!
 //! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` and `DoorUsage` are always built, for
 //! the node that writes the one and reads the other, and so are the rules the node checks its catalog by:
-//! [`upstream_base`] and [`decimal`].
+//! [`upstream_base`], [`decimal`] and [`EgressHost::check`].
 //!
 //! ```
 //! use cicada_sandbox::door::{DoorFile, Price};
@@ -51,15 +60,17 @@ use url::Url;
 mod count;
 mod egress;
 #[cfg(feature = "door")]
+mod proxy;
+#[cfg(feature = "door")]
 mod rules;
 #[cfg(feature = "door")]
 mod server;
 mod usage;
 
+pub use egress::{EGRESS_PORT, EgressHost};
 #[cfg(feature = "door")]
 pub use server::{Door, ServeError, serve, serve_all};
-pub use egress::{EGRESS_PORT, EgressHost};
-pub use usage::{BUDGET_PLACES, DoorUsage, ModelUsage, PRICE_PLACES, USAGE_FILE, decimal};
+pub use usage::{BUDGET_PLACES, DoorUsage, EgressUsage, ModelUsage, PRICE_PLACES, REFUSED_HOSTS, USAGE_FILE, decimal};
 
 /// The name of the door's config in its input folder.
 pub const DOOR_FILE: &str = "door.json";
@@ -69,6 +80,9 @@ pub const MAX_BODY: usize = 32 << 20;
 
 /// The most requests the door has under way at once, token counting included; more wait for a place.
 pub const PLACES: usize = 8;
+
+/// The most tunnels the door's `CONNECT` proxy has open at once; another `CONNECT` is answered 503.
+pub const TUNNELS: usize = 64;
 
 /// The config of one run's door, as the node writes it to `/in/door.json`: the run token, the LLM upstream, the file
 /// of the real key, the budget, and what the run may use. Paths are those of the door's container.

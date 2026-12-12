@@ -54,6 +54,9 @@ http = "1"
 http-body = "1.1.0"
 # The body limit of cicada-sandbox's door, whose error tells a body over the limit from a broken one.
 http-body-util = "0.1.5"
+# The upgrade of a `CONNECT` to cicada-sandbox's door into a tunnel; axum serves on the same version.
+hyper = "1.12.0"
+hyper-util = "0.1.21"
 jsonschema = { version = "0.61.1", default-features = false }
 libsqlite3-sys = { version = ">=0.39", default-features = false }
 log = "0.4.35"
