@@ -18,16 +18,14 @@ so keys grow with each level, and several hosts write the same small hash functi
   // runs.run/7k2m9xq4c1ab instead of runs.run/sigrid-triage-monorepo-manual-543a2285-fafe3eb5
   ```
 
-- It works for every ref. A child there is only one of, such as a run's fetch or its container, can keep its parent's
+- Any ref whose key is one string takes it. A child there is only one of, such as a run's fetch or its container, can keep its parent's
   key, as Factory does now: the type tells them apart.
 - The rule for hosts, in the design guide: a thing from the business keeps its business key
   (`reviews.subject/monorepo-5924`); a piece of work that a parent starts gets a child key and labels.
 
-## To decide
+## Decided
 
-- The length: 12 characters of lower-case base32, 60 bits of a SHA-256 (my proposal). A create of a child that exists
-  keeps the old one, so a collision would mix two pieces of work.
-- The name of the function, and whether `FlowRun` gets a shorter way to call it.
+In the change loop on 2026-12-12, under the owner's standing yes; `design.md` holds the decisions.
 
 ## Out of scope
 
@@ -42,4 +40,5 @@ After `actor-label-filter`. Before `type-versions`.
 
 Crates: cicada.
 
-Additive public API. The design guide through the handoff.
+Additive public API, ADR 0099 and a list in `fixtures/canonical.json`. The core, design and HTTP guides and the
+architecture through the handoff.
