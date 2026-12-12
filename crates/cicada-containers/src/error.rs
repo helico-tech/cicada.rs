@@ -32,8 +32,8 @@ pub enum ErrorKind {
     /// The runtime could not be reached, or timed out; the only kind a retry is expected to cure.
     DaemonUnavailable,
     /// The call does not fit the current state: `start`, `copy_in`, `copy_out`, `logs`, `logs_since` or
-    /// `follow_logs` on a missing container, `copy_in` on a container that is not `Created`, or `ensure_network` on an existing network with
-    /// another `internal` or `isolated` flag.
+    /// `follow_logs` on a missing container, `copy_in` on a container that is not `Created`, or `ensure_network` on
+    /// an existing network with another `internal` or `isolated` flag.
     Conflict,
     /// The image does not exist, or could not be pulled.
     ImageNotFound,

@@ -121,13 +121,15 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// store ([`ContainerActor::with_store`](crate::ContainerActor::with_store)). A page goes to a store, not into
     /// actor state; called in a turn, a long read needs the job's [`MAX_TURN`](crate::ContainerJob::MAX_TURN).
     ///
-    /// Paging to the end gives every line once, in log order, and the same cursor gives the same lines first. A page
-    /// with fewer than `max_lines` lines has read everything there is now: call again later with
-    /// [`next`](LogPage::next), which an empty page leaves at the cursor given (the start for `None`). `max_lines`
-    /// outside 1 to [`LOG_PAGE_MAX`](crate::LOG_PAGE_MAX) fails with `InvalidSpec` before any read. A missing container
-    /// fails with `Conflict`, also when it is removed during the read; a created one gives an empty page, a running or
-    /// ended one its lines. A container whose log the runtime can never read, such as Docker's log driver `none`, fails
-    /// with `Unsupported`, so a follower stops; it may retry the other kinds, counting errors in a row.
+    /// Paging to the end gives every line once, in log order, and the same cursor gives the same lines first. The order
+    /// within each stream holds; between stdout and stderr it is Docker's, which can store a stderr line before stdout
+    /// lines written just before it. A page with fewer than `max_lines` lines has read everything there is now: call
+    /// again later with [`next`](LogPage::next), which an empty page leaves at the cursor given (the start for `None`).
+    /// `max_lines` outside 1 to [`LOG_PAGE_MAX`](crate::LOG_PAGE_MAX) fails with `InvalidSpec` before any read. A
+    /// missing container fails with `Conflict`, also when it is removed during the read; a created one gives an empty
+    /// page, a running or ended one its lines. A container whose log the runtime can never read, such as Docker's log
+    /// driver `none`, fails with `Unsupported`, so a follower stops; it may retry the other kinds, counting errors in a
+    /// row.
     ///
     /// Limits, from how Docker keeps logs: a line stamped before the cursor's second but written after it (a race of
     /// microseconds at a second boundary between stdout and stderr) is missed. Each read makes Docker scan the log
@@ -160,6 +162,9 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     ///
     /// **A cursor to go on from.** Keep the `next` of the last line kept: a follow, or a `logs_since`, from it goes on
     /// with the next line, without a gap or a repeat.
+    ///
+    /// **Order.** The order within each stream holds; between stdout and stderr it is Docker's, which can store a
+    /// stderr line before stdout lines written just before it.
     ///
     /// **The end.** The stream ends by itself after the last line of a container that ended, also when the container is
     /// removed during the follow (Docker kills it first, which closes its log), and at once, without lines, for a

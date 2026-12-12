@@ -17,7 +17,9 @@ A follow of a container's log on Docker gives its end again when read after it e
   (`Unfold must not be polled after it returned Poll::Ready(None)`); the stream is now fused, so every read after the
   end gives the end, as `FakeRuntime`'s does. The trait's rustdoc says so for every runtime. The rustdoc of
   `ErrorKind::Conflict` and `ErrorKind::Unsupported` now names `follow_logs`, and that of `FakeRuntime::fail_follows`
-  says that a follow whose container already ended keeps its unread lines and its end. Covered by
+  says that a follow whose container already ended keeps its unread lines and its end. The rustdoc of `logs_since`
+  and `follow_logs` now says that the order between stdout and stderr is Docker's, which can store a stderr line
+  before stdout lines written just before it; the order within each stream holds. Covered by
   `a_follow_gives_the_lines_there_are_then_each_new_one_and_ends_with_the_container` (`fake.rs`) and the steps
   `a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends` and
   `a_log_driver_none_is_unsupported_created_and_after_it_ran` of `ContainerDockerTest`.
