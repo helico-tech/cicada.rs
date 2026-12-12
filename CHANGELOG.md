@@ -14,10 +14,11 @@ after the end, and serves it to a browser as Server-Sent Events from a router it
 stored without `delta` events. A run on a Git checkout can give back its changes as one patch against the commit.
 Projections (ADR 0102): an app declares a function from one actor to rows, every node with a store that declares it
 keeps the rows current soon after each commit, and the app reads them in pages, as do clients over HTTP and operators
-on the command line; both SQL stores gain the additive migration 14 for them. **Every node runs 0.36.3 before any
-node declares a projection**: a node of an earlier version deletes an actor without its projection data. The agent
-sandbox's binary gains `cicada-sandbox door`, the LLM half of a run's door: behind the run token it swaps in the real
-key, lets through only what the run may use, and streams the answer back; no run starts it yet.
+on the command line; both SQL stores gain the additive migration 14 for them. An operator removes a projection the app
+no longer declares with `cicada delete projection`. **Every node runs 0.36.3 before any node declares a projection**:
+a node of an earlier version deletes an actor without its projection data. The agent sandbox's binary gains
+`cicada-sandbox door`, the LLM half of a run's door: behind the run token it swaps in the real key, lets through only
+what the run may use, and streams the answer back; no run starts it yet.
 
 ### Added
 
@@ -136,9 +137,29 @@ key, lets through only what the run may use, and streams the answer back; no run
   `tests/projections.rs`.
 - `cicada-app`: `cicada get projections` (`NAME VERSION STATE BEHIND FAILING`) and `cicada get rows NAME
   [--filter FIELD=VALUE]… [--desc] [--limit N] [--all]` (`SOURCE KEY ORD ROW`, the row as one line of JSON, with DEL
-  and the C1 controls escaped as in the other cells). A name that breaks the rule of a projection's name is a usage
-  error. A page of a version still being built adds a line on stderr; `--all` fails when a newer version completes
-  between two pages. Covered by `tests/cli.rs`.
+  and the C1 controls written as JSON escapes, `\u007f`, so the cell stays JSON). A name that breaks the rule of a
+  projection's name is a usage error. A page of a version still being built adds a line on stderr; `--all` fails when
+  a newer version completes between two pages. Covered by `tests/cli.rs`.
+- `cicada`: an operator removes a projection that the app no longer declares (ADR 0102). The private store operation
+  `remove_projection(name)` deletes the rows, then the handled snapshots, then the record of every version of the name
+  in one transaction, on PostgreSQL under the name's exclusive advisory lock, so a write or a completion of the name in
+  progress ends first and one that waited runs after it. `ActorSystem::remove_projection(name)` answers
+  `cicada::projection::RemoveProjectionResult`: `Removed { versions }`, `Absent` (no version stored, or a name that
+  breaks the rule of `Projection::NAME`) or `Declared`, removing nothing, while this node declares it. The store does
+  not know which other nodes declare it: one that still runs it builds it again at its next scan, within 60 seconds.
+  Covered by the conformance cases `projections_a_removal_*`, `projections_a_scan_across_the_removal_*` and
+  `projections_a_write_against_a_removal_*` on the three stores, the PostgreSQL tests
+  `a_write_that_waited_on_a_removal_records_the_version_again_with_its_rows` and
+  `a_completion_that_waited_on_a_removal_completes_without_the_removed_rows`, and `tests/projections.rs`.
+- `cicada-axum`: `DELETE /projections/{name}` on the full router, with the `operator` scope: `200 {versions}`,
+  `404 no-such-projection` when no version is stored (a malformed name included), `409 projection-declared` (a new
+  problem type) while the serving node declares it, and `503` when the store is unavailable, a transaction that timed
+  out included, which removes nothing. The body is `cicada::api::RemoveProjectionResponse`; `docs/openapi.json` has
+  the route. The read-only router has no delete. Covered by `tests/projections.rs`.
+- `cicada-client`: `ActorClient::remove_projection(name)`, answering `RemoveProjectionResult` by the problem type, so
+  a server without the route (a plain `404`) is an error. Covered by `tests/projections.rs`.
+- `cicada-app`: `cicada delete projection NAME`, which prints `projection NAME removed: N versions` and fails for a
+  projection the server declares or one with no version stored. Covered by `tests/cli.rs`.
 - `cicada-sandbox`: the command `cicada-sandbox door [--in /in] [--out /out] [--listen 0.0.0.0:8080]`, the LLM half of
   a run's door (ADR 0097, part 7), and the module `door`. It reads `<in>/door.json` (`DoorFile`, format 1: the run
   `token`, the `upstream` URL, the `keyFile`, the `serverTools` prefixes and `betas`, none by default, and the `prices`
@@ -159,6 +180,10 @@ key, lets through only what the run may use, and streams the answer back; no run
   rustls with `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
 
 ### Changed
+
+- `cicada-app`: the STATE column of `cicada get actors -o wide` writes DEL and the C1 controls of the state's JSON as
+  JSON escapes (`\u007f`), so they no longer reach the terminal. Covered by
+  `the_state_column_escapes_del_and_the_c1_controls_as_json` (`output.rs`).
 
 - `cicada-sandbox`: the runner's checkout runs git in a cleared environment: an empty `HOME`, the runner's `PATH`, no
   global or system config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and no hooks, its trust of the
