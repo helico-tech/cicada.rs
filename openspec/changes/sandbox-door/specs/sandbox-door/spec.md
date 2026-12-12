@@ -17,9 +17,9 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 
 ### Requirement: The door lets through only what the run may use
 
-The door SHALL refuse a path other than messages and token counting, a model not in its config, a tool of a server
-type, an MCP server or a code execution container its config does not allow, and a content source of type `url` or
-`file`.
+The door SHALL refuse a path other than messages and token counting, a model not in its config, a top-level field
+outside its list, a tool of a server type its config does not allow, an MCP server, a `source` object that is not
+inline, a `file_id` and a `container_upload`, on both endpoints, and SHALL forward the body it checked.
 
 #### Scenario: A server tool
 
@@ -31,6 +31,16 @@ type, an MCP server or a code execution container its config does not allow, and
 - **WHEN** a tool result in `messages` holds an image whose `source` has `type` `url`
 - **THEN** the door answers 403 and sends nothing upstream
 
+#### Scenario: A thread of another run
+
+- **WHEN** a request has the top-level field `thread`
+- **THEN** the door answers 403 naming the field, and sends nothing upstream
+
+#### Scenario: A duplicate key
+
+- **WHEN** a body holds `model` twice, a listed model last and another first
+- **THEN** the upstream gets one `model`, the one the door checked
+
 #### Scenario: Another endpoint
 
 - **WHEN** a request goes to `/v1/files`
@@ -38,13 +48,19 @@ type, an MCP server or a code execution container its config does not allow, and
 
 ### Requirement: The door streams, counts and keeps to the budget
 
-The door SHALL pass a response through as it streams, count its usage and cost, refuse every request after the cost
-reaches the budget, and write its usage to `/out/usage.json`.
+The door SHALL pass a response through as it streams, count its usage and cost, reserve each open request's
+`max_tokens` of output against the budget, refuse a request the budget cannot hold, and write its usage to
+`/out/usage.json`.
 
 #### Scenario: A streamed response
 
 - **WHEN** the upstream streams a message in ten pieces with 100 input and 50 output tokens
 - **THEN** the client gets the pieces as they come, and the usage file counts 100 input and 50 output tokens
+
+#### Scenario: A stream cut before its end
+
+- **WHEN** the client drops a stream before its last `message_delta`
+- **THEN** the usage file counts that request's `max_tokens` as output
 
 #### Scenario: The budget is spent
 

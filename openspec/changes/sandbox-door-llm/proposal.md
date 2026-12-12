@@ -27,6 +27,12 @@ its own network and a door container that holds the secrets and is the agent's o
 - Other hosts: `sandbox-door-egress`. MCP: `sandbox-door-mcp`.
 - Upstreams other than Anthropic's.
 
+## Findings to take
+
+From the design review of `sandbox-door` (2026-12-12): a catalog that allows the server tools `web_fetch` or
+`web_search` makes the LLM upstream a way out, an `exit` of ADR 0097's rule of three; the catalog marks it so. The
+catalog's prices are the highest tier of each model (long context included), as the door's cost is an upper bound.
+
 ## Order
 
 After `sandbox-door`. Before `sandbox-door-egress`.

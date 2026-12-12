@@ -13,8 +13,9 @@ side.
 - `cicada-sandbox door`: it reads its config and the real key from files, answers `GET /ready`, and serves the
   Anthropic messages and token-counting endpoints behind the run token: it swaps in the key, keeps the response
   streaming, counts the usage, and refuses the next request once the run's cost budget is spent.
-- It refuses another endpoint, a model the config does not list, a server-side tool or an MCP server the config does
-  not name, and content the API would fetch from outside.
+- It refuses another endpoint, a model the config does not list, a top-level field it does not know, a server-side
+  tool the config does not name, any MCP server (`sandbox-door-mcp` adds them), and content the API would fetch from
+  outside or from the organisation's files.
 - It writes its usage and refusals to `/out/usage.json`, for the run to read.
 
 ## Order
