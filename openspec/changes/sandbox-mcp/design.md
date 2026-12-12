@@ -15,8 +15,11 @@ Version: a minor, nothing breaks.
    large tree in a static binary for five methods).
 
 2. **`submit_result`** takes `{"result": …}`. Its tool schema holds the run's output schema under `properties.result`,
-   without `$schema` and `$id`, and with every local `$ref` rewritten to point inside it (`#/$defs/Step` becomes
-   `#/properties/result/$defs/Step`, `#` becomes `#/properties/result`), so a schema made by schemars or Pydantic keeps
+   without `$schema` and `$id`; its `$defs` and `definitions` move to the tool schema's root `$defs` (a name taken
+   twice gets `_2`, `_3`, …), so a `$ref` to a definition is `#/$defs/<name>`, and any other local `$ref` points inside
+   `result` (`#` becomes `#/properties/result`). The loop chose this shape, the design's fallback, before the check
+   with Claude Code, as it is the common one and needs no API call to trust (2026-12-12). So a schema made by schemars
+   or Pydantic keeps
    its links (review B1); without an output schema, `result` is any value. The server checks `result` against the
    schema of `run.json`, as the runner does, on a thread with a large stack (as `cicada-axum`'s check), so a deep value
    cannot crash it. An invalid one is a tool error (`isError: true`) naming its first 20 problems, so the agent can fix
@@ -46,7 +49,9 @@ Version: a minor, nothing breaks.
    set up as `sandbox-events` records), with an output schema made by schemars that has a `$ref`, and a prompt that
    calls the three tools; it confirms that Claude Code accepts the protocol version the server answers and the tool
    schema, and writes what it saw in the handoff. If the API refuses the rewritten `$ref`, the server moves the
-   schema's `$defs` to the tool schema's root instead. Nothing of that run is committed.
+   schema's `$defs` to the tool schema's root instead. Nothing of that run is committed. As built: the loop allowed no
+   API call, so the check ran locally (`/context`, answered by Claude Code itself), and the loop chose the root `$defs`
+   of decision 2 without waiting for the API.
 
 ## Breakage
 

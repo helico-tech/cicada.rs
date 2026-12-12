@@ -18,7 +18,8 @@ unknown tool `-32602`, a line that is not JSON `-32700`, and a notification no a
 
 ### Requirement: A result is checked when it is submitted
 
-`submit_result` SHALL list the run's output schema under `result` with its local `$ref`s pointing inside it, check
+`submit_result` SHALL list the run's output schema under `result`, its definitions moved to the tool schema's root
+`$defs` and its local `$ref`s following them, check
 `result` against the run's schema, write a valid one to `/out/result.json`, and answer an invalid one with a tool error
 naming its first 20 problems, writing nothing.
 
@@ -30,7 +31,8 @@ naming its first 20 problems, writing nothing.
 #### Scenario: A schema with definitions
 
 - **WHEN** the output schema has `$defs/Step` and a `$ref` to it
-- **THEN** the listed tool schema's `$ref` is `#/properties/result/$defs/Step`, and a result with a step is accepted
+- **THEN** the listed tool schema has `Step` in its root `$defs`, its `$ref` is `#/$defs/Step`, and a result with a
+  step is accepted
 
 ### Requirement: An artifact comes from the work folder
 

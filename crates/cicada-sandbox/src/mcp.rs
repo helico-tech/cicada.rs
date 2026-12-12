@@ -174,21 +174,21 @@ impl Server {
 
     /// The three tools with their input schemas.
     pub fn tools(&self) -> Value {
-        let (result, description) = match &self.schema {
+        let (submit, description) = match &self.schema {
             Some((schema, _)) => (
-                result_schema(schema),
+                submit_schema(schema),
                 "Submits the run's answer as `result`. It is checked against the run's output schema at once: an \
                  answer that does not match is refused with its problems and nothing is saved, so fix it and call \
                  again. The last valid answer counts. Give your answer through this tool.",
             ),
-            None => (json!({}), "Submits the run's answer as `result`. The last call counts."),
+            None => (submit_schema(&json!({})), "Submits the run's answer as `result`. The last call counts."),
         };
         let work = self.work.display();
         json!([
             {
                 "name": "submit_result",
                 "description": description,
-                "inputSchema": {"type": "object", "properties": {"result": result}, "required": ["result"]},
+                "inputSchema": submit,
             },
             {
                 "name": "report_progress",
@@ -354,16 +354,58 @@ fn error(id: Value, code: i64, message: String) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// The output schema as the schema of `submit_result`'s `result`: without `$schema` and `$id`, and with every local
-/// `$ref` pointing inside it, as it moves to `#/properties/result`.
-fn result_schema(schema: &Value) -> Value {
-    let mut schema = schema.clone();
-    if let Value::Object(object) = &mut schema {
+/// The input schema of `submit_result`: `{"result": <the output schema>}`. The output schema loses `$schema` and `$id`,
+/// and its `$defs` and `definitions` move to the root's `$defs`, a name that is taken getting `_2`, `_3` and so on, so
+/// every `$ref` to a definition is `#/$defs/<name>…`, the common shape. Any other local `$ref` points inside
+/// `#/properties/result`. The submitted value is still checked against the output schema as it is.
+fn submit_schema(schema: &Value) -> Value {
+    let mut result = schema.clone();
+    let mut defs = Map::new();
+    // Each moved definition's old reference and its new one, as JSON pointer tokens.
+    let mut moves = Vec::new();
+    if let Value::Object(object) = &mut result {
         object.remove("$schema");
         object.remove("$id");
+        for keyword in ["$defs", "definitions"] {
+            let Some(Value::Object(definitions)) = object.remove(keyword) else { continue };
+            for (name, definition) in definitions {
+                let mut new = name.clone();
+                for n in 2.. {
+                    if !defs.contains_key(&new) {
+                        break;
+                    }
+                    new = format!("{name}_{n}");
+                }
+                moves.push((
+                    format!("#/{keyword}/{}", pointer_token(&name)),
+                    format!("#/$defs/{}", pointer_token(&new)),
+                ));
+                defs.insert(new, definition);
+            }
+        }
     }
-    rewrite_refs(&mut schema);
-    schema
+    let target = |target: &str| {
+        for (old, new) in &moves {
+            if let Some(rest) = target.strip_prefix(old.as_str())
+                && (rest.is_empty() || rest.starts_with('/'))
+            {
+                return Some(format!("{new}{rest}"));
+            }
+        }
+        (target == "#" || target.starts_with("#/")).then(|| format!("#/properties/result{}", &target[1..]))
+    };
+    rewrite_refs(&mut result, &target);
+    defs.values_mut().for_each(|definition| rewrite_refs(definition, &target));
+    let mut input = json!({"type": "object", "properties": {"result": result}, "required": ["result"]});
+    if !defs.is_empty() {
+        input["$defs"] = Value::Object(defs);
+    }
+    input
+}
+
+/// `name` as a token of a JSON pointer: `~` as `~0`, `/` as `~1`.
+fn pointer_token(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
 }
 
 /// The keywords whose value is data, not a schema: a `$ref` in it is not a reference.
@@ -372,31 +414,31 @@ const DATA_KEYWORDS: [&str; 4] = ["const", "enum", "default", "examples"];
 /// The keywords whose value maps names to schemas: a name there is not a keyword.
 const SCHEMA_MAPS: [&str; 5] = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"];
 
-/// Rewrites the local `$ref`s of `schema`: `#` to `#/properties/result`, `#/…` to `#/properties/result/…`. A plain
-/// name (`#step`) needs none, as its `$anchor` moves with it.
-fn rewrite_refs(schema: &mut Value) {
+/// Rewrites each `$ref` of `schema` that `target` gives a new target. A plain name (`#step`) gets none, as its
+/// `$anchor` moves with it.
+fn rewrite_refs(schema: &mut Value, target: &dyn Fn(&str) -> Option<String>) {
     match schema {
         Value::Object(object) => {
             for (keyword, value) in object.iter_mut() {
                 match keyword.as_str() {
                     "$ref" => {
-                        if let Value::String(target) = value
-                            && (target == "#" || target.starts_with("#/"))
+                        if let Value::String(old) = value
+                            && let Some(new) = target(old)
                         {
-                            *target = format!("#/properties/result{}", &target[1..]);
+                            *old = new;
                         }
                     }
                     keyword if DATA_KEYWORDS.contains(&keyword) => {}
                     keyword if SCHEMA_MAPS.contains(&keyword) => {
                         if let Value::Object(schemas) = value {
-                            schemas.values_mut().for_each(rewrite_refs);
+                            schemas.values_mut().for_each(|schema| rewrite_refs(schema, target));
                         }
                     }
-                    _ => rewrite_refs(value),
+                    _ => rewrite_refs(value, target),
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(rewrite_refs),
+        Value::Array(items) => items.iter_mut().for_each(|item| rewrite_refs(item, target)),
         _ => {}
     }
 }
@@ -571,6 +613,21 @@ mod tests {
         assert!(error.contains("`result` is missing"), "{error}");
     }
 
+    /// Every `$ref` in `schema`, in order.
+    fn refs(schema: &Value) -> Vec<String> {
+        match schema {
+            Value::Object(object) => object
+                .iter()
+                .flat_map(|(keyword, value)| match (keyword.as_str(), value) {
+                    ("$ref", Value::String(target)) => vec![target.clone()],
+                    _ => refs(value),
+                })
+                .collect(),
+            Value::Array(items) => items.iter().flat_map(refs).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     #[test]
     fn a_schema_with_definitions() {
         #[derive(schemars::JsonSchema)]
@@ -590,50 +647,73 @@ mod tests {
         let fixture = fixture(Some(schema));
         let tool = fixture.tool_schema("submit_result");
         let result = &tool["properties"]["result"];
-        assert_eq!(result["properties"]["steps"]["items"]["$ref"], "#/properties/result/$defs/Step", "{tool}");
-        assert!(result.get("$schema").is_none() && result.get("$id").is_none(), "{tool}");
+        assert!(result.get("$defs").is_none() && result.get("$schema").is_none(), "{tool}");
+        assert_eq!(tool["$defs"]["Step"]["properties"]["title"], json!({"type": "string"}), "{tool}");
+        assert_eq!(result["properties"]["steps"]["items"]["$ref"], "#/$defs/Step", "{tool}");
+        let targets = refs(&tool);
+        assert!(targets.len() >= 2 && targets.iter().all(|target| target == "#/$defs/Step"), "{targets:?}");
         let plan = json!({"steps": [{"title": "Read", "next": {"title": "Fix", "next": null}}]});
         let listed = crate::schema::validator(&tool).unwrap();
         assert!(listed.is_valid(&json!({"result": plan})));
-        assert!(!listed.is_valid(&json!({"result": {"steps": [{"next": null}]}})));
+        assert!(!listed.is_valid(&json!({"result": {"steps": [{"title": "Read", "next": {"next": null}}]}})));
         fixture.call("submit_result", json!({"result": plan})).unwrap();
         let error = fixture.call("submit_result", json!({"result": {"steps": [{"title": 5}]}})).unwrap_err();
         assert!(error.contains("/steps/0/title"), "{error}");
     }
 
     #[test]
-    fn local_refs_move_and_data_stays() {
+    fn definitions_move_to_the_root_and_data_stays() {
         let schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://x.test/plan",
             "type": "object",
             "properties": {
                 "self": {"$ref": "#"},
+                "deep": {"$ref": "#/properties/list"},
                 "const": {"const": {"$ref": "#/$defs/A"}},
                 "named": {"$ref": "#step"},
                 "remote": {"$ref": "https://x.test/other"},
-                "list": {"type": "array", "items": {"$ref": "#/$defs/A"}, "examples": [{"$ref": "#"}]},
+                "list": {"$anchor": "step", "type": "array", "items": {"$ref": "#/$defs/A"},
+                    "examples": [{"$ref": "#"}]},
+                "old": {"$ref": "#/definitions/A/properties/b"},
+                "slash": {"$ref": "#/$defs/a~1b"},
             },
-            "anyOf": [{"$ref": "#/$defs/A"}],
-            "$defs": {"A": {"enum": [{"$ref": "#"}]}, "$ref": {"$ref": "#/$defs/A"}}});
+            "anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/AB"}],
+            "$defs": {"A": {"enum": [{"$ref": "#"}], "not": {"$ref": "#/$defs/A"}}, "AB": {}, "a/b": {}},
+            "definitions": {"A": {"properties": {"b": {"$ref": "#/definitions/A"}}}, "A_2": {"$ref": "#"}}});
         assert_eq!(
-            result_schema(&schema),
-            json!({"type": "object",
+            submit_schema(&schema),
+            json!({"type": "object", "required": ["result"],
+            "properties": {"result": {"type": "object",
                 "properties": {
                     "self": {"$ref": "#/properties/result"},
+                    "deep": {"$ref": "#/properties/result/properties/list"},
                     "const": {"const": {"$ref": "#/$defs/A"}},
                     "named": {"$ref": "#step"},
                     "remote": {"$ref": "https://x.test/other"},
-                    "list": {"type": "array", "items": {"$ref": "#/properties/result/$defs/A"},
+                    "list": {"$anchor": "step", "type": "array", "items": {"$ref": "#/$defs/A"},
                         "examples": [{"$ref": "#"}]},
+                    "old": {"$ref": "#/$defs/A_2/properties/b"},
+                    "slash": {"$ref": "#/$defs/a~1b"},
                 },
-                "anyOf": [{"$ref": "#/properties/result/$defs/A"}],
-                "$defs": {"A": {"enum": [{"$ref": "#"}]}, "$ref": {"$ref": "#/properties/result/$defs/A"}}})
+                "anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/AB"}]}},
+            "$defs": {
+                "A": {"enum": [{"$ref": "#"}], "not": {"$ref": "#/$defs/A"}},
+                "AB": {},
+                "a/b": {},
+                "A_2": {"properties": {"b": {"$ref": "#/$defs/A_2"}}},
+                "A_2_2": {"$ref": "#/properties/result"},
+            }})
         );
+        // Every moved reference resolves; the remote one is left out, as nothing is loaded.
+        let mut local = schema;
+        local["properties"].as_object_mut().unwrap().remove("remote");
+        crate::schema::validator(&submit_schema(&local)).unwrap();
     }
 
     #[test]
     fn without_a_schema_any_result_is_saved() {
         let fixture = fixture(None);
-        assert_eq!(fixture.tool_schema("submit_result")["properties"]["result"], json!({}));
+        let tool = fixture.tool_schema("submit_result");
+        assert_eq!(tool, json!({"type": "object", "properties": {"result": {}}, "required": ["result"]}));
         fixture.call("submit_result", json!({"result": [1, "two"]})).unwrap();
         assert_eq!(fs::read_to_string(fixture.out("result.json")).unwrap(), "[1,\"two\"]\n");
         fixture.call("submit_result", json!({"result": null})).unwrap();

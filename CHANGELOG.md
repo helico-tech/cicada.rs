@@ -76,8 +76,10 @@ its catalog names. The ready-made policy, `Catalog`, comes from plain config. It
   when it is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25`, else the latest), `ping`, `tools/list` and
   `tools/call`; `-32601` for another method, `-32602` for an unknown tool, `-32700` for a line that is not JSON, and no
   answer to a notification. Its tools touch only the run's own files. `submit_result {result}` lists the run's output
-  schema under `result`, without `$schema` and `$id` and with every local `$ref` pointing inside it
-  (`#/$defs/Step` becomes `#/properties/result/$defs/Step`); it checks `result` against the schema of `run.json` and
+  schema under `result`, without `$schema` and `$id`, with its `$defs` and `definitions` moved to the tool schema's
+  root `$defs` (a name taken twice gets `_2`), so every `$ref` to a definition stays `#/$defs/<name>`, and any other
+  local `$ref` pointing inside `result` (`#` becomes `#/properties/result`); it checks `result` against the schema of
+  `run.json` as it is and
   writes a valid one to `/out/result.json` (through `/out/.result.json.partial`, which the runner removes when one is
   left), the last valid call winning; an invalid one is a tool error naming its first 20 problems, and nothing is
   written. `report_progress {message}` takes 1 to 2,000 characters and answers `ok`. `add_artifact {path, name?}`

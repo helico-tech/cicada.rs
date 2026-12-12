@@ -21,10 +21,11 @@ prompt `/context`, which Claude Code answers locally), and a schemars-shaped out
 the run ended `invalidOutput` as no result was given. Directly, with the server behind a logging wrapper: Claude Code
 first sends `server/discover` (protocol `2026-07-28`), takes the `-32601` answer, then sends `initialize` with
 `2025-11-25`, which the server answers with the same, then `notifications/initialized` and `tools/list`; the init line
-says `{"name":"cicada","status":"connected"}`. Not checked: whether the API accepts the rewritten `$ref`
-(`#/properties/result/$defs/Step`) in a tool schema, as that needs an API call; the design's fallback (moving `$defs`
-to the tool schema's root) is not built. The listed tool schema compiles and checks a value with `jsonschema` in
-`a_schema_with_definitions`.
+says `{"name":"cicada","status":"connected"}`. Whether the API accepts a `$ref` into a nested
+`#/properties/result/$defs/…` needs an API call, so it was not checked; on the loop's decision the server lists the
+design's fallback instead: the output schema's `$defs` (and `definitions`) move to the tool schema's root `$defs`, and
+every `$ref` to a definition is `#/$defs/<name>`, the common shape. The listed tool schema compiles and checks a value
+with `jsonschema` in `a_schema_with_definitions`.
 
 ## 1. The crate in the map
 
@@ -42,9 +43,10 @@ the crate a user.
 
 - Claude Code in the run has three built-in tools, from the MCP server `cicada` (in its stream
   `mcp__cicada__<tool>`). They touch only the run's own files; nothing reaches out.
-- `submit_result {result}`: the agent's answer. Its tool schema holds the run's `outputSchema` under `result` (without
-  `$schema` and `$id`; a local `$ref` such as `#/$defs/Step` becomes `#/properties/result/$defs/Step`, so a schema made
-  by schemars or Pydantic keeps its links); without an output schema `result` is any value. The answer is checked
+- `submit_result {result}`: the agent's answer. Its tool schema holds the run's `outputSchema` under `result`, without
+  `$schema` and `$id`; the schema's `$defs` and `definitions` move to the tool schema's root `$defs` (a name taken
+  twice gets `_2`), so a `$ref` such as `#/$defs/Step` of a schema made by schemars or Pydantic keeps its target, and
+  `#` becomes `#/properties/result`. Without an output schema `result` is any value. The answer is checked
   against the run's schema at once: one that does not match is a tool error naming its first 20 problems, and nothing
   is written, so the agent fixes it in the same run and calls again. A valid one is written to `/out/result.json`; the
   last valid call wins. With an output schema the run's `CLAUDE.md` ends with a line telling the agent to answer through
