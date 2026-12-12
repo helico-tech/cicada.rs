@@ -40,6 +40,6 @@ After `sandbox-door-mcp`. Before `agent-inputs`.
 
 ## Impact
 
-Crates: cicada-agents.
+Crates: cicada-agents, cicada-containers.
 
 A new route in the HTTP API. The docs handoff carries the route for the guide.
