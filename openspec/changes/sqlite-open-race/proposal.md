@@ -16,9 +16,10 @@ a fresh file can see one fail.
   timeout, so two opens of a new file both succeed.
 - A test of many concurrent opens of a new file.
 
-## To decide
+## Decided
 
-- Retry the whole open, or only the step that fails.
+In the change loop on 2026-12-12, under the owner's standing yes: retry the whole open within the busy timeout
+(`design.md`).
 
 ## Order
 
