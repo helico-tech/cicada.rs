@@ -35,7 +35,7 @@ of flows wants the same first list, and it should not need code. The owner agree
 
 ## Order
 
-After `projection-api`. Before `actor-tree`.
+After `container-runsc`. Before `actor-tree`.
 
 ## Impact
 

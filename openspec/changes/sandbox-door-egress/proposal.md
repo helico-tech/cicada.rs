@@ -1,0 +1,34 @@
+# Proposal
+
+## Why
+
+Some runs must reach hosts besides the LLM, such as a package registry or a documentation site. ADR 0097 lets the door
+pass them by name when the run's egress profile lists them, and nothing else.
+
+## What Changes
+
+- The door serves an HTTP `CONNECT` proxy for the hosts of the run's egress profile, by name, without breaking TLS. It
+  refuses private addresses unless the catalog names them, and resolves names itself.
+- The runner sets `HTTPS_PROXY` and `HTTP_PROXY` for the agent program.
+- The catalog's egress profiles: named lists of hosts, with their trifecta marks.
+- Each refused connection becomes an event in the run's transcript.
+
+## To decide
+
+- Wildcards in host names, and ports other than 443.
+- Whether plain HTTP is passed at all.
+
+## Out of scope
+
+- Credentials for these hosts: not in the first version (ADR 0097).
+- Per-step rules inside one run.
+
+## Order
+
+After `sandbox-door-llm`. Before `sandbox-door-mcp`.
+
+## Impact
+
+Crates: cicada-sandbox, cicada-agents.
+
+Docker tests: a listed host passes, an unlisted host and a private address are refused.

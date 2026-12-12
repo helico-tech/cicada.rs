@@ -1,0 +1,36 @@
+# Proposal
+
+## Why
+
+People follow a run while it works. ADR 0097 wants an event on screen well under a second after the agent writes it
+on the run's node, a stored transcript for late viewers and for other nodes, and never a transcript in actor state.
+
+## What Changes
+
+- A follower on the run's node follows the agent container's stdout with the call of `container-follow`, sends events
+  to a live hub in memory, and appends the stored kinds to a `TranscriptStore` about every half second. A restarted
+  follower goes on from the store's last `seq`; an append skips a `seq` already stored.
+- `TranscriptStore`, with a ready-made one on an `OutputStore` and one in memory for tests.
+- An SSE route that serves a run's events from a `seq`: first from the store, then from the hub. A viewer on another
+  node reads the store.
+
+## To decide
+
+- Where the follower runs and what restarts it (an app task, as the `LogArchiver` is).
+- The SSE route's shape, alike to `projection-api`'s.
+- The batch size and time.
+
+## Out of scope
+
+- A push of events between nodes.
+- A viewer UI.
+
+## Order
+
+After `sandbox-door-mcp`. Before `agent-inputs`.
+
+## Impact
+
+Crates: cicada-agents.
+
+A new route in the HTTP API. The docs handoff carries the route for the guide.

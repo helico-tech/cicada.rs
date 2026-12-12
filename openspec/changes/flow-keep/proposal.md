@@ -45,7 +45,7 @@ this on 2026-12-12.
 
 ## Order
 
-After `type-versions`. Before `app-projections`.
+After `type-versions`. Before `container-follow`.
 
 ## Impact
 
