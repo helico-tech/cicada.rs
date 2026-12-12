@@ -50,6 +50,13 @@ const MAX_OUTPUT_DEPTH: usize = MAX_RESULT_DEPTH - 1;
 /// The longest failure reason, in characters.
 const MAX_REASON: usize = 1_000;
 
+/// The version of Cicada's part of every flow's contract (ADR 0100): its messages, and its state besides the host's
+/// input and output, such as the journal. It is the base version of each flow type, next to the host's
+/// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
+/// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which keeps every flow's
+/// hash.
+pub const FLOW_VERSION: u32 = 0;
+
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
 /// `run` is replayed from the top on every execution, so the code outside step closures must be deterministic and
@@ -90,6 +97,10 @@ const MAX_REASON: usize = 1_000;
 pub trait Flow: Send + Sync + 'static {
     /// The type name of the runs, chosen by the host; unlike the fixed names of the other actors of this crate.
     const TYPE: &'static str;
+    /// The version of the host's part of the type, 1 to 2³¹−1: [`Actor::VERSION`] of the flow type, with the rule
+    /// written there. Raise it when [`Flow::Input`] or [`Flow::Output`] changes, so that a node with the new code takes
+    /// the type over; Cicada's part has its own number, [`FLOW_VERSION`].
+    const VERSION: u32 = 1;
     /// The input of a run, fixed at its create; its schema is part of the contract.
     type Input: Serialize + DeserializeOwned + JsonSchema + Clone + Send + Sync + 'static;
     /// What a run returns, saved in its state once it is done (ADR 0080); its schema is part of the contract. `()` for
@@ -3344,6 +3355,8 @@ impl<F: Flow> FlowActor<F> {
 impl<F: Flow> Actor for FlowActor<F> {
     type Ref = FlowRun<F>;
     type State = FlowState<F::Input, F::Output>;
+    const VERSION: u32 = F::VERSION;
+    const BASE_VERSION: u32 = FLOW_VERSION;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: FlowMsg) -> HandlerResult {
         let saved = match &message {

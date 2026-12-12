@@ -27,7 +27,7 @@ use cicada_actors::{
     TopicActor, TopicMsg, TopicState,
 };
 use cicada_axum::{assert_message_sample, assert_state_sample};
-use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes};
+use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
 use common::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -57,10 +57,12 @@ fn reference_text(contract: &Contract) -> String {
 
 /// Compares each contract with its reference in `dir` as text, descriptions included, unlike
 /// `cicada_test::assert_contracts_match`, which compares hashes and so leaves a reworded doc comment out. With
-/// `update`, a reference that differs in any way, or is missing, is written instead. The error names each type and
-/// what changed in its contract.
+/// `update`, a reference that differs, or is missing, is written instead, except a changed contract whose versions were
+/// not raised (`cicada_test::version_problem`): that fails also with `update` and leaves the reference as it was. The
+/// error names each type and what changed in its contract.
 fn check_references(dir: &Path, contracts: &[Contract], update: bool) -> Result<(), String> {
     let mut problems = Vec::new();
+    let mut recordable = false;
     for contract in contracts {
         let file = dir.join(format!("{}.json", contract.type_name()));
         let current = reference_text(contract);
@@ -68,7 +70,12 @@ fn check_references(dir: &Path, contracts: &[Contract], update: bool) -> Result<
         if recorded.as_deref() == Some(current.as_str()) {
             continue;
         }
-        if update {
+        let old = recorded
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|json| Contract::from_json(&json).ok());
+        let refused = old.as_ref().and_then(|old| version_problem(old, contract));
+        if update && refused.is_none() {
             std::fs::write(&file, &current).map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
             continue;
         }
@@ -82,16 +89,25 @@ fn check_references(dir: &Path, contracts: &[Contract], update: bool) -> Result<
             },
         };
         let lines: Vec<String> = changes.iter().map(|c| format!("  - {c}")).collect();
-        problems.push(format!("{} ({}):\n{}", contract.type_name(), file.display(), lines.join("\n")));
+        let head = match refused {
+            Some(sentence) => sentence,
+            None => {
+                recordable = true;
+                contract.type_name().to_string()
+            }
+        };
+        problems.push(format!("{head} ({}):\n{}", file.display(), lines.join("\n")));
     }
     if problems.is_empty() {
         Ok(())
-    } else {
+    } else if recordable {
         Err(format!(
-            "Contracts differ from their references:\n{}\nIf the change is meant, rewrite them with \
-             {UPDATE_CONTRACTS_ENV}=true and commit them.",
+            "Contracts differ from their references:\n{}\nIf a change is meant and its version raised, rewrite them \
+             with {UPDATE_CONTRACTS_ENV}=true and commit them.",
             problems.join("\n")
         ))
+    } else {
+        Err(format!("Contracts differ from their references:\n{}", problems.join("\n")))
     }
 }
 
@@ -182,9 +198,47 @@ fn a_renamed_field_of_the_state_of_the_supervisor_names_the_change() {
         properties.insert("kids".into(), children);
     });
     let dir = folder_with(&supervisor);
-    let error = check_references(dir.path(), &[renamed], false).unwrap_err();
+    let error = check_references(dir.path(), std::slice::from_ref(&renamed), false).unwrap_err();
     assert!(error.contains("cicada.supervisor") && error.contains("state schema changed"), "{error}");
-    assert!(error.contains("CICADA_UPDATE_CONTRACTS=true"), "{error}");
+    assert!(error.contains("raise VERSION to 2"), "{error}");
+
+    let raised = renamed.versioned(2, 0);
+    let error = check_references(dir.path(), std::slice::from_ref(&raised), false).unwrap_err();
+    assert!(error.contains("state schema changed") && error.contains("CICADA_UPDATE_CONTRACTS=true"), "{error}");
+    check_references(dir.path(), std::slice::from_ref(&raised), true).unwrap();
+    assert_eq!(check_references(dir.path(), &[raised], false), Ok(()));
+}
+
+/// Scenario: A ready-made reference changed at the same version.
+#[test]
+fn a_changed_reference_at_the_same_version_fails_with_update_and_stays() {
+    let supervisor = contract_of::<SupervisorActor>().unwrap();
+    let renamed = edited(&supervisor, |json| {
+        let properties = json["state"]["properties"].as_object_mut().unwrap();
+        let children = properties.remove("children").expect("the state has children");
+        properties.insert("kids".into(), children);
+    });
+    let dir = folder_with(&supervisor);
+    let file = dir.path().join("cicada.supervisor.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let error = check_references(dir.path(), &[renamed], true).unwrap_err();
+    assert!(
+        error.contains(
+            "cicada.supervisor: the contract changed and its version did not; raise VERSION to 2, or give the type a \
+             new name"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("CICADA_UPDATE_CONTRACTS"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+/// The ready-made actors keep version 1 and base version 0 until their contract changes.
+#[test]
+fn the_ready_made_actors_have_version_1() {
+    for contract in the_thirteen_contracts() {
+        assert_eq!((contract.version(), contract.base_version()), (1, 0), "{}", contract.type_name());
+    }
 }
 
 /// Scenario: Only a doc comment changes.
@@ -1920,6 +1974,34 @@ impl Flow for SignUpFlow {
         step.run("welcome", |_key| async move { Ok(account.len()) }).await?;
         Ok(())
     }
+}
+
+/// [`SignUpFlow`] with its version raised.
+struct RaisedSignUpFlow;
+
+impl Flow for RaisedSignUpFlow {
+    const TYPE: &'static str = "test.sign-up";
+    const VERSION: u32 = 2;
+    type Input = SignUp;
+    type Output = ();
+
+    async fn run(&self, step: &mut cicada_actors::Step, input: SignUp) -> HandlerResult {
+        SignUpFlow.run(step, input).await
+    }
+}
+
+/// Scenarios: Hashes stay; A host raises a flow's version. A flow without a `VERSION` keeps its hash and fixture (the
+/// test below); one with `VERSION = 2` has version 2 and Cicada's base version, 0.
+#[test]
+fn a_flow_has_its_version_and_cicadas_base_version() {
+    let plain = contract_of::<FlowActor<SignUpFlow>>().unwrap();
+    assert_eq!((plain.version(), plain.base_version(), plain.hash()), (1, 0, FLOW_HASH_OF_0_32_0));
+    assert_eq!(cicada_actors::flow::FLOW_VERSION, 0);
+    let raised = contract_of::<FlowActor<RaisedSignUpFlow>>().unwrap();
+    assert_eq!((raised.version(), raised.base_version()), (2, 0));
+    assert_eq!(raised.to_json()["version"], json!(2));
+    assert_ne!(raised.hash(), plain.hash());
+    assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
 /// The hash of the test flow's contract since 0.32.0: the field `rerun` of the state (ADR 0092) and the field `at` of
