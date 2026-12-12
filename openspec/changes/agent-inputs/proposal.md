@@ -23,7 +23,7 @@ step (`design.md`). Waits for `sandbox-door-egress`'s marks.
 
 ## Order
 
-After `container-follow-fixes`. Before `container-runsc`.
+After `agent-transcript-route`. Before `flow-runs-projection`.
 
 ## Impact
 

@@ -43,7 +43,7 @@ must skip a run whose saved route belongs to a flow (`reply.run` set), as `docs-
 
 ## Order
 
-After `container-runsc`. Before `actor-tree`.
+After `agent-inputs`. The last change of the line.
 
 ## Impact
 

@@ -9,16 +9,23 @@ should look like `projection-api`'s, so it was split off (2026-12-12, in the cha
 
 - An SSE route that serves a run's events from a `seq`, with `AgentRuns::transcript` behind it.
 
-## To decide
+## Decided
 
-- The route's path and its auth, alike to `projection-api`'s.
+In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): a router of a new feature `http`
+that the host merges, at `/agent-runs/{type}/{key}/transcript`; its auth is the host's, as for every route a host
+merges (ADR 0087); events carry their `seq` so a page resumes.
+
+## Out of scope
+
+- A token check of host routes inside `cicada-app`.
+- The route in `docs/openapi.json`: it is the host's.
 
 ## Order
 
-After `agent-transcripts`. Before `container-follow-fixes`.
+After `agent-transcripts`. Before `agent-inputs`.
 
 ## Impact
 
 Crates: cicada-agents.
 
-A new route in the HTTP API. The docs handoff carries the route for the guide.
+A new feature and router in `cicada-agents`, for the host to merge. The docs handoff carries the route for the guide.
