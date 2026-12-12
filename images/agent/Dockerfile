@@ -4,6 +4,7 @@
 #   docker build --target sandbox -f images/agent/Dockerfile -t cicada-sandbox .       # the binary alone, FROM scratch
 #   docker build --target command -f images/agent/Dockerfile -t agent-command .        # Debian, git, any program
 #   docker build --target claude-code -f images/agent/Dockerfile -t agent-claude .     # Node and Claude Code
+#   docker build --target door -f images/agent/Dockerfile -t cicada-door .             # the run's door, on Alpine
 # No image is published: build the one you need from a release tag, such as
 #   docker build --target sandbox -t cicada-sandbox:0.36.0 -f images/agent/Dockerfile \
 #     https://github.com/helico-tech/cicada.rs.git#v0.36.0
@@ -62,3 +63,16 @@ COPY --from=sandbox /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
 USER agent
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "run"]
+
+# ---- door: the run's door (ADR 0097, part 7), on Alpine pinned by digest ----
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS door
+# CA certificates to check the upstream; Alpine's /bin/sh, dd and chmod write the secret files. The user `door`
+# (uid 10001) is not root and owns /out, where the door writes usage.json; /in is mounted.
+RUN apk add --no-cache ca-certificates \
+ && adduser -D -H -u 10001 door \
+ && mkdir -p /out && chown door:door /out
+COPY --from=build /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
+USER door
+# The door listens on the address the name `door` has, the alias of the door on the run's network, so the run token
+# works on that network only, not on the egress network.
+ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "door", "--in", "/in", "--out", "/out", "--listen", "door:8080"]

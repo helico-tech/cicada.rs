@@ -7,7 +7,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 - [x] 1. **`--listen` takes a name.** Decision 2: resolve the host name once at start, bind every address it gives,
   exit 2 before `/ready` when it does not resolve or an address cannot be bound. Verify: the scenarios "A name of its
   own" and "A name it cannot use" in `crates/cicada-sandbox/tests/door.rs`, as the design's Tests say.
-- [ ] 2. **The image target `door`.** Decision 1, in `images/agent/Dockerfile`, with the alpine base pinned by digest.
+- [x] 2. **The image target `door`.** Decision 1, in `images/agent/Dockerfile`, with the alpine base pinned by digest.
   Verify: `docker build --target door -t cicada-door:test -f images/agent/Dockerfile .` from the repository root, then
   run it with a `door.json` and a key in a mounted `/in` and `--listen 0.0.0.0:8080` published, and `GET /ready`
   answers 204; `id -u` in it is 10001.
