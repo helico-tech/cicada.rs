@@ -23,7 +23,10 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    delete of an actor, the in-memory store's removal, and on PostgreSQL both `remove_tree` and the restart in place of
    an instance a commit removes and creates again (`store.rs`, the `again` loop, which keeps the row; round 2 B1).
    Each deletes the source's `projection_rows`, then its `projection_sources`, the order `complete_projection` keeps
-   too; on PostgreSQL it first takes the source's exclusive advisory lock (decision 3). A completion (the name's lock)
+   too; on PostgreSQL it first takes the exclusive advisory locks of its sources' stripes (decision 3): the distinct
+   stripes of the actors it removes, in ascending order, so a removal holds at most 256 advisory locks however large
+   the tree (code review 1, B1: one lock per actor ran PostgreSQL's shared lock table out of memory at 20,000 actors,
+   and the delete failed as `Unavailable`). A completion (the name's lock)
    and an actor's delete (the source's) share no lock and can still deadlock on PostgreSQL, through different indexes
    over the same lower-version rows: the store's re-run of a transaction that fails on a deadlock (8 tries) covers it
    (round 3, note 1).
@@ -36,8 +39,10 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    current life that is not older than the last it wrote, in one transaction, in this order (review B1):
    1. PostgreSQL: transaction advisory locks, keyed by a hash of the schema, the kind (`name` or `source`) and the
       value, so a name and a source never share a key, always in this order: `name` shared
-      (`complete_projection` takes it exclusive), then `source` exclusive (an actor's delete takes it too). So writers
-      of one source go one at a time, and a delete waits for a write in progress or the write sees the delete. The
+      (`complete_projection` takes it exclusive), then the source's stripe exclusive (an actor's delete takes it too).
+      A stripe is one of 256 keys, the source's hash modulo 256 (code review 1, B1). So writers of one source go one
+      at a time, and a delete waits for a write in progress or the write sees the delete; two sources of one stripe
+      also wait for each other, for one short write. The
       actor's row is not locked: every write of an actor takes it `FOR UPDATE` and claims skip locked rows, so a lock
       there would hold up the actor;
    2. `Superseded`, writing nothing, when a higher version of `name` is complete;
@@ -76,7 +81,7 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    the type-name rule `[a-z][a-z0-9._-]*`, so a URL or a command line cannot misread it (`.`, `..`, a leading `-`;
    `projection-api` round 3, note 4); a version from 1; a key of 1–256 bytes without NUL, unique within one call (a duplicate is `Invalid`, not a
    constraint error the runner would take for an outage; round 3, B2); at most 10,000 rows per source (a CVE list holds up to
-   5,000) and at most 16 MiB of rows per source, so a delete never waits long on a write; a row of at most 64 KiB of canonical JSON, nested at most `MAX_DEPTH`, without NUL; at most 8 filter
+   5,000) and at most 16 MiB of rows per source, their filter fields counted, so a delete never waits long on a write; a row of at most 64 KiB of canonical JSON, nested at most `MAX_DEPTH`, without NUL; at most 8 filter
    fields per row, each named by 1–64 characters matching `[a-zA-Z][a-zA-Z0-9_]*`, so a camelCase field such as
    `endedAt` can be one (the SQLite path is built from it; `app-projections` round 3, note 4) with a string
    value of at most 256 bytes without NUL; `ord` an `i64`.
@@ -111,3 +116,7 @@ Round 2 (`projection-store.design.2`, not yet): B1 the restart in place on Postg
 Notes taken: rows before sources in both deletes; one statement for a read; the frozen clock's case stated; 16 MiB
 per source; race scenarios. Round 1 notes taken: the operations counted, `COLLATE "C"`, bounded filter names, `unnest` for large writes, the
 architecture's migration paragraph.
+
+Code review 1 (`projection-store.code.1`, fix needed): B1 one advisory lock per removed actor; the source locks are
+now 256 stripes, a removal taking the distinct ones in order. Notes taken: a doc comment, long comments, the filters
+counted in the 16 MiB, the plan of `read_rows`' cursor checked.
