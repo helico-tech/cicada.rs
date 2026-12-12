@@ -17,9 +17,11 @@ starts.
 - [ ] 3. **The runner.** Decisions 3 and 4: the four proxy variables and `NO_PROXY` for every run with a door;
   `skipWebFetchPreflight` in every Claude Code run. Verify: "A run with a door", "A run without a door", "WebFetch's
   preflight".
-- [ ] 4. **The end and E2E.** Decision 5: `DoorRead::Read.egress` and `RunEnd.egress`. Verify: "The end reports
-  egress", an old journal without `egress`; the E2E of `design.md`'s Tests in `AgentRunDockerTest`, with
-  `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker.
+- [ ] 4. **The end and E2E.** Decision 5: `DoorRead::Read.egress` and `RunEnd.egress`. Verify: "The end reports egress",
+  an old journal without `egress`; the E2E of `design.md`'s Tests in `AgentRunDockerTest`, with `CICADA_E2E=1 cargo test
+  -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker. When the class's check of the door's usage
+  fails, its message prints the door actor's state (phase, errors, pending end), as a `doorEnd` that ran out its 2
+  minutes left no other trace (`sandbox-door-usage`'s code review 1).
 - [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
   (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the tool refuses). `docs-handoff.md` as
   the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
