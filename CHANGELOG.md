@@ -7,6 +7,23 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.36.1 — unreleased
+
+Opens of the same new SQLite file at the same moment all succeed.
+
+### Fixed
+
+- `cicada`: when several opens of the same new SQLite file ran at once, in one process or in several (two nodes, or a
+  node and an operator command, starting together), one could fail at once with "database is locked" instead of
+  waiting `SqliteOptions::busy_timeout`: SQLite answers `PRAGMA journal_mode = WAL` on a fresh file busy without its
+  busy wait. `Store::sqlite` now tries the whole open again when any step answers busy, after closing what it opened
+  and a pause of 10 to 50 ms, until the busy timeout has passed since the open began; then it fails with
+  `StoreError::Unavailable` as before. A try under way may still wait for a lock, so such an open can take longer than
+  the busy timeout. Other errors, such as a file of another program or of a newer version, fail at the first try.
+  Covered by `opens_of_a_new_file_at_once_all_succeed` (`CICADA_OPEN_RACE_FILES` raises its count),
+  `a_busy_try_runs_again_and_none_starts_after_the_timeout`, `an_error_that_is_not_busy_ends_the_tries_at_once` and
+  `an_open_of_a_file_locked_past_the_busy_timeout_fails_as_unavailable` in `crates/cicada/src/tests/sqlite/open_race.rs`.
+
 ## 0.36.0 — 2026-12-12
 
 Cicada runs agents in containers (ADR 0097): the program inside the container, a crate that runs it as a durable flow,

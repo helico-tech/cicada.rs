@@ -597,6 +597,18 @@ pub fn page_of<T>(mut items: Vec<T>, limit: usize, cursor: impl Fn(&T) -> PageCu
     }
 }
 
+// ---- retries ----
+
+/// A pseudo-random number in `0..bound`, for the pause before a retry.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn random_below(bound: u64) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    if bound == 0 {
+        return 0;
+    }
+    std::collections::hash_map::RandomState::new().build_hasher().finish() % bound
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

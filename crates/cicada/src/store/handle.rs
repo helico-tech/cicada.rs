@@ -87,7 +87,9 @@ impl Store {
     /// empty file and migrates an older one; refuses a file that holds the tables of another program, and one written
     /// by a newer version. A migration that violates a constraint of the database fails with
     /// [`StoreError::Invalid`](super::StoreError::Invalid), which names the schema version it could not reach; the file
-    /// stays at its version.
+    /// stays at its version. An open that finds a step busy, as when other opens of the same new file run at the same
+    /// moment, also in other processes, tries the whole open again until the busy timeout of `options` has passed, and
+    /// then fails with [`StoreError::Unavailable`](super::StoreError::Unavailable).
     ///
     /// ```no_run
     /// # async fn example() -> cicada::store::StoreResult<()> {

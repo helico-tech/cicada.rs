@@ -38,7 +38,7 @@ pub(crate) fn db_error(e: sqlx::Error) -> StoreError {
 }
 
 /// `SQLITE_BUSY` or one of its extended codes.
-fn is_busy(e: &sqlx::Error) -> bool {
+pub(crate) fn is_busy(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .and_then(|d| d.code())
         .and_then(|code| code.parse::<i32>().ok())

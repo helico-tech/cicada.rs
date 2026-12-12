@@ -1,8 +1,6 @@
 //! [`PostgresStore`]: the multi-node store on PostgreSQL.
 
-use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -353,7 +351,7 @@ impl PostgresStore {
             return false;
         }
         *attempt += 1;
-        tokio::time::sleep(Duration::from_millis(1 + random_below(5 * *attempt as u64))).await;
+        tokio::time::sleep(Duration::from_millis(1 + support::random_below(5 * *attempt as u64))).await;
         true
     }
 
@@ -541,14 +539,6 @@ fn invalid(message: impl Into<String>) -> TxError {
 
 fn corrupt(message: impl Into<String>) -> TxError {
     TxError::Store(StoreError::Corrupt(message.into()))
-}
-
-/// A pseudo-random number in `0..bound` (for retry jitter).
-fn random_below(bound: u64) -> u64 {
-    if bound == 0 {
-        return 0;
-    }
-    RandomState::new().build_hasher().finish() % bound
 }
 
 /// `instant` as a lower bound PostgreSQL can hold: `timestamptz` starts in 4713 BC, so earlier instants (such as

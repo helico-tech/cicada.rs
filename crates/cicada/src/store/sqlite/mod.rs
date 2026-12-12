@@ -10,9 +10,13 @@ pub(crate) mod schema;
 mod store;
 
 #[cfg(test)]
+pub(crate) use conn::db_error;
+#[cfg(test)]
 pub(crate) use store::CommitFault;
 pub use store::SqliteOptions;
 pub(crate) use store::SqliteStore;
+#[cfg(test)]
+pub(crate) use store::while_busy;
 
 #[cfg(test)]
 mod upgrade_tests;

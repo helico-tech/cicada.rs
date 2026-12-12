@@ -32,6 +32,24 @@ hunt for each step SQLite answers busy without its handler. Version: the batch's
    started again with an argument), as it was seen between processes and under load. The builder writes the failure
    counts before and after the fix, with the count and the load, into this design.
 
+## Findings of the build
+
+- **The step.** Every failed open failed at `PRAGMA journal_mode = WAL` with plain `SQLITE_BUSY` (code 5, "database is
+  locked"), found by labelling each step's error for the run (the labels are not kept). No connect, migration or
+  reader failed. Turning a fresh file from its rollback journal to WAL needs the file to itself, and another open's
+  connection holds a lock on it at that moment; why SQLite answers that step without its busy wait was not traced
+  into SQLite's source. The step is what the runs show.
+- **One process shows it.** Connections of one process (8 tasks on a multi-thread runtime, one open each, started by a
+  barrier) failed without added load, so the test needs no child processes.
+- **Counts, before the fix** (no load, an M-series Mac with 18 cores): 200 files, 3 of 1,600 opens failed; 1,000 files,
+  19 of 8,000 failed, all at WAL.
+- **Counts, after the fix**: 1,000 files, 0 of 8,000 failed; 2,000 files, 0 of 16,000; 1,000 files under 24 CPU hogs
+  (`yes`), 0 of 8,000.
+- **The busy check.** `schema::migrate` and `Conn::connect` already wrap their errors with `db_error`, so the check
+  looks at the `sqlx::Error` inside `StoreError::Unavailable` (a downcast of its source) rather than before the
+  wrapping; it still reads SQLite's code, never the message. `while_busy` in `store.rs` holds the loop, so its rules
+  (a busy try runs again, none starts after the timeout, other errors end at once) have tests of their own.
+
 ## Breakage
 
 - Nothing breaks. The changelog says it under `Fixed`. Handoff: the `busy_timeout` row of `docs/reference/stores.md`

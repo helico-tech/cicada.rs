@@ -26,7 +26,7 @@ use sqlx::sqlite::{SqliteArguments, SqliteConnectOptions, SqliteRow, SqliteSynch
 use sqlx::{AssertSqlSafe, Row, Sqlite, SqliteConnection};
 use tokio::sync::{OwnedMutexGuard, Semaphore, SemaphorePermit};
 
-use crate::store::sqlite::conn::{Conn, Mode, db_error};
+use crate::store::sqlite::conn::{Conn, Mode, db_error, is_busy};
 use crate::store::sqlite::rows::{self, col, instant, json, micros};
 use crate::store::sqlite::schema;
 
@@ -43,7 +43,8 @@ pub struct SqliteOptions {
     pub clock: Arc<dyn Clock>,
     /// Outcome retention and dedup window (S10).
     pub retention: Duration,
-    /// How long a statement waits for another connection's (or process's) lock.
+    /// How long a statement waits for another connection's (or process's) lock, and how long opening the store
+    /// ([`Store::sqlite`](crate::Store::sqlite)) keeps trying again when a step of the open is busy.
     pub busy_timeout: Duration,
 }
 
@@ -129,6 +130,42 @@ impl std::fmt::Debug for SqliteStore {
 
 fn closed() -> StoreError {
     StoreError::unavailable("Store is closed")
+}
+
+/// The shortest and the longest pause between two tries of an open, in milliseconds.
+const OPEN_PAUSE_MS: (u64, u64) = (10, 50);
+
+/// Whether `e` holds SQLite's busy answer (`SQLITE_BUSY` or an extended code), which [`db_error`] wrapped.
+fn is_busy_error(e: &StoreError) -> bool {
+    match e {
+        StoreError::Unavailable(source) => source.downcast_ref::<sqlx::Error>().is_some_and(is_busy),
+        _ => false,
+    }
+}
+
+/// Runs `attempt` until it succeeds, fails with an error that is not busy, or `timeout` has passed since the first try
+/// began, by real time. Between tries it pauses 10 to 50 ms at random, so that two opens do not keep meeting. No try
+/// starts after `timeout`: the last busy error is returned.
+pub(crate) async fn while_busy<T, F>(timeout: Duration, mut attempt: impl FnMut() -> F) -> StoreResult<T>
+where
+    F: Future<Output = StoreResult<T>>,
+{
+    let began = std::time::Instant::now();
+    loop {
+        let error = match attempt().await {
+            Err(e) if is_busy_error(&e) => e,
+            result => return result,
+        };
+        if began.elapsed() >= timeout {
+            return Err(error);
+        }
+        let (shortest, longest) = OPEN_PAUSE_MS;
+        tokio::time::sleep(Duration::from_millis(shortest + support::random_below(longest - shortest + 1))).await;
+        if began.elapsed() >= timeout {
+            return Err(error);
+        }
+        tracing::debug!("Opening the SQLite store was busy, trying again: {error}");
+    }
 }
 
 fn invalid(e: impl std::fmt::Display) -> StoreError {
@@ -371,6 +408,12 @@ impl SqliteStore {
     /// version, holds the tables of another program (it has tables but no schema version; the file is left as it
     /// was), or holds data that a migration's constraint refuses (the file stays at its version), and with
     /// [`StoreError::Unavailable`] when the file cannot be opened or is locked.
+    ///
+    /// Opens of the same new file at the same moment, also from other processes, can make a step of its setup answer
+    /// busy at once, without waiting the busy timeout. When any step answers busy, the open closes what it opened,
+    /// pauses 10 to 50 ms and tries the whole open again, until [`SqliteOptions::busy_timeout`] has passed since it
+    /// began (by real time, not the store clock). No try starts after that, but a try under way may still wait for a
+    /// lock, so an open that fails as locked can take longer than the busy timeout.
     pub async fn open(path: impl AsRef<Path>, options: SqliteOptions) -> StoreResult<Self> {
         let path = path.as_ref();
         let base = SqliteConnectOptions::new()
@@ -378,31 +421,7 @@ impl SqliteStore {
             .busy_timeout(options.busy_timeout)
             .synchronous(SqliteSynchronous::Full)
             .foreign_keys(true);
-        let mut writer = Conn::connect(&base.clone().create_if_missing(true)).await?;
-        // WAL mode is set after the migration, so that a database the migration refuses stays as it was.
-        let setup = match schema::migrate(&mut writer, path).await {
-            Ok(()) => sqlx::raw_sql(SET_WAL).execute(writer.raw()).await.map(drop).map_err(db_error),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = setup {
-            writer.close().await;
-            return Err(e);
-        }
-        // WAL is a property of the file, set by the writer; readers only read.
-        let reader_options = base.read_only(true);
-        let mut readers = Vec::with_capacity(READERS);
-        for _ in 0..READERS {
-            match Conn::connect(&reader_options).await {
-                Ok(conn) => readers.push(conn),
-                Err(e) => {
-                    for conn in readers {
-                        conn.close().await;
-                    }
-                    writer.close().await;
-                    return Err(e);
-                }
-            }
-        }
+        let (writer, readers) = while_busy(options.busy_timeout, || Self::connect(path, &base)).await?;
         Ok(Self {
             high_water: Mutex::new(time::truncate(options.clock.now())),
             clock: options.clock,
@@ -418,6 +437,37 @@ impl SqliteStore {
             #[cfg(test)]
             close_hooks: CloseHooks::default(),
         })
+    }
+
+    /// One try of [`Self::open`]: the writer, the migration, WAL and the readers. Closes every connection it opened when
+    /// a step fails.
+    async fn connect(path: &Path, base: &SqliteConnectOptions) -> StoreResult<(Conn, Vec<Conn>)> {
+        let mut writer = Conn::connect(&base.clone().create_if_missing(true)).await?;
+        // WAL mode is set after the migration, so that a database the migration refuses stays as it was.
+        let setup = match schema::migrate(&mut writer, path).await {
+            Ok(()) => sqlx::raw_sql(SET_WAL).execute(writer.raw()).await.map(drop).map_err(db_error),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = setup {
+            writer.close().await;
+            return Err(e);
+        }
+        // WAL is a property of the file, set by the writer; readers only read.
+        let reader_options = base.clone().read_only(true);
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            match Conn::connect(&reader_options).await {
+                Ok(conn) => readers.push(conn),
+                Err(e) => {
+                    for conn in readers {
+                        conn.close().await;
+                    }
+                    writer.close().await;
+                    return Err(e);
+                }
+            }
+        }
+        Ok((writer, readers))
     }
 
     /// Stops for good when the tests of close asked to stop after `connection` was taken.
