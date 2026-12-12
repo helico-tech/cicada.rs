@@ -81,6 +81,14 @@ Add `follow_logs` to the methods whose default fails with `Unsupported`, and to 
 a follow streams the log's lines and each `push_log` until the container ends or is removed; `set_logs` changes only
 later follows; script a failed call with `Method::FollowLogs`.
 
+## 4. From the code review: a follow that ends while the container is created
+
+**Where.** Section 1's text on what a follower does after an end.
+**Text.** When `inspect` after an end still says `Created`, wait until the container runs (as the container actor
+reports it, or by polling `inspect` every few seconds) before calling `follow_logs` again: each call on a created
+container ends at once, so calling again at once loops without a pause.
+**Caveats.** None.
+
 ## Blocking
 
 None.

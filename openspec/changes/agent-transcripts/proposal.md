@@ -20,6 +20,15 @@ on the run's node, a stored transcript for late viewers and for other nodes, and
 - The SSE route's shape, alike to `projection-api`'s.
 - The batch size and time.
 
+## Findings to take
+
+From the code review of `container-follow` (2026-12-12), in `cicada-containers`, as this change is the first user of
+`follow_logs`: the Docker follow panics when read again after it ended, while the fake keeps returning the end
+(`.fuse()` makes them alike); the cursor's `Counter` in `logs.rs` keeps an entry for every second with output for as
+long as a follow runs; the rustdoc of `ErrorKind::Conflict` and `ErrorKind::Unsupported` does not name `follow_logs`;
+the rustdoc of the fake's `fail_follows` says "every open follow" but skips an ended container's follow with unread
+lines.
+
 ## Out of scope
 
 - A push of events between nodes.
