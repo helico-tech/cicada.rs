@@ -7,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cicada_sandbox::runner::LINE_CAP;
@@ -1015,4 +1017,144 @@ fn sigterm_stops_the_run() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!run.work().join("survived").exists());
+}
+
+// The door (sandbox-door-llm).
+
+/// A fake door on a free local port, in a thread: it answers `GET /ready` with `ready(n)` for its `n`th request, from
+/// 0, and creates `<root>/door-ready` before it answers its first `204`. It gives its URL and the count of requests.
+fn fake_door(run: &Run, ready: impl Fn(usize) -> u16 + Send + 'static) -> (String, Arc<AtomicUsize>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let (counted, marker) = (Arc::clone(&count), run.root.path().join("door-ready"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap_or_default();
+            assert!(request[..read].starts_with(b"GET /ready HTTP/1.1\r\n"), "{:?}", &request[..read]);
+            let status = ready(counted.load(Ordering::SeqCst));
+            if status == 204 {
+                fs::write(&marker, "").unwrap();
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\n\r\n").as_bytes());
+        }
+    });
+    (url, count)
+}
+
+/// A script that writes the program's environment, sorted, to `env.txt` in the work folder, and whether the door had
+/// answered `204` when it started to `ready.txt`.
+fn prints_env(run: &Run) -> String {
+    format!(
+        "env | sort > env.txt; if [ -e '{}' ]; then echo ready > ready.txt; else echo early > ready.txt; fi",
+        run.root.path().join("door-ready").display()
+    )
+}
+
+/// The lines of `env.txt` whose variable starts with `ANTHROPIC_` or `CLAUDE_CODE_OAUTH`.
+fn keys_seen(run: &Run) -> Vec<String> {
+    let env = fs::read_to_string(run.work().join("env.txt")).unwrap();
+    let key = |line: &&str| line.starts_with("ANTHROPIC_") || line.starts_with("CLAUDE_CODE_OAUTH");
+    env.lines().filter(key).map(str::to_owned).collect()
+}
+
+/// Gives the runner every key variable Claude Code could use.
+fn with_keys(command: &mut std::process::Command) {
+    command
+        .env("ANTHROPIC_API_KEY", "runner-key")
+        .env("ANTHROPIC_AUTH_TOKEN", "runner-token")
+        .env("CLAUDE_CODE_OAUTH_TOKEN", "runner-oauth")
+        .env("ANTHROPIC_BASE_URL", "https://elsewhere.example.com");
+}
+
+/// The runner's own key variables, as `keys_seen` lists them.
+const RUNNER_KEYS: [&str; 4] = [
+    "ANTHROPIC_API_KEY=runner-key",
+    "ANTHROPIC_AUTH_TOKEN=runner-token",
+    "ANTHROPIC_BASE_URL=https://elsewhere.example.com",
+    "CLAUDE_CODE_OAUTH_TOKEN=runner-oauth",
+];
+
+/// Scenario: The door becomes ready. The door answers `503` twice, then `204`: Claude Code starts after the `204`, with
+/// the door's URL and the token as its key, and none of the runner's own key variables.
+#[test]
+fn claude_code_starts_once_the_door_is_ready_with_the_door_as_its_only_key() {
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |n| if n < 2 { 503 } else { 204 });
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "ready\n");
+    assert_eq!(keys_seen(&run), ["ANTHROPIC_API_KEY=run-token".to_owned(), format!("ANTHROPIC_BASE_URL={url}")]);
+}
+
+/// Scenario: A command run with a door. It waits for the door, and its program gets nothing of the door's.
+#[test]
+fn a_command_run_with_a_door_waits_and_gets_none_of_it() {
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |n| if n < 1 { 503 } else { 204 });
+    run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "ready\n");
+    assert_eq!(keys_seen(&run), RUNNER_KEYS, "the runner's environment, as before");
+}
+
+/// Scenario: No door. Claude Code starts at once with the runner's own environment, as before.
+#[test]
+fn without_a_door_claude_code_keeps_the_runners_environment() {
+    let run = Run::new();
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "early\n", "no door");
+    assert_eq!(keys_seen(&run), RUNNER_KEYS);
+}
+
+/// Scenario: A stop while waiting. The door answers `503` until SIGTERM: the run ends `stopped`, and the program never
+/// starts.
+#[test]
+fn a_stop_while_waiting_for_the_door_ends_stopped() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |_| 503);
+    run.file(json!({"format": 1, "harness": command("touch started"), "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let child = run.start();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "the runner did not ask the door");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+    let ended = run.wait(child, Duration::from_secs(10));
+    assert_eq!((ended.code, ended.outcome()), (Some(5), "stopped"));
+    assert!(ended.transcript.is_empty(), "{:?}", ended.transcript);
+    assert!(!run.work().join("started").exists());
+}
+
+/// Scenario: A bad door URL. An `https` URL, one with a path, and one without its port are `badInput` before the
+/// program starts.
+#[test]
+fn a_bad_door_url_is_bad_input() {
+    for url in ["https://127.0.0.1:9", "http://127.0.0.1:9/v1", "http://127.0.0.1"] {
+        let run = Run::new();
+        run.file(json!({"format": 1, "harness": command("touch started"), "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let ended = run.run();
+        assert_eq!((ended.code, ended.outcome()), (Some(2), "badInput"), "{url}");
+        assert!(ended.message().contains("http://<host>:<port>"), "{}", ended.message());
+        assert!(!run.work().join("started").exists());
+    }
 }

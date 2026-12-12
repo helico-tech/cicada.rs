@@ -2,10 +2,13 @@
 //!
 //! [`run`] reads `<in>/run.json` ([`RunFile`]); checks that `<out>` is a writable folder, creates `<work>`, compiles
 //! the output schema and checks out the commit, resolved to its full id, with git in a cleared environment that reads
-//! no config of the image's (`badInput` when any of it fails, or the file asks for changes without a checkout, before
-//! the program starts); for Claude Code writes a config folder of the run's own, with `mcp.json`, which registers this
-//! binary's `mcp` as the server `cicada` ([`crate::mcp`]: `submit_result`, `report_progress`, `add_artifact`); runs the
-//! harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! no config of the image's (`badInput` when any of it fails, the file asks for changes without a checkout, or its
+//! door's URL is not `http://<host>:<port>`, before the program starts); for Claude Code writes a config folder of the
+//! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
+//! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
+//! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key
+//! of the image's is used; with a door, whatever the harness, waits for its `GET /ready` to answer `204`, asking every
+//! 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
 //! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
 //! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
 //! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
@@ -25,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::changes::{self, Git, cut, safe_directory};
+use crate::ready::READY_LIMIT;
 use crate::{
     AgentEvent, ChangesEnd, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec,
     Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
@@ -302,6 +306,10 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
     if file.changes.is_some() && file.checkout.is_none() {
         return Err(Failure::BadInput("run.json asks for changes and has no checkout".into()));
     }
+    let door = match &file.door {
+        Some(door) => Some((door.authority().map_err(Failure::BadInput)?, door)),
+        None => None,
+    };
     let schema = match &file.output_schema {
         Some(schema) => Some(
             crate::schema::validator(schema)
@@ -316,9 +324,9 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
         changes = file.changes.map(|asked| Asked { mirror: checkout.from.clone(), base, max_bytes: asked.max_bytes });
     }
     let ctx = RunContext::new(&folders.work, file.prompt.as_str());
-    match &file.harness {
+    let setup = match &file.harness {
         HarnessSpec::Command { argv } => {
-            Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes })
+            Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
         }
         HarnessSpec::ClaudeCode { model, max_turns } => {
             let config = claude_config(&instructions, folders, schema.is_some())
@@ -334,10 +342,26 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
                 .arg("--strict-mcp-config");
             harness.model = model.clone();
             harness.max_turns = *max_turns;
-            let ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
-            Ok(Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes })
+            let mut ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
+            if let Some((_, door)) = &door {
+                // The door's key only: no key of the image's or the runner's environment reaches Claude Code.
+                ctx = ctx
+                    .env("ANTHROPIC_BASE_URL", &door.url)
+                    .env("ANTHROPIC_API_KEY", &door.token)
+                    .env_remove("ANTHROPIC_AUTH_TOKEN")
+                    .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+            }
+            Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes }
         }
+    };
+    if let Some((authority, _)) = door
+        && !crate::ready::wait_ready(authority, READY_LIMIT).await
+    {
+        let message = format!("the door did not answer GET /ready within {} minutes", READY_LIMIT.as_secs() / 60);
+        eprintln!("cicada-sandbox: {message}");
+        return Err(Failure::Runner(message));
     }
+    Ok(setup)
 }
 
 /// The texts of `<in>/instructions/*.md`, in the order of their names; none when the folder is missing.

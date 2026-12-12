@@ -1,6 +1,6 @@
 //! The [`Harness`] trait, what a run gives it and what it answers, and the process loop the harnesses share.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
@@ -33,13 +33,14 @@ pub trait Harness: Send + Sync {
     async fn run(&self, ctx: &RunContext, events: &mut dyn EventSink) -> Result<HarnessEnd, HarnessError>;
 }
 
-/// What a run gives its harness: the folder to run in, the prompt and extra environment.
+/// What a run gives its harness: the folder to run in, the prompt, and the changes to the program's environment.
 ///
 /// ```
 /// use cicada_sandbox::RunContext;
 ///
-/// let ctx = RunContext::new("/work", "Fix the failing test.").env("NO_COLOR", "1");
+/// let ctx = RunContext::new("/work", "Fix the failing test.").env("NO_COLOR", "1").env_remove("ANTHROPIC_AUTH_TOKEN");
 /// assert_eq!(ctx.env["NO_COLOR"], "1");
+/// assert!(ctx.env_remove.contains("ANTHROPIC_AUTH_TOKEN"));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -48,19 +49,27 @@ pub struct RunContext {
     pub dir: PathBuf,
     /// The prompt, written to the program's stdin.
     pub prompt: String,
-    /// Environment variables added to the program's own.
+    /// Environment variables added to the program's own, over one of the same name.
     pub env: BTreeMap<String, String>,
+    /// Environment variables taken out of the program's own; one in [`env`](Self::env) too is set.
+    pub env_remove: BTreeSet<String>,
 }
 
 impl RunContext {
-    /// A run in `dir` with `prompt` and no extra environment.
+    /// A run in `dir` with `prompt` and the runner's own environment.
     pub fn new(dir: impl Into<PathBuf>, prompt: impl Into<String>) -> Self {
-        RunContext { dir: dir.into(), prompt: prompt.into(), env: BTreeMap::new() }
+        RunContext { dir: dir.into(), prompt: prompt.into(), env: BTreeMap::new(), env_remove: BTreeSet::new() }
     }
 
     /// Adds an environment variable.
     pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(name.into(), value.into());
+        self
+    }
+
+    /// Takes an environment variable out of the program's.
+    pub fn env_remove(mut self, name: impl Into<String>) -> Self {
+        self.env_remove.insert(name.into());
         self
     }
 }
@@ -115,6 +124,9 @@ pub(crate) async fn run_program(
     on_line: impl FnMut(Line, &mut dyn EventSink) -> Result<(), HarnessError>,
 ) -> Result<Option<i32>, HarnessError> {
     let mut command = tokio::process::Command::new(program);
+    for name in &ctx.env_remove {
+        command.env_remove(name);
+    }
     command
         .args(args)
         .current_dir(&ctx.dir)

@@ -4,13 +4,13 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 section). Follow `design.md`; the specs are `specs/sandbox-runner` and `specs/agent-run`. Builds on
 `sandbox-door-container` (landed before this starts): the `secret` step's token and the fake `claude` image of its E2E.
 
-- [ ] 1. **The run file and the wait.** Decisions 1 and 3: `RunFile.door: Option<DoorAccess>` (`url`, `token`), a URL
+- [x] 1. **The run file and the wait.** Decisions 1 and 3: `RunFile.door: Option<DoorAccess>` (`url`, `token`), a URL
   other than `http://<host>:<port>` is `badInput`; after every `badInput` check, the wait for `GET /ready` (500 ms
   apart, each try bounded by 2 seconds with the host looked up again, the limit an argument, 5 minutes in the binary),
   `runnerFailed` with the cause at the limit, `stopped` on SIGTERM while waiting; the rustdoc of
   `Outcome::RunnerFailed` names the cause. Verify: the wait's unit tests (a short limit, a try that hangs), and in
   `tests/runner.rs` "The door becomes ready", "A stop while waiting", "A bad door URL", "No door".
-- [ ] 2. **Claude Code's environment.** Decision 4: `RunContext::env_remove` applied by `run_program`; with a door,
+- [x] 2. **Claude Code's environment.** Decision 4: `RunContext::env_remove` applied by `run_program`; with a door,
   `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` set to the door's, `ANTHROPIC_AUTH_TOKEN` and
   `CLAUDE_CODE_OAUTH_TOKEN` removed; a `command` run gets none of it. Verify: in `tests/runner.rs`, a program that
   prints its environment sees the door's URL and token, not the runner's own key variables; "A command run with a

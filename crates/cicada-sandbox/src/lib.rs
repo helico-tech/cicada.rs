@@ -41,6 +41,8 @@ mod error;
 mod event;
 mod harness;
 pub mod mcp;
+#[cfg(unix)]
+mod ready;
 mod run_file;
 #[cfg(unix)]
 pub mod runner;
@@ -51,4 +53,4 @@ pub use command::Command;
 pub use error::HarnessError;
 pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};
 pub use harness::{Harness, HarnessEnd, RunContext};
-pub use run_file::{Changes, ChangesEnd, Checkout, HarnessSpec, Outcome, PatchState, RunFile, RunnerEnd};
+pub use run_file::{Changes, ChangesEnd, Checkout, DoorAccess, HarnessSpec, Outcome, PatchState, RunFile, RunnerEnd};
