@@ -421,11 +421,13 @@ pub(crate) trait Backend: Send + Sync + 'static {
     // ---- projections (ADR 0102); only the tests call them until the runner of `app-projections` does ----
 
     /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
-    /// they were made from the actor's current snapshot: [`ReplaceResult::Superseded`] when a higher version of `name`
-    /// is complete, [`ReplaceResult::Gone`] when the actor is absent, [`ReplaceResult::Stale`] when its creation time
-    /// or version is not `created_at` and `version_of_source`; nothing is written then. Otherwise records the version
-    /// (incomplete) when it is new, records `created_at` and `version_of_source` as handled for the actor, and puts
-    /// `rows` in place of its earlier ones. On PostgreSQL the transaction first takes the name's shared advisory lock,
+    /// they were made from a snapshot of the actor's current life not older than the last one written:
+    /// [`ReplaceResult::Superseded`] when a higher version of `name` is complete, [`ReplaceResult::Gone`] when the actor
+    /// is absent, [`ReplaceResult::Stale`] when its creation time is not `created_at`, when `version_of_source` is
+    /// above its version, or below the version handled for that life; nothing is written then. Otherwise records the
+    /// version (incomplete) when it is new, records `created_at` and `version_of_source` as handled for the actor, and
+    /// puts `rows` in place of its earlier ones. A result of an older snapshot of the current life is written, so a busy
+    /// actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On PostgreSQL the transaction first takes the name's shared advisory lock,
     /// then the source's exclusive one, so writes of one source go one at a time and none overlaps a completion or the
     /// actor's delete. The bounds were checked by the caller ([`projection::check_rows`]).
     #[cfg_attr(not(test), allow(dead_code))]

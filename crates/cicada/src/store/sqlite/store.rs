@@ -2208,7 +2208,25 @@ impl Backend for SqliteStore {
                 return Ok(ReplaceResult::Gone);
             };
             let (at, current): (i64, i64) = (col(&actor, "created_at")?, col(&actor, "version")?);
-            if at != micros(created_at) || current != version_of_source {
+            if at != micros(created_at) || version_of_source > current {
+                return Ok(ReplaceResult::Stale);
+            }
+            // An older snapshot of this life than the last one written is stale; an older one than the actor's is not.
+            let written = fetch_optional(
+                c,
+                sqlx::query(
+                    "SELECT source_version FROM projection_sources
+                     WHERE name = ? AND version = ? AND source = ? AND source_created_at = ?",
+                )
+                .bind(name)
+                .bind(i64::from(version))
+                .bind(source.as_str())
+                .bind(at),
+            )
+            .await?;
+            if let Some(written) = written
+                && version_of_source < col::<i64>(&written, "source_version")?
+            {
                 return Ok(ReplaceResult::Stale);
             }
             execute(
@@ -2235,7 +2253,7 @@ impl Backend for SqliteStore {
                 .bind(i64::from(version))
                 .bind(source.as_str())
                 .bind(at)
-                .bind(current),
+                .bind(version_of_source),
             )
             .await?;
             execute(

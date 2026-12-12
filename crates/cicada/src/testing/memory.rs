@@ -1212,11 +1212,15 @@ impl Backend for InMemoryStore {
             let Some(actor) = s.actors.get(source.as_str()) else {
                 return Ok(ReplaceResult::Gone);
             };
-            if actor.created_at != created_at || actor.version != version_of_source {
+            let at = (name.to_owned(), version, source.to_string());
+            let written = s.projection_sources.get(&at).filter(|(life, _)| *life == created_at).map(|(_, v)| *v);
+            if actor.created_at != created_at
+                || version_of_source > actor.version
+                || written.is_some_and(|v| version_of_source < v)
+            {
                 return Ok(ReplaceResult::Stale);
             }
             s.projections.entry((name.to_owned(), version)).or_insert(false);
-            let at = (name.to_owned(), version, source.to_string());
             s.projection_sources.insert(at.clone(), (created_at, version_of_source));
             s.projection_rows.retain(|(n, v, src, _), _| (n, *v, src) != (&at.0, at.1, &at.2));
             for row in rows {

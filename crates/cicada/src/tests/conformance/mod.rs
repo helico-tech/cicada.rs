@@ -346,7 +346,8 @@ macro_rules! for_each_case {
             type_versions_a_claim_with_an_old_hash_admits_nothing_of_a_replaced_type,
             // projections.rs
             projections_a_current_result_replaces,
-            projections_an_older_result_or_a_gone_actor_writes_nothing,
+            projections_an_older_result_another_life_or_a_gone_actor_writes_nothing,
+            projections_a_busy_actor_gets_rows_of_an_older_snapshot,
             projections_two_writers_of_one_snapshot_leave_one_set,
             projections_a_superseded_version_writes_nothing,
             projections_the_lag_names_new_and_changed_actors,

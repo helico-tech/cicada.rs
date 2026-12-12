@@ -2200,11 +2200,25 @@ impl Backend for PostgresStore {
             let Some((at, current)) = actor else {
                 return commit(ReplaceResult::Gone);
             };
-            if at != created_at || current != version_of_source {
+            if at != created_at || version_of_source > current {
+                return commit(ReplaceResult::Stale);
+            }
+            let v = i64::from(version);
+            // An older snapshot of this life than the last one written is stale; an older one than the actor's is not.
+            let written: Option<i64> = sqlx::query_scalar(
+                "SELECT source_version FROM projection_sources
+                 WHERE name = $1 AND version = $2 AND source = $3 AND source_created_at = $4",
+            )
+            .bind(name)
+            .bind(v)
+            .bind(source.as_str())
+            .bind(at)
+            .fetch_optional(&mut *tx.c)
+            .await?;
+            if written.is_some_and(|written| version_of_source < written) {
                 return commit(ReplaceResult::Stale);
             }
             let now = tx.now().await?;
-            let v = i64::from(version);
             sqlx::query(
                 "INSERT INTO projections (name, version, complete, created_at) VALUES ($1, $2, false, $3)
                  ON CONFLICT (name, version) DO NOTHING",
@@ -2224,7 +2238,7 @@ impl Backend for PostgresStore {
             .bind(v)
             .bind(source.as_str())
             .bind(at)
-            .bind(current)
+            .bind(version_of_source)
             .execute(&mut *tx.c)
             .await?;
             sqlx::query("DELETE FROM projection_rows WHERE name = $1 AND version = $2 AND source = $3")
@@ -3021,6 +3035,19 @@ mod tests {
             Err(StoreError::Invalid(message)) => message,
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_keys_of_projection_locks_are_stable_and_apart() {
+        // Fixed values: other ones would split the locks between node versions.
+        let seed = lock_seed("public");
+        assert_eq!(projection_lock(seed, LockKind::Name, "orders.list"), -3_680_585_522_247_069_426);
+        assert_eq!(projection_lock(seed, LockKind::Source, "orders/a"), 5_613_409_030_639_584_699);
+        for value in ["a", "orders/a", ""] {
+            assert_eq!(projection_lock(seed, LockKind::Name, value) & 1, 0, "a name's key is even");
+            assert_eq!(projection_lock(seed, LockKind::Source, value) & 1, 1, "a source's key is odd");
+        }
+        assert_ne!(projection_lock(lock_seed("other"), LockKind::Name, "orders.list"), -3_680_585_522_247_069_426);
     }
 
     #[test]
