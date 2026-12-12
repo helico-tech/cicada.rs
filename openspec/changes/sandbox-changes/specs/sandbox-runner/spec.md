@@ -4,8 +4,9 @@
 
 When the run file asks for changes and the program ended by itself, the runner SHALL write to `/out/changes/` one
 binary patch of the work folder against the checked-out commit, untracked files included, after every other process
-has stopped, built in a fresh repository of its own that never reads the agent's `.git`, and SHALL record the step in
-`end.json`. It SHALL kill every other process again after the step.
+has stopped, built in a fresh repository of its own that uses none of the agent's repository's config, hooks or index,
+and SHALL record the step in `end.json`. It SHALL kill each git's process group, and every other process again after
+the step.
 
 #### Scenario: Committed and loose changes
 
@@ -34,10 +35,22 @@ has stopped, built in a fresh repository of its own that never reads the agent's
 - **WHEN** the program replaces `/work/.git` with a link, and edits a file
 - **THEN** the patch holds the edit, as the step never reads `/work/.git`
 
+#### Scenario: The step fails
+
+- **WHEN** the program creates a folder with an empty repository of its own below `/work`
+- **THEN** `end.json`'s `changes` holds an `error` and `patch: none`, `/out/changes/` does not exist, and the run ends
+  as its program did
+
+#### Scenario: A short commit id
+
+- **WHEN** the run file names the commit by a short id and the mirror has a branch whose name is that id
+- **THEN** the patch and `base` use the commit the checkout resolved
+
 #### Scenario: A process started during the step
 
 - **WHEN** the git the runner runs starts a process that would rewrite `/out/result.json` a second later
-- **THEN** the second kill ends it before the result check, and the result is the program's
+- **THEN** the kill of that git's process group ends it before the result check, also outside process 1, and the
+  result is the program's
 
 #### Scenario: A stopped run
 

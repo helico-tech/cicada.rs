@@ -18,9 +18,10 @@ six ways, each after the list of things to block had been extended.
 ## Decision
 
 - The runner gives back one binary patch of `/work` against the checked-out commit, untracked files included, built in
-  a fresh bare clone of the checkout's read-only mirror with `/work` as its work tree: it never reads the agent's `.git`.
+  a fresh bare clone of the checkout's read-only mirror with `/work` as its work tree: it uses none of the agent's
+  repository's config, hooks or index.
 - After the step, the runner kills every other process again, so nothing that ran during it can do more than the
-  agent's own program could.
+  agent's own program could. This holds because the runner has only the agent's rights: both run as the image's user.
 - The record of the step is in `end.json`, which the runner writes last, and the node takes it only from an end it
   trusts; a file in `/out` can be the agent's.
 

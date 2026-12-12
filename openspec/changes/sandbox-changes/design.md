@@ -27,24 +27,33 @@ batch's unreleased version; nothing breaks.
    `git read-tree <commit>`, so tracked files that `.gitignore` matches stay, then `git add -A`, then
    `git diff --cached --binary --no-ext-diff --no-textconv <commit>`. Each git gets a cleared environment: `HOME` an
    empty new folder, the runner's own `PATH`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
-   `-c core.hooksPath=/dev/null`. Git skips every entry named `.git` in a work tree, so the agent's repository is never
-   read, and with no config of the agent's no filter or driver of `.gitattributes` runs. A folder with its own `.git`
-   that is not ignored is in the patch as a gitlink, not as its files (git's own rule; the guide says so). The fresh
-   index hashes every file of the checkout once. The patch holds the folder as it is, committed or not: the agent's
+   `-c core.hooksPath=/dev/null`. Git skips every entry named `.git` in a work tree, so it uses none of the agent's
+   repository's config, hooks or index, and with no config of the agent's no filter or driver of `.gitattributes`
+   runs. A folder with its own `.git` that is not ignored is in the patch as a gitlink, not as its files (git's own
+   rule; git reads that `.git`'s `HEAD` to name it, a `gitdir:` file pointing at `/work/.git` included); one without a
+   commit makes `git add` fail, and the step records an `error` (round 4, B1). Untracked files that `.gitignore`
+   matches are left out. The fresh index hashes every file of the checkout once. The commit is the full id the runner
+   resolved at the checkout, before the program (`rev-parse --verify <commit>^{commit}`), so a short id or a branch
+   with a hex name in the clone cannot name another commit (round 4, note 3). The patch holds the folder as it is, committed or not: the agent's
    commits and their messages are not given back, and an agent that should explain its change says so in its result.
 
-4. **Then the kill again** (round 3, B2, option (a)). As process 1, the runner kills and reaps every other process
-   once more after the step, before the session copy and the result check. The git it runs can be the agent's (an
+4. **Then the kill again** (round 3, B2, option (a)). Each git runs in a process group of its own, which the runner
+   kills when that git ends; and as process 1, the runner kills and reaps every other process once more after the
+   step, before the session copy and the result check. The first works outside process 1 too, so the runner's own
+   tests see it (round 4, note 2). The git it runs can be the agent's (an
    image whose user can write git or a folder above it, or that runs the agent as root), and so can whatever git
    starts; after the second kill it has done nothing the agent's program could not have done, and the patch is the
    agent's output in any case. So the runner needs no check of root or of who can write git. Outside process 1 (the
-   runner's own tests) both kills are skipped, as now. Not taken: checking the owner and mode of every folder up to git
+   runner's own tests) the second kill is skipped, as the first after the program is. Not taken: checking the owner and mode of every folder up to git
    (round 3, B2 (b): one more list to keep complete).
 
 5. **What the runner writes.** `/out/changes/changes.patch`, which `git apply` applies to the checked-out commit;
-   none when empty, none over `maxBytes`. The record goes into `end.json`, which the runner writes last:
+   none when empty, none over `maxBytes`. The step writes it outside `/out`; after the second kill the runner clears
+   `/out/changes/` without following a link and moves the patch in, so nothing that ran during the step can swap it
+   (round 4, note 1). The record goes into `end.json`, which the runner writes last:
    `RunnerEnd.changes = {base, patch, error?}`, `patch` being `written`, `none` or `tooLarge`. Any failure of the step
-   records `error`, and the run ends as its program did (review 1, note 5). No `changes.json`: a file in `/out` can be
+   records `error` with `patch: none` and leaves no `/out/changes/`, and the run ends as its program did (review 1,
+   note 5; round 4, B2). No `changes.json`: a file in `/out` can be
    the agent's after a stop (round 3, B1).
 
 6. **The node** takes `RunnerEnd.changes` only from an end it trusts: the container exited, the end passed the check
@@ -53,8 +62,9 @@ batch's unreleased version; nothing breaks.
    `lost`, so a host knows without reading the store what to apply.
 
 7. **Room in the copy.** The copy of `/out` keeps Docker's archive order, not path order, under one byte limit. When
-   the run asks for changes, the node copies up to `outputBytes + maxBytes`, so the patch fits whenever the agent's
-   own files keep within `outputBytes` (review 2, note 1; round 3, B3).
+   the run asks for changes, the node copies up to `outputBytes + maxBytes + 64 KiB` and two more entries than the
+   1,000, so the patch and `end.json` fit whenever the agent's own files keep within `outputBytes` and the entry limit
+   (review 2, note 1; round 3, B3; round 4, note 4).
 
 8. **`sandbox-mcp`'s notes**, in `cicada-sandbox`: `runner::run`'s rustdoc says it registers its own binary as the
    `mcp` server, and the module docs name the MCP config, `submit_result` and the partial file; each problem of a
@@ -70,8 +80,11 @@ identity for the agent's commits (commits no longer count, and it overrode the i
 - Nothing breaks: new optional fields in the spec, `RunFile`, `RunnerEnd` and `RunEnd`; contracts change as decision
   1 says.
 - Handoff: the changes in the crate's guide (asking, the patch and `git apply` on the commit, `tooLarge`, `lost`,
-  nested repositories as gitlinks, commits not kept, the 60 seconds in the run's time, the copy's `outputBytes +
-  maxBytes`), the `AGENTS_VERSION` note in the upgrade guide, the `$id` caveat. ADR 0105's row is in the ADR index.
+  nested repositories as gitlinks and an empty one as an `error`, ignored untracked files left out, commits not kept,
+  the 60 seconds in the run's time, the copy's room, an older image refusing `changes` with `badInput`), the
+  `AGENTS_VERSION` note (2) in the upgrade guide, the rows of `cicada-sandbox` and `cicada-agents` in
+  `docs/architecture.md` and the runner's entry in the `AGENTS.md` map, the `$id` caveat. ADR 0105's row is in the ADR
+  index.
 
 ## Design review
 
@@ -81,4 +94,7 @@ and the agent could replace git: the owner chose one patch from a clean reposito
 Round 3 (`sandbox-changes.design.3`, not yet): B1 the record in `end.json`, taken from a trusted end only; B2 a second
 kill instead of checks of git (option (a)); B3 the limit's wording and Docker's copy order. Notes taken: the top-level
 `id`, the step's time and hashing, no walk for nested repositories, the handoff, the requirements in `agent-run`.
-R3-Q1 decided in the loop: ADR 0105 records the departure from ADR 0097 part 10.
+R3-Q1 decided in the loop: ADR 0105 records the departure from ADR 0097 part 10. Round 4 (`sandbox-changes.design.4`, not yet): B1 nested
+repositories as git treats them, an empty one an `error`, and the requirement narrowed to the agent's config, hooks and
+index; B2 the step's failure, with a scenario. Notes taken: the patch moved in after the second kill, a process group
+per git, the full commit id, `end.json`'s room and the entries, the handoff, ADR 0105's assumption.
