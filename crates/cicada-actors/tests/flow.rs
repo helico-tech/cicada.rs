@@ -6035,6 +6035,7 @@ struct CancelOnlyHost;
 impl Actor for CancelOnlyHost {
     type Ref = FlowRun<ScriptFlow>;
     type State = FlowState<Script>;
+    const BASE_VERSION: u32 = cicada_actors::flow::FLOW_VERSION;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: FlowMsg) -> HandlerResult {
         match (turn.state().status, message) {

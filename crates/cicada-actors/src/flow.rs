@@ -53,9 +53,10 @@ const MAX_REASON: usize = 1_000;
 /// The version of Cicada's part of every flow's contract (ADR 0100): its messages, and its state besides the host's
 /// input and output, such as the journal. It is the base version of each flow type, next to the host's
 /// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
-/// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which keeps every flow's
-/// hash.
-pub const FLOW_VERSION: u32 = 0;
+/// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
+/// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101). Each raise reads every
+/// flow state saved since 0.17.
+pub const FLOW_VERSION: u32 = 1;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
@@ -112,6 +113,53 @@ pub trait Flow: Send + Sync + 'static {
     /// [`Step::send`] has none.
     fn retry() -> RetryPolicy {
         retry_policy()
+    }
+
+    /// How long an ended run stays before it removes itself (ADR 0101); by default `None`: it stays until it is
+    /// deleted. One time for every end: done, cancelled or failed. It takes `&self`, so a host reads it from its
+    /// settings.
+    ///
+    /// The time starts once the run's caller has its outcome: the turn that sends the outcome to an actor route, or
+    /// the turn that ends a run without a route, sends the run a [`FlowMsg::Remove`] due at that turn's time plus the
+    /// keep, and saves that instant as [`FlowState::removes_at`]. The saved instant decides: a later change of the
+    /// keep affects only runs that end afterwards. A run that runs or cleans up arms nothing, and neither does a run a
+    /// flow requested ([`Step::request_flow`]): its caller may still send it `Cancel`, and a child goes with its
+    /// caller. A keep that would end after `MAX_INSTANT` arms nothing either. A run that ended before 0.35.0 has no
+    /// removal: delete it.
+    ///
+    /// The run goes with its children and their mailboxes, at once and without their cleanup: a run cancels or waits
+    /// for what it started before it ends. Once it is gone, its key starts a new run, whose step keys repeat the old
+    /// ones ([`FlowRun::key`]).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Report {
+    ///     /// From the host's settings, such as 30 days.
+    ///     keep: Duration,
+    /// }
+    ///
+    /// impl Flow for Report {
+    ///     const TYPE: &'static str = "report";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     fn keep(&self) -> Option<Duration> {
+    ///         Some(self.keep)
+    ///     }
+    ///
+    ///     async fn run(&self, step: &mut Step, _day: String) -> HandlerResult {
+    ///         step.run("render", |_key| async { Ok(()) }).await
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Report { keep: Duration::from_secs(30 * 86_400) }.keep(), Some(Duration::from_secs(2_592_000)));
+    /// ```
+    fn keep(&self) -> Option<Duration> {
+        None
     }
 
     /// The flow's code. It calls [`Step::run`] for each external step, [`Step::sleep`] for each durable sleep,
@@ -194,7 +242,9 @@ pub trait Flow: Send + Sync + 'static {
 #[derive(Serialize, Deserialize)]
 #[serde(transparent, bound = "")]
 pub struct FlowRun<F> {
-    /// The key of the run; never reused for another job, also after a delete, as its step keys would repeat.
+    /// The key of the run; never reused for another job while the run exists, as its step keys would repeat. Once the
+    /// run was deleted, or removed itself after its [`Flow::keep`], the key starts a new run with the same step keys:
+    /// a caller that may ask twice after that remembers what it asked, or never repeats a key.
     pub key: String,
     #[serde(skip)]
     flow: PhantomData<fn() -> F>,
@@ -236,8 +286,9 @@ impl<F: Flow> FlowRun<F> {
     }
 
     /// Starts this run of `input` from start-up code or a client of the node: creates it with [`Self::initial`] and
-    /// sends it [`FlowMsg::Continue`]; `true` when this call created it. Safe to repeat: a create keeps an existing run
-    /// and its input, and an ended run ignores the `Continue`. But a `Continue` to a running run re-arms it, and the
+    /// sends it [`FlowMsg::Continue`]; `true` when this call created it. Safe to repeat while the run exists: a create
+    /// keeps an existing run and its input, and an ended run ignores the `Continue`; once the run is gone, after a
+    /// delete or its [`Flow::keep`], a call creates a new run that starts from its first step. But a `Continue` to a running run re-arms it, and the
     /// fresh `Continue` counts its failed attempts from zero: a host that calls this at every boot of a crash loop
     /// restarts that count each time. A refusal is the [`ActorApiError`] of the create or the send; when the create
     /// succeeds and the send fails, the run exists without a `Continue`, and a later call starts it.
@@ -282,7 +333,7 @@ impl<F: Flow> FlowRun<F> {
     /// Starts this run of `input` from an actor's turn: buffers its create with [`Self::initial`] and a
     /// [`FlowMsg::Continue`], which commit with the turn, and returns the id of the `Continue`. The run is independent
     /// (a create, not a child create): it outlives the actor that starts it. A turn cannot tell whether the create
-    /// found the run; repeating is safe and re-arms a running run, as [`Self::start`] says. [`Self::start_child_in`]
+    /// found the run; repeating is safe while the run exists and re-arms a running run, as [`Self::start`] says. [`Self::start_child_in`]
     /// starts it as the actor's child instead, with the actor as its caller.
     ///
     /// ```
@@ -310,8 +361,8 @@ impl<F: Flow> FlowRun<F> {
     /// with the turn, and returns the id of the `Start`. Deleting the actor deletes the run. The run sends its
     /// [`FlowOutcome`] to the actor once it ends, as a message of the actor's family, which holds the variants
     /// `FlowDone`, `FlowCancelled` and `FlowFailed`, checked when the outcome is sent; the outcome carries no
-    /// correlation id, so the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe: a child that
-    /// exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A run that exists with
+    /// correlation id, so the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe while the run
+    /// exists: a child that exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A run that exists with
     /// another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of its own sets a
     /// correlation id.
     ///
@@ -477,6 +528,12 @@ pub enum FlowMsg {
         /// Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type.
         reply: ReplyRoute<FlowOutcome<Value>>,
     },
+    /// Removes the ended run (ADR 0101): the run sends it to itself at [`FlowState::removes_at`], once its caller has
+    /// its outcome, when its flow has a [`Flow::keep`]. When `removes_at` is set and the turn's time is at or after it,
+    /// it stops the run ([`Turn::stop`]) with its descendants and their mailboxes, without their cleanup, and their
+    /// watchers get `Stopped`; otherwise, on a running or cancelling run, before its time, or on a run that never armed
+    /// one, it changes nothing. A host or a worker of 0.34 or earlier does not know it: upgrade them all first.
+    Remove,
 }
 
 impl FlowMsg {
@@ -560,14 +617,15 @@ pub enum FlowStatus {
     /// [`Flow::on_cancel`], has not yet succeeded.
     Cancelling,
     /// The flow returned its output after replaying every saved entry; the run keeps its state, the output included,
-    /// until it is deleted, and ignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.
+    /// until it is deleted or removes itself ([`Flow::keep`]), and ignores `Continue`, `Reply` and `Cancel`, except to
+    /// send its outcome to a caller.
     Done,
-    /// A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted, and ignores
-    /// `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.
+    /// A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted or removes itself, and
+    /// ignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.
     Cancelled,
     /// A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good
-    /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted, and ignores `Continue`, `Reply` and
-    /// `Cancel`, except to send its outcome to a caller: a new job needs a new run key.
+    /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores
+    /// `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller: a new job needs a new run key.
     Failed,
 }
 
@@ -757,18 +815,19 @@ impl JournalEntry {
 /// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
-/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. Each entry of
-/// both journals holds `at`, the store time of the turn that saved it, or that closed it for a wait, such as
+/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,
+/// when an ended run removes itself, is written only when set (ADR 0101). Each entry of both journals holds `at`, the
+/// store time of the turn that saved it, or that closed it for a wait, such as
 /// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
 /// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
 /// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
 /// deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name
 /// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
 /// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
-/// with a route has replied, and an ended run has an armed `Continue` only while its route waits for the outcome. The
-/// schema describes field types, presence, lengths, patterns and names; the checks across fields are typed checks, not
-/// part of it. A journal given at the create is trusted as progress: replay checks its order and result types against
-/// the flow's code, not whether its effects happened.
+/// with a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only
+/// an ended run has a removal time. The schema describes field types, presence, lengths, patterns and names; the checks
+/// across fields are typed checks, not part of it. A journal given at the create is trusted as progress: replay checks
+/// its order and result types against the flow's code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
@@ -810,6 +869,11 @@ pub struct FlowState<I, O = ()> {
     /// valid: a wrong `true` only sends a step down its slower path.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rerun: bool,
+    /// When the ended run removes itself (ADR 0101): the time of the turn that armed its [`FlowMsg::Remove`] plus
+    /// [`Flow::keep`], saved once, so a later change of the keep does not move it. `None` on a running or cancelling
+    /// run, on a run whose flow has no keep or whose caller is a flow, and on a run that ended before 0.35.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removes_at: Option<Timestamp>,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
@@ -854,6 +918,9 @@ struct RawState<I, O> {
     /// Whether the next new step may have run before without a commit; absent: false.
     #[serde(default)]
     rerun: bool,
+    /// When the ended run removes itself; absent or null: never, and always on a running or cancelling run.
+    #[serde(default)]
+    removes_at: Option<Timestamp>,
     #[serde(skip)]
     output_type: PhantomData<fn() -> O>,
 }
@@ -882,6 +949,7 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             reply: raw.reply,
             replied: raw.replied,
             rerun: raw.rerun,
+            removes_at: raw.removes_at,
         };
         state.check()?;
         Ok(state)
@@ -913,6 +981,7 @@ impl<I, O> FlowState<I, O> {
             reply: None,
             replied: false,
             rerun: false,
+            removes_at: None,
         }
     }
 
@@ -1070,6 +1139,9 @@ impl<I, O> FlowState<I, O> {
         let ended = matches!(self.status, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed);
         if self.replied && self.reply.is_none() {
             return Err("only a run with a reply route has replied".to_owned());
+        }
+        if !ended && self.removes_at.is_some() {
+            return Err(format!("only an ended run has a removal time, not a {} one", self.status.name()));
         }
         if ended && self.armed.is_some() && (self.reply.is_none() || self.replied) {
             return Err(format!(
@@ -3297,11 +3369,11 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// few replies kept, it commits timed out, selecting the kept replies of an all wait, with the next armed `Continue`,
 /// due now; a replayed open wait for which the run keeps enough replies commits received the same way, deadline or not.
 /// A flow that returns its output after replaying every entry saves it, marks the run done and clears `armed`; a done,
-/// cancelled or failed run ignores `Continue`, except to send its outcome, and keeps its state until it is deleted. An
-/// execution that fails commits nothing; its message follows its retry policy, and its watchers are told as for any
-/// actor. The flow code's own error is the exception (ADR 0080): when it is permanent or on the last attempt, the turn
-/// succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher is told and the run
-/// ends failed after its cleanup. The runner installs no watch.
+/// cancelled or failed run ignores `Continue`, except to send its outcome, and keeps its state until it is deleted or
+/// removes itself. An execution that fails commits nothing; its message follows its retry policy, and its watchers are
+/// told as for any actor. The flow code's own error is the exception (ADR 0080): when it is permanent or on the last
+/// attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher
+/// is told and the run ends failed after its cleanup. The runner installs no watch.
 ///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of
 /// the run, comes from the address the request went to, and its request has no kept reply and no closed wait; only then
@@ -3336,6 +3408,14 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// run stays ended, its watchers are told as for any message, and a later public `Continue` sends it again. A run
 /// without a route sends nothing.
 ///
+/// A flow with a [`Flow::keep`] arms the run's removal (ADR 0101): the turn that sends the outcome to an actor route,
+/// or the turn that ends a run without a route, also sends the run a [`FlowMsg::Remove`] due at the turn's time plus
+/// the keep, with `F::retry()`, and saves that instant as `removes_at`; a run with a flow's route, a run that has
+/// `removes_at` already, and a keep that would end after `MAX_INSTANT` arm nothing. A `Remove` runs no flow code: on an
+/// ended run with `removes_at` at or before the turn's time it stops the run ([`Turn::stop`]), deleting it with its
+/// descendants and their mailboxes in the turn's commit, so their watchers get `Stopped`; otherwise it writes
+/// nothing. A `Continue` never arms a removal, so a run that ended before 0.35.0 stays until it is deleted.
+///
 /// A host or a worker of 0.18.3 or earlier refuses `Cancel` for good, and one of 0.18.4 marks the run cancelled
 /// without its cleanup, or refuses the messages of a cancelling run for good: upgrade every host and worker of a flow
 /// type before sending it. A host or a worker of 0.18.1 refuses the reply to a wait with a deadline, and one of 0.18.2
@@ -3368,8 +3448,9 @@ impl<F: Flow> Actor for FlowActor<F> {
             FlowStatus::Cancelling => Phase::Cleanup,
             FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => {
                 return match message {
-                    FlowMsg::Continue => send_outcome(turn).await,
-                    FlowMsg::Start { .. } if saved => send_outcome(turn).await,
+                    FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
+                    FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
+                    FlowMsg::Remove => remove(turn),
                     _ => Ok(()),
                 };
             }
@@ -3378,7 +3459,7 @@ impl<F: Flow> Actor for FlowActor<F> {
             FlowMsg::Continue | FlowMsg::Start { .. } => {}
             FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value),
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
-            FlowMsg::Cancel => return Ok(()),
+            FlowMsg::Cancel | FlowMsg::Remove => return Ok(()),
         }
         if turn.state().armed.as_ref() != Some(&turn.message().id) {
             if let Some(old) = turn.state().armed.clone() {
@@ -3407,7 +3488,7 @@ impl<F: Flow> Actor for FlowActor<F> {
                 (cleanup.step, returned)
             }
         };
-        settle(turn, phase, step, returned).await
+        settle(turn, phase, step, returned, || self.flow.keep()).await
     }
 }
 
@@ -3427,6 +3508,7 @@ async fn settle<F: Flow>(
     phase: Phase,
     mut step: Step,
     returned: Result<Option<F::Output>, HandlerError>,
+    keep: impl FnOnce() -> Option<Duration>,
 ) -> HandlerResult {
     match step.latch.take() {
         Some(Latch::InProgress("step", id)) => Err(HandlerError::permanent(format!(
@@ -3445,7 +3527,7 @@ async fn settle<F: Flow>(
             "{kind} `{id}` panicked while its target, message or initial state was converted, built or encoded, \
              and the flow caught the panic"
         ))),
-        Some(Latch::Failed(e)) => fail(turn, phase, e),
+        Some(Latch::Failed(e)) => fail(turn, phase, e, keep),
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
         Some(Latch::New(mut entry, outbox)) => {
             entry.stamp(turn.now());
@@ -3487,7 +3569,7 @@ async fn settle<F: Flow>(
         None => {
             let output = match returned {
                 Ok(output) => output,
-                Err(e) => return fail(turn, phase, e),
+                Err(e) => return fail(turn, phase, e, keep),
             };
             if step.cursor < step.journal.len() {
                 let next = &step.journal[step.cursor];
@@ -3512,20 +3594,47 @@ async fn settle<F: Flow>(
                 Phase::Cleanup => FlowStatus::Cancelled,
             };
             state.output = output;
-            ended(turn)
+            ended(turn, keep())
         }
     }
 }
 
 /// Finishes the turn that ended the run: it clears `rerun`, arms the `Continue` that sends the outcome when a route is
-/// saved (ADR 0081), and clears `armed` otherwise. The outcome is never sent in this commit: a send to a missing actor would
-/// reject it, and the run would never end.
-fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+/// saved (ADR 0081), and otherwise clears `armed` and arms the removal after `keep` (ADR 0101). The outcome is never
+/// sent in this commit: a send to a missing actor would reject it, and the run would never end.
+fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
     turn.state_mut().rerun = false;
     if turn.state().reply.is_some() {
         return arm(turn, None);
     }
     turn.state_mut().armed = None;
+    arm_removal(turn, keep)
+}
+
+/// Arms the removal of the ended run (ADR 0101): sends it a [`FlowMsg::Remove`] due at the turn's time plus `keep`,
+/// with the flow's retry policy, and saves that instant as `removes_at`. Nothing without a keep, with `removes_at` saved
+/// already, or for a keep that would end after `MAX_INSTANT`.
+fn arm_removal<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
+    if turn.state().removes_at.is_some() {
+        return Ok(());
+    }
+    let now = turn.now();
+    let Some(at) = keep.and_then(|keep| time::add(now, keep).ok()).map(time::ceil).filter(|at| *at <= MAX_INSTANT)
+    else {
+        return Ok(());
+    };
+    let options = SendOptions::new().at(at).retry(F::retry());
+    turn.send_self_with(FlowMsg::Remove, options).map_err(HandlerError::permanent_from)?;
+    turn.state_mut().removes_at = Some(at);
+    Ok(())
+}
+
+/// Handles a `Remove` to an ended run (ADR 0101): stops the run, with its descendants and their mailboxes, when its
+/// `removes_at` is set and the turn's time is at or after it; writes nothing otherwise.
+fn remove<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+    if turn.state().removes_at.is_some_and(|at| turn.now() >= at) {
+        turn.stop();
+    }
     Ok(())
 }
 
@@ -3563,9 +3672,9 @@ fn route_text(route: &ReplyRoute<FlowOutcome<Value>>) -> String {
 }
 
 /// Sends an ended run's outcome through its saved route, when it has not been sent, marks it sent and clears `armed`,
-/// cancelling an armed `Continue` other than this message (ADR 0081). A send that fails leaves the run as it was, for a
-/// later `Continue`.
-async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+/// cancelling an armed `Continue` other than this message (ADR 0081), and arms the removal after `keep` unless the route
+/// is a flow's (ADR 0101). A send that fails leaves the run as it was, for a later `Continue`.
+async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
     let state = turn.state();
     let Some(route) = state.reply.clone().filter(|_| !state.replied) else {
         return Ok(());
@@ -3593,14 +3702,23 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     let state = turn.state_mut();
     state.replied = true;
     state.armed = None;
-    Ok(())
+    match route {
+        // A flow caller may still send its child `Cancel` from its cleanup; a child goes with its caller.
+        ReplyRoute::Flow(_) => Ok(()),
+        ReplyRoute::Actor { .. } => arm_removal(turn, keep),
+    }
 }
 
 /// Handles an error of the flow code in `phase` (ADR 0080): it fails the turn while the executing `Continue`'s retry
 /// policy allows another attempt, as the core counts (`failures + 1`). When the error is permanent, the `Continue` has
 /// no policy, or this is its last attempt, the turn succeeds instead: a main error is kept as the reason and starts the
 /// cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
-fn fail<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, error: HandlerError) -> HandlerResult {
+fn fail<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    phase: Phase,
+    error: HandlerError,
+    keep: impl FnOnce() -> Option<Duration>,
+) -> HandlerResult {
     let message = turn.message();
     let retried = message.retry.as_ref().is_some_and(|policy| policy.retries_after(message.failures + 1));
     if retried && !error.is_permanent() {
@@ -3618,7 +3736,7 @@ fn fail<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, error: HandlerErro
                 None => reason(&format!("cleanup: {}", error.reason())),
             });
             state.status = FlowStatus::Failed;
-            ended(turn)
+            ended(turn, keep())
         }
     }
 }
@@ -4239,6 +4357,32 @@ mod state_tests {
         assert!(accepted(json!({"input": 1, "status": "failed", "failure": "why", "rerun": true})).rerun);
         let fresh = serde_json::to_value(FlowState::<Value>::new(json!(1))).unwrap();
         assert_eq!(fresh.get("rerun"), None, "a new state is unchanged");
+    }
+
+    /// `removesAt` (ADR 0101): absent reads `None` and is not written; set, it round-trips on an ended run and is
+    /// refused on a running or cancelling one. `Remove` is a bare tag.
+    #[test]
+    fn removes_at_belongs_to_ended_runs_and_round_trips() {
+        let old = accepted(json!({"input": 1, "status": "done", "output": null}));
+        assert_eq!(old.removes_at, None, "a state of an earlier release");
+        assert_eq!(serde_json::to_value(&old).unwrap().get("removesAt"), None, "none is not written");
+        let at = "2027-01-11T10:00:00Z";
+        for ended in [
+            json!({"input": 1, "status": "done", "output": null, "removesAt": at}),
+            json!({"input": 1, "status": "cancelled", "removesAt": at}),
+            json!({"input": 1, "status": "failed", "failure": "why", "removesAt": at}),
+        ] {
+            let state = accepted(ended.clone());
+            assert_eq!(state.removes_at, Some(at.parse().unwrap()), "{ended}");
+            let written = serde_json::to_value(&state).unwrap();
+            assert_eq!(written["removesAt"], json!(at));
+            assert_eq!(decode(written).unwrap(), state, "it round-trips");
+        }
+        for status in ["running", "cancelling"] {
+            refused(json!({"input": 1, "status": status, "removesAt": at}), "only an ended run has a removal time");
+        }
+        assert_eq!(serde_json::to_value(FlowMsg::Remove).unwrap(), json!({"type": "Remove"}));
+        assert_eq!(serde_json::from_value::<FlowMsg>(json!({"type": "Remove"})).unwrap(), FlowMsg::Remove);
     }
 
     /// Scenario: Unknown or reused request.
