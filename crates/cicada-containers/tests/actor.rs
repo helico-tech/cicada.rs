@@ -261,6 +261,35 @@ async fn the_spec_is_built_at_the_create_and_an_exit_is_reported_with_its_logs()
     assert!(test.failures().await.is_empty());
 }
 
+/// The message types of the outcomes listed under `prefix`, in the order they finished.
+async fn listed(test: &TestActors, prefix: &str) -> Vec<String> {
+    let page = test.system().outcomes(None, prefix, None, None, 500).await.unwrap();
+    page.items.into_iter().map(|o| o.envelope.message_type).collect()
+}
+
+/// Scenario: A poll. The armed poll carries `Retention::REMOVE_ON_DONE`: the polls that end `done` are not listed
+/// among the container's outcomes, and its end is listed when the container ends.
+#[tokio::test(start_paused = true)]
+async fn the_polls_that_end_done_are_not_listed_and_the_end_is() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    let first = test.pending(&job).await;
+    let armed: Vec<_> = first.iter().map(|m| (m.message_type.as_str(), m.retention.clone())).collect();
+    assert_eq!(armed, [("Poll", Some(Retention::REMOVE_ON_DONE))]);
+    test.advance_time_by(5 * SECOND).await;
+    let inspected = methods(&fake).into_iter().filter(|m| *m == "inspect").count();
+    assert!(inspected > 2, "polls ran: {inspected}");
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(ends(&test).await.len(), 1);
+    assert!(test.system().status(&first[0].id).await.unwrap().is_none(), "the first poll ended done, not listed");
+    assert_eq!(listed(&test, "test.container/").await, ["Start"], "the polls are not listed");
+    assert_eq!(listed(&test, "test.watcher/").await, ["Ended"], "the end is");
+}
+
 /// Scenario: A key that cannot name a container.
 #[tokio::test(start_paused = true)]
 async fn a_key_that_cannot_name_a_container_ends_failed_without_a_runtime_call() {

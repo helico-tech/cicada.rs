@@ -703,14 +703,15 @@ fn rearm<J: ContainerJob>(turn: &mut ContainerTurn<J>) -> HandlerResult {
     arm(turn, due)
 }
 
-/// Cancels the armed poll and arms one due at `at`, with the shared retry policy.
+/// Cancels the armed poll and arms one due at `at`, with the shared retry policy. A `Poll` that ends `done` leaves no
+/// outcome.
 fn arm<J: ContainerJob>(turn: &mut ContainerTurn<J>, at: Timestamp) -> HandlerResult {
     if let Some(old) = turn.state_mut().armed.take()
         && old != turn.message().id
     {
         turn.cancel(&old)?;
     }
-    let options = correlated(turn).at(at).retry(retry_policy());
+    let options = correlated(turn).at(at).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE);
     let id = turn.send_self_with(ContainerMsg::Poll, options).map_err(HandlerError::permanent_from)?;
     let state = turn.state_mut();
     state.armed = Some(id);
