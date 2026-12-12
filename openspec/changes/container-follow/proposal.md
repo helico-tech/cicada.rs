@@ -13,13 +13,12 @@ whole transcript file out every 5 seconds (its ADR 0027).
   container ends or the caller drops the stream. Each line carries the cursor after it, so a follower that restarts
   goes on from the last line it kept.
 - `DockerRuntime` implements it with Docker's log follow; `FakeRuntime` with the lines a test adds.
+- A line Docker split (over 16 KiB) stays split, as with `logs_since`.
 
-## To decide
+## Decided
 
-- The shape: a `Stream` in the trait, or a callback per line. My proposal: a boxed `Stream`.
-- Whether the stream ends by itself when the container ends, or the caller watches `inspect`. My proposal: it ends by
-  itself, after the last line.
-- Lines over 16 KiB, which Docker splits: joined by the runtime, or left to the caller as `logs_since` does now.
+In `design.md`: a boxed `Stream`; it ends by itself after the last line; a line Docker split stays split, as the runner
+of ADR 0097 keeps its lines under 16 KiB.
 
 ## Out of scope
 
@@ -34,5 +33,6 @@ After `flow-keep`. Before `sandbox-events`.
 
 Crates: cicada-containers.
 
-A new required method of a public trait, so every host's own runtime must add it: a minor release. The containers
+A new method of a public trait with a default that fails with `Unsupported`, so a host's own runtime compiles
+unchanged: a minor release, nothing breaks. The containers
 guide gets a section through the handoff.
