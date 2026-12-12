@@ -16,7 +16,8 @@ change loop: the network, the door's container and the usage are changes of thei
 
 In `design.md`, in the change loop (2026-12-12): no fake upstream in Docker, the E2E proves the token and the door's
 refusals instead; the runner waits up to 5 minutes for `/ready` and ends `runnerFailed` without it; Claude Code gets
-`ANTHROPIC_AUTH_TOKEN`. The recorded run against the real API follows the landing, with the owner's yes (R1).
+the token as `ANTHROPIC_API_KEY`, with `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` removed. The recorded
+run against the real API follows the landing, with the owner's yes (R1).
 
 ## Out of scope
 

@@ -457,15 +457,15 @@ impl<R: Runs> AgentRuns<R> {
 /// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, and
 /// goes on without waiting for it to be up. `start` creates the container as the run's child, pinned so too, on the
 /// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
-/// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at most the time limit plus
-/// [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door, `doorStop` stops the door
-/// and `doorEnd` waits for its end at most 2 minutes, going on without it. `read` reads `/out/end.json` and
-/// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
-/// `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with
-/// the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and changes.
-/// Then `remove` removes the container and `doorRemove` the door; the run's network goes with the container of a run
-/// without a door, else with whichever of the two is removed last. The place and the permit are given back, and the run answers. It never
-/// retries.
+/// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at
+/// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door,
+/// `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on without it. `read` reads
+/// `/out/end.json` and `/out/result.json` from the output store and decides the outcome. A door that ended by itself
+/// (`exited`, `failed` or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer
+/// `failed` (`door`), with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model,
+/// `lastSeq` and changes. Then `remove` removes the container and `doorRemove` the door; the run's network goes with
+/// the container of a run without a door, else with whichever of the two is removed last. The place and the permit are
+/// given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the

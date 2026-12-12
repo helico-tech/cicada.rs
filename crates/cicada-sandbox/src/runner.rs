@@ -8,7 +8,8 @@
 //! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
 //! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key
 //! of the image's is used; with a door, whatever the harness, waits for its `GET /ready` to answer `204`, asking every
-//! 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness
+//! with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
 //! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
 //! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
 //! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
@@ -141,7 +142,7 @@ async fn execute(folders: Folders) -> RunnerEnd {
     };
     let mut sink = RunnerSink::new(transcript);
     let prepared = tokio::select! {
-        prepared = prepare(&folders, &mut sink) => Some(prepared),
+        prepared = prepare(&folders, &mut sink, READY_LIMIT) => Some(prepared),
         _ = terms.recv() => None,
     };
     let setup = match prepared {
@@ -293,9 +294,9 @@ fn open_transcript(output: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create(true).truncate(true).open(output.join("transcript.jsonl"))
 }
 
-/// Everything before the program: the work folder, the run's file, the schema, the instructions, the checkout, and
-/// Claude Code's config.
-async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Failure> {
+/// Everything before the program: the work folder, the run's file, the schema, the instructions, the checkout,
+/// Claude Code's config, and the wait for the door, at most `ready_limit`.
+async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration) -> Result<Setup, Failure> {
     fs::create_dir_all(&folders.work).map_err(|error| {
         Failure::BadInput(format!("cannot create the work folder {}: {error}", folders.work.display()))
     })?;
@@ -355,13 +356,23 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
         }
     };
     if let Some((authority, _)) = door
-        && !crate::ready::wait_ready(authority, READY_LIMIT).await
+        && !crate::ready::wait_ready(authority, ready_limit).await
     {
-        let message = format!("the door did not answer GET /ready within {} minutes", READY_LIMIT.as_secs() / 60);
-        eprintln!("cicada-sandbox: {message}");
-        return Err(Failure::Runner(message));
+        return Err(door_not_ready(ready_limit, &mut io::stderr()));
     }
     Ok(setup)
+}
+
+/// The runner's failure when its door did not answer `GET /ready` within `limit`, with the cause written to `stderr`.
+fn door_not_ready(limit: Duration, stderr: &mut dyn Write) -> Failure {
+    let within = match limit.as_secs() {
+        seconds if seconds > 0 && seconds % 60 == 0 && limit.subsec_nanos() == 0 => format!("{} minutes", seconds / 60),
+        _ => format!("{limit:?}"),
+    };
+    let message = format!("the door did not answer GET /ready within {within}");
+    // Nothing more to do when stderr is gone: `end.json` holds the message too.
+    let _ = writeln!(stderr, "cicada-sandbox: {message}");
+    Failure::Runner(message)
 }
 
 /// The texts of `<in>/instructions/*.md`, in the order of their names; none when the folder is missing.
@@ -740,6 +751,36 @@ mod tests {
         let EventBody::ToolCall { input: Value::String(start), name } = &back.body else { panic!("{:?}", back.body) };
         assert_eq!(name, "Write");
         assert!(input.to_string().starts_with(start.as_str()));
+    }
+
+    /// Scenario: A door that never answers. With a short limit, `prepare` gives the runner's failure, which ends the
+    /// run `runnerFailed` with exit code 6 and the cause; the cause goes to stderr first.
+    #[tokio::test]
+    async fn a_door_that_never_answers_fails_the_runner_at_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let folders =
+            Folders { input: root.path().join("in"), output: root.path().join("out"), work: root.path().join("work") };
+        fs::create_dir_all(&folders.input).unwrap();
+        // A port that was free a moment ago: each connect is refused.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let file = RunFile::new(HarnessSpec::Command { argv: vec!["true".into()] }, "")
+            .door(format!("http://{free}"), "run-token");
+        fs::write(folders.input.join("run.json"), serde_json::to_string(&file).unwrap()).unwrap();
+        let mut sink = RunnerSink::new(tempfile::tempfile().unwrap());
+        let started = std::time::Instant::now();
+        let Err(failure) = prepare(&folders, &mut sink, Duration::from_millis(600)).await else {
+            panic!("the program would start")
+        };
+        assert!(started.elapsed() >= Duration::from_millis(600), "{:?}", started.elapsed());
+        let end = failure.end();
+        assert_eq!((end.outcome, end.outcome.exit_code()), (Outcome::RunnerFailed, 6));
+        assert_eq!(end.message.as_deref(), Some("the door did not answer GET /ready within 600ms"));
+
+        let mut stderr = Vec::new();
+        let end = door_not_ready(READY_LIMIT, &mut stderr).end();
+        let line = "cicada-sandbox: the door did not answer GET /ready within 5 minutes\n";
+        assert_eq!(String::from_utf8(stderr).unwrap(), line);
+        assert_eq!((end.outcome.exit_code(), end.message.as_deref()), (6, Some(&line[16..line.len() - 1])));
     }
 
     #[test]
