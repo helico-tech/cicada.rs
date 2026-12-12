@@ -306,3 +306,47 @@ fn the_marks_and_their_defaults_read_from_toml() {
     assert_eq!(serde_json::from_value::<CatalogConfig>(json).unwrap(), config);
     Catalog::new(config).unwrap();
 }
+
+/// The docs handoff's catalog: a private mount with an untrusted profile is refused; a public mount with it, or the
+/// private mount with a trusted profile, resolves.
+#[test]
+fn the_guides_catalog_refuses_and_resolves() {
+    let catalog = Catalog::new(
+        toml::from_str::<CatalogConfig>(
+            r#"
+            [images.node-agent]
+            reference = "registry.example.com/agents/node@sha256:4f2a9c1e"
+            [limits]
+            default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+            max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+
+            [mounts.mirror]          # private by default
+            kind = "volume"
+            source = "factory-mirror"
+            target = "/mnt/mirror"
+
+            [mounts.docs]            # public data: no marks
+            kind = "bind"
+            source = "/srv/docs"
+            target = "/mnt/docs"
+            marks = []
+
+            [egress.registries]      # untrusted and exit by default
+            hosts = [{ host = "registry.npmjs.org" }, { host = "*.crates.io" }, { host = "proxy.golang.org", port = 8443 }]
+
+            [egress.internal-registry]   # trusted: only a way out
+            hosts = [{ host = "npm.corp.example.com", private = true }]
+            marks = ["exit"]
+            "#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (rule, message) = refused(&catalog, &spec(json!({"mounts": ["mirror"], "egress": "registries"})));
+    assert_eq!(rule, "trifecta");
+    assert!(message.starts_with("the run would hold private data (mount mirror), read untrusted content (egress"));
+    resolve(&catalog, &spec(json!({"mounts": ["docs"], "egress": "registries"})));
+    let trusted = resolve(&catalog, &spec(json!({"mounts": ["mirror"], "egress": "internal-registry"})));
+    assert_eq!(trusted.marks.private, parts(&["mount mirror"]));
+    assert_eq!(trusted.marks.exit, parts(&["egress internal-registry"]));
+}

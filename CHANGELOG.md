@@ -29,7 +29,11 @@ so the agent never holds the real key. A Claude Code spec may ask a budget of it
 the budget and the agent then failed or gave no valid result. The door also serves an HTTP `CONNECT` proxy behind the
 run token for the hosts its config's new `egress` lists, by name and port and without breaking TLS, connecting only to
 the global addresses it resolved itself (private ones where an entry allows them) and refusing plain HTTP; no node
-writes these hosts yet.
+writes these hosts yet. The agents' catalog gains egress profiles, named lists of such hosts that a spec picks with its
+new `egress`, and the trifecta rule: a run whose mounts and profile together bring private data, untrusted content and
+a way out is refused (`trifecta`), for every author and harness; a mount counts as private and a profile as untrusted
+and a way out unless the catalog marks them otherwise. Until a later change gives the profile's hosts to the door, a run
+that names one reaches no host but the door.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -241,6 +245,19 @@ takes the spec's budget as a third argument; a caller that matches on `RunOutcom
   `a_spent_budget_ends_budget_exceeded`, `a_completed_run_past_its_budget_stays_completed` and
   `another_failure_past_the_budget_keeps_its_reason`, and in `end.rs` by
   `a_spent_budget_replaces_program_failed_and_invalid_output` and `a_spent_budget_keeps_every_other_end`.
+- `cicada-agents`: a run's egress profile and the trifecta rule (ADR 0097, parts 1 and 2). `RunSpec.egress` names a
+  profile of the catalog, refused by the spec's own check with the new rule `egress.name` after `checkout.mount`.
+  `CatalogConfig.egress` holds the profiles by name, each an `EgressProfile` with its `hosts`, `EgressEntry`s (`host`,
+  a DNS name or `*.` and one, `port`, 443 by default, and `private`), and its `marks`. `Catalog::new` fails with the
+  entry `egress.<name>` for a profile without hosts, with a host the door's `EgressHost::check` refuses, or, with an
+  LLM section, with the upstream's host on any port. The catalog refuses an unknown profile with `egress.unknown`
+  after `mount.unknown`, and after the limits, before `llm.*`, refuses with `trifecta`, naming the parts, a spec whose
+  mounts and profile bring all three of the new `Mark`s, `private`, `untrusted` and `exit`. `MountConfig.marks`
+  defaults to `[private]`; a profile without `marks` counts as `untrusted` and `exit`, and `private` too when an entry
+  allows private addresses; a profile always counts as `exit`. `Resolved` gains `egress`, a `ResolvedEgress` with the
+  profile's name and hosts, and `marks`, a `Marks` that lists the parts behind each mark, whose public `check` is the
+  rule. A run gives the agent no route to the hosts yet. Covered by `tests/egress.rs` and
+  `an_egress_profile_round_trips_and_a_bad_name_is_refused` in `tests/spec.rs`.
 - `e2e`: the step `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds the run's
   `llm` read through the real `FolderOutputStore`: the fake `claude`'s refused path and wrong token, one each, nothing
   sent upstream, and the door's `usage.json` kept under its name.

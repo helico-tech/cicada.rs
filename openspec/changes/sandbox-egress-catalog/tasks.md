@@ -18,7 +18,7 @@ spec is `specs/agent-spec`. Crate: `cicada-agents`; it uses `cicada_sandbox::doo
   the default marks read from TOML.
 - [x] 4. **The rules' list.** The list of rules on `Refusal` (rustdoc) with `egress.name`, `egress.unknown` and
   `trifecta` in their places. Verify: `cargo doc -p cicada-agents --no-deps` with `-D warnings`.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
   (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the tool refuses). `docs-handoff.md` as
   the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-egress-catalog --strict`.
