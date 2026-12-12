@@ -89,10 +89,11 @@ Rust code: `ContainerSpec`, `ImageConfig` and `ResolvedImage` are `non_exhaustiv
 
 ## 5. Architecture
 
-**Where.** `docs/architecture.md`, the `cicada-containers` and `cicada-agents` rows of the crate table, and the line
-"`AGENTS_VERSION`, 0." in the agent run's section.
+**Where.** `docs/architecture.md`, the `cicada-containers` and `cicada-agents` rows of the crate table; the
+`cicada-agents` row ends "Both types' version is the host's `Runs::VERSION` plus `AGENTS_VERSION`".
 **Text.** `cicada-containers`: a container may name its OCI runtime (`ContainerSpec::runtime`, checked by
-`check_runtime_name`). `cicada-agents`: the catalog names an image's runtime, set on the run's container; `AGENTS_VERSION`, 1.
+`check_runtime_name`). `cicada-agents`: the catalog names an image's runtime, set on the run's container;
+`AGENTS_VERSION` is 1 since 0.36.1.
 
 ## Blocking
 

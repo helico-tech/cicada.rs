@@ -49,11 +49,11 @@ impl ContainerRequest {
 /// a child of its run, built from a [`ContainerRequest`]. A host gets its actor type from
 /// [`AgentRuns::containers`](crate::AgentRuns::containers).
 ///
-/// The container has the resolved image, pulled as the policy says, under its runtime when it names one; no network; each mount read-only at its target,
-/// whatever its `readOnly` says, and a `bind` mount whose source is not an absolute path refused, so the container
-/// ends `failed` as `notStarted`; the limits' CPU and memory, and their time as its timeout; all capabilities dropped,
-/// `no_new_privileges`, at most [`PIDS_LIMIT`] processes, and no init process, as the runner is process 1. The image
-/// owns its command, `/work` and `/out`.
+/// The container has the resolved image, pulled as the policy says, under its runtime when it names one; no network;
+/// each mount read-only at its target, whatever its `readOnly` says, and a `bind` mount whose source is not an absolute
+/// path refused, so the container ends `failed` as `notStarted`; the limits' CPU and memory, and their time as its
+/// timeout; all capabilities dropped, `no_new_privileges`, at most [`PIDS_LIMIT`] processes, and no init process, as
+/// the runner is process 1. The image owns its command, `/work` and `/out`.
 ///
 /// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
 /// mount's target; `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its

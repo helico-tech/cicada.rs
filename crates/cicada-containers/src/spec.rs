@@ -689,6 +689,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "docker", feature = "testing"))]
     #[test]
     fn a_malformed_runtime_fails_the_specs_check() {
         let mut spec = ContainerSpec::new("job-1", "alpine:3");

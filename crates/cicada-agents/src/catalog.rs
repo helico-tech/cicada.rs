@@ -182,8 +182,9 @@ pub struct Catalog {
 
 impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
-    /// floor, a default over the catalog's maximum, and a mount target that is not absolute and normalised (no `.`, `..`, `//` or trailing `/`),
-    /// that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another mount's target.
+    /// floor, a default over the catalog's maximum, and a mount target that is not absolute and normalised (no `.`,
+    /// `..`, `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
+    /// mount's target.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
