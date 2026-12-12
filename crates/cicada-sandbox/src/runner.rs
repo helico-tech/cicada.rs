@@ -8,10 +8,10 @@
 //! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
 //! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key
 //! of the image's is used; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and
-//! their lowercase names at the door's proxy with the run token and adds the door's host to `NO_PROXY` and `no_proxy`
-//! after the image's own value, and waits for its `GET /ready` to answer `204`, asking every 500 ms with each try at
-//! most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness
-//! with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! their lowercase names at the door's proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the
+//! image's own entries of both, the loopback names and the door's host, and waits for its `GET /ready` to answer
+//! `204`, asking every 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5
+//! minutes; runs the harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
 //! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
 //! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
 //! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
@@ -372,9 +372,11 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
 
 /// The proxy variables of the agent's program in a run whose door is at `authority` (`<host>:<port>`) with the run
 /// token `token`: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` set to the door's proxy with the token as
-/// the password, and the door's host added to `NO_PROXY` and `no_proxy` after the image's own value of each, which
-/// `image` gives, so that calls to the door itself, Claude Code's to `ANTHROPIC_BASE_URL`, go to it straight in origin
-/// form and never through a proxy, which the door refuses.
+/// the password, and `NO_PROXY` and `no_proxy` both set to one list: the entries of the image's own `NO_PROXY` and
+/// `no_proxy`, which `image` gives, in that order, without empty ones or repeats; then `localhost`, `127.0.0.1` and
+/// `::1`, which never leave the container, so the agent's own local servers stay direct; then the door's host, so
+/// that calls to the door itself, Claude Code's to `ANTHROPIC_BASE_URL`, go to it straight in origin form and never
+/// through a proxy, which the door refuses. One list for both names, as clients read one or the other first.
 fn proxy_env(authority: &str, token: &str, image: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
     let mut url = url::Url::parse(&format!("http://{authority}")).expect("a checked authority parses");
     // Percent-encoded where it must be; `run` is any user name, which the door does not read.
@@ -382,15 +384,18 @@ fn proxy_env(authority: &str, token: &str, image: impl Fn(&str) -> Option<String
     let _ = url.set_password(Some(token));
     let proxy = url.as_str().strip_suffix('/').unwrap_or(url.as_str()).to_owned();
     let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let own: Vec<String> = ["NO_PROXY", "no_proxy"].iter().filter_map(|name| image(name)).collect();
+    let mut direct: Vec<&str> = Vec::new();
+    let entries = own.iter().flat_map(|list| list.split(',')).map(str::trim);
+    for entry in entries.chain(["localhost", "127.0.0.1", "::1", host]) {
+        if !entry.is_empty() && !direct.contains(&entry) {
+            direct.push(entry);
+        }
+    }
+    let direct = direct.join(",");
     let mut vars: Vec<(&'static str, String)> =
         ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].map(|name| (name, proxy.clone())).into();
-    for name in ["NO_PROXY", "no_proxy"] {
-        let value = match image(name) {
-            Some(own) if !own.trim().is_empty() => format!("{own},{host}"),
-            _ => host.to_owned(),
-        };
-        vars.push((name, value));
-    }
+    vars.extend(["NO_PROXY", "no_proxy"].map(|name| (name, direct.clone())));
     vars
 }
 
@@ -729,6 +734,28 @@ fn long_field(body: &mut EventBody) -> Option<&mut String> {
 mod tests {
     use super::*;
     use crate::{DeltaOf, Role};
+
+    /// The value both no-proxy names get with the image's `NO_PROXY` and `no_proxy`.
+    fn direct(upper: Option<&str>, lower: Option<&str>) -> String {
+        let image = |name: &str| match name {
+            "NO_PROXY" => upper.map(str::to_owned),
+            "no_proxy" => lower.map(str::to_owned),
+            _ => None,
+        };
+        let vars = proxy_env("door:8080", "t", image);
+        let (upper, lower) = (&vars[4], &vars[5]);
+        assert_eq!((upper.0, lower.0), ("NO_PROXY", "no_proxy"));
+        assert_eq!(upper.1, lower.1, "one list for both names");
+        upper.1.clone()
+    }
+
+    #[test]
+    fn both_names_get_the_merged_list_with_loopback_and_the_door() {
+        assert_eq!(direct(None, None), "localhost,127.0.0.1,::1,door");
+        assert_eq!(direct(Some("localhost,.internal"), None), "localhost,.internal,127.0.0.1,::1,door");
+        assert_eq!(direct(None, Some(".corp, ,10.0.0.0/8")), ".corp,10.0.0.0/8,localhost,127.0.0.1,::1,door");
+        assert_eq!(direct(Some("a,,b"), Some("b, a,c,door")), "a,b,c,door,localhost,127.0.0.1,::1");
+    }
 
     fn event(body: EventBody) -> AgentEvent {
         Sequence::new().stamp(Draft::new(body).item("toolu_01"))

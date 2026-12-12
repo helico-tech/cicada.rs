@@ -26,6 +26,10 @@ agent's programs at the door's proxy, and the run's end says what passed and wha
    door refuses every name, and `refusedHosts` shows the author which hosts the run asked for. A `command` run has no
    door and gets none of them. Not taken: a flag in the run file (round 1, note 2), which adds a field that every
    image must know for no gain; `HTTPS_PROXY` alone, which leaves plain HTTP to time out on the internal network.
+   Code review 1: `NO_PROXY` and `no_proxy` both get one list, the image's entries of `NO_PROXY` then `no_proxy`
+   (duplicates and empty entries dropped), then `localhost`, `127.0.0.1` and `::1` when missing, then the door's
+   host: clients read one name or the other first, and loopback never leaves the container, so the agent's own local
+   servers stay direct.
 
 4. **WebFetch's preflight.** The runner's `settings.json` for Claude Code sets `skipWebFetchPreflight: true` in every
    Claude Code run, with a door or without (round 1, B2): the preflight asks `api.anthropic.com`, which no profile may
@@ -48,8 +52,8 @@ agent's programs at the door's proxy, and the run's end says what passed and wha
 the LLM upstream's host is refused at the run's check (`egress.invalid`); a Claude Code run's door inputs hold the
 profile's hosts, without a profile none; the end's `egress` matches a `usage.json` with one, and an old journal's
 `DoorRead::Read` without it reads as none; a replay writes the same hosts. `cicada-sandbox`: with a door, the program
-sees the four proxy variables with the token and `NO_PROXY` with the door's host; an image's `NO_PROXY` is kept before
-the door's host; without a door, none of them; `settings.json` holds `skipWebFetchPreflight` with a door and without.
+sees the four proxy variables with the token, and `NO_PROXY` and `no_proxy` both the merged list of decision 3, for an
+image with only `NO_PROXY`, only `no_proxy`, both and neither; without a door, none of them; `settings.json` holds `skipWebFetchPreflight` with a door and without.
 E2E (`AgentRunDockerTest`): a test container on the egress network serves HTTP under two network aliases; the test
 catalog's profile lists one alias with `private` and the other without, marked `[exit]` so the trifecta rule lets it
 through with no mount; the fake `claude` (its image gains a client that can ask a proxy for a tunnel, such as `curl`)

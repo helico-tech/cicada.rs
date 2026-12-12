@@ -462,8 +462,9 @@ impl<R: Runs> AgentRuns<R> {
 /// the error, before any pool is asked. A run set up before 0.37.0 has no door.
 ///
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a
-/// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, and
-/// goes on without waiting for it to be up. `start` creates the container as the run's child, pinned so too, on the
+/// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with
+/// the hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be
+/// up. `start` creates the container as the run's child, pinned so too, on the
 /// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
 /// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at
 /// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door,
@@ -474,7 +475,8 @@ impl<R: Runs> AgentRuns<R> {
 /// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed`
 /// or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`),
 /// with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and
-/// changes. Then the door's usage goes into the end ([`RunEnd::llm`]); when it says `budgetExceeded`, a `failed`
+/// changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]):
+/// the tunnels and the refused names, when the door wrote them; when the usage says `budgetExceeded`, a `failed`
 /// (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every other field kept but its
 /// `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network goes with
 /// the container of a run without a door, else with whichever of the two is removed last. The place and the permit are

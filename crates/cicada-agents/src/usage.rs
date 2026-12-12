@@ -203,6 +203,19 @@ mod tests {
         assert_eq!((egress.tunnels, egress.refused_hosts["evil.example.com"]), (1, 2));
     }
 
+    /// A `usage.json` of a newer door, with fields this node does not know at the top, in a model and in `egress`, is
+    /// still read.
+    #[test]
+    fn a_newer_doors_unknown_fields_pass() {
+        let mut newer = usage();
+        newer["newerField"] = json!({"any": 1});
+        newer["models"]["claude-opus-5-5"]["newerTokens"] = json!(9);
+        newer["egress"]["newerCount"] = json!(4);
+        let DoorRead::Read { usage, egress } = decide(Stored::Read(newer.to_string().into_bytes())) else { panic!() };
+        assert_eq!((usage.cost_nano_usd, usage.models["claude-opus-5-5"].output_tokens), (500, 20));
+        assert_eq!(egress.unwrap().tunnels, 1);
+    }
+
     /// Scenario: An old journal without `egress`. A `doorRead` saved before 0.37.0 reads as no egress; a usage without
     /// `egress` reads so too.
     #[test]

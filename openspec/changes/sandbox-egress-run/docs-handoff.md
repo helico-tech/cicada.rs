@@ -23,15 +23,19 @@ Public items:
     has a host the door would refuse, or the LLM upstream's host on any port. Only a host's own policy can hand one;
     the catalog refuses such a profile when it loads.
 - `cicada-sandbox` runner: with a door (whatever the harness) it sets `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and
-  `http_proxy` to `http://run:<token>@<door host>:<port>`, over an image's own value. It adds the door's host to
-  `NO_PROXY` and `no_proxy`, after the image's own value of each, comma-separated. Without a door it sets none of them.
+  `http_proxy` to `http://run:<token>@<door host>:<port>`, over an image's own value. It sets `NO_PROXY` and
+  `no_proxy` both to one list: the image's own entries of `NO_PROXY` then `no_proxy`, without duplicates or empty
+  entries, then `localhost`, `127.0.0.1` and `::1` when missing, then the door's host. Without a door it sets none of
+  them.
 - `cicada-sandbox` runner: Claude Code's `settings.json` sets `skipWebFetchPreflight: true` in every run.
 
 Proven by, in `crates/cicada-agents/tests/run.rs`: `the_door_gets_the_profiles_hosts`,
 `a_run_replayed_after_its_check_gives_the_door_the_saved_hosts`, `a_host_policys_bad_profile_is_refused_with_the_cause`
 and `the_ends_egress_is_what_the_doors_proxy_did`; `a_command_spec_with_a_profile_is_refused` in `tests/spec.rs`;
 `a_read_without_egress_has_none` in `src/usage.rs`. In `crates/cicada-sandbox/tests/runner.rs`:
-`a_run_with_a_door_points_the_program_at_its_proxy` and `a_run_without_a_door_sets_no_proxy_variable`. End to end:
+`a_run_with_a_door_points_the_program_at_its_proxy`, `both_no_proxy_names_get_the_images_lists_merged` and
+`a_run_without_a_door_sets_no_proxy_variable`, and `both_names_get_the_merged_list_with_loopback_and_the_door` in
+`src/runner.rs`. End to end:
 `a_runs_egress_passes_a_listed_host_only` of `AgentRunDockerTest`. The recording of the pinned Claude Code 2.1.346 is
 `openspec/changes/sandbox-egress-run/recording.md`.
 
@@ -50,8 +54,9 @@ under `The run spec and its catalog`; and the list of rules.
   like a Claude Code one": such a spec is now refused by its own check, before the trifecta rule.
 - The node gives the door the profile's hosts. The runner sets the four proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`
   and their lowercase names) to the door's proxy, with the run token as the password, and puts the door's host in
-  `NO_PROXY` and `no_proxy`. So Claude Code's own calls to the door go to it straight, and every other program goes
-  through the proxy.
+  `NO_PROXY` and `no_proxy`, with the image's own entries of both and the loopback names (`localhost`, `127.0.0.1`,
+  `::1`). So Claude Code's own calls to the door, and the agent's calls to servers it runs itself, go straight, and
+  every other request goes through the proxy.
 - A tool reaches a listed host only if it honours these variables and asks for a tunnel (`CONNECT`), as most HTTP
   clients do for `https` URLs; the E2E test shows it with `curl`, and the recording with Claude Code's WebFetch. A
   plain `http://` request that a tool sends to the proxy without a tunnel is refused (`egressPlainHttp`): use
@@ -73,7 +78,9 @@ An example of an end, from `the_ends_egress_is_what_the_doors_proxy_did`:
 ```
 
 **Caveats.** An agent image older than 0.37.0 runs, but its runner sets no proxy variable, so the agent reaches no
-listed host. Rebuild the image. The run file is unchanged.
+listed host. Rebuild the image. The run file is unchanged. Node's built-in `fetch` ignores `HTTPS_PROXY` unless
+`NODE_USE_ENV_PROXY=1` is set: an image whose own Node tools fetch with it sets that variable itself (Claude Code's
+own WebFetch honours the proxy, as the recording shows).
 
 ## 2. The egress network, for operations
 
@@ -95,6 +102,9 @@ listed host. Rebuild the image. The run file is unchanged.
 None.
 
 ## Status
+
+Code review 1: the merged no-proxy list, the loopback names, and a test that a newer door's unknown fields are read;
+the E2E README covers the new step and the fake `claude` image's build, which now needs Debian's apt mirror.
 
 Built on `main` at `6c6c145d`. Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
 warnings`, and with `--all-features` for `cicada-agents` and `cicada-sandbox`; `cargo test --workspace` with PostgreSQL

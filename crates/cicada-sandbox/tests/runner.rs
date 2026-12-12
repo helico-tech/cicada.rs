@@ -1146,8 +1146,8 @@ fn with_image_proxies(command: &mut std::process::Command) {
 }
 
 /// Scenario: A run with a door. Claude Code and a command each see the four proxy variables at the door with the
-/// token, over the image's own, and the door's host in `NO_PROXY` after the image's value and alone in `no_proxy`;
-/// Claude Code's `settings.json` turns WebFetch's preflight off.
+/// token, over the image's own, and `NO_PROXY` and `no_proxy` both the image's list, then the loopback names, then the
+/// door's host (here `127.0.0.1`, already listed); Claude Code's `settings.json` turns WebFetch's preflight off.
 #[test]
 fn a_run_with_a_door_points_the_program_at_its_proxy() {
     for harness in [json!({"kind": "claudeCode"}), json!({"kind": "command", "argv": ["sh", "-c", "claude"]})] {
@@ -1161,14 +1161,15 @@ fn a_run_with_a_door_points_the_program_at_its_proxy() {
             "door": {"url": url, "token": "run-token"}}));
         let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
         assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
-        let (proxy, host) = (url.replacen("http://", "http://run:run-token@", 1), "127.0.0.1");
+        let proxy = url.replacen("http://", "http://run:run-token@", 1);
+        let direct = "localhost,.internal,127.0.0.1,::1";
         let mut expected = vec![
             format!("HTTPS_PROXY={proxy}"),
             format!("HTTP_PROXY={proxy}"),
-            format!("NO_PROXY=localhost,.internal,{host}"),
+            format!("NO_PROXY={direct}"),
             format!("http_proxy={proxy}"),
             format!("https_proxy={proxy}"),
-            format!("no_proxy={host}"),
+            format!("no_proxy={direct}"),
         ];
         expected.sort();
         assert_eq!(proxies_seen(&run), expected, "{harness}");
@@ -1177,6 +1178,42 @@ fn a_run_with_a_door_points_the_program_at_its_proxy() {
             let settings: Value = serde_json::from_str(&settings).unwrap();
             assert_eq!(settings["skipWebFetchPreflight"], true);
         }
+    }
+}
+
+/// Scenario: A run with a door, for the image's no-proxy lists. Only `NO_PROXY`, only `no_proxy`, both, or neither:
+/// both names get the one merged list, with the loopback names and the door's host.
+#[test]
+fn both_no_proxy_names_get_the_images_lists_merged() {
+    let cases = [
+        (Some("localhost,.internal"), None, "localhost,.internal,127.0.0.1,::1"),
+        (None, Some(".corp,10.0.0.0/8"), ".corp,10.0.0.0/8,localhost,127.0.0.1,::1"),
+        (Some(".a,,.b"), Some(".b, .c"), ".a,.b,.c,localhost,127.0.0.1,::1"),
+        (None, None, "localhost,127.0.0.1,::1"),
+    ];
+    for (upper, lower, direct) in cases {
+        let run = Run::new();
+        let (url, _) = fake_door(&run, |_| 204);
+        run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let image = |command: &mut std::process::Command| {
+            for name in PROXY_VARS {
+                command.env_remove(name);
+            }
+            if let Some(value) = upper {
+                command.env("NO_PROXY", value);
+            }
+            if let Some(value) = lower {
+                command.env("no_proxy", value);
+            }
+        };
+        let ended = run.wait(run.start_with(image), Duration::from_secs(30));
+        assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+        let seen: Vec<String> =
+            proxies_seen(&run).into_iter().filter(|line| line.to_lowercase().starts_with("no_proxy=")).collect();
+        let mut expected = vec![format!("NO_PROXY={direct}"), format!("no_proxy={direct}")];
+        expected.sort();
+        assert_eq!(seen, expected, "{upper:?} {lower:?}");
     }
 }
 

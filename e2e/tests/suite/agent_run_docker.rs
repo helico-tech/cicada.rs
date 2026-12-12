@@ -557,6 +557,9 @@ const PRIVATE_OK: &str = "private-ok.e2e.test";
 /// The server's name that the test profile lists without `private`: it has only a private address, so it is refused.
 const PUBLIC_ONLY: &str = "public-only.e2e.test";
 
+/// The fake's `NO_PROXY` and `no_proxy`, as its image sets neither: the loopback names and the door's host.
+const DIRECT: &str = "localhost,127.0.0.1,::1,door";
+
 /// A name the test profile does not list.
 const UNLISTED: &str = "unlisted.e2e.test";
 
@@ -614,7 +617,7 @@ async fn a_runs_egress_passes_a_listed_host_only() {
         assert!(env.lines().any(|seen| seen == line), "{line} in {env}");
     }
     assert!(
-        env.lines().any(|line| line == "NO_PROXY=door") && env.lines().any(|line| line == "no_proxy=door"),
+        ["NO_PROXY", "no_proxy"].iter().all(|name| env.lines().any(|line| line == format!("{name}={DIRECT}"))),
         "{env}"
     );
     let asked = read("/out/egress.txt").await;

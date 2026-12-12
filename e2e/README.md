@@ -67,8 +67,13 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   the suite's label, and does not answer on its address there, and whose outputs hold the door's `204` to the fake's
   `door:8080/ready`; the fake's image sets `ANTHROPIC_API_KEY=image-key`, yet the fake gets the door's URL and the
   run token, and the door answers it `404` on `GET /v1/models` with that token and `401` with another, while no part
-  of the test's key is in the agent container's environment, Claude Code's or `/in/run.json`. Each checks that no
-  container and no run network is left. Agent containers and doors carry no label, so everything is named
+  of the test's key is in the agent container's environment, Claude Code's or `/in/run.json`; and a Claude Code run
+  of the fake whose catalog profile lists two names of a server on the egress network, `private-ok.e2e.test` with
+  `private` and `public-only.e2e.test` without, both on port 8080: the fake asks for both and `unlisted.e2e.test`
+  with `curl -p` through the proxy the runner gives it, the first passes, the second is refused `egressPrivate`, the
+  third `egressHost`, and the run's end counts one tunnel and the two refused names. The server,
+  `cicada-rs-e2e-egress-target`, carries the suite's label. Each checks that no container and no run network is
+  left. Agent containers and doors carry no label, so everything is named
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
   still comes up first).
@@ -85,7 +90,8 @@ CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 Without `CICADA_E2E=1` the suite's one test returns at once, so `cargo test --workspace` needs no Docker.
 
 The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
-(the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`), removes
+(the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose
+build installs curl from Debian's apt mirror and so needs network access), removes
 leftovers of an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
 under load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again,
 full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs), and always
