@@ -7,15 +7,20 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.35.1 — unreleased
+## 0.36.0 — unreleased
 
 `cicada-sandbox` gets its binary and its first command, `cicada-sandbox run`: the program inside an agent's container
 (ADR 0097). It reads `/in/run.json`, checks out a Git commit into `/work`, gives Claude Code a config folder of the
 run's own, runs the harness with each event as one capped JSON line on stdout and every stored event whole in
 `/out/transcript.jsonl`, kills what the program left, keeps Claude Code's session, checks `/out/result.json` against the
-run's schema, and writes `/out/end.json` last, with an exit code per outcome. No Cicada crate changes.
+run's schema, and writes `/out/end.json` last, with an exit code per outcome. An event cut to fit a stdout line says
+so with `AgentEvent::cut`. A reader now keeps a known event kind with fields it does not know, and a harness kills what
+its program left as soon as the program exits. No other Cicada crate changes, and nothing changes on the wire of the
+nodes.
 
-**BREAKING** for Rust code that builds `cicada_sandbox::AgentEvent` by all its fields: add `cut: false`, or `..`.
+**BREAKING** for Rust code that builds `cicada_sandbox::AgentEvent` with a struct literal of all its fields, as a test
+or a host's own harness or sink might: `AgentEvent` gains the public field `cut`. Add `cut: false`, or end the literal
+with `..` from another event. Code that reads events, or gets them from `Sequence::stamp`, compiles unchanged.
 
 ### Changed
 

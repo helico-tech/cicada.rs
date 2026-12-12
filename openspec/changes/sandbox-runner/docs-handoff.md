@@ -1,6 +1,6 @@
 # Docs handoff for sandbox-runner
 
-Version: 0.35.1. Refresh the dependency pins of `docs/how-to/install.md` once it is published.
+Version: 0.36.0. Refresh the dependency pins of `docs/how-to/install.md` once it is published.
 
 ## What changed
 
