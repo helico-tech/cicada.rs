@@ -44,6 +44,12 @@ listens with TLS); decide it here.
 From `sandbox-door`'s round 6: the door's default `--listen 0.0.0.0:8080` serves every network of its container; the
 run token is meant to work only on the run's network (ADR 0097), so this change starts the door on its address there.
 
+From `sandbox-door`'s round 9 (Q1) and `sandbox-door-budget`'s round 1: the block keys and betas were checked against a
+fake upstream's answers only; before the catalog is final, one recorded run against the real API with the owner's key
+(the owner's yes needed: it spends money) checks the keys the API puts in its answers. When the run stops the door, it
+waits more than the door's 5 seconds and the write of `usage.json` before it kills it. With `serverTools`, the door's
+cost is no upper bound (`sandbox-door-budget` decision 3): the catalog says so beside its exit mark.
+
 ## Order
 
 After `sandbox-door-budget`. Before `sandbox-door-egress`.

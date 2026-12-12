@@ -15,8 +15,9 @@ side.
   streaming. What it costs (the usage, the budget, `/out/usage.json`) is `sandbox-door-budget`, split off after
   design review 8.
 - It refuses another endpoint, a model the config does not list, a top-level field, message key, block type or block
-  key it does not know, a server-side tool the config does not name, any MCP server (`sandbox-door-mcp` adds the
-  door's own), and content the API would fetch from outside or from the organisation's files.
+  key it does not know, a server-side tool the config does not name, any MCP server in a request (Claude Code reaches
+  the door's own MCP server of `sandbox-door-mcp` directly), and content the API would fetch from outside or from the
+  organisation's files.
 
 ## Order
 

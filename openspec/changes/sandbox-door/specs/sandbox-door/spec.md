@@ -98,6 +98,12 @@ cannot be reached or fails before its answer's headers.
 - **WHEN** the upstream streams a message in ten pieces
 - **THEN** the client gets the pieces as they come
 
+#### Scenario: A JSON answer
+
+- **WHEN** the upstream answers a request without `stream` with JSON and the headers `content-type`, `request-id`
+  and another
+- **THEN** the client gets the body with `content-type` and `request-id`, and without the other header
+
 #### Scenario: An upstream that cannot be reached
 
 - **WHEN** the upstream refuses the connection

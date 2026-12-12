@@ -13,8 +13,8 @@ GitHub's. A tool that needs a credential or the outside world must never run in 
 - `ActorTool`: a tool call becomes a request to an actor, answered with its reply within a time limit.
 - The catalog's MCP servers: URL, secret name, tools and their trifecta marks.
 - The runner adds the server `door` to Claude Code's MCP config.
-- The LLM half of the door refuses `mcp_servers` in a request (`sandbox-door`); this change lets the door's own MCP
-  server through instead, and keeps refusing a request's own MCP servers.
+- The LLM half of the door refuses `mcp_servers` in a request (`sandbox-door`), and keeps doing so: Claude Code
+  reaches the door's MCP server directly on the run network, not through the API.
 
 ## To decide
 

@@ -8,8 +8,8 @@ design had grown to two behaviours, what passes and what it costs, and each revi
 
 ## What Changes
 
-- The door counts each answer's usage and cost by the config's prices, an upper bound of the bill, a cut answer at
-  its `max_tokens`.
+- The door counts each answer's usage and cost by the config's prices, an upper bound of the bill while no server
+  tool is allowed, a cut answer at its `max_tokens`.
 - It refuses the next request once the run's budget is spent, and takes at most 8 requests at once.
 - It writes the requests, the refusals, the usage per model, the cost and `budgetExceeded` to `/out/usage.json`.
 

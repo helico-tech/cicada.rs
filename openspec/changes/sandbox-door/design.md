@@ -13,7 +13,7 @@ costs (the usage, the budget, the places, `usage.json`) is `sandbox-door-budget`
    `keyFile` under `/in`, its trailing whitespace trimmed; the `serverTools` (type prefixes such as `web_search`), none
    by default; the `betas`, none by default; the `prices` per model (USD per million input, output, 5-minute
    cache-write, 1-hour cache-write and cache-read tokens, per server-tool request, and its `contextTokens`), whose keys
-   are the models it lets through; `sandbox-door-budget` prices with them, so the format is whole here. Bad input (a
+   are the models it lets through; `sandbox-door-budget` prices with them and adds its `budget`. Bad input (a
    missing or unreadable file, an unknown field, a bad URL, no model, a price without `contextTokens` or with a
    negative number, an empty token or key) or a port it cannot bind exits 2 before it listens, with the cause on stderr. `DoorFile` is
    always built, as `sandbox-door-llm` writes it; the server is behind a new default feature `door` (`axum` and
@@ -30,8 +30,11 @@ costs (the usage, the budget, the places, `usage.json`) is `sandbox-door-budget`
    lists the ten the pinned Claude Code sends. Its client follows no redirect, so the key goes to the upstream's host
    only; the key is never logged nor in an answer the door makes.
 
-4. **What passes**, the same for both endpoints; 403 `permission_error` otherwise, naming the rule:
-   - `POST /v1/messages` and `POST /v1/messages/count_tokens`, with no query or `beta=true`; any other path 404;
+4. **What passes**, the same for both endpoints. The checks run in this order (round 9, note 3): the token (401 on
+   any path but `/ready`), the path (404), the body (413 `request_too_large` over 32 MiB, as the API answers; 400
+   `invalid_request_error` when it is not JSON), then the rules below (403 `permission_error`, naming the rule):
+   - `POST /v1/messages` and `POST /v1/messages/count_tokens`, with no query or `beta=true`, which is sent on as it
+     came (round 9, note 2);
    - a JSON body of at most 32 MiB (axum's own limit raised to it) whose `model` has a price;
    - the top-level fields `model`, `messages`, `system`, `max_tokens`, `metadata`, `stop_sequences`, `stream`,
      `temperature`, `top_k`, `top_p`, `tools`, `tool_choice`, `thinking`, `context_management` and `output_config`
@@ -46,15 +49,21 @@ costs (the usage, the budget, the places, `usage.json`) is `sandbox-door-budget`
      `search_result`, `tool_use`, `tool_result`, `thinking`, `redacted_thinking` and `tool_reference` (which
      `ToolSearch` returns for a deferred tool such as `submit_result`; not checked against `tools`, as a tool may leave
      them mid-conversation), and its keys are those its type allows (round 8, Q1, decided in the loop: a beta can add a
-     key as it can a field; the builder takes each type's keys from the API reference and `recording.md`, and a new key
-     fails with its name). A `server_tool_use` and a server tool's result block are refused whatever `serverTools`
+     key as it can a field; the builder takes each type's keys from the API reference with the listed betas, the keys
+     the API puts in its own answers included, as Claude Code sends the assistant's blocks back as it got them (such
+     as `citations` on `text`, `caller` on `tool_use`); `recording.md` shows only what a fake upstream answered (round
+     9, note 1), and `sandbox-door-llm` checks the list against a run with the real API; a new key fails with its
+     name). A `server_tool_use` and a server tool's result block are refused whatever `serverTools`
      lists, as a result sent back can hold a `document` with a `url` or a `file_id` (round 6). An `image` or
      `document` has a `source` of type `base64`, `text` or `content`, and no block nor its `source` has a `file_id`.
 
    The door forwards the body it checked, encoded again from what it parsed, so a key that occurs twice cannot pass
    the checks with one value and reach the upstream with another.
 
-5. **Passing the answer.** The answer streams through as it comes, status and body as the upstream sent them. An
+5. **Passing the answer.** The answer streams through as it comes, status and body as the upstream sent them, with
+   the headers `content-type`, `request-id`, `retry-after` and `x-should-retry` only: the SDK reads a body by its
+   `content-type`, and Claude Code's retries by the last two; hop-by-hop headers and `content-length` are not sent on,
+   as the door frames the body itself (round 9, B1). An
    upstream the door cannot reach, or that fails before its answer's headers, gives 502 with an `api_error` body,
    which Claude Code retries. The connect timeout is 10 seconds, none on an answer (the run's time limit ends it), and
    TCP keep-alive is on (30 seconds). A log line per request on stderr: method, path, model, status, never a body.
@@ -66,8 +75,9 @@ shaped as `recording.md` describes passes whole. Refused, on both endpoints: a p
 top-level field (`thread`, `fallbacks`, `mcp_servers`), a message key and a role, a block type and a block key, `url`
 and `file` sources, a `file_id` in a block or its `source`, a `container_upload`, an image with a `url` inside a
 `document` source's and a `search_result`'s `content`, a `server_tool_use` and a `web_fetch_tool_result` with
-`web_fetch` listed, an unlisted beta on a second header line, another `anthropic-version`, a body over 32 MiB and one
-that is not JSON. Passing: a 3 MiB body, a `file_id` in a `tool_use`'s `input`, a schema property `source`. A
+`web_fetch` listed, an unlisted beta on a second header line, another `anthropic-version`; a body over 32 MiB (413)
+and one that is not JSON (400); `/v1/files` without a token (401) and with one (404). A JSON answer keeps its
+`content-type`, `retry-after` and `x-should-retry`, and loses another header; `?beta=true` reaches the upstream. Passing: a 3 MiB body, a `file_id` in a `tool_use`'s `input`, a schema property `source`. A
 duplicate `model` forwarded as checked; the key swapped and the token never sent on; a redirect not followed; a stream
 passed in pieces; an unreachable upstream answering 502; `GET /ready`; bad configs and a port in use exiting 2; SIGTERM
 exiting 0. The builder builds the image's `sandbox` target once (`docker build --target sandbox -f
@@ -85,7 +95,12 @@ images/agent/Dockerfile .`), as `door` brings `aws-lc-sys` into its musl build.
 
 ## Design review
 
-Eight rounds, `sandbox-door.design.1` to `.8`, all "not yet"; the full record of rounds 1 to 7 is kept in the
+Round 9 (`sandbox-door.design.9`, not yet, the first after the split): B1 the answer's headers named. Notes taken:
+block keys from the API reference with the answers' own keys, `?beta=true` sent on, the order of the checks and their
+statuses, the config's wording, the MCP line of the proposals. Q1 (one run against the real API before the catalog is
+final) is a finding of `sandbox-door-llm`. No round 10: the fixes are each a line and a test.
+
+Eight rounds before, `sandbox-door.design.1` to `.8`, all "not yet"; the full record of rounds 1 to 7 is kept in the
 reviews. They gave: an allow-list of top-level fields, of message keys and of block types, walked at every depth;
 `file_id` and `url` sources refused; server-tool blocks refused in a request (round 6, D2, decided in the loop and put
 to the owner); the checked body forwarded; betas from the config and every header line read; `tool_reference` and the

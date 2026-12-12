@@ -47,6 +47,11 @@ budget, and SHALL not cut an answer under way for the budget.
 - **WHEN** a response brings the cost to the budget
 - **THEN** the next request answers 403 without reaching the upstream, and the usage file says `budgetExceeded`
 
+#### Scenario: Token counting after the budget
+
+- **WHEN** the budget is spent and a request goes to `/v1/messages/count_tokens`
+- **THEN** the door forwards it
+
 #### Scenario: A request that waited for a place
 
 - **WHEN** 8 requests are under way, a 9th waits for a place, and the budget is spent before it gets one
@@ -71,3 +76,18 @@ The door SHALL write `/out/usage.json` before it is ready, after each counted an
 
 - **WHEN** the door gets SIGTERM with one response under way
 - **THEN** it stops accepting, waits up to 5 seconds, writes the usage file and exits 0
+
+#### Scenario: SIGTERM with an answer that does not end
+
+- **WHEN** an answer is still under way 5 seconds after SIGTERM
+- **THEN** the usage file counts it as a cut, and the door exits 0
+
+#### Scenario: A final write that fails
+
+- **WHEN** the usage file cannot be written at SIGTERM
+- **THEN** the door exits 1
+
+#### Scenario: A bad budget
+
+- **WHEN** `door.json` has no `budget`, or one of 0 or below
+- **THEN** the door exits 2 with the cause on stderr and never listens
