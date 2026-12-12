@@ -1,6 +1,7 @@
 //! The E2E and fault suite: one module per test class, run in a fixed order
 //! against one stack by `cicada_e2e::run_suite`. Runs only with `CICADA_E2E=1`; see e2e/README.md.
 
+mod agent_run_docker;
 mod cluster_api;
 mod cluster_examples;
 mod cluster_restart;
@@ -42,5 +43,6 @@ fn e2e() {
         sample_executor::class(),      // @Order(9)
         container_docker::class(),     // @Order(10)
         object_store_docker::class(),  // @Order(11)
+        agent_run_docker::class(),     // @Order(12)
     ]);
 }

@@ -3,7 +3,7 @@
 //! module per test class, and `e2e/README.md` says how to run them.
 //!
 //! The suite runs only with `CICADA_E2E=1`; otherwise its one test returns at once, so `cargo test --workspace` needs
-//! no Docker. [`run_suite`] owns the life cycle: it builds the image, starts the stack once, runs the classes one after
+//! no Docker. [`run_suite`] owns the life cycle: it builds the images, starts the stack once, runs the classes one after
 //! another in the given order, and always saves the container logs to `target/e2e-logs/` and removes every container
 //! and volume afterwards, also when a scenario fails, the suite panics or the run is interrupted with Ctrl-C.
 
@@ -38,6 +38,10 @@ pub const EXECUTOR_NETWORK: &str = "cicada-rs-e2e-executor";
 /// The label `key=value` on every container, network and volume of the container class (`cicada-containers`'
 /// Docker backend) and on the emulators of the object store class; the teardown removes what carries it.
 pub const CONTAINER_LABEL: (&str, &str) = ("cicada-rs-e2e", "containers");
+
+/// The start of the name of every container of the agent run class: an agent container carries no label of its own,
+/// so the class's hooks and the teardown remove them by name.
+pub const AGENT_PREFIX: &str = "cicada-rs-e2e-agent-";
 
 /// A bound for every test (and every hook), so a hung fault scenario cannot stall the run.
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(240);
@@ -100,6 +104,9 @@ pub fn run_suite(classes: Vec<Class>) {
     let build = Instant::now();
     docker::build_image();
     println!("E2E: image {} built in {:.1?}", docker::IMAGE, build.elapsed());
+    let build = Instant::now();
+    docker::build_agent_images();
+    println!("E2E: agent images built in {:.1?}", build.elapsed());
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
     let results = runtime.block_on(async {
@@ -199,8 +206,8 @@ impl Drop for Stack {
 static TORN_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Removes the compose stack (containers, network, volumes), the single containers and their volume, the executor
-/// class's containers and network, and what carries [`CONTAINER_LABEL`]. With `final_run`, saves the compose logs
-/// first and does it only once.
+/// class's containers and network, what carries [`CONTAINER_LABEL`] and the containers named [`AGENT_PREFIX`]`*`. With
+/// `final_run`, saves the compose logs first and does it only once.
 fn teardown(final_run: bool) {
     if final_run {
         if TORN_DOWN.swap(true, Ordering::SeqCst) {
@@ -218,6 +225,29 @@ fn teardown(final_run: bool) {
     docker_blocking(&["volume", "rm", "-f", SQLITE_VOLUME]);
     docker_blocking(&["network", "rm", "-f", EXECUTOR_NETWORK]);
     remove_labelled();
+    remove_agent_containers();
+}
+
+/// The names of the containers whose name starts with [`AGENT_PREFIX`].
+///
+/// # Panics
+///
+/// When the docker CLI fails.
+pub fn agent_containers() -> Vec<String> {
+    let filter = format!("name=^{AGENT_PREFIX}");
+    let listed = docker_blocking(&["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"]);
+    assert!(listed.ok(), "docker ps failed (exit {}): {}", listed.code, listed.text);
+    listed.text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Removes every container whose name starts with [`AGENT_PREFIX`], with its anonymous volumes.
+pub fn remove_agent_containers() {
+    let filter = format!("name=^{AGENT_PREFIX}");
+    let listed = docker_blocking(&["ps", "-aq", "--filter", &filter]);
+    let ids: Vec<&str> = listed.text.split_whitespace().collect();
+    if listed.ok() && !ids.is_empty() {
+        docker_blocking(&[&["rm", "-f", "-v"][..], &ids].concat());
+    }
 }
 
 /// Removes every container, then every network, then every volume with [`CONTAINER_LABEL`], with the docker CLI.

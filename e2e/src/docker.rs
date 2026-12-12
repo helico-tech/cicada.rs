@@ -101,6 +101,25 @@ pub fn build_image() {
     assert!(output.ok(), "docker build failed (exit {}):\n{}", output.code, output.text);
 }
 
+/// The agent images of the agent run class, built once at the start of the suite: the `command` and `claude-code`
+/// targets of `images/agent/Dockerfile`.
+pub const AGENT_IMAGES: [(&str, &str); 2] =
+    [("command", "cicada-rs-e2e-agent:command"), ("claude-code", "cicada-rs-e2e-agent:claude-code")];
+
+/// Builds [`AGENT_IMAGES`] from `images/agent/Dockerfile`; the layer and cargo caches make a rebuild quick. The
+/// `claude-code` target installs Claude Code from npm.
+///
+/// # Panics
+///
+/// When a build fails.
+pub fn build_agent_images() {
+    for (target, tag) in AGENT_IMAGES {
+        let output =
+            docker_blocking(&["build", "-q", "--target", target, "-f", "images/agent/Dockerfile", "-t", tag, "."]);
+        assert!(output.ok(), "docker build of {tag} failed (exit {}):\n{}", output.code, output.text);
+    }
+}
+
 /// The `cicada-rs-e2e` compose project of `e2e/docker-compose.yml`.
 pub mod compose {
     use super::*;

@@ -700,6 +700,7 @@ dependencies = [
  "chrono",
  "cicada",
  "cicada-actors",
+ "cicada-agents",
  "cicada-client",
  "cicada-containers",
  "cicada-examples",
@@ -710,6 +711,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "tokio",
 ]
 

@@ -8,7 +8,7 @@ Normal lane. Version: 0.36.0 (or the batch's unreleased version when it is built
   `.dockerignore`'s comment naming both builds. Verify: `docker build --target <t> -f images/agent/Dockerfile .` for
   each target on this machine, and `docker run --rm --entrypoint /usr/local/bin/cicada-sandbox
   <command image> --version`.
-- [ ] 2. **`AgentRunDockerTest`.** Decision 3: the image builds where the suite builds its sample image, the class with
+- [x] 2. **`AgentRunDockerTest`.** Decision 3: the image builds where the suite builds its sample image, the class with
   its hooks removing agent containers by name, the four steps, the teardown filter. Verify: "The command image", "The
   Claude Code image", "A completed run", "An invalid result", "A cancelled run" with
   `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e -- --nocapture`, and no
