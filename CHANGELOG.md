@@ -30,8 +30,8 @@ exists: an author writes a `RunSpec` in plain JSON, and the host's `RunPolicy` c
 its catalog names. The ready-made policy, `Catalog`, comes from plain config. It also runs: `AgentRun`, a flow under
 the host's type name, checks the spec again, takes a permit and a place when the host gives pools, runs the agent
 container as its child on no network, and answers once with a `RunEnd`, so command runs work; agent runs that need the
-LLM wait for the door. `cicada-agents` is the one library crate besides `cicada-containers` that depends on it. It
-breaks nothing.
+LLM wait for the door. `cicada-agents` is the only library crate that depends on `cicada-containers`. It breaks
+nothing.
 
 ### Changed
 
@@ -129,8 +129,9 @@ breaks nothing.
   plus `AGENTS_VERSION`, 0. The run's steps: `setup` saves the pools and a random container id of 32 hex digits,
   `check` saves the spec's own check and the policy's answer, `permit` and `place` with pools, `start` creates the
   container as the run's child (pinned to the place's node), `end` waits at most the time limit plus 90 minutes
-  (`END_ROOM`), `read` reads `/out/end.json` and `/out/result.json` from the output store (three tries a second
-  apart), then `remove`, the pools given back, and the answer; no retries. The container has the resolved image and
+  (`END_ROOM`), `read` reads `/out/end.json` and, with an output schema, `/out/result.json` from the output store
+  (three tries a second apart), after its listing, so a file over 64 KiB (`MAX_END_BYTES`, `MAX_RESULT_BYTES`) is never
+  read: such an `end.json` is `noEndFile`, such a `result.json` `invalidOutput`; then `remove`, the pools given back, and the answer; no retries. The container has the resolved image and
   pull, no network, each mount read-only (a `bind` source that is not absolute is refused), the CPU and memory limits
   and the time limit as its timeout, all capabilities dropped, `no_new_privileges`, 512 processes, no init, inputs
   `/in/run.json` (`cicada_sandbox::RunFile`), `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and

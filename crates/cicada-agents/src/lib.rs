@@ -1,6 +1,5 @@
 //! The agent run of the agent sandbox (ADR 0097): its spec, the check of that spec, and the run itself, a flow that runs
-//! one agent container on no network and answers once. The only library crate besides `cicada-containers` that depends
-//! on it.
+//! one agent container on no network and answers once. The only library crate that depends on `cicada-containers`.
 //!
 //! - [`RunSpec`]: the fixed spec of one run, plain camelCase JSON an author writes: the harness, the image and mounts
 //!   by their catalog names, the prompt, the instructions, skills and inputs as text, the Git checkout, the limits and
@@ -43,7 +42,7 @@ mod spec;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT};
-pub use end::{EndReason, MAX_RESULT_BYTES, RunEnd, RunOutcome, Usage};
+pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, RunEnd, RunOutcome, Usage};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,

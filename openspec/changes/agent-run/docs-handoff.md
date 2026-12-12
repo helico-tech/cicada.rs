@@ -13,11 +13,12 @@ New public items: the trait `Runs` (`TYPE`, `CONTAINER_TYPE`, `VERSION` = 1); `A
 (90 minutes); `AgentRuns` (`new(policy, runtime, settings, outputs)`, `with_permits`, `with_placement`, `flow`,
 `containers`); the flow `AgentRun<R>` with input `RunRequest` (`spec`, `author`) and output `RunEnd`; the container job
 `AgentContainer<R>` with its request `ContainerRequest` (`spec`, `resolved`), `PIDS_LIMIT` (512) and
-`CONTAINER_MAX_TURN` (35 minutes); `RunEnd`, `RunOutcome`, `EndReason`, `Usage` and `MAX_RESULT_BYTES` (64 KiB). The spec's
+`CONTAINER_MAX_TURN` (35 minutes); `RunEnd`, `RunOutcome`, `EndReason`, `Usage`, `MAX_END_BYTES` and
+`MAX_RESULT_BYTES` (both 64 KiB). The spec's
 and the policy's types (`RunSpec`, `HarnessSpec`, `Checkout`, `PartialLimits`, `Author`, `Refusal`, `Resolved`,
 `ResolvedImage`, `ResolvedMount`, `ResolvedCheckout`, `Limits`, `Pull`, `MountKind`) now derive `JsonSchema`, as they
 are part of the two contracts. `cicada-agents` now depends on `cicada-actors`, `cicada-containers` and `cicada-sandbox`
-(with `default-features = false`); it is the one library crate besides `cicada-containers` that depends on it, and
+(with `default-features = false`); it is the only library crate that depends on `cicada-containers`, and
 `scripts/ci/dependency-trees.sh` exempts it alone. The crate doc of `cicada-containers` says so.
 
 Proven by `crates/cicada-agents/tests/run.rs` (one test per scenario of `specs/agent-run`), the unit tests of
@@ -91,7 +92,7 @@ it when it saves an automation, so an author sees a refusal at once.
 | --- | --- | --- |
 | `completed` | the runner's `end.json` says `completed`, exit 0, and the result passed the node's check | `result` (with an output schema) |
 | `refused` | the spec's own check or the policy refused it | `refusal` (`rule`, `message`) |
-| `notStarted` | the policy could not answer (`policyUnavailable`), a pool gave no permit or place (`pool`), or the container was not made (`container`, with its `kind`) | `reason`, `message` |
+| `notStarted` | the policy could not answer (`policyUnavailable`), a pool gave no permit or place (`pool`), or the container was not made (`container`) | `reason`, `message`; for `container` also `code`, `kind` and `logTail` |
 | `timedOut` | the container ran past the time limit | |
 | `invalidOutput` | the runner's or the node's check of `/out/result.json` failed | `message` |
 | `failed` | `reason`: `noEnd`, `noEndFile`, `endMismatch`, `outputs`, `badInput`, `programFailed`, `runnerFailed` or `container` | `reason`, `message`, `code`, `kind`, `logTail` |
@@ -100,7 +101,9 @@ it when it saves an automation, so an author sees a refusal at once.
 Every run whose container started also has `outputs` (the output store's key of its `/out`) and, from `end.json`,
 `usage` (tokens and cost), `session` (the agent program's session id; its file is `/out/session/<session>.jsonl`),
 `model` and `lastSeq`. The node checks `result.json` again, as the agent can write `/out`: at most 64 KiB, no NUL in a
-string or key, at most 32 levels deep, valid against the schema. A text from `end.json` loses NUL characters and is cut
+string or key, at most 32 levels deep, valid against the schema. The run reads `end.json` and `result.json` only after the output store's listing shows
+them at most 64 KiB, so an agent cannot make the node hold a large file: a larger `end.json` is `failed` with
+`noEndFile`, a larger `result.json` `invalidOutput`. A text from `end.json` loses NUL characters and is cut
 at 1 KiB. An `end.json` whose outcome's exit code (0 `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5
 `stopped`, 6 `runnerFailed`) is not the container's is `failed` with `endMismatch`: the agent wrote it before the runner
 failed. `noEnd` is a container whose end did not come within the time limit plus 90 minutes, such as one pinned to a node
@@ -117,8 +120,10 @@ lose `end.json`, as the copy keeps Docker's archive order and stops at its limit
 granted node. A run that is refused a permit or a place answers `notStarted` with the reason `pool`. A run saves the pools
 at its start, so a host that restarts with other pools changes no run that is under way. A cancel is a flow's cancel:
 the run ends cancelled, not with a `RunEnd`. Its cleanup sends the container `Stop` when the container was started and
-its end had not come, waits for that end as long as the main wait does, so the pools stay held while the container
-runs, then sends `Remove` and gives the place and the permit back.
+its end had not come, waits for that end, so the pools stay held while the container runs, then sends `Remove` and
+gives the place and the permit back.
+**Caveats.** The cleanup's wait starts afresh at the cancel, with its own time limit plus 90 minutes: a container that
+never ends after a late cancel holds the pools up to about twice the main deadline from the run's start.
 
 ## 4. The agents guide: versions
 
@@ -146,6 +151,6 @@ None.
 
 ## Status
 
-Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features` (43 passed); `cargo test --workspace` (4667 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11) and `--test skill` (18); `bash scripts/ci/dependency-trees.sh`; `cargo deny check advisories`; `openspec validate agent-run --strict`. All prose above is proposed text; none of it is written yet. The
+Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features` (44 passed); `cargo test --workspace` before the review fixes (4667 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11) and `--test skill` (18); `bash scripts/ci/dependency-trees.sh`; `cargo deny check advisories`; `openspec validate agent-run --strict`. All prose above is proposed text; none of it is written yet. The
 guide's Rust blocks need a doctest wrapper of the docs session's choosing (the hosting block compiles as the doc example
 of `AgentRuns`).

@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The one library crate besides cicada-containers that has it in its tree (ADR 0097); ADR 0056 forbids it for others.
+# The only library crate that depends on cicada-containers (ADR 0097); ADR 0056 forbids it for others.
 [dependencies]
 async-trait.workspace = true
 # `time::serde_duration`, the ISO-8601 durations of the limits; the actor API of the run.

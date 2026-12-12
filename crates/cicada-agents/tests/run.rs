@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -345,15 +345,22 @@ async fn a_refused_spec_creates_no_container() {
     assert_eq!(journal(&test, "r1").await, ["setup", "check"]);
 }
 
-/// A store whose reads of files fail, and that counts them.
+/// A store that keeps the path of every file read, and whose reads of files fail when it is `down`.
 #[derive(Clone, Default)]
-struct Unreadable {
+struct Watched {
     store: MemoryOutputStore,
-    reads: Arc<AtomicU32>,
+    down: bool,
+    read: Arc<Mutex<Vec<String>>>,
+}
+
+impl Watched {
+    fn read(&self) -> Vec<String> {
+        self.read.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
-impl OutputStore for Unreadable {
+impl OutputStore for Watched {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
         self.store.log_end(container).await
     }
@@ -379,9 +386,12 @@ impl OutputStore for Unreadable {
         self.store.files(container).await
     }
 
-    async fn read_file(&self, _container: &str, _path: &str) -> Result<Option<CopyFile>, OutputError> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"))
+    async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
+        self.read.lock().unwrap().push(path.to_owned());
+        if self.down {
+            return Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"));
+        }
+        self.store.read_file(container, path).await
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
@@ -400,7 +410,7 @@ async fn no_answer_from_the_policy_or_the_store() {
     assert_eq!(end.message.as_deref(), Some("the policy store is down"));
     assert_eq!(creates(&fake), 0);
 
-    let (fake, unreadable) = (FakeRuntime::new(), Unreadable::default());
+    let (fake, unreadable) = (FakeRuntime::new(), Watched { down: true, ..Watched::default() });
     let host = Host { store: Arc::new(unreadable.clone()), ..Host::new(&store) };
     let test = host.build(&fake).await;
     start(&test, "r1", spec(json!({}))).await;
@@ -409,9 +419,38 @@ async fn no_answer_from_the_policy_or_the_store() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::Outputs)));
     assert!(end.message.unwrap().contains("the store is down"));
-    assert_eq!(unreadable.reads.load(Ordering::SeqCst), 3, "three reads");
+    assert_eq!(unreadable.read().len(), 3, "three reads");
     assert!(unreadable.store.read_file(&name, "/out/end.json").await.unwrap().is_some(), "the files stay");
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+}
+
+/// An `end.json` or `result.json` over 64 KiB is never read whole: the store's listing gives its size first. An
+/// `end.json` that large is no runner's end, and a `result.json` that large is an invalid output.
+#[tokio::test(start_paused = true)]
+async fn files_over_their_cap_are_not_read() {
+    let padded = |mut json: Value| {
+        json["padding"] = json!("x".repeat(70 * 1024));
+        json
+    };
+    let (fake, watched) = (FakeRuntime::new(), Watched::default());
+    let test = Host { store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) }.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let first = name(&test, "r1").await;
+    let (path, end) = end_file("completed", 0);
+    finish(&test, &fake, &first, 0, &[(path, padded(end))]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.code), (RunOutcome::Failed, Some(EndReason::NoEndFile), Some(0)));
+    assert!(end.message.unwrap().contains("over 65536"));
+    assert!(watched.read().is_empty(), "{:?}", watched.read());
+
+    start(&test, "r2", spec(json!({}))).await;
+    let second = name(&test, "r2").await;
+    let result = ("/out/result.json", padded(json!({"summary": "long"})));
+    finish(&test, &fake, &second, 0, &[end_file("completed", 0), result]).await;
+    let end = output(&test, "r2").await;
+    assert_eq!((end.outcome, end.result), (RunOutcome::InvalidOutput, None));
+    assert!(end.message.unwrap().contains("/out/result.json is"), "its size");
+    assert_eq!(watched.read(), ["/out/end.json"], "end.json only");
 }
 
 /// Scenario: A reused run key.

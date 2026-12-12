@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use cicada::prelude::JsonSchema;
-use cicada_containers::{ContainerEnd, FailureKind, Outcome as ContainerOutcome, OutputError, OutputStore};
+use cicada_containers::{ContainerEnd, FailureKind, Outcome as ContainerOutcome, OutputError, OutputStore, StoredFile};
 use cicada_sandbox::{Outcome as RunnerOutcome, RunnerEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +13,9 @@ use crate::spec::{MAX_SPEC_DEPTH, compile, depth_without_nul, one_line};
 
 /// The most bytes of a run's `/out/result.json`: 64 KiB.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
+
+/// The most bytes of a run's `/out/end.json` the run reads: 64 KiB; a larger one is no runner's end.
+pub const MAX_END_BYTES: usize = 64 * 1024;
 
 /// The most bytes of a text a run takes from `/out/end.json` or from a policy: 1 KiB, cut at a character.
 const MAX_TEXT_BYTES: usize = 1024;
@@ -119,7 +122,7 @@ pub enum EndReason {
     Pool,
     /// `failed`: the container's end did not come within the time limit plus 90 minutes, as when its pinned node died.
     NoEnd,
-    /// `failed`: `/out/end.json` is missing from the outputs, or is not a runner's end.
+    /// `failed`: `/out/end.json` is missing from the outputs, over 64 KiB, or not a runner's end.
     NoEndFile,
     /// `failed`: `/out/end.json` names an outcome whose exit code is not the container's: the agent wrote it, and the
     /// runner did not.
@@ -220,11 +223,23 @@ impl RunEnd {
     }
 }
 
-/// The files of `/out` the run reads: `end.json` and `result.json`, each when the store has it.
+/// The files of `/out` the run reads: `end.json`, and `result.json` with an output schema.
 #[derive(Debug, Default)]
 pub(crate) struct Files {
-    pub(crate) end: Option<Vec<u8>>,
-    pub(crate) result: Option<Vec<u8>>,
+    pub(crate) end: Stored,
+    pub(crate) result: Stored,
+}
+
+/// A file of `/out` as the run found it in the output store.
+#[derive(Debug, Default)]
+pub(crate) enum Stored {
+    /// Not in the store.
+    #[default]
+    Missing,
+    /// Larger than the run reads: its size in bytes, from the store's listing; never read.
+    TooLarge(u64),
+    /// Its contents.
+    Read(Vec<u8>),
 }
 
 /// Reads the run's files from `store` under the container `outputs`, unless the container never ran, and decides how
@@ -235,18 +250,19 @@ pub(crate) async fn read_end(
     end: &ContainerEnd,
     schema: Option<&Value>,
 ) -> RunEnd {
-    let files = if not_started(end) { Ok(Files::default()) } else { read_files(store, outputs).await };
+    let files =
+        if not_started(end) { Ok(Files::default()) } else { read_files(store, outputs, schema.is_some()).await };
     decide(end, files, schema, outputs)
 }
 
-/// The files, or the last store error after three reads.
-async fn read_files(store: &dyn OutputStore, outputs: &str) -> Result<Files, String> {
+/// The files, `result.json` only `with_result`, or the last store error after three reads.
+async fn read_files(store: &dyn OutputStore, outputs: &str, with_result: bool) -> Result<Files, String> {
     let mut last = String::new();
     for read in 0..READS {
         if read > 0 {
             tokio::time::sleep(READ_PAUSE).await;
         }
-        match read_once(store, outputs).await {
+        match read_once(store, outputs, with_result).await {
             Ok(files) => return Ok(files),
             Err(error) => last = error.to_string(),
         }
@@ -254,10 +270,37 @@ async fn read_files(store: &dyn OutputStore, outputs: &str) -> Result<Files, Str
     Err(last)
 }
 
-async fn read_once(store: &dyn OutputStore, outputs: &str) -> Result<Files, OutputError> {
-    let end = store.read_file(outputs, END_FILE).await?.map(|file| file.contents);
-    let result = store.read_file(outputs, RESULT_FILE).await?.map(|file| file.contents);
+/// One read: the store's listing first, so a file over its cap is never read, as the agent can make `/out` as large as
+/// its `outputBytes`.
+async fn read_once(store: &dyn OutputStore, outputs: &str, with_result: bool) -> Result<Files, OutputError> {
+    let listed = store.files(outputs).await?;
+    let end = read_capped(store, outputs, &listed, END_FILE, MAX_END_BYTES).await?;
+    let result = match with_result {
+        true => read_capped(store, outputs, &listed, RESULT_FILE, MAX_RESULT_BYTES).await?,
+        false => Stored::Missing,
+    };
     Ok(Files { end, result })
+}
+
+/// The file `path` of the listing `listed`, read only when it has at most `cap` bytes.
+async fn read_capped(
+    store: &dyn OutputStore,
+    outputs: &str,
+    listed: &[StoredFile],
+    path: &str,
+    cap: usize,
+) -> Result<Stored, OutputError> {
+    let Some(size) = listed.iter().find(|file| file.path == path).map(|file| file.size) else {
+        return Ok(Stored::Missing);
+    };
+    if size > cap as u64 {
+        return Ok(Stored::TooLarge(size));
+    }
+    Ok(match store.read_file(outputs, path).await? {
+        None => Stored::Missing,
+        Some(file) if file.contents.len() > cap => Stored::TooLarge(file.contents.len() as u64),
+        Some(file) => Stored::Read(file.contents),
+    })
 }
 
 /// Whether the container ended without running.
@@ -270,8 +313,8 @@ fn not_started(end: &ContainerEnd) -> bool {
 ///
 /// 1. the container `failed` as `notStarted`: `notStarted` (`container`);
 /// 2. another `failed`: `failed` (`container`) with its kind; `timedOut`: `timedOut`; `stopped`: `stopped`;
-/// 3. for an exited container: the files not read: `failed` (`outputs`); `end.json` missing or not a runner's end:
-///    `failed` (`noEndFile`); its outcome's exit code not the container's: `failed` (`endMismatch`);
+/// 3. for an exited container: the files not read: `failed` (`outputs`); `end.json` missing, over 64 KiB or not a
+///    runner's end: `failed` (`noEndFile`); its outcome's exit code not the container's: `failed` (`endMismatch`);
 /// 4. the runner's `stopped`: `stopped`; `badInput`, `programFailed` or `runnerFailed`: `failed` with it as the reason;
 ///    `invalidOutput`: `invalidOutput`;
 /// 5. the runner's `completed`: with a schema, `result.json` checked again, as the agent can write it: at most 64 KiB
@@ -290,8 +333,9 @@ pub(crate) fn decide(
         Err(error) => (Files::default(), Some(error)),
     };
     let runner: Result<RunnerEnd, String> = match &files.end {
-        None => Err(format!("{END_FILE} is missing from the outputs")),
-        Some(bytes) => serde_json::from_slice(bytes)
+        Stored::Missing => Err(format!("{END_FILE} is missing from the outputs")),
+        Stored::TooLarge(size) => Err(format!("{END_FILE} is {size} bytes, over {MAX_END_BYTES}")),
+        Stored::Read(bytes) => serde_json::from_slice(bytes)
             .map_err(|e| clean(&format!("{END_FILE} is not a runner's end: {}", one_line(&e.to_string())))),
     };
     let started = RunEnd::of(RunOutcome::Failed).started(outputs, runner.as_ref().ok());
@@ -323,7 +367,7 @@ pub(crate) fn decide(
     }
     let message = || runner.message.as_deref().map(clean).unwrap_or_else(|| name(runner.outcome));
     match runner.outcome {
-        RunnerOutcome::Completed => match check_result(files.result.as_deref(), schema) {
+        RunnerOutcome::Completed => match check_result(&files.result, schema) {
             Ok(result) => RunEnd { outcome: RunOutcome::Completed, result, ..started },
             Err(why) => RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(clean(&why)), ..started },
         },
@@ -344,14 +388,18 @@ fn name(outcome: RunnerOutcome) -> String {
 
 /// The result of `/out/result.json`: `None` without a schema, as the runner does not read it then; else the JSON,
 /// checked, or why it is invalid.
-fn check_result(bytes: Option<&[u8]>, schema: Option<&Value>) -> Result<Option<Value>, String> {
+fn check_result(stored: &Stored, schema: Option<&Value>) -> Result<Option<Value>, String> {
     let Some(schema) = schema else {
         return Ok(None);
     };
-    let bytes = bytes.ok_or_else(|| format!("{RESULT_FILE} is missing from the outputs"))?;
-    if bytes.len() > MAX_RESULT_BYTES {
-        return Err(format!("{RESULT_FILE} is {} bytes, over {MAX_RESULT_BYTES}", bytes.len()));
-    }
+    let bytes = match stored {
+        Stored::Missing => return Err(format!("{RESULT_FILE} is missing from the outputs")),
+        Stored::TooLarge(size) => return Err(format!("{RESULT_FILE} is {size} bytes, over {MAX_RESULT_BYTES}")),
+        Stored::Read(bytes) if bytes.len() > MAX_RESULT_BYTES => {
+            return Err(format!("{RESULT_FILE} is {} bytes, over {MAX_RESULT_BYTES}", bytes.len()));
+        }
+        Stored::Read(bytes) => bytes,
+    };
     let result: Value = serde_json::from_slice(bytes)
         .map_err(|e| format!("{RESULT_FILE} is not JSON: {}", one_line(&e.to_string())))?;
     match depth_without_nul(&result) {
@@ -407,7 +455,11 @@ mod tests {
     }
 
     fn files(end: Option<Value>, result: Option<&[u8]>) -> Result<Files, String> {
-        Ok(Files { end: end.map(|end| end.to_string().into_bytes()), result: result.map(<[u8]>::to_vec) })
+        let stored = |bytes: Option<Vec<u8>>| bytes.map_or(Stored::Missing, Stored::Read);
+        Ok(Files {
+            end: stored(end.map(|end| end.to_string().into_bytes())),
+            result: stored(result.map(<[u8]>::to_vec)),
+        })
     }
 
     fn runner(outcome: &str, code: i64) -> Value {
@@ -511,7 +563,7 @@ mod tests {
         let end = decide(&exited(6), Ok(Files::default()), None, OUTPUTS);
         assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
         assert_eq!((end.code, end.log_tail.as_deref()), (Some(6), Some("the tail\n")));
-        let garbage = Files { end: Some(b"not json".to_vec()), result: None };
+        let garbage = Files { end: Stored::Read(b"not json".to_vec()), result: Stored::Missing };
         assert_eq!(decide(&exited(0), Ok(garbage), None, OUTPUTS).reason, Some(EndReason::NoEndFile));
     }
 
