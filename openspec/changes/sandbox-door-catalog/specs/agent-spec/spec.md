@@ -2,10 +2,10 @@
 
 ### Requirement: The catalog gives the LLM
 
-The catalog SHALL hold an optional LLM section (the door's image, upstream, key secret, egress network, models with
+The catalog SHALL hold an optional LLM section (the door's own image, upstream, key secret, egress network, models with
 prices, default model, betas, budget and door limits), checked when the catalog is made by the door's own check of the
-`door.json` it gives, and carried to the run in `Resolved.llm`; a spec whose `model` is not one of its models SHALL be
-refused, and a spec without a model SHALL run the default model.
+`door.json` it gives, and carried to the run in `Resolved.llm` with the model the agent runs; a spec whose `model` is
+not one of its models SHALL be refused, and a spec without a model SHALL run the default model.
 
 #### Scenario: An unlisted model
 
@@ -15,20 +15,16 @@ refused, and a spec without a model SHALL run the default model.
 #### Scenario: No model in the spec
 
 - **WHEN** a `claudeCode` spec names no model
-- **THEN** its `Resolved.llm` names the catalog's `defaultModel`
+- **THEN** its `Resolved.llm` and its run file name the catalog's `defaultModel`
 
 #### Scenario: A bad LLM section
 
 - **WHEN** the catalog's `llm` has no model, a model's `contextTokens` of 0, a budget `default` above its `max`, a
-  `defaultModel` that is not one of its models, or an upstream the door's URL rule refuses
+  `defaultModel` that is not one of its models, door limits under their floors, or an upstream the door's URL rule
+  refuses
 - **THEN** making the catalog fails with the cause
 
-### Requirement: A Claude Code run needs an LLM
+#### Scenario: Exact amounts
 
-A run SHALL refuse a `claudeCode` spec in its `check` step when the policy's answer has no LLM section, whatever the
-policy.
-
-#### Scenario: No LLM section
-
-- **WHEN** a `claudeCode` spec is run under a catalog without `llm`
-- **THEN** the run answers `refused` with the rule `llm.missing`, and no container is created
+- **WHEN** a price of the catalog has 6 decimal places, and `Resolved` is written to the journal and read back
+- **THEN** the price is the same number of micro-dollars
