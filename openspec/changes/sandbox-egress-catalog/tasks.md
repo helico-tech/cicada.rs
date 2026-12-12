@@ -5,7 +5,7 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
 spec is `specs/agent-spec`. Crate: `cicada-agents`; it uses `cicada_sandbox::door::EgressHost` (landed in
 `sandbox-door-egress`) for the hosts' check.
 
-- [ ] 1. **The spec's profile.** Decision 1: `RunSpec.egress` with `egress.name` in the spec's own check. Verify: a
+- [x] 1. **The spec's profile.** Decision 1: `RunSpec.egress` with `egress.name` in the spec's own check. Verify: a
   spec with and without `egress` round-trips; a bad name is refused (`egress.name`).
 - [ ] 2. **The catalog's profiles.** Decision 2: `EgressProfile`, `EgressEntry` (with a schema), `CatalogConfig.egress`,
   the check through `EgressHost::check`, the LLM upstream's host refused on any port, `egress.unknown`,

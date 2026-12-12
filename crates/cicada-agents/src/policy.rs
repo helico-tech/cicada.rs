@@ -64,6 +64,7 @@ impl From<Refusal> for PolicyError {
 /// | `harness.argv` | a command with an empty `argv` |
 /// | `checkout.commit` | a commit that is not 7 to 64 hex digits |
 /// | `checkout.mount` | a checkout on a mount the spec does not list |
+/// | `egress.name` | an egress profile name that is not such a name |
 /// | `changes.checkout` | a spec that asks for changes without a checkout |
 /// | `schema.invalid` | an output schema that does not compile (draft 2020-12) |
 ///

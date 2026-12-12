@@ -195,3 +195,30 @@ fn changes_without_a_checkout_are_refused_before_the_schema() {
     json["checkout"] = json!({"mount": "other", "commit": "4f2a9c1"});
     assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
 }
+
+/// A spec's egress profile round-trips, is left out when none, and a bad name is refused after `checkout.mount` and
+/// before `changes.checkout`.
+#[test]
+fn an_egress_profile_round_trips_and_a_bad_name_is_refused() {
+    let mut json = full();
+    json["egress"] = json!("registries");
+    let named = spec(json.clone());
+    assert_eq!(named.egress.as_deref(), Some("registries"));
+    assert!(named.check().is_ok());
+    assert_eq!(serde_json::to_value(&named).unwrap(), json);
+    let none = spec(full());
+    assert_eq!(none.egress, None);
+    assert!(!serde_json::to_value(&none).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
+
+    let (rule, message) = refused(&with("egress", json!("../hosts")));
+    assert_eq!(rule, "egress.name");
+    assert!(message.starts_with(r#"egress profile "../hosts": "#), "{message}");
+    assert_eq!(refused(&with("egress", json!(""))).0, "egress.name");
+    let mut json = full();
+    json["egress"] = json!("a b");
+    json["changes"] = json!(true);
+    json.as_object_mut().unwrap().remove("checkout");
+    assert_eq!(refused(&spec(json.clone())).0, "egress.name", "before changes.checkout");
+    json["checkout"] = json!({"mount": "other", "commit": "4f2a9c1"});
+    assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
+}

@@ -22,8 +22,8 @@ const MAX_SKILL_PATH_DEPTH: usize = 4;
 const QUOTED_CHARS: usize = 100;
 
 /// The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a
-/// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the
-/// mounts are names in the host's catalog. A field it does not know fails to parse.
+/// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the mounts
+/// and the egress profile are names in the host's catalog. A field it does not know fails to parse.
 ///
 /// ```
 /// use cicada_agents::RunSpec;
@@ -62,6 +62,10 @@ pub struct RunSpec {
     /// The Git commit to check out from one of the mounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
+    /// The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog
+    /// lists. None for no host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<String>,
     /// The limits the author asks for; an unset one takes the policy's default.
     #[serde(default, skip_serializing_if = "PartialLimits::is_unset")]
     pub limits: PartialLimits,
@@ -158,6 +162,7 @@ impl RunSpec {
             inputs: BTreeMap::new(),
             mounts: Vec::new(),
             checkout: None,
+            egress: None,
             limits: PartialLimits::default(),
             output_schema: None,
             changes: false,
@@ -167,8 +172,8 @@ impl RunSpec {
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `changes.checkout` and `schema.invalid`. See the crate's list
-    /// of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `changes.checkout` and `schema.invalid`. See
+    /// the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();
@@ -217,6 +222,9 @@ impl RunSpec {
                     format!("checkout mount {}: not one of the spec's mounts", quoted(&checkout.mount)),
                 ));
             }
+        }
+        if let Some(profile) = &self.egress {
+            check_name("egress.name", "egress profile", profile)?;
         }
         if self.changes && self.checkout.is_none() {
             return Err(Refusal::new("changes.checkout", "the spec asks for changes and has no checkout"));
