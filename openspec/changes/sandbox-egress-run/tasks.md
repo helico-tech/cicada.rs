@@ -22,7 +22,7 @@ starts.
   -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker. When the class's check of the door's usage
   fails, its message prints the door actor's state (phase, errors, pending end), as a `doorEnd` that ran out its 2
   minutes left no other trace (`sandbox-door-usage`'s code review 1).
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
   (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the tool refuses). `docs-handoff.md` as
   the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-egress-run --strict`; the

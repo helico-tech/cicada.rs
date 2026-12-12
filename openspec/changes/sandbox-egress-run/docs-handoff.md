@@ -96,4 +96,9 @@ None.
 
 ## Status
 
-Checks run on the branch's head: see the builder's report. All text above is proposed; no protected prose is written.
+Built on `main` at `6c6c145d`. Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+warnings`, and with `--all-features` for `cicada-agents` and `cicada-sandbox`; `cargo test --workspace` with PostgreSQL
+(5144 passed, 0 failed), which covers `cicada-examples`' doctests, `--test docs` and `--test skill`;
+`bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-egress-run --strict`; and
+`CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest` (9 passed, 0 failed). All text above is proposed; no protected prose
+is written.
