@@ -395,6 +395,11 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 
 - `const TYPE` and `type Request` (serde and `JsonSchema`; its schema is part of the contract, so the HTTP door checks
   it).
+- `const VERSION: u32`, optional (from 0.34.0, default 1), is the type's [version](core.md#change-a-type): raise it
+  when `Request` changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is
+  the base version, the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises
+  it, a host never does. A job written before keeps its hash. The test job `RaisedJob` in
+  [actor.rs](../../crates/cicada-containers/tests/actor.rs) sets it.
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
   create and start, so a file can go into a fresh folder. `Inputs` is `non_exhaustive`: start from

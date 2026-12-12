@@ -64,13 +64,29 @@ Use stable business keys. A composite key is still one string; [fanout.rs](../..
 conversion. If outside work from an earlier life can arrive, give the next life a new key. Delete purges the old
 mailbox and fences old turns, but cannot retract their outside calls ([ADR 0024](../adr/0024-control-effects.md)).
 
+A key identifies an actor and must be stable across retries; it does not have to describe the actor. From 0.34.0
+[labels](core.md#label-an-actor) describe it: what it reads, which repository, which workflow. Children inherit them,
+so a child's key can be short. The parent says where an actor came from and owns its life. Prefer
+`runs.fetch/<short id>` with the labels `workflow=sigrid` and `repo=monorepo` over packing those into the key.
+
+Which key to choose:
+
+- **A thing from the business** keeps its business key, such as `reviews.subject/monorepo-5924`.
+- **A piece of work a parent starts** gets a [child key](core.md#a-key-for-a-child) (`ActorAddress::child_key`) and
+  labels that say what it is about. The child name must be unique across every life of the parent's key, as a
+  `FlowRun` key is never reused: use something unique to the work, such as a finding id, not a counter that restarts.
+  Keys of one type share one space: an independent create with a colliding key reaches the other actor silently.
+- **A child there is only one of per parent**, such as a run's fetch or its container, may keep its parent's key: the
+  type tells them apart.
+
 Name who creates every actor. Sending does not create it: a turn's send to an absent actor rejects that commit.
 Creation and the first send can commit together. [Parent/child ownership](core.md#child-actors) controls cleanup;
 [watches](core.md#watches) control who hears failures and removal. Draw these as separate relations.
 
-Keep address, parent and placement separate. A [pin](core.md#pin-an-actor-to-an-executor) fixes one claim-owner id
-for this actor's life; it does not change its address or pass to its children. Choose a stable executor id for a
-machine-local resource, and design what happens when that owner never returns: work waits, with no automatic failover.
+Keep address, parent, labels and placement separate. A [pin](core.md#pin-an-actor-to-an-executor) fixes one
+claim-owner id for this actor's life; it does not change its address, and unlike labels it does not pass to its
+children. Choose a stable executor id for a machine-local resource, and design what happens when that owner never
+returns: work waits, with no automatic failover.
 
 Keep bounded history, child actors or references rather than every past fact in one state. See
 [fan-out](../../examples/src/fanout.rs) and the [registry](../../examples/src/registry.rs). A

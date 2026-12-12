@@ -41,12 +41,14 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Node | A service running an `ActorSystem`. Sends messages, serves the HTTP API, and runs turns for the actor types it hosts. |
 | Store | The shared durable backend: mailbox, state store, type registry, the atomic commit, and the only clock. |
 | Actor type | A definition: a ref type with its type name and its message family, a state type, and a handler that takes the messages of that family. In Rust: an implementation of the `Actor` trait. A type that keeps no data has the state `NoState`, stored as `{}`. A message the type cannot decode fails; there is no policy for it (ADR 0018). |
-| Contract | The published description of a type: type name, message type names, and the JSON Schemas generated from its types, the state's always among them. It holds nothing of the ref (ADR 0021). Its hash leaves out the schemas' `description`s (doc comments), so a reworded comment keeps the hash (ADR 0017). |
+| Contract | The published description of a type: type name, message type names, and the JSON Schemas generated from its types, the state's always among them. It holds nothing of the ref (ADR 0021). Its hash leaves out the schemas' `description`s (doc comments), so a reworded comment keeps the hash (ADR 0017). It has a version (`Actor::VERSION`, 1 to 2³¹−1, default 1) and a base version (`Actor::BASE_VERSION`, the version of what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1, default 0); its JSON form holds `version` only when it is not 1 and `baseVersion` only when it is not 0, and the hash is taken over that form, so a contract at the defaults keeps its hash (ADR 0100). |
 | Actor instance | One name of a type, explicitly created with its initial state. Owns one state value, never absent and never JSON `null`, and one mailbox (ADR 0018). One life of an address, from its create to its removal: deleted and created again, the address holds a new instance (ADR 0024). |
 | Parent | The actor whose turn created an actor as a child (`turn.create_child`). Stored with the child and fixed for life; none for an independent actor (`turn.create`, or a create from outside a turn). Removing an actor, by a delete or by its own stop, removes its children, theirs, and so on: its descendants (ADR 0019). The address stays `type/key`. |
 | Claim owner | The node id or worker id a claim is made for. It is a routing identity, not an authenticated machine. |
 | Pin | An optional claim owner fixed for one life of an actor, chosen at creation and separate from its address and parent (ADR 0052). Only that owner may claim its turns; children do not inherit it. |
+| Label | A name and value pair on an actor, fixed at its create for its life (ADR 0098). A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character; an actor has at most 16. A child has its parent's stored labels and its own, its own value winning, merged by the store at the commit; an independent create inherits none. A node's `label` (ADR 0048) is another thing: one display string of a node's configuration. |
 | Ref | An actor's address: a type name and a key, `type/key`. A typed ref in code (`ActorRef`); its address text (`sync/acme`) on the wire, in state and in messages. The key is one name (ADR 0021): serde writes the ref as one string (a struct with one string field, or a type written as a string itself), or the ref is a unit struct or a struct that declares no field to serde, a singleton with the key `_`; a ref that writes a unit and reads a string has no address. A name is any non-empty text; in the key it keeps `A-Z a-z 0-9 . _ ~ -` and `:` and percent-encodes the rest, so a `:` separates nothing. |
+| Child key | A short, stable key for a child (`ActorAddress::child_key`, ADR 0099): 12 characters of lower-case base32 (`a-z2-7`) of the first 60 bits of SHA-256 over the parent's canonical address, a `0x00` byte and a name the parent chooses. The rule never changes, and `fixtures/canonical.json` holds its cases (`childKeys`). Cicada never chooses a key on its own. |
 | Watch | A stored pair of a target and a watcher (ADR 0018, ADR 0023). The target is one actor (`type/key`), the types under a prefix that ends at a dot (`billing` matches `billing` and `billing.invoices`, not `billings`), or every type (`*`); it need not exist, and the watch survives its delete and re-create. A turn sets and removes the watches of its own actor (`turn.watch`, `turn.unwatch`), or watches one actor that must exist (`turn.watch_existing`, ADR 0063): the commit sets the watch when the actor is there, and otherwise writes its `Stopped` and keeps no watch; `ActorSystem`, HTTP and the command line set and remove watches from outside. |
 | Watcher | The actor a watch tells. Its message family declares `Failed(cicada::Failed)` and `Stopped(cicada::Stopped)`, or a watch of it is refused. Removing a watcher removes its watches; the watches on it as a target stay. |
 | Notification | A `Failed` or a `Stopped` that the store writes into a watcher's mailbox in the transaction of the event, one per watcher and actor, marked (`notification`) and named after the event's id (`<event>.0`, `<event>.1`, …). A `Failed` says that a message to a watched actor ended `failed`, and its cause; a `Stopped`, that an actor watched by its address went away (`stopped`, `deleted`, or with its `parent`). The commit of a `watch_existing` whose actor is not there also writes a `Stopped` (`deleted`, `by` null, `causedBy` the turn's message). A notification that fails tells nobody. |
@@ -95,16 +97,20 @@ store of the tests (feature `testing`). A host opens one as the public type `Sto
 | S5 Fencing | `commit` and `renew` succeed only with the current epoch. `renew` never shortens a held lease: it keeps the later of its expiry and store now plus the TTL, atomically (ADR 0037). |
 | S6 Order | `claim_due` returns, per instance, only the pending message with the smallest `(deliverAt, seq)`, and only when it is due. |
 | S7 No loss, no duplicate | A message leaves pending only by commit, cancel, purge or delete; a commit can end the pending messages of another actor, by a purge or a delete (ADR 0024). Message ids are unique across pending messages and retained outcomes. |
-| S8 Liveness | An instance that is not paused, with a due head message and no valid lease, is eventually returned by `claim_due` to an eligible claimer that keeps polling its type: any owner when unpinned, else its pinned owner (ADR 0052). A paused instance is not claimed until resumed (ADR 0015). |
+| S8 Liveness | An instance that is not paused, with a due head message and no valid lease, is eventually returned by `claim_due` to a claimer that keeps polling its type, holds the registered contract of the type, and is eligible for it: any owner when it is not pinned, else the owner it is pinned to (ADR 0052, ADR 0100). A paused instance is not claimed until resumed (ADR 0015). |
 | S9 One clock | Due-ness and lease expiry use the store clock only. |
 | S10 Retention | Outcomes are kept for a configured period, which is also the dedup window. A message's retention policy can hide its outcome earlier or keep it longer; a minimal record stays for the whole dedup window. |
 
 Claims admit only actors that are unpinned or pinned to the requesting owner, before the batch limit or any
 mutation of the actor, its lease or message counters. `next_due_at` uses the same owner filter. A foreign pin does
-not consume a slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility.
+not consume a slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility. A claim also
+admits an actor only when the claimer's contract hash for its type is the registered one, checked in the claim's
+statement on every backend, and `next_due_at` leaves such actors out (ADR 0100). After a newer version replaced a
+type, an older node finishes the turn it runs, claims nothing more of the type without spinning, and goes on with its
+other types.
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 10. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 13. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -138,7 +144,16 @@ store applies sets it to the commit's store time, in the statement that releases
 (PostgreSQL resets the row in place) sets it to null. It is additive: running schema-9 nodes keep working with the
 columns they name, but their turns leave the time as it was, and a schema-9 node's restart of an actor in one commit on
 PostgreSQL keeps the old life's time. A schema-9 binary refuses the migrated database, so it cannot restart or roll
-back. The SQLite store sets up only a new or empty database: one without a schema version that already holds tables
+back. Migration 11 adds `actors.labels` ([ADR 0098](adr/0098-names-labels-and-parents.md)), a JSON object (`TEXT` on
+SQLite, `jsonb` on PostgreSQL), `{}` by default; the store merges a child's labels at the commit from its parent's
+row. Migration 12 adds the GIN index `actors_labels (labels jsonb_path_ops)` on PostgreSQL, which a filtered listing
+uses through `labels @>`, and is an empty step on SQLite, which filters with `json_extract` and no index, so that a
+schema version means the same migrations on both stores. Migration 13 adds `actor_types.version` (default 1) and
+`actor_types.base_version` (default 0) ([ADR 0100](adr/0100-a-version-per-type.md)). All three are additive: running
+schema-10 to schema-12 nodes keep working with the columns they name, and a binary of an older schema refuses the
+migrated database. Schema-10 nodes create actors without labels, so a child they create inherits none, and their
+restart of an actor in one commit on PostgreSQL keeps the old life's labels. The SQLite store sets up only a new or
+empty database: one without a schema version that already holds tables
 belongs to another program, and opening it fails and leaves it as it was (ADR 0017).
 
 ## Turn semantics
@@ -272,8 +287,10 @@ store: `lease_turns(owner, types, limit)`, `renew_turn(actor, epoch)` and `relea
 system needs no handler and may be unstarted. `lease_turns` takes 1–100 type names, each with the contract hash the
 executor was built with, and claims 1–100 turns for `owner`, an id of at most 200 characters with no NUL. One read of
 the registry compares every hash first, and the first type in name order that is absent or registered with another
-hash refuses the request with nothing claimed; the check is not atomic with the claim, so old executors stop before a
-contract is replaced. The claim uses the serving system's `lease_ttl` and claim limit and records `owner` as lease
+hash refuses the request with nothing claimed. The claim checks the registered hash again itself (ADR 0100), so an
+executor whose type a newer version replaced gets `contractMismatch` and leases nothing of it; a claim already running
+when a replace commits may still admit one round on PostgreSQL, as its statement's snapshot started before. The claim
+uses the serving system's `lease_ttl` and claim limit and records `owner` as lease
 owner: the turn shows in the running turns under that id, with no node row and no count in the local concurrency.
 The requested `owner` also filters pins, never the serving system's node id; it needs no node row.
 Each accepted `lease_turns` records `owner` and its type names in the display-only `workers` table
@@ -386,8 +403,9 @@ for ports; the referee `cicada-conformance` checks a worker against them.
   malformed batch is a `Fatal` lease error. Polling repeats at once after a full batch and waits `poll_interval` or a
   turn's end otherwise; there is no due-time query or listener. Manual batches cancel a child of the worker's cancel
   token when dropped, and their tasks stay tracked.
-- **Life cycle.** `NodeState` again, without a node row, sweep or heartbeat. Initialization validates the settings,
-  the hosted types (at most 100) and registers each contract, requiring the stored hash; only success is cached.
+- **Life cycle.** `NodeState` again, without a node row, sweep or heartbeat. Initialization validates the settings
+  and the hosted types (at most 100), reads the registry and checks every hosted contract before it registers any
+  (ADR 0100), then registers each: the registered hash, or a higher version that replaces it; only success is cached.
   `start` registers without holding the lock a stop takes, then checks the state again. `stop` stops polling, waits
   `shutdown_cancel_timeout` for the loop, gives the tracked turns the grace period (in every state, so manual turns of
   a new worker too), cancels them and waits again. A cancelled worker turn keeps its keeper (so the watchdog bounds a
@@ -488,7 +506,11 @@ An HTTP create accepts optional `pinnedTo`, absent or null for unpinned, and omi
 The same field on a returned create of `/leases/complete` has the same rules. Pins are non-blank `NodeId`s, at most
 200 characters with no NUL; invalid pins are `400`. The create response remains only `address` and `created`:
 read an existing actor to see the pin it kept. Actor views always write `pinnedTo` (`null` when unpinned); new readers
-accept an older server's missing field as `None`. They also always write `lastTurnAt`, the last field
+accept an older server's missing field as `None`. An HTTP create, and a returned create of `/leases/complete`, also
+accept optional `labels` (ADR 0098), a JSON object of name to value: absent, `null` and `{}` mean none, and an empty
+map is left out on serialization, so a create without labels has the bytes of 0.33. Labels beyond their bounds are
+`400`. Actor views always write `labels` after `pinnedTo`, `{}` for none; a view of an older server without it reads
+as none. They also always write `lastTurnAt`, the last field
 ([ADR 0094](adr/0094-an-actor-keeps-the-time-of-its-last-turn.md)): the store time of the latest commit of a turn of
 the actor, which is the `finishedAt` of the outcome that commit wrote (a retried attempt writes none), and `null` before
 the first and for a new life. A view without it, from an older server, reads as none, so a new client cannot tell an
@@ -499,7 +521,11 @@ Actors are listed by address (`GET /actors`, `ActorSystem::list_actors`) or with
 and each row is the single-actor snapshot (`ActorSnapshot`, over HTTP the view of `GET /actors/{type}/{key}`). Each page
 of it is one read of the store (one `SELECT` per read attempt on SQL, one lock in memory) that names its columns, so its
 rows share one committed snapshot and each state comes with its own version; there is no snapshot across pages. It
-returns the stored JSON without an actor or a schema, and one row that does not decode fails the page.
+returns the stored JSON without an actor or a schema, and one row that does not decode fails the page. Both take an
+`ActorFilter`, a prefix and labels, all of which must match, across types, with the order, cursors and limit of a
+listing without labels (ADR 0098). `GET /actors` and `GET /actors/states` take `label=name=value`, repeated and split
+at the first `=`, and answer with the header `Cicada-Label-Filter: applied` when they applied one; a client that sent
+labels treats a `200` without it as an error, as a server before 0.34.0 ignores the parameter.
 
 `GET /changes?prefix=` (ADR 0035) serves the change hints below as Server-Sent Events on both routers: `changed` with
 `{"address":"<canonical>"}` and `resync` with `{}`, no `id` or `retry` field and no replay (`Last-Event-ID` is
@@ -515,10 +541,16 @@ or cancels them itself.
 A contract is registered by the start of a node that hosts its type, or without hosting by
 `ActorSystem::register_contract` and `PUT /types/{name}` on the full router (ADR 0036), for a type that runs elsewhere.
 The second works on any system, started or not, and adds no hosted type, node row or change hint; creates and sends are
-accepted at once and wait until a node that hosts the type claims them. Its body is `{state, messages}` and nothing
-else: the name comes from the path, and the hash is computed from the name and the schemas, never taken from the
-caller. The store's atomic registration decides: an equal hash answers `200` with the stored type and its first
-descriptions, another hash `409 contract-conflict` with no replacement, even without actors. Before the store, each
+accepted at once and wait until a node that hosts the type claims them. Its body is `{state, messages}` with optional
+`version` and `baseVersion` (absent: 1 and 0) and nothing else: the name comes from the path, and the hash is computed
+from the name, the schemas and the versions, never taken from the caller. The store's atomic registration decides (ADR
+0100): an equal hash answers `200` with the stored type and its first descriptions; another hash whose version and
+base version are none lower and at least one higher replaces the registration and answers `200` with the new type;
+any other hash is `409 contract-conflict`, whose detail starts with the rule, with no replacement, even without
+actors. Of two concurrent replaces the higher numbers end registered. Type views always write `version` and
+`baseVersion`. A node's or a worker's start reads the registry and checks every hosted type before it registers any,
+so one conflict registers nothing; only a concurrent start in between can still leave part of a start registered, and
+that start then fails with the conflict. Before the store, each
 schema must be an object or a boolean, NUL-free and at most 120 arrays and objects deep, so that the stored contract
 and its views fit parsers that allow 128 levels, and each message name obey the send limits; otherwise `422
 invalid-contract`. This bound is for schemas, apart from the 64 levels of a value, and a hosting node keeps its own

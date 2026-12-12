@@ -108,14 +108,31 @@ headers. A store close ends streams; node stop alone does not. App bounds the dr
 
 ### Changing a contract
 
-A node requires exact contract-hash equality, even for a field added with a serde default. Snapshot the contract and
-check old state samples before deployment. Descriptions do not affect hashes; schemars upgrades can.
-Adding a `ReplyTo<T>` field to a target actor's message changes that target's contract like any other field.
+From 0.34.0 a type has a version ([ADR 0100](adr/0100-a-version-per-type.md)). A node starts with the registered
+contract, or with a higher version, which replaces the registration; a lower version, or another contract at the same
+version, fails its start with `ContractConflict`. Even a field added with a serde default changes the contract.
+Snapshot the contract and check old state samples before deployment. Descriptions do not affect hashes; schemars
+upgrades can. Adding a `ReplyTo<T>` field to a target actor's message changes that target's contract like any other
+field.
 
 | Strategy | Procedure |
 | --- | --- |
-| Versioned type | Add `billing.v2.invoices`, switch new senders, let old actors finish or explicitly migrate them |
+| Raised version | Change the type and raise its `VERSION`; start nodes with the new code (the first start replaces the registration), then restart or stop the old ones |
+| New type name | Add `billing.v2.invoices`, switch new senders, let old actors finish or explicitly migrate them |
 | Maintenance window | Stop all hosts/executors of the type; back up/export as needed; delete its actors, then registration; start new hosts |
+
+A raised version is the first choice when the new code reads every state and message older versions stored: the raise
+promises that ([change a type](guide/core.md#change-a-type)). After the replace, older nodes finish the turn they run,
+claim nothing more of the type and go on with their other types. Workers over HTTP with the old contract lease
+nothing, of any of their types, until they restart with the new code. Messages of the type wait while no executor with the registered
+contract runs, and an actor pinned to a node waits until that node restarts with the new code. `cicada get types`
+shows the registered version.
+
+- **No way back.** Going back to a lower version after a higher one ran is refused at the start; it needs a backup.
+- **A change the new code cannot read**, or a flow whose steps change order or id, still needs a new type name or a
+  maintenance window.
+- **Every node runs 0.34 or later before any type raises its version**: a 0.33 node does not check the registered
+  contract in its claims.
 
 `DELETE /types/{name}` refuses while actors exist. Deleting an actor also removes descendants, purges its mailbox and
 notifies watchers: plan for those effects before resetting. A type gaining watch variants, or a new Failed cause,
@@ -133,6 +150,12 @@ and do not restart 0.27.0 nodes against the migrated schema. The worker list is 
 node-down monitor still watches nodes only.
 Version 0.33.0's schema 10 only adds `actors.last_turn_at` and is additive: start new nodes first, then stop old ones,
 and do not restart 0.32 nodes against the migrated schema. Turns on old nodes leave the time of the last turn as it was.
+Version 0.34.0's schemas 11 to 13 add `actors.labels`, on PostgreSQL the GIN index `actors_labels`, and
+`actor_types.version` and `actor_types.base_version`; all are additive: start new nodes first, then stop old ones,
+and do not restart 0.33 nodes against the migrated schema. On PostgreSQL migration 12 holds writes to `actors` while it
+builds the index, one pass over the table. Children that old nodes create inherit no labels, and an old node's
+in-place restart on PostgreSQL keeps the old life's labels. Every node runs 0.34 before any type raises its version;
+follow the [0.34.0 procedure](how-to/upgrading.md#upgrade-to-0340).
 Version 0.20.0's schema 8 requires draining every old direct-store node and worker before migration; old claimers
 ignore pins. Follow the [0.20.0 procedure](how-to/upgrading.md#upgrade-to-0200).
 Version 0.21.0 changes the contract of every container job type and of every type that takes a `ContainerEnded`;
@@ -193,7 +216,9 @@ The chosen owner must poll that type. A node row can help find it, but a live he
 polling. Workers over HTTP have no node row, but `GET /workers` shows when each last asked for work, which tells an
 owner that is away from one that finds no work; it does not prove eligibility either. Other owners leave the work
 pending without new attempts, lost claims, failures or automatic reassignment. Start the owner with its original id and
-the needed type.
+the needed type. From 0.34.0 the owner must also hold the type's registered contract: after a newer
+[version](#changing-a-contract) replaced it, compare `cicada get types` with the owner's code and restart the owner
+with the new code.
 
 To change a pin, first plan for the actor's state and pending work: delete and recreate is a new life, and deletion
 purges its mailbox and removes descendants. A repeated create cannot move it. Pause, purge, cancel and delete can

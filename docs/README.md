@@ -20,6 +20,7 @@ The guides assume you know Rust, serde and async functions.
 | Understand message paths in the examples | [Visual patterns](guide/patterns.md) |
 | Test a timer without waiting | [TestActors](guide/core.md#testing-with-testactors) |
 | Own child actors or react to failures | [Children](guide/core.md#child-actors), [watches](guide/core.md#watches) |
+| Describe actors and find them by what they are about | [Labels](guide/core.md#label-an-actor), [list by labels](guide/core.md#list-actors-by-labels), [child keys](guide/core.md#a-key-for-a-child) |
 | Run actors without database credentials | [HTTP worker](guide/app.md#a-worker-over-http) |
 | Choose a scheduler, limiter, debouncer or batcher | [Ready-made actors](guide/actors.md) |
 | Cap how many jobs run at once | [Permit pool](guide/actors.md#permit-pool) |
@@ -30,7 +31,7 @@ The guides assume you know Rust, serde and async functions.
 | Wait durably for another actor or a human decision | [Flow requests and replies](guide/actors.md#requests-and-reply-waits) |
 | Build a live view of actor state | [Change hints](guide/http.md#follow-changes-over-http) |
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
-| Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [contract changes](operations.md#changing-a-contract) |
+| Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [change a type](guide/core.md#change-a-type), [contract changes](operations.md#changing-a-contract) |
 | Publish a release | [Release procedure](how-to/releasing.md) |
 | Write a worker over HTTP in another language | [Worker rules](worker-rules.md), [test a worker](how-to/test-a-worker.md) |
 

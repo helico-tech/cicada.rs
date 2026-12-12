@@ -79,8 +79,9 @@ These hold in current Cicada; check the details for the version in hand.
   actor, cancelling a pending message) in `docs/guide/core.md#control-effects`.
 - Wait durably with a delayed message or a flow's sleep, not by holding a turn open. A bounded await inside a turn is
   fine.
-- A contract (the schemas of state and messages) must be equal to the registered one for a node to start. Reading old
-  state with serde defaults is not enough; pin contracts with snapshots and follow the release's upgrade notes.
+- A node starts only with the registered contract (the schemas of state and messages) or a raised `VERSION` of the
+  type, which replaces it (ADR 0100). Reading old state with serde defaults does not keep a contract equal; pin
+  contracts with snapshots and follow the release's upgrade notes.
 - Test on virtual time: `#[tokio::test(start_paused = true)]` with `TestActors`.
 - `serve` requires auth (ADR 0090): the host gives scoped `worker` and `operator` tokens with `App::tokens` (ADR
   0087), or calls `App::host_auth()` when its own layer authenticates; `--no-auth` runs it open, for a trusted machine
@@ -125,9 +126,10 @@ task.
 
 ## 6. Verify
 
-Run the project's own tests: actor behaviour on virtual time with `TestActors`. When the task adds or changes a type,
-add or update its contract snapshot, and state samples for states that must stay readable. Say which checks you ran
-and which you did not.
+Run the project's own tests: actor behaviour on virtual time with `TestActors`. When the task adds a type, add its
+contract snapshot; when it changes a type's contract, raise the type's `VERSION` first and then update the snapshot
+(`CICADA_UPDATE_CONTRACTS=true` refuses a change at the same version). Keep state samples for states that must stay
+readable. Say which checks you ran and which you did not.
 
 ## 7. Update this skill
 

@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 10 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 13 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -280,6 +280,51 @@ migrated database.
 is a `400`. `ActorClient` leaves absent optional fields out of request bodies (no `"retry": null`), so a new client
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
+
+## Upgrade to 0.34.0
+
+Version 0.34.0 gives actors [labels](../guide/core.md#label-an-actor)
+([ADR 0098](../adr/0098-names-labels-and-parents.md)), filters the actor listings by them, adds
+[child keys](../guide/core.md#a-key-for-a-child) ([ADR 0099](../adr/0099-a-child-key-from-a-parent-and-a-name.md)) and
+gives each type a [version](../guide/core.md#change-a-type) ([ADR 0100](../adr/0100-a-version-per-type.md)).
+
+**It breaks Rust code in four places.**
+
+- `CreateOptions` is `#[non_exhaustive]`: `CreateOptions { pinned_to }` becomes `CreateOptions::new().pinned_to(node)`.
+- `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate` (built for `ActorSystem::complete_turn`),
+  `CreateActorRequest` and `ActorCreateView` gain `labels: BTreeMap<String, String>`: add `labels: Default::default()`
+  to a struct literal, and `..` to a pattern that names every field.
+- `list_actors` and `list_actors_with_state`, on `ActorSystem` and `ActorClient`, take `impl Into<ActorFilter>`. A
+  `&str`, `&String` or `String` still compiles; a call with another type that derefs to `str` (`&Arc<str>`,
+  `&Box<str>`), or with `p.as_ref()` in generic code, adds `.as_str()` or `&*`.
+- `TypeDef`, `TypeView` and `RegisterTypeRequest` gain `version` and `base_version`: a struct literal adds them. An
+  exhaustive match of `RegisterContractResult` adds `Replaced`, and a pattern that names every field of its `Conflict`
+  adds `reason` or `..`.
+
+**Every node runs 0.34 before any type raises its version.** A 0.33 node does not check the registered contract in its
+claims, so it would keep claiming a type that a newer version replaced. Raise a `VERSION` only once no 0.33 node or
+worker is left. An actor pinned to a node whose type a newer version replaced waits until that node restarts with the
+new code: its old node claims nothing of the type.
+
+**Contract snapshots ask for a raised version.** `CICADA_UPDATE_CONTRACTS=true` no longer records a changed contract
+at the same version: the snapshot test fails and says to raise `VERSION`. Raise it and keep the old state readable, or
+give the type a new name and delete the old snapshot ([contract snapshots](../guide/core.md#contract-snapshots)).
+Existing snapshots need no change. Flows and container jobs keep their hashes; their versions are `Flow::VERSION` and
+`ContainerJob::VERSION`.
+
+**Migrations 11, 12 and 13 are additive.** Migration 11 adds `actors.labels`, `{}` for every existing actor; 12 adds
+the GIN index `actors_labels` on PostgreSQL and is empty on SQLite; 13 adds `actor_types.version` (1) and
+`actor_types.base_version` (0). Start the new nodes first, then stop the old ones. A 0.33 binary refuses the migrated
+database, so it cannot restart or roll back against it. On PostgreSQL, migration 12 builds the index inside its
+transaction, not `CONCURRENTLY`: it holds writes to `actors` while it builds, one pass over the table, so plan for that
+pause on a large table. While 0.33 nodes still run, they create actors without labels, so a child they create
+inherits none, and their restart of an actor in one commit on PostgreSQL keeps the old life's labels.
+
+**Upgrade servers before clients and workers.** A 0.33 server answers a `PUT /actors/{type}/{key}` with `labels` with
+`400`, refuses a worker's report whose creates carry labels, and refuses a `PUT /types/{name}` with `version` or
+`baseVersion`. It also ignores a `label` filter and lists every actor under the prefix: `ActorClient` refuses such an
+answer and `cicada get actors --label` fails, but a hand-written caller checks the `Cicada-Label-Filter: applied`
+header itself ([labels over HTTP](../guide/http.md#list-actors-with-their-state)).
 
 ## Upgrade to 0.33.3
 

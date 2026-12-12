@@ -501,6 +501,22 @@ The wide table shows `PINNED-TO` after `PARENT`; `describe actor` and JSON show 
 shows `Pinned to`. An existing actor keeps its pin. A blank, over-200-character or NUL pin is a usage error (exit 2).
 There is no pin filter: use the state listing and mailbox to [diagnose waiting pinned work](../operations.md#pinned-actors-that-wait).
 
+From 0.34.0, give a new instance [labels](core.md#label-an-actor) and list actors by them:
+
+```sh
+cicada create actor reports/acme --state '{}' --label repo=monorepo --label workflow=sigrid
+cicada get actors --label repo=monorepo --label workflow=sigrid
+```
+
+Each `--label` is `name=value`, split at the first `=`; repeat it for more. `get actors --label` lists the actors with
+every label, across types, and combines with `--prefix`, `--limit` and `--all`. A bad label or a name given twice is a
+usage error (exit 2) for both commands. Against a server before 0.34.0, `get actors --label` fails (exit 1) rather
+than list every actor. `describe actor`, `get actor ADDR -o json` (or `-o yaml`) and the TUI's describe screen show
+`labels`; the tables and the facts on the TUI's actor screen leave them out.
+
+From 0.34.0, `get types` has a `VERSION` column after `NAME` (wide adds `HASH`): the type's
+[version](core.md#change-a-type), such as `2`, or `2+1` for a type with a base version.
+
 From 0.33.0, `describe actor` and `get actor ADDR -o json` (or `-o yaml`) also show `lastTurnAt`, the time of the
 actor's [latest turn](core.md#list-actors-with-their-state) (`null` before the first), and so does the TUI's describe
 screen, which shows the whole actor view. The tables and the facts on the TUI's actor screen leave it out.

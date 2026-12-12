@@ -104,9 +104,9 @@ await does not stop the underlying call. Exact rules are in [turn semantics](../
 
 Wait durably with [timers](#timers) or [flow sleep](actors.md#durable-sleep), rather than keeping a handler open to wait
 for time or another actor. Bounded service calls within the turn timeout are fine.
-Reading old state with serde defaults does not make its contract equal: snapshot changes still need a
-[contract deployment plan](../operations.md#changing-a-contract). Check the [ready-made actors](actors.md) first when
-one matches the job.
+Reading old state with serde defaults does not make its contract equal: a changed contract needs a raised
+[version](#change-a-type) or another [contract deployment plan](../operations.md#changing-a-contract). Check the
+[ready-made actors](actors.md) first when one matches the job.
 
 | In a handler | Use |
 | --- | --- |
@@ -167,7 +167,37 @@ the commit fails. `create` makes an independent actor.
 
 Pause, resume and purge affect only one actor. `list_children` returns direct children, paged by address.
 See the [fan-out example](../../examples/src/fanout.rs). Children do not inherit a parent's pin; use
-`create_child_with` with explicit [placement options](#pin-an-actor-to-an-executor).
+`create_child_with` with explicit [placement options](#pin-an-actor-to-an-executor). They do inherit its
+[labels](#label-an-actor).
+
+### A key for a child
+
+A child's key must be stable: a turn that runs again must reach the same child, so never use a random key. Joining the
+parent's key and a name by hand makes keys grow at each level. From 0.34.0 `ActorAddress::child_key(name)` gives 12
+characters from the parent's address and a name the parent chooses, the same on every node and after a restart
+([ADR 0099](../adr/0099-a-child-key-from-a-parent-and-a-name.md)):
+
+<!-- doctest
+@@2
+# Ok::<(), Box<dyn std::error::Error>>(())
+-->
+```rust
+let parent = cicada::ActorAddress::parse("runs.run/monorepo-5924")?;
+assert_eq!(parent.child_key("triage-3"), "ybstdfenyfhm");
+```
+
+In a turn, use `turn.self_address().child_key("triage-3")`; in a flow, `step.address().child_key("triage-3")`. Any
+ref whose key is one string takes it. Give the child [labels](#label-an-actor) to say what it is about: the key no
+longer does.
+
+- **The name must be unique across every life of the parent's key.** After the parent is deleted and created again,
+  the same name gives the same key. Use something unique to the piece of work, such as a finding id, not a counter
+  that restarts.
+- **Keys of one type share one space.** Two children of one type collide with a chance of about n²/2⁶¹: one in two
+  million at a million children of one type. A collision across parents rejects the commit when both are created as
+  children (`create_child`, a flow's `Target::child`), as for any child create of an actor with another parent. An
+  independent create with a colliding key reaches the other actor silently, and two names of one parent that collide
+  reach one child.
 
 ## Watches
 
@@ -232,7 +262,9 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 `ReportsActor` is from [sync.rs](../../examples/src/sync.rs). Select the `sqlite` or `postgres` feature to open that store.
-`start()` checks hosted types and registers contracts; a different registered hash is `StartProblem::ContractConflict`.
+`start()` checks every hosted type against the registry before it registers any. The registered contract, or a higher
+[version](#change-a-type) that replaces it, starts; anything else is `StartProblem::ContractConflict`, whose reason
+names the rule, and nothing is registered.
 `Store` clones share one backend; `ActorSystem` clones share one node. The caller owns the store.
 For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../operations.md#shutdown-and-probes).
 
@@ -338,10 +370,56 @@ mailbox and descendants. The raw variants are `create_actor_with` / `create_acto
 placement option for the actors they create; from 0.31.0 a flow pins the actor a send creates with
 [`Target::pinned_to`](actors.md#sending-to-actors).
 
+### Label an actor
+
+A key identifies an actor; from 0.34.0 labels say what it is about
+([ADR 0098](../adr/0098-names-labels-and-parents.md)). Give them at the create with `CreateOptions::label`, once per
+label, on any `_with` create. This creates the [reports actor](../../examples/src/sync.rs) with two labels and reads
+them back:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@10
+# Ok(())
+# }
+-->
+```rust
+use cicada::{ActorRef, CreateOptions};
+use cicada_examples::sync::{Reports, ReportsActor, ReportsState};
+use cicada_test::TestActors;
+
+let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
+let reports = Reports { tenant: "acme".into() };
+let options = CreateOptions::new().label("repo", "monorepo").label("workflow", "sigrid");
+test.system().create_with(&reports, &ReportsState::default(), options).await?;
+let actor = test.system().get_actor(&reports.address()?).await?.expect("created");
+assert_eq!(actor.labels["repo"], "monorepo");
+```
+
+- **Children inherit.** A child, typed or raw, has its parent's labels and its own, its own value winning: `kind=run`
+  on the parent and `kind=fetch` on the child give the child `kind=fetch`. In a turn, that child is
+  `turn.create_child_with(&child, &state, CreateOptions::new().label("kind", "fetch"))`. The store merges them at the
+  commit, so a grandchild inherits through its parent, and a supervisor's children have the supervisor's labels. An
+  independent create, and a create outside a turn, inherit nothing.
+- **Bounds.** A name matches `[a-z][a-z0-9._-]*`, the rule of a type name, at most 100 characters. A value has 1 to 100
+  characters and no control character. An actor has at most 16 (`cicada::runtime::limits::MAX_LABELS`), inherited ones
+  included. A bad label fails the call, `TurnError::Invalid` in a turn and `OpError::Invalid` outside one, and nothing
+  is created. A child whose own and inherited labels are more than 16 makes the commit rejected, so the turn fails.
+- **Fixed for a life.** An actor that exists keeps its labels on a later create, as it keeps its pin: keep a changing
+  fact in state. Creates of one address in one turn must agree on their labels. A delete and create starts a new life
+  with the new create's labels.
+- **Reading.** `ActorSnapshot::labels`, from `get_actor` and `list_actors_with_state`; to find actors by them, see
+  [list actors by labels](#list-actors-by-labels). Names starting with `cicada.` are for Cicada's own actors.
+
+A flow labels the actor a send creates with [`Target::label`](actors.md#sending-to-actors). Over HTTP a create takes
+[`labels`](http.md#http-api), and the command line takes [`--label`](app.md#command-line-and-terminal-ui).
+
 ### List actors with their state
 
-`list_actors` returns addresses. Use `list_actors_with_state(prefix, cursor, limit)` for complete snapshots in one read
-per page. Keep the prefix and pass each page’s `next` cursor to the next call. Prefixes are literal address prefixes.
+`list_actors` returns addresses. Use `list_actors_with_state(filter, cursor, limit)` for complete snapshots in one read
+per page. Keep the filter and pass each page’s `next` cursor to the next call. A prefix is a filter: prefixes are
+literal address prefixes, and [labels](#list-actors-by-labels) can narrow them.
 
 Rows in a page share a committed snapshot; pages do not. Versions count state writes of one actor life, restart at 0
 on recreation, and do not track pause/resume. Pick small pages for large states. One unreadable row fails the page.
@@ -375,6 +453,44 @@ wrote; a retried attempt writes no outcome. A turn that never commits, on a node
 leaves it. It is `None` before the first turn, for a new life of the address (a delete and a create, or a supervisor's
 restart in one commit), and for an actor whose last turn came before the upgrade to 0.33.0.
 
+### List actors by labels
+
+From 0.34.0 both listings take a `cicada::ActorFilter`: a prefix and [labels](#label-an-actor), all of which must
+match. A prefix converts into a filter, so `list_actors("runs.", None, 100)` lists as before. Add labels to list every
+actor of one repository or one finding, across types and levels. With `reports/acme` labelled `repo=monorepo` and
+`reports/globex` without labels:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# use cicada::CreateOptions;
+# use cicada_examples::sync::{Reports, ReportsActor, ReportsState};
+# let test = cicada_test::TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
+# let system = test.system();
+# let labelled = CreateOptions::new().label("repo", "monorepo");
+# system.create_with(&Reports { tenant: "acme".into() }, &ReportsState::default(), labelled).await?;
+# system.create(&Reports { tenant: "globex".into() }, &ReportsState::default()).await?;
+@@5
+# Ok(())
+# }
+-->
+```rust
+use cicada::ActorFilter;
+
+let filter = ActorFilter::prefix("reports/").label("repo", "monorepo");
+let page = system.list_actors_with_state(filter, None, 100).await?;
+assert_eq!(page.items.len(), 1); // reports/acme
+```
+
+Every label must match; `ActorFilter::new()` has no prefix, and a name given twice keeps its last value. A child is
+found by the labels it inherited. Order, cursors and limit stay as without labels. A label beyond the bounds of a
+label, or more than 16, is `OpError::Invalid`.
+
+- **SQLite has no index for labels.** A filtered listing scans its prefix range, and a filter without a prefix scans
+  the whole table on every page: give a prefix where one fits. PostgreSQL uses the GIN index of migration 12.
+- **Equality only.** There is no not-equal, set of values or label-present filter. The children listing, `stats`, the
+  change feed, messages and outcomes do not filter by labels.
+
 ### Follow changes
 
 Subscribe to `changes(prefix)` **before reading**. On the initial `Resync`, replace your view by listing the prefix;
@@ -391,19 +507,88 @@ older PostgreSQL writers or manual SQL. See [HTTP changes](http.md#follow-change
 
 ### The contract of a type
 
-`contract_of::<A>()` generates state and message schemas. Contracts must have exactly equal hashes on every host of a
-type; schema descriptions are excluded from the hash. A compatible Rust change can still change the contract.
-Pin it with [snapshots](#contract-snapshots) before deployment.
+`contract_of::<A>()` generates state and message schemas. Every executor that runs a type's turns has exactly the
+registered hash; schema descriptions are excluded from the hash. A compatible Rust change can still change the
+contract: raise the type's [version](#change-a-type) with it. Pin it with [snapshots](#contract-snapshots) before
+deployment.
 
 The HTTP API checks registered schemas; the turn decodes with serde. Recursive message-family references are loosened
 in per-message schemas, so nested messages rely on decoding. An unusable schema is not enforced at the HTTP door;
 [sample tests](http.md#the-schema-check) catch this. The 0.15.0 compatibility cases are in the
 [upgrade procedure](../how-to/upgrading.md).
 
+### Change a type
+
+From 0.34.0 a type has a version, `Actor::VERSION`, 1 unless the type says otherwise
+([ADR 0100](../adr/0100-a-version-per-type.md)). When a change alters the contract, such as a state field added with
+`#[serde(default)]`, raise it:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use serde::{Deserialize, Serialize};
+# #[derive(Debug, Clone, Serialize, Deserialize)]
+# pub struct Invoice { pub id: String }
+# impl ActorRef for Invoice { const TYPE: &'static str = "billing.invoice"; type Message = InvoiceMsg; }
+# #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# pub enum InvoiceMsg { Add { amount: i64 } }
+@@21
+# fn main() { assert_eq!(cicada::actor::contract_of::<InvoiceActor>().unwrap().version(), 2); }
+-->
+```rust
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct InvoiceState {
+    pub total: i64,
+    #[serde(default)] // states of version 1 have no due date
+    pub due: Option<String>,
+}
+
+pub struct InvoiceActor;
+
+impl Actor for InvoiceActor {
+    type Ref = Invoice;
+    type State = InvoiceState;
+    const VERSION: u32 = 2; // InvoiceState gained `due`
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: InvoiceMsg) -> HandlerResult {
+        match message {
+            InvoiceMsg::Add { amount } => turn.state_mut().total += amount,
+        }
+        Ok(())
+    }
+}
+```
+
+A node's start compares its contract of each hosted type with the registered one:
+
+| The node has | Its start |
+| --- | --- |
+| The registered contract | Starts |
+| A higher version | Starts; its contract replaces the registration, which it logs at info |
+| A lower version | Fails: `Type billing.invoice: version 2 is registered, this contract has 1` |
+| The same version and another contract | Fails: `… registered with a different contract at the same version: raise VERSION, or give the type a new name` |
+
+After a replace, only executors with the registered contract claim the type's turns. An older node finishes the turn
+it runs, claims nothing more of the type and goes on with its other types. A worker over HTTP with the old contract
+gets `contractMismatch` and leases nothing, of any of its types, until it restarts with the new code. Messages of the
+type wait while no executor with the registered contract runs. So a changed type rolls out: start nodes with the new
+code, then restart or stop the old ones, as in [changing a contract](../operations.md#changing-a-contract).
+
+- **A raise is a promise.** The new code reads every state and message that older versions of the type stored.
+  Cicada does not compare schemas; [state samples](#state-samples) check that old states decode.
+- **Bounds.** A version is 1 to 2147483647; one out of bounds fails the start. Going back to a lower version after a
+  higher one ran is refused at the start.
+- **`BASE_VERSION`** is the version of Cicada's own part of a type, such as a flow's journal. Leave it at 0: flows and
+  container jobs set it for you.
+- **Every node runs 0.34 or later before any type raises its version**, as the
+  [upgrade guide](../how-to/upgrading.md#upgrade-to-0340) explains.
+
 ### Register a contract without hosting
 
-Call `register_contract(&contract_of::<A>()?)` on a handler-free system. An equal hash returns the stored definition;
-a different hash conflicts and replaces nothing. Creates and sends can then wait for a worker to start.
+Call `register_contract(&contract_of::<A>()?)` on a handler-free system. An equal hash returns the stored definition
+(`Registered`). A higher version or base version, with neither lower, replaces it (`Replaced { registered, previous }`,
+from 0.34.0). Any other hash is a `Conflict`, whose `reason` names the rule, and replaces nothing. Creates and sends
+can then wait for a worker to start.
 This does not start a node or prove that a handler exists. [HTTP registration](http.md#register-a-type-over-http)
 uses the same operation.
 
@@ -680,8 +865,20 @@ family ends `failed` before any handler runs, and is not in `received()`.
 ### Contract snapshots
 
 `cicada_test::assert_contracts_match("tests/contracts", &[contract_of::<A>()?])` checks for contract drift.
-Missing snapshots are written; commit them. Review changes before accepting with `CICADA_UPDATE_CONTRACTS=true`.
-A changed hash requires a [contract deployment plan](../operations.md#changing-a-contract).
+Missing snapshots are written; commit them. From 0.34.0 a changed contract must come with a raised
+[version](#change-a-type):
+
+| The contract changed and | The check |
+| --- | --- |
+| Its `VERSION` and base version stayed | Fails, also with `CICADA_UPDATE_CONTRACTS=true`, and writes nothing: raise `VERSION` to the next number, or give the type a new name |
+| A number went down | Fails, also with `CICADA_UPDATE_CONTRACTS=true`, and names both pairs |
+| A number went up and none down | Fails until you record the snapshot with `CICADA_UPDATE_CONTRACTS=true` |
+
+Each failure lists what changed: the state schema, and the messages added, removed or changed. Review it before you
+record the snapshot. A snapshot written before 0.34.0 reads as version 1 and base version 0, so it needs no change.
+`cicada_test::version_problem(old, new)` gives the same sentence for your own checks. A snapshot is the record of the
+registered contract: never edit its `version` by hand. A changed hash also needs a
+[contract deployment plan](../operations.md#changing-a-contract).
 
 ### State samples
 

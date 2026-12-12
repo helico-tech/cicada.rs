@@ -1295,6 +1295,14 @@ Input schema changes affect the contract; step-code changes can break replay **w
 Drain old runs or use a new flow type. The [0.18.0 upgrade](../how-to/upgrading.md#upgrade-flows-to-0180) changes every
 flow contract. See [the flow source](../../crates/cicada-actors/src/flow.rs) for the journal API.
 
+From 0.34.0 a flow has `const VERSION: u32` (default 1), its type's [version](core.md#change-a-type): raise it when
+`Input` or `Output` changes, so a node with the new code takes the type over
+([ADR 0100](../adr/0100-a-version-per-type.md)). Cicada's own part of the contract, the messages and the journal in
+the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
+that part changes; a host never does. A flow written before keeps its hash. The test flow `RaisedSignUpFlow` in
+[wire_formats.rs](../../crates/cicada-actors/tests/wire_formats.rs) sets `VERSION`. A version does not help a changed
+step order or id: running runs still fail their replay, so drain them or use a new type name.
+
 Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
 entry, killed turns and panics fail the turn as before: fix the cause and send a public Continue.
 
@@ -1448,13 +1456,20 @@ step.send("start", Target::child(&job, &NoState {}).pinned_to(node), JobMsg::Sta
 - A pin over 200 characters or with a NUL fails the turn permanently, also when the target exists.
 - A pin has no failover: if its node never polls, the actor's messages wait.
 
+From 0.34.0, chain `.label(name, value)` after `Target::create` or `Target::child`, once per label, to create the
+target with [labels](core.md#label-an-actor), such as `Target::child(&job, &NoState {}).label("finding", id)`. A child
+also has the run's labels, its own value winning. Labels follow the rules of the pin above: they are fixed at the
+create, a label on a target the send does not create fails the turn permanently, labels beyond their bounds fail it
+permanently at the commit, also when the target exists, and the journal does not save them, so replay creates nothing
+and checks nothing.
+
 Enqueueing is not target success. The message is due now, uses the executing Continue's correlation id and has **no
 retry policy**. Target failure leaves flow progress intact; design business-failure reporting and recovery explicitly.
 
 | Problem | Outcome |
 | --- | --- |
-| Self-target, conversion/encoding error, a caught conversion panic, or a pin on a target the send does not create | Permanently refused |
-| Unregistered type, unsupported message, initial state that is null, contains NUL or exceeds depth limits, or a pin over 200 characters or with a NUL—even for an existing target | Permanently refused by raw-operation checks |
+| Self-target, conversion/encoding error, a caught conversion panic, or a pin or label on a target the send does not create | Permanently refused |
+| Unregistered type, unsupported message, initial state that is null, contains NUL or exceeds depth limits, a pin over 200 characters or with a NUL, or a label beyond its bounds—even for an existing target | Permanently refused by raw-operation checks |
 | Registry read fails | Cause `node`; retried by the flow's policy |
 | Missing target, or child create collides with an actor having another parent or none | Commit rejected, cause `commit`; fix the target and send a public Continue |
 
