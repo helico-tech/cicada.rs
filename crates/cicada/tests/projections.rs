@@ -137,3 +137,31 @@ async fn a_failing_actor_that_is_deleted_no_longer_holds_back_completion() {
     let status = test.system().projections().await.unwrap().remove(0);
     assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
 }
+
+/// `projection-api`, decision 1: a declared projection read by name, without its types; another name is `None`.
+#[tokio::test(start_paused = true)]
+async fn a_declared_projection_is_read_by_name_with_its_rows_as_json() {
+    let test = test_with(&Arc::default()).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.send(&counter, CounterMsg::Add { amount: 5 }).await;
+    test.run_until_idle().await;
+
+    assert!(test.system().projection("other").is_none(), "a name the node does not declare");
+    let totals = test.system().projection("totals").expect("declared");
+    assert_eq!((totals.name(), totals.version(), totals.filters()), ("totals", 1, &[][..]));
+    assert_eq!(totals.sources(), ["counter"]);
+    let schema = totals.schema();
+    assert_eq!(schema["title"], "TotalRow", "{schema}");
+    assert_eq!(schema["properties"]["total"]["type"], "integer", "{schema}");
+
+    let page = totals.rows().page().await.unwrap();
+    assert_eq!((page.version, page.complete, page.next), (1, true, None));
+    let rows: Vec<_> = page.items.iter().map(|item| (item.source.to_string(), item.row.clone())).collect();
+    assert_eq!(rows, [("counter/c1".to_owned(), serde_json::json!({"total": 5}))]);
+    let status = totals.status().await.unwrap();
+    assert_eq!((status.name.as_str(), status.state), ("totals", ProjectionState::Complete));
+
+    let error = totals.rows().filter("colour", "red").page().await.unwrap_err();
+    assert_eq!(error.to_string(), "totals declares no filter 'colour': it declares none");
+}

@@ -88,7 +88,7 @@ impl Work {
         Self { declared, store, types, state: Mutex::default() }
     }
 
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         self.declared.name()
     }
 

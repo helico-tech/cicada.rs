@@ -29,7 +29,7 @@ use crate::change::ActorChanges;
 use crate::contract::Contract;
 use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
-use crate::projection::{self, Declared, Projection, ProjectionStatus, RowsQuery, Runner, Work};
+use crate::projection::{self, Declared, DeclaredProjection, Projection, ProjectionStatus, RowsQuery, Runner, Work};
 use crate::schema::SchemaCheck;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
@@ -1534,6 +1534,21 @@ impl ActorSystem {
             statuses.push(work.status().await?);
         }
         Ok(statuses)
+    }
+
+    /// The projection named `name` that this node declares, read without its types, as the HTTP API serves it; `None`
+    /// when this node declares none of that name.
+    pub fn projection(&self, name: &str) -> Option<DeclaredProjection> {
+        let declared = self.inner.projections.iter().find(|p| p.name() == name)?;
+        Some(DeclaredProjection::new(self.clone(), self.inner.store.clone(), declared.clone()))
+    }
+
+    /// The status of the declared projection `name`.
+    pub(crate) async fn projection_status(&self, name: &str) -> Result<ProjectionStatus, OpError> {
+        let init = self.initialized().await?;
+        let work = init.projections.iter().find(|work| work.name() == name);
+        let work = work.ok_or_else(|| OpError::Invalid(format!("This node declares no projection {name}")))?;
+        Ok(work.status().await?)
     }
 
     /// Runs one scan of each declared projection that is not stopped, in the caller's task and without hints, as

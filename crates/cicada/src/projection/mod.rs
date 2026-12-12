@@ -64,6 +64,7 @@ mod read;
 mod runner;
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -74,8 +75,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::address::{ActorAddress, TypeName};
-use crate::store::ActorRecord;
+use crate::runtime::{ActorSystem, OpError};
 use crate::store::projection::{self as stored, ProjectionRow};
+use crate::store::{ActorRecord, Store};
 use crate::time::Timestamp;
 use crate::turn::HandlerError;
 
@@ -242,6 +244,8 @@ pub(crate) trait Declared: Send + Sync + 'static {
     fn version(&self) -> u32;
     fn filters(&self) -> &'static [&'static str];
     fn sources(&self) -> Vec<String>;
+    /// The JSON Schema of a row.
+    fn schema(&self) -> Value;
     /// The rows of `actor` as the store takes them, or why there are none.
     fn rows(self: Arc<Self>, actor: SourceActor) -> BoxFuture<'static, Result<Vec<ProjectionRow>, String>>;
 }
@@ -266,6 +270,10 @@ impl<P: Projection> Declared for Declare<P> {
         self.0.sources().iter().map(|s| (*s).to_owned()).collect()
     }
 
+    fn schema(&self) -> Value {
+        crate::schema::root_schema::<P::Row>()
+    }
+
     fn rows(self: Arc<Self>, actor: SourceActor) -> BoxFuture<'static, Result<Vec<ProjectionRow>, String>> {
         Box::pin(async move {
             let rows = self.0.rows(&actor).await.map_err(|e| e.to_string())?;
@@ -277,6 +285,68 @@ impl<P: Projection> Declared for Declare<P> {
 /// `projection` as a node keeps it.
 pub(crate) fn declare<P: Projection>(projection: P) -> Arc<dyn Declared> {
     Arc::new(Declare(projection))
+}
+
+/// A projection this node declares, without its types, from [`ActorSystem::projection`]: what the HTTP API serves.
+/// Its name, version, filters, sources and row's schema are this node's declaration; its rows are those of the version
+/// reads serve, which another node may have built.
+#[derive(Clone)]
+pub struct DeclaredProjection {
+    system: ActorSystem,
+    store: Store,
+    declared: Arc<dyn Declared>,
+}
+
+impl fmt::Debug for DeclaredProjection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeclaredProjection")
+            .field("name", &self.name())
+            .field("version", &self.version())
+            .field("filters", &self.filters())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeclaredProjection {
+    pub(crate) fn new(system: ActorSystem, store: Store, declared: Arc<dyn Declared>) -> Self {
+        Self { system, store, declared }
+    }
+
+    /// Its [`Projection::NAME`].
+    pub fn name(&self) -> &'static str {
+        self.declared.name()
+    }
+
+    /// The [`Projection::VERSION`] this node declares.
+    pub fn version(&self) -> u32 {
+        self.declared.version()
+    }
+
+    /// Its [`Projection::FILTERS`].
+    pub fn filters(&self) -> &'static [&'static str] {
+        self.declared.filters()
+    }
+
+    /// The type names of its sources.
+    pub fn sources(&self) -> Vec<String> {
+        self.declared.sources()
+    }
+
+    /// The JSON Schema (draft 2020-12) of this node's [`Projection::Row`], as a standalone document.
+    pub fn schema(&self) -> Value {
+        self.declared.schema()
+    }
+
+    /// A read of its rows, each as its JSON: [`ActorSystem::rows`] without the projection's type.
+    pub fn rows(&self) -> RowsQuery<Value> {
+        let declared = &self.declared;
+        RowsQuery::of(self.store.clone(), declared.name(), declared.version(), declared.filters())
+    }
+
+    /// Its status on this node, as [`ActorSystem::projections`] gives it.
+    pub async fn status(&self) -> Result<ProjectionStatus, OpError> {
+        self.system.projection_status(self.name()).await
+    }
 }
 
 /// `rows` as the store takes them: each row's JSON, with the declared `filters` taken from its top-level fields.

@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
 use super::Projection;
 use crate::address::ActorAddress;
 use crate::store::projection::ReadRows;
@@ -76,7 +79,8 @@ impl From<StoreError> for RowsError {
 
 /// A read of the rows of `P`, from [`ActorSystem::rows`](crate::ActorSystem::rows): the highest complete version,
 /// any node's, or `P::VERSION` as far as it is built while none is complete. Set the filters and the page, then call
-/// [`Self::page`].
+/// [`Self::page`]. A [`RowsQuery<Value>`] is the same read of a projection this node declares, from
+/// [`DeclaredProjection::rows`](super::DeclaredProjection::rows), with each row as its JSON.
 ///
 /// ```no_run
 /// # use cicada::projection::{Projection, Rows, SourceActor};
@@ -100,6 +104,11 @@ impl From<StoreError> for RowsError {
 /// ```
 pub struct RowsQuery<P> {
     store: Store,
+    name: &'static str,
+    /// The version read while none is complete.
+    version: u32,
+    /// The filters the projection declares.
+    declared: &'static [&'static str],
     filters: BTreeMap<String, String>,
     problem: Option<String>,
     descending: bool,
@@ -111,7 +120,7 @@ pub struct RowsQuery<P> {
 impl<P> fmt::Debug for RowsQuery<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RowsQuery")
-            .field("projection", &std::any::type_name::<P>())
+            .field("projection", &self.name)
             .field("filters", &self.filters)
             .field("descending", &self.descending)
             .field("after", &self.after)
@@ -122,8 +131,32 @@ impl<P> fmt::Debug for RowsQuery<P> {
 
 impl<P: Projection> RowsQuery<P> {
     pub(crate) fn new(store: Store) -> Self {
+        Self::of(store, P::NAME, P::VERSION, P::FILTERS)
+    }
+
+    /// Reads the page. A completion between two pages makes a cursor of the older version fail with
+    /// [`RowsError::VersionChanged`]; a completion during the read makes it pick the version again, at most 3 times,
+    /// then fail with [`RowsError::Store`].
+    pub async fn page(&self) -> Result<RowsPage<P::Row>, RowsError> {
+        self.read().await
+    }
+}
+
+impl RowsQuery<Value> {
+    /// Reads the page as a typed read does, with each row as its JSON.
+    pub async fn page(&self) -> Result<RowsPage<Value>, RowsError> {
+        self.read().await
+    }
+}
+
+impl<P> RowsQuery<P> {
+    /// A read of the projection `name`, whose version on this node is `version` and whose filters are `declared`.
+    pub(crate) fn of(store: Store, name: &'static str, version: u32, declared: &'static [&'static str]) -> Self {
         Self {
             store,
+            name,
+            version,
+            declared,
             filters: BTreeMap::new(),
             problem: None,
             descending: false,
@@ -134,11 +167,16 @@ impl<P: Projection> RowsQuery<P> {
     }
 
     /// Only the rows whose field `name`, one of [`Projection::FILTERS`], is `value`. Another name, or one given
-    /// twice, fails the read with [`RowsError::Invalid`].
+    /// twice, fails the read with [`RowsError::Invalid`], which names the declared filters.
     pub fn filter(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let name = name.into();
-        if !P::FILTERS.contains(&name.as_str()) {
-            self.problem.get_or_insert(format!("{} declares no filter '{}'", P::NAME, name.escape_debug()));
+        if !self.declared.contains(&name.as_str()) {
+            let declared = match self.declared {
+                [] => "it declares none".to_owned(),
+                filters => format!("its filters are {}", filters.join(", ")),
+            };
+            let name = name.escape_debug();
+            self.problem.get_or_insert(format!("{} declares no filter '{name}': {declared}", self.name));
         } else if self.filters.insert(name.clone(), value.into()).is_some() {
             self.problem.get_or_insert(format!("the filter '{name}' is given twice"));
         }
@@ -163,10 +201,8 @@ impl<P: Projection> RowsQuery<P> {
         self
     }
 
-    /// Reads the page. A completion between two pages makes a cursor of the older version fail with
-    /// [`RowsError::VersionChanged`]; a completion during the read makes it pick the version again, at most 3 times,
-    /// then fail with [`RowsError::Store`].
-    pub async fn page(&self) -> Result<RowsPage<P::Row>, RowsError> {
+    /// The page, with each row decoded as `R`.
+    async fn read<R: DeserializeOwned>(&self) -> Result<RowsPage<R>, RowsError> {
         if let Some(problem) = &self.problem {
             return Err(RowsError::Invalid(problem.clone()));
         }
@@ -175,10 +211,10 @@ impl<P: Projection> RowsQuery<P> {
         }
         let after = self.after.as_ref().map(decode_cursor).transpose()?;
         for _ in 0..PICKS {
-            let versions = self.store.projection_versions(P::NAME).await?;
+            let versions = self.store.projection_versions(self.name).await?;
             let (version, complete) = match versions.iter().filter(|v| v.complete).map(|v| v.version).max() {
                 Some(version) => (version, true),
-                None => (P::VERSION, false),
+                None => (self.version, false),
             };
             if let Some((cursor, _)) = &after
                 && *cursor != version
@@ -192,7 +228,7 @@ impl<P: Projection> RowsQuery<P> {
             let inner = after.as_ref().map(|(_, inner)| inner);
             let page = match self
                 .store
-                .read_rows(P::NAME, version, &self.filters, self.descending, inner, self.limit)
+                .read_rows(self.name, version, &self.filters, self.descending, inner, self.limit)
                 .await?
             {
                 ReadRows::Rows(page) => page,
@@ -216,7 +252,7 @@ impl<P: Projection> RowsQuery<P> {
         }
         Err(RowsError::Store(StoreError::unavailable(format!(
             "the versions of projection {} changed during {PICKS} reads in a row",
-            P::NAME
+            self.name
         ))))
     }
 }
