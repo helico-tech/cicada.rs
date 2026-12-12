@@ -7,8 +7,10 @@
 //!   the output schema. No secret, and no image reference, host, path or URL. [`RunSpec::check`] is its own check.
 //! - [`RunPolicy`]: the host's check of a spec for its [`Author`]; it answers [`Resolved`], what the run needs, or a
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
-//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, limits per group of
-//!   authors, and the LLM of Claude Code runs ([`LlmConfig`]), which reaches the run checked as [`ResolvedLlm`].
+//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, egress profiles
+//!   ([`EgressProfile`]), limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`]), which reaches
+//!   the run checked as [`ResolvedLlm`]. It refuses a run whose parts bring private data, untrusted content and a way
+//!   out together ([`Marks`], the trifecta rule).
 //! - [`SecretStore`]: where the host keeps secrets by name, such as the LLM's real key; [`FolderSecrets`] reads
 //!   Docker's and Kubernetes' secret folders.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
@@ -40,6 +42,7 @@
 mod catalog;
 mod container;
 mod door;
+mod egress;
 mod end;
 mod llm;
 mod policy;
@@ -53,6 +56,7 @@ mod usage;
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
 pub use door::{DoorContainer, DoorRequest};
+pub use egress::{EgressEntry, EgressProfile, Mark, Marks, ResolvedEgress};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
 pub use llm::{DoorLimits, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm};
 pub use policy::{

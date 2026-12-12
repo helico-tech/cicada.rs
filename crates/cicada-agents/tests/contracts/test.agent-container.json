@@ -229,6 +229,32 @@
         },
         "type": "object"
       },
+      "EgressEntry": {
+        "additionalProperties": false,
+        "description": "One host of an [`EgressProfile`], as the door's [`EgressHost`] lists it, with a schema for the resolved run.\n\n`host` is a DNS name, or `*.` and a name, which matches every name below that name but not the name itself. `port`\nis 443 by default. `private` lets the name's private addresses be used besides its global ones; it is refused on a\n`*.` entry. The catalog checks each entry by the door's own check ([`EgressHost::check`]) when it is made.",
+        "properties": {
+          "host": {
+            "description": "The DNS name, or `*.` and a name for every name below it.",
+            "type": "string"
+          },
+          "port": {
+            "default": 443,
+            "description": "The port, 1 to 65535; 443 by default.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "private": {
+            "description": "Whether the name's private addresses may be used too; false by default.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host"
+        ],
+        "type": "object"
+      },
       "EndTarget": {
         "description": "Where the end and the progress go: the target and message types of the first `Start`.",
         "properties": {
@@ -407,6 +433,33 @@
           "memoryBytes",
           "outputBytes"
         ],
+        "type": "object"
+      },
+      "Marks": {
+        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror` or `egress registries`, in\nthe order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are\nthe author's own.",
+        "properties": {
+          "exit": {
+            "description": "The parts that are a way out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "private": {
+            "description": "The parts that bring private data.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "untrusted": {
+            "description": "The parts that bring untrusted content.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ModelPrices": {
@@ -671,6 +724,17 @@
             ],
             "description": "The checkout, at its mount's target."
           },
+          "egress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedEgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The egress profile, whose hosts the run may reach besides the LLM. None for no host."
+          },
           "image": {
             "$ref": "#/$defs/ResolvedImage",
             "description": "The image."
@@ -689,6 +753,10 @@
               }
             ],
             "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with\n[`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model."
+          },
+          "marks": {
+            "$ref": "#/$defs/Marks",
+            "description": "The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets\nnone, and in a run checked before 0.37.0."
           },
           "mounts": {
             "default": [],
@@ -720,6 +788,27 @@
         "required": [
           "target",
           "commit"
+        ],
+        "type": "object"
+      },
+      "ResolvedEgress": {
+        "description": "The egress profile a run gets: its name in the catalog and its hosts, for the node to give the run's door.",
+        "properties": {
+          "hosts": {
+            "description": "Its hosts.",
+            "items": {
+              "$ref": "#/$defs/EgressEntry"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "description": "The profile's name in the catalog.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "hosts"
         ],
         "type": "object"
       },
@@ -860,7 +949,7 @@
       },
       "RunSpec": {
         "additionalProperties": false,
-        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
+        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the mounts\nand the egress profile are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
         "properties": {
           "changes": {
             "description": "Whether the run gives back its changes in `/work` as one patch against the checked-out commit, in\n`/out/changes/changes.patch` (ADR 0105); only with a checkout.",
@@ -876,6 +965,13 @@
               }
             ],
             "description": "The Git commit to check out from one of the mounts."
+          },
+          "egress": {
+            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists. None for no host.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "harness": {
             "$ref": "#/$defs/HarnessSpec",

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
+use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress};
 use crate::llm::{LlmConfig, ResolvedLlm, dollars};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
@@ -22,9 +23,9 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 /// The runner's own folders in the container, which no mount may be, hold or lie in.
 const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
-/// The config of a [`Catalog`]: the images, the mounts, the limits per group of authors, and the LLM of Claude Code
-/// runs ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host builds it in Rust
-/// or reads it from any format serde reads, such as TOML:
+/// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the limits per group
+/// of authors, and the LLM of Claude Code runs ([`LlmConfig`], which has its own example). camelCase, and unknown
+/// fields refused, so a host builds it in Rust or reads it from any format serde reads, such as TOML:
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -36,6 +37,13 @@ const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 ///     kind = "volume"
 ///     source = "factory-mirror"
 ///     target = "/mnt/mirror"
+///     [mounts.docs]
+///     kind = "bind"
+///     source = "/srv/public-docs"
+///     target = "/mnt/docs"
+///     marks = []
+///     [egress.registries]
+///     hosts = [{ host = "registry.npmjs.org" }, { host = "*.crates.io" }]
 ///     [limits]
 ///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
 ///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
@@ -55,6 +63,9 @@ pub struct CatalogConfig {
     /// The mounts by the name a spec gives.
     #[serde(default)]
     pub mounts: BTreeMap<String, MountConfig>,
+    /// The egress profiles by the name a spec gives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub egress: BTreeMap<String, EgressProfile>,
     /// The default and the maximum of every limit.
     pub limits: LimitsConfig,
     /// The groups of authors by name, each with its own maxima.
@@ -66,9 +77,17 @@ pub struct CatalogConfig {
 }
 
 impl CatalogConfig {
-    /// A config with `limits` and no image, mount, group or LLM; add them to its maps, and set its `llm`.
+    /// A config with `limits` and no image, mount, egress profile, group or LLM; add them to its maps, and set its
+    /// `llm`.
     pub fn new(limits: LimitsConfig) -> Self {
-        CatalogConfig { images: BTreeMap::new(), mounts: BTreeMap::new(), limits, groups: BTreeMap::new(), llm: None }
+        CatalogConfig {
+            images: BTreeMap::new(),
+            mounts: BTreeMap::new(),
+            egress: BTreeMap::new(),
+            limits,
+            groups: BTreeMap::new(),
+            llm: None,
+        }
     }
 }
 
@@ -109,13 +128,26 @@ pub struct MountConfig {
     pub source: String,
     /// Where it is in the container: an absolute, normalised path outside the runner's folders and other mounts.
     pub target: String,
+    /// Its trifecta marks: [`Mark::Private`] by default, as a host's mount holds the host's data. `[]` for a mount of
+    /// public data, `["untrusted"]` for one of content from others.
+    #[serde(default = "private", skip_serializing_if = "is_private")]
+    pub marks: BTreeSet<Mark>,
 }
 
 impl MountConfig {
-    /// The mount of `source` at `target`.
+    /// The mount of `source` at `target`, marked [`Mark::Private`].
     pub fn new(kind: MountKind, source: impl Into<String>, target: impl Into<String>) -> Self {
-        MountConfig { kind, source: source.into(), target: target.into() }
+        MountConfig { kind, source: source.into(), target: target.into(), marks: private() }
     }
+}
+
+/// A mount's default marks.
+fn private() -> BTreeSet<Mark> {
+    [Mark::Private].into()
+}
+
+fn is_private(marks: &BTreeSet<Mark>) -> bool {
+    *marks == private()
 }
 
 /// The catalog's default and maximum of every limit.
@@ -171,15 +203,22 @@ impl fmt::Display for CatalogError {
 
 impl std::error::Error for CatalogError {}
 
-/// The ready-made [`RunPolicy`]: images and mounts by name, open to every author, and limits per group of authors.
+/// The ready-made [`RunPolicy`]: images, mounts and egress profiles by name, open to every author, and limits per
+/// group of authors.
 ///
-/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, the limits, `llm.model`
-/// and `llm.budget`. A limit the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no
-/// limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
-/// `limits.memory`, `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else
-/// the catalog's; a limit the spec does not set takes the lower of the default and that maximum. So a group with a
-/// lower maximum lowers it for its members: put guests in no other group that sets the limit. A host that keeps an
-/// image or a mount for some authors wraps the catalog in its own policy.
+/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`, the
+/// limits, `trifecta`, `llm.model` and `llm.budget`. A limit the spec sets is refused over the author's maximum, or
+/// under its floor, as Docker reads 0 as no limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at
+/// least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`, `limits.output`). An author's maximum per limit is the
+/// largest of their groups' that set it, else the catalog's; a limit the spec does not set takes the lower of the
+/// default and that maximum. So a group with a lower maximum lowers it for its members: put guests in no other group
+/// that sets the limit. A host that keeps an image, a mount or an egress profile for some authors wraps the catalog in
+/// its own policy.
+///
+/// The trifecta rule refuses a spec whose mounts and egress profile together bring private data, untrusted content and
+/// a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`]), for every author and harness
+/// (`trifecta`); [`Resolved::marks`] names the parts that brought each mark, and [`Resolved::egress`] holds the
+/// profile's hosts.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`). The run's
@@ -196,9 +235,11 @@ impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
-    /// mount's target, and an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
+    /// mount's target, an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
     /// (`llm.budget`), or that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives
-    /// doors that start.
+    /// doors that start, and an egress profile without hosts, with a host the door refuses
+    /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
+    /// upstream's host on any port: the agent would reach the LLM around its door and its budget.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
@@ -248,6 +289,27 @@ impl Catalog {
             ResolvedLlm::new(llm, &llm.default_model, None)
                 .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
         }
+        let upstream = config.llm.as_ref().and_then(|llm| url::Url::parse(&llm.upstream).ok());
+        let upstream = upstream.as_ref().and_then(|url| url.host_str());
+        for (name, profile) in &config.egress {
+            let error = |message: String| CatalogError { entry: format!("egress.{name}"), message };
+            if profile.hosts.is_empty() {
+                return Err(error("it lists no host".into()));
+            }
+            for entry in &profile.hosts {
+                let host = entry.door_host();
+                host.check().map_err(|why| error(format!("the door would refuse a host: {why}")))?;
+                if let Some(upstream) = upstream
+                    && host.matches(upstream, host.port)
+                {
+                    return Err(error(format!(
+                        "host {}: matches the LLM upstream's host {}, which a run reaches only through its door",
+                        quoted(&entry.host),
+                        quoted(upstream)
+                    )));
+                }
+            }
+        }
         Ok(Catalog { config })
     }
 
@@ -272,11 +334,32 @@ impl Catalog {
                 mounts.push(ResolvedMount::new(name, mount.kind, &mount.source, &mount.target));
             }
         }
+        let egress = match &spec.egress {
+            Some(name) => {
+                let profile = self.config.egress.get(name).ok_or_else(|| {
+                    Refusal::new("egress.unknown", format!("egress profile {}: not in the catalog", quoted(name)))
+                })?;
+                Some((name, profile))
+            }
+            None => None,
+        };
         let checkout = spec
             .checkout
             .as_ref()
             .map(|checkout| ResolvedCheckout::new(&self.config.mounts[&checkout.mount].target, &checkout.commit));
         let limits = self.limits(&spec.limits, &author.groups)?;
+        let mut marks = Marks::new();
+        for mount in &mounts {
+            for mark in &self.config.mounts[&mount.name].marks {
+                marks.add(*mark, format!("mount {}", mount.name));
+            }
+        }
+        if let Some((name, profile)) = egress {
+            for mark in profile.counted_marks() {
+                marks.add(mark, format!("egress {name}"));
+            }
+        }
+        marks.check()?;
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
         resolved_image.runtime.clone_from(&image.runtime);
         let llm = match (&spec.harness, &self.config.llm) {
@@ -292,7 +375,8 @@ impl Catalog {
             }
             _ => None,
         };
-        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm })
+        let egress = egress.map(|(name, profile)| ResolvedEgress::new(name, profile.hosts.iter().cloned()));
+        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, marks })
     }
 
     /// The limits for an author in `groups` who asks for `asked`.

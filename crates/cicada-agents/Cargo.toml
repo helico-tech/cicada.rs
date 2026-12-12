@@ -33,6 +33,8 @@ thiserror.workspace = true
 tokio.workspace = true
 # The warning of a door whose end does not come.
 tracing.workspace = true
+# The LLM upstream's host, which no egress profile may list.
+url.workspace = true
 # The random id of a run's container, and its door's token.
 uuid.workspace = true
 

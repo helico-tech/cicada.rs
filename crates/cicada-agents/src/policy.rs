@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::egress::{Marks, ResolvedEgress};
 use crate::llm::ResolvedLlm;
 use crate::spec::RunSpec;
 
@@ -74,10 +75,12 @@ impl From<Refusal> for PolicyError {
 /// | --- | --- |
 /// | `image.unknown` | an image the catalog does not list |
 /// | `mount.unknown` | a mount the catalog does not list |
+/// | `egress.unknown` | an egress profile the catalog does not list |
 /// | `limits.time` | a time over the author's maximum, or zero |
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
+/// | `trifecta` | a spec whose mounts and egress profile bring private data, untrusted content and a way out together, for every author and harness ([`Marks::check`](crate::Marks::check)) |
 /// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
 /// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
 ///
@@ -152,12 +155,19 @@ pub struct Resolved {
     /// [`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<ResolvedLlm>,
+    /// The egress profile, whose hosts the run may reach besides the LLM. None for no host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<ResolvedEgress>,
+    /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets
+    /// none, and in a run checked before 0.37.0.
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount, no checkout and no LLM.
+    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile and no marks.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
-        Resolved { image, mounts: Vec::new(), checkout: None, limits, llm: None }
+        Resolved { image, mounts: Vec::new(), checkout: None, limits, llm: None, egress: None, marks: Marks::new() }
     }
 }
 
