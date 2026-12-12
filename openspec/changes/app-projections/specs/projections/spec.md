@@ -54,6 +54,28 @@ second to 5 minutes, SHALL NOT hold up other actors, and SHALL keep its version 
 - **WHEN** `rows` fails for one of three source actors
 - **THEN** the other two get their rows, the failing one keeps its old rows, and the status counts one failing actor
 
+#### Scenario: Hints faster than a scan
+
+- **WHEN** a source actor commits every 100 ms during a scan of 300 actors and `rows` takes 50 ms
+- **THEN** the scan reaches its last page and completes the version
+
+#### Scenario: A panic in rows
+
+- **WHEN** `rows` panics for one actor
+- **THEN** that actor is failing with the panic as its error, its old rows stay, and the runner goes on with the
+  others
+
+#### Scenario: A store error while a hint is handled
+
+- **WHEN** the store fails while the runner handles a hint
+- **THEN** the runner runs a scan after its back-off, which writes the hinted actor's rows
+
+#### Scenario: A failing actor in a test
+
+- **WHEN** a test's projection has one actor whose `rows` fails
+- **THEN** `run_until_idle` returns with the actor failing, and after the actor is fixed `advance_time_by(1 s)` writes
+  its rows
+
 #### Scenario: A key given twice
 
 - **WHEN** `rows` gives two rows with the same key for one actor

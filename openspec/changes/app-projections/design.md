@@ -17,7 +17,8 @@ version; nothing breaks.
    unique within its actor. Each declared filter is a top-level field of the row's JSON: a string is its value, a
    missing field or `null` gives none, any other type is an error of that actor (decision 4).
    `ActorSystemBuilder::project(p)` and `App::project(p)` declare it. `initialize` (and so `start`) refuses with a
-   `StartError` a name, a filter name or a filter count the store's bounds refuse, `VERSION` 0, a source that is no
+   `StartError` a name, a filter name or a filter count the store's bounds refuse (a name by the type-name rule, a
+   filter name such as `endedAt` by `[a-zA-Z][a-zA-Z0-9_]*`: `projection-store` decision 7), `VERSION` 0, a source that is no
    valid type name, and a name declared twice; the core checks no source against the hosted types, as a node may
    host none of them (`serve --types none` with workers over HTTP). `App` refuses, before it opens the store, a
    source that no `App::host` names (review B2).
@@ -35,8 +36,15 @@ version; nothing breaks.
      commits do not hold a rebuild back (round 1, B3; round 2, B2). An actor created behind the scan's cursor is done
      by its hint;
    - between pages and while idle, the **hints**: `ActorSystem::changes("")`, filtered by the source types; a
-     `Changed` actor is done at once, as in the scan, a failing one too, as its state may be new (round 2, note 1);
-   - one actor at a time (decision 3); each `rows` call has 60 seconds, past them it is an error.
+     `Changed` actor is done as in the scan, a failing one too, as its state may be new (round 2, note 1). Between
+     pages the runner takes only the hints already received, each address once, then goes on with the next page, so
+     a scan reaches its last page however fast hints come (the feed merges no repeats; round 3, B1). While idle it
+     takes them as they come. A `Resync`, the first one at start included, marks one more scan after the current
+     one and never restarts it;
+   - one actor at a time (decision 3); each `rows` call runs in a task of its own with 60 seconds: past them, or
+     when it panics, it is that actor's error (decision 4), as the executor catches a turn's panic (round 3, B2).
+
+   `ActorSystem::stop` ends the runner and aborts the `rows` call under way (round 3, note 3).
 
    When `projection_versions` or an answer shows a complete version above its own (`Superseded`), the runner stops
    and logs it once: a newer node owns the projection now (ADR 0102). Its state says `stopped`.
@@ -50,8 +58,11 @@ version; nothing breaks.
 4. **Errors.** An error of `rows`, a result the store refuses as `StoreError::Invalid` (a bound, a key twice:
    `projection-store` round 3) or an actor it reads as `Corrupt`, or a time-out, is that actor's: it keeps its
    old rows and is tried again after 1 second, doubling to 5 minutes, in memory; a scan skips an actor whose time has
-   not come. Each failure logs a warning with the projection, the actor and the error. A store error that is not the
-   actor's (a lost connection) ends the scan, and the runner starts again after the same back-off. A version with a
+   not come. Each failure logs a warning with the projection, the actor and the error. An actor leaves the failing
+   set when its rows are written, when it is gone (`Gone`, or a hint finds it deleted), or when a full scan no longer
+   finds it behind (round 3, note 2). A store error that is not the actor's (a lost connection), in a scan or while a
+   hint is handled, ends that work, and the runner runs a scan after the same back-off, as the hints missed meanwhile
+   are not kept (round 3, B2; `projection-changes` sends `resync` after it). A version with a
    failing actor does not complete: completing would delete the older version's rows of that actor, so the older
    version is served until the error is fixed.
 
@@ -75,13 +86,16 @@ version; nothing breaks.
    type but declares projections (round 2, note 2).
 
 6. **The status** (to decide 2): `system.projections()` gives one `ProjectionStatus` per declared projection: name,
-   its version, `state` (`building`, `current` or `stopped` with the complete version), `behind` (the actors found
+   its version, `served_version` (the complete version reads serve, or none), `state` (`building`, `complete` or
+   `stopped`; `projection-api` round 3, B1), `behind` (the actors found
    behind by the last scan), `failing` (the count, and up to 10 actors with their error and next try) and the store
    time of the last scan. `projection-api` shows it over HTTP and in `cicada get projections`.
 
 7. **`TestActors`** (to decide 3): `run_until_idle`, and so `advance_time_by`, run each declared projection's scan once
-   turns are idle, in the test's task, until a scan finds nothing to do, then go on with any turns it caused; no
-   runner task, no hints. A failing actor's back-off runs on virtual time. Its count of turns does not count rows.
+   turns are idle, in the test's task, until a scan does nothing (writes no rows and completes nothing; an actor
+   waiting out its back-off is skipped and is no work), then go on with any turns it caused; no runner task, no
+   hints. A failing actor's back-off runs on virtual time, so `run_until_idle` returns while an actor fails and a
+   later `advance_time_by` tries it again (round 3, note 1). Its count of turns does not count rows.
    Declared through `TestActorsBuilder::with(|node| node.project(p))`.
 
 No E2E step: the sample service declares no projection; `serve` starts the runners, so the batch gate's class for it
@@ -105,4 +119,9 @@ Round 2 (`app-projections.design.2`, not yet): B1 a busy actor's rows: `projecti
 result of an older snapshot of the current life; B2 one completion rule in the design and the spec; B3 scenarios for
 the error paths. Notes taken: a hint retries a failing actor, `VERSION` 0 and bad source names refused, the pool
 warning without hosted types, a newer version's rows on an older node, the E2E class. Q1 decided in the loop:
-`projection-store` is reopened before it lands.
+`projection-store` is reopened before it lands. Round 3 (`app-projections.design.3`, not yet): B1 between pages only
+the hints already received, each address once, and a `Resync` adds one scan; B2 a panic in `rows` is the actor's
+error, a store error during a hint ends in a scan. Notes taken: `TestActors` idle when a scan does nothing, when an
+actor leaves the failing set, `stop` aborts `rows`, camelCase filter names and type-name projection names in
+`projection-store` (sent to its builder), `served_version` and the state `complete` as `projection-api` shows them.
+Note 5 (size): checked when the tasks are written.
