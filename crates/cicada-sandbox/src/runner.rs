@@ -225,6 +225,9 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
     let text = fs::read_to_string(&path)
         .map_err(|error| Failure::BadInput(format!("cannot read {}: {error}", path.display())))?;
     let file = RunFile::parse(&text).map_err(Failure::BadInput)?;
+    if file.changes.is_some() && file.checkout.is_none() {
+        return Err(Failure::BadInput("run.json asks for changes and has no checkout".into()));
+    }
     let schema = match &file.output_schema {
         Some(schema) => Some(
             crate::schema::validator(schema)

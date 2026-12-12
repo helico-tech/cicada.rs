@@ -675,6 +675,10 @@
         "additionalProperties": false,
         "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
         "properties": {
+          "changes": {
+            "description": "Whether the run gives back its changes in `/work` as one patch against the checked-out commit, in\n`/out/changes/changes.patch` (ADR 0105); only with a checkout.",
+            "type": "boolean"
+          },
           "checkout": {
             "anyOf": [
               {
@@ -898,5 +902,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 2
+  "version": 3
 }

@@ -284,6 +284,17 @@ fn a_missing_commit_is_bad_input_before_the_program_starts() {
     assert!(!run.work().join("started").exists());
 }
 
+/// Scenario: Changes without a checkout.
+#[test]
+fn changes_without_a_checkout_are_bad_input() {
+    let run = Run::new();
+    run.file(json!({"format": 1, "harness": command("touch started"), "prompt": "", "changes": {"maxBytes": 1024}}));
+    let ended = run.run();
+    assert_eq!((ended.code, ended.outcome()), (Some(2), "badInput"));
+    assert!(ended.message().contains("no checkout"), "{}", ended.message());
+    assert!(!run.work().join("started").exists());
+}
+
 #[test]
 fn without_a_checkout_the_work_folder_is_created_empty() {
     let run = Run::new();

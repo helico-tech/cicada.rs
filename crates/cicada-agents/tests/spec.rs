@@ -173,3 +173,22 @@ fn the_first_refusal_in_order_is_answered() {
     json["prompt"] = json!("\u{0}");
     assert_eq!(refused(&spec(json)).0, "spec.text");
 }
+
+/// Scenario: Changes without a checkout.
+#[test]
+fn changes_without_a_checkout_are_refused_before_the_schema() {
+    let mut json = full();
+    json["changes"] = json!(true);
+    let asks = spec(json.clone());
+    assert!(asks.changes && asks.check().is_ok());
+    assert_eq!(serde_json::to_value(&asks).unwrap(), json, "true is written");
+    assert!(!serde_json::to_value(spec(full())).unwrap().as_object().unwrap().contains_key("changes"), "false is not");
+    json.as_object_mut().unwrap().remove("checkout");
+    let (rule, message) = refused(&spec(json.clone()));
+    assert_eq!(rule, "changes.checkout");
+    assert!(message.contains("no checkout"), "{message}");
+    json["outputSchema"] = json!({"type": 7});
+    assert_eq!(refused(&spec(json.clone())).0, "changes.checkout", "before schema.invalid");
+    json["checkout"] = json!({"mount": "other", "commit": "4f2a9c1"});
+    assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
+}

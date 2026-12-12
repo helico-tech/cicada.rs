@@ -43,6 +43,10 @@ pub struct RunFile {
     /// The JSON Schema (draft 2020-12) that `/out/result.json` must match; without it the result is not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Whether, and how large, the runner gives back the changes in the work folder as one patch against the
+    /// checked-out commit (ADR 0105); only with a checkout, else the run ends `badInput`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
 }
 
 impl RunFile {
@@ -51,7 +55,14 @@ impl RunFile {
 
     /// A run of `harness` with `prompt`, without a checkout or an output schema.
     pub fn new(harness: HarnessSpec, prompt: impl Into<String>) -> Self {
-        RunFile { format: RunFile::FORMAT, harness, prompt: prompt.into(), checkout: None, output_schema: None }
+        RunFile {
+            format: RunFile::FORMAT,
+            harness,
+            prompt: prompt.into(),
+            checkout: None,
+            output_schema: None,
+            changes: None,
+        }
     }
 
     /// Checks out `commit` of the repository mounted at `from`.
@@ -63,6 +74,12 @@ impl RunFile {
     /// Sets the schema of the result.
     pub fn output_schema(mut self, schema: Value) -> Self {
         self.output_schema = Some(schema);
+        self
+    }
+
+    /// Asks for the changes in the work folder, as a patch of at most `max_bytes`.
+    pub fn changes(mut self, max_bytes: u64) -> Self {
+        self.changes = Some(Changes { max_bytes });
         self
     }
 
@@ -113,6 +130,16 @@ pub struct Checkout {
     pub commit: String,
 }
 
+/// The changes a run asks for: one patch of the work folder against the checked-out commit, in
+/// `/out/changes/changes.patch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Changes {
+    /// The most bytes of the patch; a larger one is not kept, and the step says `tooLarge`.
+    pub max_bytes: u64,
+}
+
 /// How the runner's run ended, as `/out/end.json` holds it: written last, over anything the agent wrote there.
 ///
 /// ```
@@ -150,6 +177,9 @@ pub struct RunnerEnd {
     /// What went wrong, for every outcome but `completed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The step of the changes, when the run file asks for them and the program ended by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<ChangesEnd>,
 }
 
 impl RunnerEnd {
@@ -164,6 +194,7 @@ impl RunnerEnd {
             usage: None,
             last_seq: None,
             message: None,
+            changes: None,
         }
     }
 
@@ -172,6 +203,40 @@ impl RunnerEnd {
         self.message = Some(message.into());
         self
     }
+}
+
+/// How the step of the changes ended, in `end.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ChangesEnd {
+    /// The full id of the checked-out commit, which the patch applies to.
+    pub base: String,
+    /// What the runner wrote to `/out/changes/`.
+    pub patch: PatchState,
+    /// Why the step failed, cut at 1 KiB; the patch is then `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ChangesEnd {
+    /// The step against `base` that left `patch`, without an error.
+    pub fn new(base: impl Into<String>, patch: PatchState) -> Self {
+        ChangesEnd { base: base.into(), patch, error: None }
+    }
+}
+
+/// What the step of the changes wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PatchState {
+    /// `/out/changes/changes.patch` holds the changes.
+    Written,
+    /// Nothing changed, or the step failed: no `/out/changes/`.
+    None,
+    /// The patch was over the run file's `maxBytes` and is not kept: no `/out/changes/`.
+    TooLarge,
 }
 
 /// How a run ended. When several apply, the first in this order wins: `stopped`, `badInput`, `programFailed`,
@@ -224,10 +289,14 @@ mod tests {
         );
         let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3) }, "go")
             .checkout("/mnt/repo", "4f2a")
-            .output_schema(json!({"type": "object"}));
+            .output_schema(json!({"type": "object"}))
+            .changes(1024);
         let json = serde_json::to_string(&file).unwrap();
         assert_eq!(RunFile::parse(&json).unwrap(), file);
         assert!(json.contains(r#""harness":{"kind":"claudeCode","maxTurns":3}"#), "{json}");
+        assert!(json.contains(r#""changes":{"maxBytes":1024}"#), "{json}");
+        let error = RunFile::parse(&json.replace(r#""maxBytes":1024"#, r#""maxBytes":1,"bundle":true"#)).unwrap_err();
+        assert!(error.contains("bundle"), "{error}");
     }
 
     #[test]
@@ -261,6 +330,8 @@ mod tests {
     fn an_end_leaves_unset_fields_out() {
         let end = RunnerEnd { exit_code: Some(0), last_seq: Some(9), ..RunnerEnd::new(Outcome::Completed) };
         assert_eq!(serde_json::to_value(&end).unwrap(), json!({"outcome": "completed", "exitCode": 0, "lastSeq": 9}));
+        let changes = RunnerEnd { changes: Some(ChangesEnd::new("4f2a", PatchState::TooLarge)), ..end };
+        assert_eq!(serde_json::to_value(&changes).unwrap()["changes"], json!({"base": "4f2a", "patch": "tooLarge"}));
         let codes: Vec<i32> = [
             Outcome::Completed,
             Outcome::BadInput,

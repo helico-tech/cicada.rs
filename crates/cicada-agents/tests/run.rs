@@ -662,10 +662,10 @@ impl Runs for RaisedRuns {
 fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 1);
-    assert_eq!((flow.version(), job.version()), (2, 2));
+    assert_eq!(AGENTS_VERSION, 2);
+    assert_eq!((flow.version(), job.version()), (3, 3));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version()), (3, 3));
+    assert_eq!((raised.version(), raised_job.version()), (4, 4));
     cicada_test::assert_contracts_match(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"), &[flow, job]);
 }

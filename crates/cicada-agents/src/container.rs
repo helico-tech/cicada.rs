@@ -26,6 +26,11 @@ pub const CONTAINER_MAX_TURN: Duration = Duration::from_secs(35 * 60);
 /// The most entries of an agent container's `/out` that its copy keeps.
 const OUTPUT_FILES: u32 = 1000;
 
+/// The most bytes of a run's patch of its changes: a quarter of its `outputBytes`.
+pub(crate) fn changes_max_bytes(resolved: &Resolved) -> u64 {
+    resolved.limits.output_bytes / 4
+}
+
 /// What one agent container runs: the run's spec and what the policy resolved it into. It is the request of
 /// [`AgentContainer`], kept in the container actor's state, from which each create builds the container.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +149,9 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         }
         if let Some(schema) = &spec.output_schema {
             run_file = run_file.output_schema(schema.clone());
+        }
+        if spec.changes {
+            run_file = run_file.changes(changes_max_bytes(&request.resolved));
         }
         let run_json = serde_json::to_vec(&run_file).map_err(|e| format!("run.json does not encode: {e}"))?;
         let mut inputs = Inputs::default();

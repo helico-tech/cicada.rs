@@ -68,6 +68,10 @@ pub struct RunSpec {
     /// The JSON Schema (draft 2020-12) the run's result must match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Whether the run gives back its changes in `/work` as one patch against the checked-out commit, in
+    /// `/out/changes/changes.patch` (ADR 0105); only with a checkout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
 }
 
 /// The agent program of a run, by `kind`; the names of `cicada-sandbox`'s harnesses.
@@ -151,13 +155,14 @@ impl RunSpec {
             checkout: None,
             limits: PartialLimits::default(),
             output_schema: None,
+            changes: false,
         }
     }
 
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount` and `schema.invalid`. See the crate's list of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `changes.checkout` and `schema.invalid`. See the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();
@@ -206,6 +211,9 @@ impl RunSpec {
                     format!("checkout mount {}: not one of the spec's mounts", quoted(&checkout.mount)),
                 ));
             }
+        }
+        if self.changes && self.checkout.is_none() {
+            return Err(Refusal::new("changes.checkout", "the spec asks for changes and has no checkout"));
         }
         if let Some(schema) = &self.output_schema {
             compile(schema)

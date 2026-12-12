@@ -4,7 +4,7 @@ Normal lane. Version: the batch's unreleased version (`python3 scripts/status.py
 section). Follow `design.md`; the specs are `specs/agent-spec`, `specs/sandbox-runner`, `specs/agent-run` and
 `specs/sandbox-mcp`. ADR 0105 is in `docs/adr/` with its row; set its status to accepted only if the owner says so.
 
-- [ ] 1. **The spec and the run file.** Decision 1: `RunSpec.changes` with the refusal `changes.checkout` in the
+- [x] 1. **The spec and the run file.** Decision 1: `RunSpec.changes` with the refusal `changes.checkout` in the
   check's order; `RunFile.changes` with `maxBytes`; `AGENTS_VERSION` raised by one unless `agent-inputs` raised it in
   the same unreleased batch; the runner's `badInput` for `changes` without a checkout. Regenerate the contracts
   (`CICADA_UPDATE_CONTRACTS=true`). Verify: "Changes without a checkout" (both).
