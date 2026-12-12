@@ -28,8 +28,8 @@ contract-hash equality) of the design questions in `docs/adr/README.md`. **BREAK
    rule: a lower number (`billing.invoice: version 2 is registered, this node has 1`), the same numbers
    (`raise VERSION, or give the type a new name`), or one higher and one lower. A start that replaces logs it at info.
    `TypeDef` gains `version` and `base_version`. The replace is atomic against a concurrent one: under the row's lock
-   or as an update conditional on the two numbers, so of two starts with versions 2 and 3 the registration ends at 3
-   and the start of 2 conflicts (review B3).
+   or as an update conditional on the two numbers, so of two starts with versions 2 and 3 the registration ends at 3;
+   the start of 2 conflicts when 3 came first, and otherwise succeeds and claims nothing of the type (review B3).
 
    **A start checks before it writes (review B2).** A node or worker registers its types one at a time, so a start in
    which type X replaces and type Y then conflicts would leave X replaced, its old nodes idle, and no node running it.

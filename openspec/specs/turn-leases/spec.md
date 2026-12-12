@@ -39,9 +39,11 @@ SHALL contain actor, epoch, full claimed message, state, version, claim time, le
 
 #### Scenario: Contract replacement between requests
 
-- **WHEN** an unused type is deleted and registered with a new hash before the next lease request
+- **WHEN** a type is replaced by a newer version, or an unused type is deleted and registered with a new hash, before
+  the next lease request
 - **THEN** a request carrying its old hash gets ContractMismatch
-- **AND** the check does not promise to pin a contract against replacement racing between the registry read and claim
+- **AND** a claim that starts after the replacement committed admits no actor of the type for the old hash, as the
+  claim checks the registered hash itself
 
 #### Scenario: Local and remote contenders
 

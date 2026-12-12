@@ -188,7 +188,8 @@ higher numbers registered and the other start in conflict.
 #### Scenario: Concurrent replaces
 
 - **WHEN** two nodes start at once with versions 2 and 3 of a type registered at 1
-- **THEN** the registration ends at version 3, and the start of the node with version 2 fails with a conflict
+- **THEN** the registration ends at version 3; the start of the node with version 2 fails with a conflict when 3
+  registered first, and otherwise succeeds and then claims nothing of the type
 
 #### Scenario: Versions out of bounds
 

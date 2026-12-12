@@ -133,6 +133,14 @@ its claims, so it would keep claiming a replaced type. Migration 13 is additive.
 **Text.** `NAME  VERSION  MESSAGES` (wide: `HASH`); the version is `2`, or `2+1` with a base version.
 **Caveats.** None.
 
+## 8. Caveats from the code review
+
+**Where.** The upgrade guide's 0.34.0 entry, and the fixtures table of `docs/guide/http.md`.
+**Text.** An actor pinned to a node (ADR 0052) whose type a newer version replaced waits until that node restarts with
+the new code: its old node claims nothing of the type. The `contracts.json` row of the fixtures table: the cases hold
+contracts with a version and a base version, whose numbers are part of the hash only when not 1 and 0.
+**Caveats.** None.
+
 ## Blocking
 
 None. `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill` pass without prose changes.
