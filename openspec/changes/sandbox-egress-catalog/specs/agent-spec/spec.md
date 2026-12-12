@@ -25,8 +25,9 @@ host on any port, and SHALL give the run the profile's hosts.
 
 The catalog SHALL refuse with `trifecta`, for every author, a spec whose mounts and egress profile together bring
 `private`, `untrusted` and `exit`; a mount SHALL count as `private` and a profile as `untrusted` and `exit` unless the
-catalog marks them otherwise, a profile with an entry that allows private addresses SHALL count as `private` too,
-a profile SHALL always count as `exit`, and the resolved run SHALL hold the marks and the parts that brought them.
+catalog marks them otherwise, a profile with an entry that allows private addresses SHALL count as `private` too unless
+the catalog marks it otherwise, a profile SHALL always count as `exit`, and the resolved run SHALL hold the marks and
+the parts that brought them.
 
 #### Scenario: Private data and a way out
 
