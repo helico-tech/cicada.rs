@@ -52,7 +52,7 @@ None.
 
 ## Status
 
-On the branch `feat/sandbox-door-image`, based on main's `60fc416d`. Checks run: `cargo fmt --all --check`; `cargo
+On the branch `feat/sandbox-door-image`, based on main's `22c9f29e`. Checks run: `cargo fmt --all --check`; `cargo
 clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features`;
 `bash scripts/ci/feature-builds.sh`; `cargo test -p cicada-examples --test docs`; `openspec validate
 sandbox-door-image --strict`; `docker build --target door` and a run of the image: `GET /ready` answers 204 through the

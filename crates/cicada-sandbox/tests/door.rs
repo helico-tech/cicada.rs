@@ -1516,18 +1516,24 @@ fn a_port_in_use_exits_2() {
     assert!(stderr.contains("cannot listen"), "{stderr}");
 }
 
-/// A port free on every address `localhost` gives, and those addresses.
+/// A port free on every address `localhost` gives, and those addresses, within 100 tries.
 fn free_localhost_port() -> (u16, Vec<SocketAddr>) {
     use std::net::ToSocketAddrs;
-    loop {
+    let mut failed = Vec::new();
+    for _ in 0..100 {
         let port = free_address().port();
         let mut addresses: Vec<SocketAddr> = ("localhost", port).to_socket_addrs().unwrap().collect();
         addresses.sort();
         addresses.dedup();
-        if addresses.iter().all(|address| std::net::TcpListener::bind(address).is_ok()) {
+        failed = addresses
+            .iter()
+            .filter_map(|address| std::net::TcpListener::bind(address).err().map(|error| format!("{address}: {error}")))
+            .collect();
+        if failed.is_empty() {
             return (port, addresses);
         }
     }
+    panic!("no port free on every address of localhost in 100 tries; the last could not bind {failed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

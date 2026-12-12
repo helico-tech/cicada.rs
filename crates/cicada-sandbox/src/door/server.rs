@@ -269,6 +269,8 @@ pub async fn serve(
 }
 
 /// [`serve`] on every listener of `listeners` at once, as the binary does on each address its `--listen` name gives.
+/// With no listener it accepts nothing, writes its usage and waits for `shutdown`; the binary never gives none, as it
+/// exits 2 when its `--listen` gives no address.
 pub async fn serve_all(
     door: Door,
     listeners: Vec<TcpListener>,
