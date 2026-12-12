@@ -715,15 +715,19 @@ async fn a_worker_on_the_store_does_not_read_the_config_file() {
     env.insert("CICADA_CONFIG".into(), broken.path().display().to_string());
     env.insert("CICADA_SERVER".into(), "http://ambient".into());
     env.insert("CICADA_TOKEN".into(), "ambient".into());
+    // The file is set up before the worker starts and read through this one store: two opens that set up a new file
+    // at the same time can fail at once with "database is locked", and the worker then ends before it registers.
+    let store = Store::sqlite(&db.path, cicada::store::SqliteOptions::default()).await.unwrap();
+    let system = ActorSystem::builder(store.clone()).build();
     let node = Running::spawn(App::new().host(CounterActor), &env, &["myapp", "worker"]);
-    eventually("the store worker registered its type", || async {
-        let Ok(store) = Store::sqlite(&db.path, cicada::store::SqliteOptions::default()).await else { return false };
-        let registered = ActorSystem::builder(store.clone()).build().types().await.map(|t| t.len()).unwrap_or(0);
-        store.close().await;
-        registered == 1
+    eventually("the store worker registered its type, or ended", || async {
+        node.is_finished() || system.types().await.unwrap().len() == 1
     })
     .await;
-    assert!(!node.is_finished());
+    if node.is_finished() {
+        panic!("the worker ended before the stop: {:?}", node.ended().await);
+    }
     let result: Result<(), AppError> = node.stop().await;
     result.expect("exit code 0");
+    store.close().await;
 }
