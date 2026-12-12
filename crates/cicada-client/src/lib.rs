@@ -40,6 +40,7 @@
 
 mod actor_api;
 mod changes;
+mod projections;
 pub mod turns;
 
 use std::fmt;
@@ -63,6 +64,7 @@ use serde_json::Value;
 
 pub use actor_api::HttpActorApi;
 pub use changes::{Change, ChangeStream, ChangeStreamError};
+pub use projections::RowsQuery;
 
 /// A failed call.
 #[derive(Debug, thiserror::Error)]
