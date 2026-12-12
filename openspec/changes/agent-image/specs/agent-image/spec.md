@@ -6,20 +6,21 @@
 binary, a `command` target that runs the runner as process 1 as a user that is not root, and a `claude-code` target
 with a pinned Claude Code.
 
-#### Scenario: The binary is static
-
-- **WHEN** the `sandbox` target is built
-- **THEN** `/usr/local/bin/cicada-sandbox` is a statically linked Linux binary
-
 #### Scenario: The command image
 
-- **WHEN** a container of the `command` target starts
-- **THEN** its process 1 is `cicada-sandbox run`, it runs as uid 10001, and `/work` and `/out` are its own
+- **WHEN** a command run on the `command` image reports `id -u`, `/proc/1/cmdline` and the owners of `/work` and
+  `/out` in its result
+- **THEN** it answers `completed`, with uid 10001, process 1 `cicada-sandbox run`, and both folders owned by uid 10001
+
+#### Scenario: The Claude Code image
+
+- **WHEN** a command run on the `claude-code` image runs `claude --version`
+- **THEN** it answers `completed`
 
 ### Requirement: An agent run works on Docker
 
-The E2E suite SHALL run `agent-run` with `DockerRuntime` on the `command` image, and its answers SHALL be those of
-the fake runtime.
+The E2E suite SHALL run `agent-run` with `DockerRuntime` on the built images, and SHALL leave no agent container
+behind.
 
 #### Scenario: A completed run
 
