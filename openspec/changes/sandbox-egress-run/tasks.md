@@ -6,7 +6,7 @@ specs are `specs/agent-run` and `specs/sandbox-runner`. Builds on `sandbox-door-
 `sandbox-egress-catalog` (`EgressEntry`, `Resolved.egress`) and `sandbox-door-usage` (`doorRead`), landed before this
 starts.
 
-- [ ] 1. **The pinned Claude Code, recorded.** Decision 6, first, as the rest relies on it: `recording.md` in this
+- [x] 1. **The pinned Claude Code, recorded.** Decision 6, first, as the rest relies on it: `recording.md` in this
   change's folder, with what was run and seen, no raw system prompt or key. Verify: its calls to the door's host
   arrive in origin form with the four proxy variables set and `NO_PROXY` holding the host, and it reads
   `skipWebFetchPreflight`. If either fails, stop and report.
