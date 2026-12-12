@@ -26,7 +26,7 @@ use cicada_containers::{
     MemoryOutputStore, MountKind, NetworkAttachment, Networking, OrphanSettings, OrphanWatch, Outcome, OutputError,
     OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredFile, StoredLine,
 };
-use cicada_sandbox::{HarnessSpec, RunFile};
+use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
 use cicada_test::TestActors;
 use serde_json::{Value, json};
 
@@ -364,7 +364,8 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
         "Run the tests",
     )
     .checkout("/mnt/mirror", "4f2a9c1")
-    .output_schema(schema());
+    .output_schema(schema())
+    .door("http://door:8080", token(&test, "r1").await);
     assert_eq!(run_file, expected);
     assert_eq!(files[4].contents, br#"{"id": 7}"#);
 
@@ -1195,6 +1196,62 @@ async fn a_run_replayed_after_its_secret_step_keeps_its_token() {
     let files = fake.secret_files(&format!("{PREFIX}door-{container}"));
     let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
     assert_eq!(door_json["token"], "the-saved-token");
+    let agent: ContainerState<ContainerRequest> = test.state(&Container::<Job>::named(container)).await;
+    assert_eq!(agent.request.door_token.as_deref(), Some("the-saved-token"));
+    assert_eq!(run_file(&fake).door, Some(DoorAccess::new("http://door:8080", "the-saved-token")));
+}
+
+/// Scenario: The run file names the door. A `claudeCode` run's agent gets the door's URL and the token its `secret`
+/// step saved in `/in/run.json`, and no part of the real key in its request, its environment or any of its files.
+#[tokio::test(start_paused = true)]
+async fn the_agents_run_file_names_the_door_and_the_token_not_the_key() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"inputs": {"notes.md": "Notes."}}))).await;
+    let token = token(&test, "r1").await;
+    assert_eq!(run_file(&fake).door, Some(DoorAccess::new("http://door:8080", token.as_str())));
+    let agent: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    assert_eq!(agent.request.door_token, Some(token));
+    let agent_json = test.state_json(&container(&test, "r1").await).await.unwrap();
+    assert!(!agent_json.to_string().contains(KEY), "no key in the agent's request");
+    let spec = created(&fake, &name(&test, "r1").await);
+    assert!(spec.env.values().all(|value| !value.contains(KEY)), "nor in its environment: {:?}", spec.env);
+    let copied: Vec<CopyFile> = fake
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(files),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(copied.len() >= 2, "{copied:?}");
+    assert!(copied.iter().all(|file| !String::from_utf8_lossy(&file.contents).contains(KEY)), "nor in its files");
+}
+
+/// Scenario: A request saved before the upgrade. An agent's request saved without a door token, of a `claudeCode`
+/// run, writes a run file that names no door.
+#[tokio::test(start_paused = true)]
+async fn a_request_saved_without_a_door_token_writes_no_door() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let saved = claude_code(json!({}));
+    let resolved = catalog().resolve(&saved, &author()).unwrap();
+    let mut request = ContainerRequest::new(saved, resolved);
+    request.door_token = Some("dropped".into());
+    let mut request = serde_json::to_value(request).unwrap();
+    assert_eq!(request.as_object_mut().unwrap().remove("doorToken"), Some(json!("dropped")));
+    let request: ContainerRequest = serde_json::from_value(request).unwrap();
+    assert_eq!(request.door_token, None);
+
+    let job = Container::<Job>::named("old");
+    test.create(&job, &ContainerState::new(request)).await;
+    let to = ActorAddress::parse("nobody.home/x").unwrap();
+    test.send(&job, ContainerMsg::Start { to, message_type: "Ended".into(), progress_type: None }).await;
+    test.run_until_idle().await;
+    let file = run_file(&fake);
+    assert!(matches!(file.harness, HarnessSpec::ClaudeCode { .. }), "{file:?}");
+    assert_eq!(file.door, None);
 }
 
 /// Creates the run `key` of `spec` whose journal holds the steps `journal`, and runs it until it waits.
@@ -1241,6 +1298,7 @@ async fn a_command_run_has_no_door() {
         start(&test, "r1", spec(json!({}))).await;
         let name = name(&test, "r1").await;
         assert_eq!(creates(&fake), 1, "the agent alone");
+        assert_eq!(run_file(&fake).door, None);
         finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
         assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
         assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);

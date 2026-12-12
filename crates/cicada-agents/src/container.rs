@@ -31,6 +31,9 @@ pub const RUN_LABEL: &str = "cicada.agent-run";
 /// The name of an agent container on its run's network.
 const AGENT_ALIAS: &str = "agent";
 
+/// The URL of a run's door on its run's network, as the agent's run file names it.
+const DOOR_URL: &str = "http://door:8080";
+
 /// The most entries of an agent container's `/out` that its copy keeps.
 const OUTPUT_FILES: u32 = 1000;
 
@@ -56,12 +59,17 @@ pub struct ContainerRequest {
     /// keeps no network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<RunNetwork>,
+    /// The run token of the run's door, which the agent's run file names with the door at `http://door:8080`; none
+    /// for a run without a door, or a request saved before 0.37.0, whose Claude Code starts without one. The agent
+    /// gets no part of the real key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_token: Option<String>,
 }
 
 impl ContainerRequest {
-    /// The container of `spec`, resolved as `resolved`, on no network.
+    /// The container of `spec`, resolved as `resolved`, on no network and without a door.
     pub fn new(spec: RunSpec, resolved: Resolved) -> Self {
-        ContainerRequest { spec, resolved, network: None }
+        ContainerRequest { spec, resolved, network: None, door_token: None }
     }
 }
 
@@ -117,7 +125,8 @@ pub(crate) fn pull_policy(pull: Pull) -> PullPolicy {
 ///
 /// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
 /// mount's target, and whose Claude Code runs the model of [`Resolved::llm`](crate::Resolved::llm) (the spec's for a
-/// request without one); `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's
+/// request without one), and which names the run's door, `http://door:8080`, with the request's
+/// [`door_token`](ContainerRequest::door_token) when it has one; `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's
 /// text. Its outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits'
 /// `outputBytes` bytes; for a run that asks for changes 1002 entries and `outputBytes` plus the patch's `maxBytes` (a
 /// quarter of `outputBytes`) plus 64 KiB, so the patch and `end.json` fit when the agent's own files keep within the
@@ -222,6 +231,9 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         }
         if spec.changes {
             run_file = run_file.changes(changes_max_bytes(&request.resolved));
+        }
+        if let Some(token) = &request.door_token {
+            run_file = run_file.door(DOOR_URL, token);
         }
         let run_json = serde_json::to_vec(&run_file).map_err(|e| format!("run.json does not encode: {e}"))?;
         let mut inputs = Inputs::default();

@@ -456,7 +456,8 @@ impl<R: Runs> AgentRuns<R> {
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a
 /// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, and
 /// goes on without waiting for it to be up. `start` creates the container as the run's child, pinned so too, on the
-/// run's own network, named after the container with `-net`; and `end` waits for its end, at most the time limit plus
+/// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
+/// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at most the time limit plus
 /// [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door, `doorStop` stops the door
 /// and `doorEnd` waits for its end at most 2 minutes, going on without it. `read` reads `/out/end.json` and
 /// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
@@ -706,7 +707,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let outputs = format!("{}{}", self.prefix, setup.container);
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         let mut door = None;
-        if let (Some(llm), Some(token)) = (door_llm, token) {
+        if let (Some(llm), Some(token)) = (door_llm, token.clone()) {
             let initial = ContainerState::new(DoorRequest::new(network.clone(), token, llm, resolved.limits.time));
             let door_container = Self::door(&setup);
             let mut target = Target::child(&door_container, &initial);
@@ -718,6 +719,8 @@ impl<R: Runs> Flow for AgentRun<R> {
         let container = Self::container(&setup);
         let mut container_request = ContainerRequest::new(request.spec.clone(), resolved);
         container_request.network = Some(network);
+        // The token the `secret` step saved, so every replay sends the same; the agent never gets the key.
+        container_request.door_token = token;
         let initial = ContainerState::new(container_request);
         let mut target = Target::child(&container, &initial);
         if let Some(node) = node {

@@ -15,7 +15,7 @@ section). Follow `design.md`; the specs are `specs/sandbox-runner` and `specs/ag
   `CLAUDE_CODE_OAUTH_TOKEN` removed; a `command` run gets none of it. Verify: in `tests/runner.rs`, a program that
   prints its environment sees the door's URL and token, not the runner's own key variables; "A command run with a
   door".
-- [ ] 3. **The agent's request.** Decision 2: `doorToken` in `AgentContainer`'s request, filled by the `start` step
+- [x] 3. **The agent's request.** Decision 2: `doorToken` in `AgentContainer`'s request, filled by the `start` step
   from the `secret` step's token; `inputs` writes `DoorAccess` with `http://door:8080`. The contract snapshots are
   regenerated (`CICADA_UPDATE_CONTRACTS=true`; `AGENTS_VERSION` already rose in 0.37.0). Verify, on virtual time with
   the fake runtime: "The run file names the door" with a replay, "A request saved before the upgrade", no key in the

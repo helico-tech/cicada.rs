@@ -175,6 +175,13 @@
       "ContainerRequest": {
         "description": "What one agent container runs: the run's spec and what the policy resolved it into. It is the request of\n[`AgentContainer`], kept in the container actor's state, from which each create builds the container.",
         "properties": {
+          "doorToken": {
+            "description": "The run token of the run's door, which the agent's run file names with the door at `http://door:8080`; none\nfor a run without a door, or a request saved before 0.37.0, whose Claude Code starts without one. The agent\ngets no part of the real key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "network": {
             "anyOf": [
               {
