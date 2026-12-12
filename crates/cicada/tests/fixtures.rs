@@ -1,12 +1,11 @@
 //! The portable fixtures in `fixtures/` (ADR 0047, spec `conformance-fixtures`) against the implementation, through
-//! public APIs only: canonical text and hashes, contract hashes, and the lease bodies. The expectations are reviewed
-//! literals; no variable rewrites them, so a change of the implementation or a dependency that changes a covered
-//! output fails here.
+//! public APIs only: canonical text and hashes, child keys, contract hashes, and the lease bodies. The expectations are
+//! reviewed literals; no variable rewrites them, so a change of the implementation or a dependency that changes a
+//! covered output fails here.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use cicada::WatchTarget;
 use cicada::api::leases::{
     CompleteTurnRequest, CompleteTurnResponse, ControlEffectView, LeaseTurnsRequest, LeaseTurnsResponse,
     ReleaseTurnRequest, RenewTurnRequest, RenewTurnResponse, StateReportView, TurnMessageView, TurnOutcomeView,
@@ -18,6 +17,7 @@ use cicada::retention::{Keep, Retention};
 use cicada::retry::{Backoff, RetryPolicy};
 use cicada::runtime::{CompleteTurnResult, LeaseTurnsResult, RenewTurnResult, TurnReport};
 use cicada::watch::FailureCause;
+use cicada::{ActorAddress, WatchTarget};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -122,6 +122,30 @@ fn every_invalid_canonical_input_is_refused_by_the_parser() {
     }
     let valid = names(cases(&file, "valid"));
     assert!(valid.is_disjoint(&present), "a name is both valid and invalid");
+}
+
+/// actor-addressing, Scenario: The fixtures hold the rule (ADR 0099).
+#[test]
+fn every_child_key_case_gives_its_key_from_its_canonical_address_and_child_name() {
+    let file = fixture("canonical.json");
+    let child_keys = cases(&file, "childKeys");
+    for case in child_keys {
+        let name = &case["name"];
+        let address = ActorAddress::parse(text(case, "address")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(address.as_str(), text(case, "address"), "{name}: the address is canonical");
+        assert_eq!(address.child_key(text(case, "child")), text(case, "key"), "{name}: key");
+    }
+    let present = names(child_keys);
+    for required in [
+        "ascii-child",
+        "empty-child",
+        "child-with-slash",
+        "child-with-nul",
+        "non-ascii-child",
+        "percent-encoded-address",
+    ] {
+        assert!(present.contains(required), "canonical.json lacks the child key case {required}");
+    }
 }
 
 /// type-registry, Scenario: Hash inputs and descriptions.
@@ -529,6 +553,7 @@ fn the_fixtures_are_five_format_1_files_with_unique_names_and_resolving_referenc
     let canonical = fixture("canonical.json");
     cases(&canonical, "valid");
     cases(&canonical, "invalid");
+    cases(&canonical, "childKeys");
     cases(&fixture("contracts.json"), "cases");
     let leases = fixture("leases.json");
     let status = fixture("status.json");

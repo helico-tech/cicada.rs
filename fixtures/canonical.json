@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "about": "Canonical JSON text and its SHA-256 (ADR 0047). Each input is JSON text in a string: parse it with a JSON parser that keeps the integer/float distinction and the full range of i64 and u64, then print it canonically. A valid case gives the exact canonical text and the hash of its UTF-8 bytes; an invalid case is JSON the baseline parser refuses.",
+  "about": "Canonical JSON text and its SHA-256 (ADR 0047). Each input is JSON text in a string: parse it with a JSON parser that keeps the integer/float distinction and the full range of i64 and u64, then print it canonically. A valid case gives the exact canonical text and the hash of its UTF-8 bytes; an invalid case is JSON the baseline parser refuses. A childKeys case gives the key of ActorAddress::child_key (ADR 0099): the first 60 bits of SHA-256 over the UTF-8 bytes of the canonical address text, one 0x00 byte and the UTF-8 bytes of the child name, as 12 characters of lower-case base32 (abcdefghijklmnopqrstuvwxyz234567), most significant bits first. Its address is canonical text; a port hashes the canonical form (parse the address, then print it as ActorAddress does).",
   "baseline": {
     "serde_json": "1.0.151",
     "serde_json_features": [
@@ -453,6 +453,50 @@
     {
       "name": "uppercase-literal",
       "input": "True"
+    }
+  ],
+  "childKeys": [
+    {
+      "name": "ascii-child",
+      "address": "runs.run/monorepo-5924",
+      "child": "triage-3",
+      "key": "ybstdfenyfhm"
+    },
+    {
+      "name": "empty-child",
+      "address": "runs.run/monorepo-5924",
+      "child": "",
+      "key": "jvskner7oiep"
+    },
+    {
+      "name": "child-with-slash",
+      "address": "runs.run/monorepo-5924",
+      "child": "fetch/main",
+      "key": "javr3y54m4eb"
+    },
+    {
+      "name": "child-with-nul",
+      "address": "runs.run/monorepo-5924",
+      "child": "a\u0000b",
+      "key": "ejyh2jbllykl"
+    },
+    {
+      "name": "non-ascii-child",
+      "address": "runs.run/monorepo-5924",
+      "child": "bevinding-\u00fc-\u2713",
+      "key": "ob6txgzrem7w"
+    },
+    {
+      "name": "percent-encoded-address",
+      "address": "users.user/jan%40example.com",
+      "child": "triage-3",
+      "key": "suibwpeukhlj"
+    },
+    {
+      "name": "singleton-parent",
+      "address": "cleanup/_",
+      "child": "triage-3",
+      "key": "ghynv5m3o3vu"
     }
   ]
 }
