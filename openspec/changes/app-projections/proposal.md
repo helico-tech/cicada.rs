@@ -72,7 +72,7 @@ the commit (T2), and that the rows of a removed actor go with it (H1).
 
 ## Order
 
-After `agent-run`. Before `projection-api`.
+After `sandbox-changes`. Before `projection-api`.
 
 ## Impact
 

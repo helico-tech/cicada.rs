@@ -7,30 +7,29 @@ and leaves its results in a fixed place, so any image with the agent program and
 
 ## What Changes
 
-- The binary `cicada-sandbox` with two commands: `run` and `mcp`.
+- The binary `cicada-sandbox` with its first command, `run` (`mcp` follows in `sandbox-mcp`).
 - `run` reads `/in/run.json`; checks out a Git commit from a read-only mount into `/work` when the spec names one;
   writes the instructions and skills where the agent program reads them; for Claude Code, writes its settings (no
-  permission prompts, `--setting-sources user`, the local MCP server `cicada`, non-essential traffic off); runs the
+  permission prompts, `--setting-sources user`, non-essential traffic off); runs the
   harness; writes each event as one JSON line on stdout and every event whole to `/out/transcript.jsonl`; keeps the
   agent program's session file in `/out`; checks `/out/result.json` against the schema; exits.
-- `mcp` is the local MCP server: `submit_result` (checks against the schema and writes `/out/result.json`),
-  `report_progress` and `add_artifact`.
 - A documented Dockerfile stage that builds the binary from the same tag.
 
-## To decide
+## Decided
 
-- The size cap of a stdout line, and how a cut payload is marked.
-- Where Claude Code reads skills, and how a repository's `CLAUDE.md` comes in.
-- When the spec asks for it: a Git bundle and a patch of the changes in `/work`, here or later.
+In `design.md`: the line cap and the `cut` mark; Claude Code's own config folder for instructions and skills, and the
+checkout's `CLAUDE.md`; split on 2026-12-12: the MCP server is `sandbox-mcp`, the Git bundle and patch
+`sandbox-changes` (after `agent-run`).
 
 ## Out of scope
 
 - The door and everything that reaches outside: `sandbox-door-llm`, `sandbox-door-egress`, `sandbox-door-mcp`.
 - Inputs by reference: `agent-inputs`.
+- The built-in MCP tools: `sandbox-mcp`. The changes in `/work` as a bundle and a patch: `sandbox-changes`.
 
 ## Order
 
-After `sandbox-events`. Before `agent-run`.
+After `sandbox-events`. Before `sandbox-mcp`.
 
 ## Impact
 

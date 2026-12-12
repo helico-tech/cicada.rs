@@ -34,7 +34,7 @@ from this change on; agent runs that need the LLM wait for `sandbox-door-llm`.
 
 ## Order
 
-After `sandbox-runner`. Before `app-projections`.
+After `sandbox-mcp`. Before `sandbox-changes`.
 
 ## Impact
 
