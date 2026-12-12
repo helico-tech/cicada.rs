@@ -301,10 +301,16 @@ async fn the_key_is_swapped_and_the_token_never_sent_on() {
         .await
         .unwrap();
     assert_eq!(bearer.status(), StatusCode::OK);
+    let plain = post_raw(&door, "/v1/messages", &[("content-type", "text/plain")], request().to_string().into()).await;
+    assert_eq!(plain.status, StatusCode::OK);
     let seen = upstream.seen();
-    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.len(), 3);
     for seen in seen {
         assert_eq!(seen.headers["x-api-key"], KEY);
+        // The door encodes the body itself, whatever the client called it: the bearer request had no content-type,
+        // the last one a second line of text/plain.
+        let types: Vec<_> = seen.headers.get_all("content-type").iter().collect();
+        assert_eq!(types, ["application/json"]);
         assert!(seen.headers.get("authorization").is_none());
         for (name, value) in &seen.headers {
             assert!(!value.as_bytes().windows(TOKEN.len()).any(|part| part == TOKEN.as_bytes()), "{name}");
@@ -315,24 +321,25 @@ async fn the_key_is_swapped_and_the_token_never_sent_on() {
 
 #[tokio::test]
 async fn another_token_or_none_is_401_and_sends_nothing() {
-    let upstream = Upstream::json().await;
-    let door = serve(config(&upstream.url)).await;
-    for headers in [vec![("x-api-key", "another")], vec![("authorization", "Bearer another")], vec![]] {
-        let mut request =
-            reqwest::Client::new().post(format!("{}/v1/messages", door.url)).header("anthropic-version", "2023-06-01");
-        for (name, value) in headers {
-            request = request.header(name, value);
+    for path in ENDPOINTS {
+        let upstream = Upstream::json().await;
+        let door = serve(config(&upstream.url)).await;
+        for headers in [vec![("x-api-key", "another")], vec![("authorization", "Bearer another")], vec![]] {
+            let mut request =
+                reqwest::Client::new().post(format!("{}{path}", door.url)).header("anthropic-version", "2023-06-01");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            let response = request.body(self::request().to_string()).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["type"], "authentication_error");
         }
-        let response = request.body(self::request().to_string()).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        let body: Value = response.json().await.unwrap();
-        assert_eq!(body["error"]["type"], "authentication_error");
+        // The token right on one credential header and wrong on another.
+        let answer = post_raw(&door, path, &[("authorization", "Bearer another")], request().to_string().into()).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert!(upstream.seen().is_empty(), "{path}");
     }
-    // The token right on one credential header and wrong on another.
-    let answer =
-        post_raw(&door, "/v1/messages", &[("authorization", "Bearer another")], request().to_string().into()).await;
-    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
-    assert!(upstream.seen().is_empty());
 }
 
 #[tokio::test]
@@ -395,30 +402,43 @@ async fn an_unlisted_beta_on_a_second_line_is_refused() {
 }
 
 #[tokio::test]
-async fn another_anthropic_version_is_refused() {
-    let upstream = Upstream::json().await;
-    let door = serve(config(&upstream.url)).await;
-    let answer =
-        post_raw(&door, "/v1/messages", &[("anthropic-version", "2024-01-01")], request().to_string().into()).await;
-    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
-    assert!(answer.body.contains("2024-01-01"));
-    assert!(upstream.seen().is_empty());
+async fn another_anthropic_version_or_none_is_refused() {
+    for path in ENDPOINTS {
+        let upstream = Upstream::json().await;
+        let door = serve(config(&upstream.url)).await;
+        // A second line with another version.
+        let answer = post_raw(&door, path, &[("anthropic-version", "2024-01-01")], request().to_string().into()).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}: {}", answer.body);
+        assert!(answer.body.contains("2024-01-01"));
+        let without = reqwest::Client::new()
+            .post(format!("{}{path}", door.url))
+            .header("x-api-key", TOKEN)
+            .body(request().to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(without.status(), StatusCode::FORBIDDEN, "{path}");
+        assert!(without.text().await.unwrap().contains("anthropic-version"));
+        assert!(upstream.seen().is_empty(), "{path}");
+    }
 }
 
 #[tokio::test]
 async fn a_redirect_is_not_followed() {
-    let elsewhere = Upstream::json().await;
-    let location = format!("{}/v1/messages", elsewhere.url);
-    let upstream = Upstream::start(move || {
-        Response::builder().status(307).header("location", location.clone()).body(Body::empty()).unwrap()
-    })
-    .await;
-    let door = serve(config(&upstream.url)).await;
-    let answer = post(&door, "/v1/messages", &request()).await;
-    assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT);
-    assert!(answer.headers.get("location").is_none());
-    assert_eq!(upstream.seen().len(), 1);
-    assert!(elsewhere.seen().is_empty(), "the key went to another host");
+    for path in ENDPOINTS {
+        let elsewhere = Upstream::json().await;
+        let location = format!("{}{path}", elsewhere.url);
+        let upstream = Upstream::start(move || {
+            Response::builder().status(307).header("location", location.clone()).body(Body::empty()).unwrap()
+        })
+        .await;
+        let door = serve(config(&upstream.url)).await;
+        let answer = post(&door, path, &request()).await;
+        assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT, "{path}");
+        assert!(answer.headers.get("location").is_none());
+        assert_eq!(upstream.seen().len(), 1);
+        assert!(elsewhere.seen().is_empty(), "{path}: the key went to another host");
+    }
 }
 
 // ---- What passes ----
@@ -712,7 +732,12 @@ fn free_address() -> SocketAddr {
 }
 
 fn start_door(input: &Path, listen: &str) -> Child {
-    std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"))
+    start_door_with(input, listen, |_| {})
+}
+
+fn start_door_with(input: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Child {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
+    command
         .args(["door", "--in"])
         .arg(input)
         .args(["--out"])
@@ -720,9 +745,67 @@ fn start_door(input: &Path, listen: &str) -> Child {
         .args(["--listen", listen])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    configure(&mut command);
+    command.spawn().unwrap()
+}
+
+/// Posts a small request with `model` to the door at `address`: its status.
+async fn post_model(address: SocketAddr, model: &str) -> StatusCode {
+    let mut body = request();
+    body["model"] = json!(model);
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/messages"))
+        .header("x-api-key", TOKEN)
+        .header("anthropic-version", "2023-06-01")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    response.status()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_in_the_environment_is_ignored() {
+    let upstream = Upstream::json().await;
+    let proxy = Upstream::json().await;
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config(&upstream.url));
+    let address = free_address();
+    let child = start_door_with(input.path(), &address.to_string(), |command| {
+        for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &proxy.url);
+        }
+        command.env_remove("NO_PROXY").env_remove("no_proxy");
+    });
+    wait_ready(address).await;
+    assert_eq!(post_model(address, OPUS).await, StatusCode::OK);
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(upstream.seen().len(), 1);
+    assert!(proxy.seen().is_empty(), "the request went through the proxy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_without_a_price_is_logged_escaped_and_cut() {
+    let upstream = Upstream::json().await;
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config(&upstream.url));
+    let address = free_address();
+    let child = start_door(input.path(), &address.to_string());
+    wait_ready(address).await;
+    let model = format!("evil\ncicada-sandbox door: POST /v1/messages forged 200\n{}", "x".repeat(100_000));
+    assert_eq!(post_model(address, &model).await, StatusCode::FORBIDDEN);
+    assert_eq!(post_model(address, OPUS).await, StatusCode::OK);
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert!(lines.iter().all(|line| line.len() < 200), "{stderr}");
+    assert!(!lines.iter().any(|line| line.starts_with("cicada-sandbox door: POST /v1/messages forged")), "{stderr}");
+    assert!(stderr.contains(r#"POST /v1/messages "evil\ncicada-sandbox door: POST"#), "{stderr}");
+    assert!(stderr.contains(&format!("POST /v1/messages {OPUS} 200")), "{stderr}");
 }
 
 /// Waits for `child` to end within `limit`: its exit code and stderr.

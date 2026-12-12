@@ -143,9 +143,9 @@ node declares a projection**: a node of an earlier version deletes an actor with
   per model, `Price`, whose keys are the models it lets through) and the real key, and exits 2 before it listens on
   bad input or a port in use. `GET /ready` answers 204; on SIGTERM it stops accepting, waits up to 5 seconds and exits
   0. It serves `POST /v1/messages` and `POST /v1/messages/count_tokens` (no query, or `beta=true`) behind the run
-  token (`x-api-key` or `Authorization: Bearer`), sends on only `content-type`, `accept`, `anthropic-version`
-  (`2023-06-01` only), the checked betas as one `anthropic-beta`, `user-agent` and `x-app`, with the real key as
-  `x-api-key`, follows no redirect, and passes the answer through as it streams with `content-type`, `request-id`,
+  token (`x-api-key` or `Authorization: Bearer`), sends on only `accept`, `anthropic-version` (`2023-06-01` only),
+  the checked betas as one `anthropic-beta`, `user-agent` and `x-app`, with `content-type: application/json` and the
+  real key as `x-api-key`, follows no redirect, uses no proxy of the environment, and passes the answer through as it streams with `content-type`, `request-id`,
   `retry-after` and `x-should-retry`; an upstream it cannot reach is 502 `api_error`. It answers 401 without the token,
   404 on another endpoint, 413 over 32 MiB, 400 for a body that is not a JSON object, and 403 `permission_error`,
   naming the rule, for a model without a price, an unlisted beta, a top-level field, message key, role, content block

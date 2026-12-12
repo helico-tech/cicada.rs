@@ -10,7 +10,7 @@ file), and behind the new default feature `door` the server, `Door::open(input)`
 shutdown)`. No run starts the door yet: `sandbox-door-llm` runs it in a run, with its network, image and secret; what
 it costs (usage, budget, `/out/usage.json`) is `sandbox-door-budget`. Nothing breaks: `cicada-agents` keeps
 `default-features = false` and builds neither the door nor an HTTP stack through it. Proven by
-`crates/cicada-sandbox/tests/door.rs` (31 tests: in-process before a fake upstream, and the binary for its start and
+`crates/cicada-sandbox/tests/door.rs` (33 tests: in-process before a fake upstream, and the binary for its start and
 stop) and the doc example of `src/door/mod.rs`. No guarantee row changes. No guide has a user for the door yet; items 3
 and 4 are for the agents guide once `sandbox-door-llm` lands.
 
@@ -41,9 +41,10 @@ lists allow, and passes the answer through as it streams. Its HTTP server and cl
   other path or method is 404; every request but `GET /ready` needs the run token first (401).
 - The token: as `x-api-key` or `Authorization: Bearer`; every credential header present must carry it. The upstream
   gets the real key as `x-api-key` and never the token.
-- Headers sent on: `content-type`, `accept`, `anthropic-version` (only `2023-06-01`, else 403), `user-agent`, `x-app`,
-  and one `anthropic-beta` with the betas read from every line, each of them in the config's `betas` (else 403). No
-  other header, and no redirect is followed.
+- Headers sent on: `accept`, `anthropic-version` (only `2023-06-01`; another one, on any line, or none is 403),
+  `user-agent`, `x-app`, and one `anthropic-beta` with the betas read from every line, each of them in the config's
+  `betas` (else 403). `content-type` is always `application/json`, as the door encodes the body itself. No other
+  header; no redirect is followed, and no proxy of the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) is used.
 - The body: at most 32 MiB (413 `request_too_large`), a JSON object (else 400 `invalid_request_error`). Then 403
   `permission_error`, naming the rule, for:
   - a top-level field other than `model`, `messages`, `system`, `max_tokens`, `metadata`, `stop_sequences`, `stream`,
@@ -70,9 +71,10 @@ lists allow, and passes the answer through as it streams. Its HTTP server and cl
   `keyFile` (relative, below `/in`; its trailing whitespace trimmed), `serverTools` and `betas` (none by default),
   `prices` per model with `input`, `output`, `cacheWrite5m`, `cacheWrite1h`, `cacheRead` (USD per million tokens),
   `serverToolRequest` (USD per request) and `contextTokens`. An unknown field, no model, a negative rate, a missing
-  `contextTokens`, an empty token or key, an empty server-tool prefix, a bad URL or a port in use exit 2 before it
-  listens, the cause on stderr. One log line per request on stderr: method, path, model, status; never a body, the
-  token or the key.
+  `contextTokens` or one of 0, an empty token or key, an empty server-tool prefix, an empty beta or one with a comma
+  or a space, a `keyFile` outside `/in`, a bad URL or a port in use exit 2 before it listens, the cause on stderr.
+- One log line per request on stderr: method, path, model, status; never a body, the token or the key. A model
+  without a price is logged escaped and cut to 64 characters, so a request cannot write lines into the log.
 
 **Caveats.** The lists of block keys come from the API reference with the betas the pinned Claude Code sends, answer
 keys included; `sandbox-door-llm` checks them against a run with the real API, and a key that is new fails with its
@@ -95,7 +97,7 @@ None.
 
 Proposed text only; no protected file changed, no prose written yet. Checks run, all passing: `cargo fmt --all
 --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox --all-targets
---all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features` (door 31, runner 41, the rest 72);
+--all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features` (door 33, runner 41, the rest 72);
 `cargo test -p cicada-agents`; `cargo test --workspace` (5,180 passed, PostgreSQL tests skipped);
 `scripts/ci/feature-builds.sh`; `scripts/ci/dependency-trees.sh`; `cargo test -p cicada-examples --test docs`;
 `openspec validate sandbox-door --strict`; `docker build --target sandbox -f images/agent/Dockerfile .` (aws-lc-sys

@@ -25,10 +25,13 @@ use super::{DOOR_FILE, DoorFile, MAX_BODY, rules};
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
 
-/// The request headers sent on as they came; `anthropic-beta` is sent as one header of the betas checked, and
-/// `x-api-key` is the real key.
-const REQUEST_HEADERS: [HeaderName; 5] =
-    [CONTENT_TYPE, ACCEPT, HeaderName::from_static("anthropic-version"), USER_AGENT, HeaderName::from_static("x-app")];
+/// The request headers sent on as they came; `content-type` is `application/json`, as the door encodes the body
+/// itself, `anthropic-beta` is sent as one header of the betas checked, and `x-api-key` is the real key.
+const REQUEST_HEADERS: [HeaderName; 4] =
+    [ACCEPT, HeaderName::from_static("anthropic-version"), USER_AGENT, HeaderName::from_static("x-app")];
+
+/// The most characters of a model without a price in the log line, which shows it escaped.
+const LOGGED_MODEL_CHARS: usize = 64;
 
 /// The answer's headers sent back: the SDK reads a body by its `content-type`, and Claude Code's retries read the
 /// last two. Hop-by-hop headers and `content-length` stay behind, as the door frames the body itself.
@@ -87,6 +90,8 @@ impl Door {
         key.set_sensitive(true);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // No proxy from the environment: the key goes to the upstream's host only.
+            .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
             .tcp_keepalive(KEEP_ALIVE)
             .build()
@@ -171,7 +176,12 @@ async fn handle(State(door): State<Door>, request: Request) -> Response {
         return StatusCode::NO_CONTENT.into_response();
     }
     let (response, model) = answer(&door, request).await;
-    let model = model.as_deref().unwrap_or("-");
+    let model = match model {
+        // A model the client chose freely is escaped and cut, so it cannot write lines or bulk into the log.
+        Some(model) if door.inner.file.prices.contains_key(&model) => model,
+        Some(model) => format!("{:?}", model.chars().take(LOGGED_MODEL_CHARS).collect::<String>()),
+        None => "-".to_owned(),
+    };
     eprintln!("cicada-sandbox door: {method} {path} {model} {}", response.status().as_u16());
     response
 }
@@ -234,6 +244,7 @@ async fn forward(
         url.push_str(query);
     }
     let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     for name in &REQUEST_HEADERS {
         for value in received.get_all(name) {
             headers.append(name, value.clone());
