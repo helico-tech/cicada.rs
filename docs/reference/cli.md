@@ -69,23 +69,25 @@ List or show resources
 Usage: cicada get [OPTIONS] <COMMAND>
 
 Commands:
-  actors    Actor addresses under a prefix
-  actor     One actor
-  children  The direct children of one actor, in address order: the actors its turns created as children
-  tree      One actor and every actor under it, as a tree
-  mailbox   The pending messages of one actor, in delivery order
-  messages  The pending messages of every actor under a prefix
-  message   One message: pending, running or finished
-  caused    The messages sent by the turn that handled a message
-  outcomes  Finished messages
-  turns     The turns running now
-  turn      The turn running now on one actor
-  nodes     Every node
-  node      One node
-  types     Every registered type
-  type      One registered type
-  watches   The stored watches, in the order of target and watcher
-  help      Print this message or the help of the given subcommand(s)
+  actors       Actor addresses under a prefix
+  actor        One actor
+  children     The direct children of one actor, in address order: the actors its turns created as children
+  tree         One actor and every actor under it, as a tree
+  mailbox      The pending messages of one actor, in delivery order
+  messages     The pending messages of every actor under a prefix
+  message      One message: pending, running or finished
+  caused       The messages sent by the turn that handled a message
+  outcomes     Finished messages
+  turns        The turns running now
+  turn         The turn running now on one actor
+  nodes        Every node
+  node         One node
+  types        Every registered type
+  type         One registered type
+  projections  The projections the server declares, with their state on that server
+  rows         The rows of one projection, in its order: `ord`, then source and key
+  watches      The stored watches, in the order of target and watcher
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -732,6 +734,94 @@ Arguments:
           The type name
 
 Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get projections`
+
+```text
+The projections the server declares, with their state on that server
+
+Usage: cicada get projections [OPTIONS]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get rows`
+
+```text
+The rows of one projection, in its order: `ord`, then source and key.
+
+A row is printed as one line of JSON; `-o json` gives the items with their rows. A page of a version that is still being built adds a line on standard error. With `--all`, a newer version completing between two pages fails the command: run it again.
+
+Usage: cicada get rows [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          The projection's name
+
+Options:
+      --filter <FIELD=VALUE>
+          Only rows whose field is the value, `FIELD=VALUE` split at the first `=`; repeat it for more, all of which must match, each field once. The field must be one of the projection's filters
+
+      --desc
+          The rows in the reverse order
+
+      --limit <LIMIT>
+          Items per page (1..1000)
+          
+          [default: 100]
+
+      --all
+          Follow the cursor to the last page
+
   -h, --help
           Print help (see a summary with '-h')
 

@@ -14,6 +14,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::prelude::*;
+use cicada::projection::{Projection, Rows, SourceActor};
 use cicada::runtime::{ActorSystemBuilder, NodeConfig};
 use cicada_app::{App, AppError, Env, Exit};
 use cicada_axum::actor_api;
@@ -1536,4 +1537,100 @@ async fn bad_log_directives_do_not_refuse_an_operator_or_host_command() {
     run(host.log_default("myapp=loud"), &no_config(), &["myapp", "run", "task.toml"]).await.unwrap();
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert!(run(app(), &no_config(), &["myapp", "serve", "--help"]).await.is_ok(), "nor the help");
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct BalanceRow {
+    band: String,
+    balance: i64,
+}
+
+/// One row per account, at its balance, in the band `high` from 10 on.
+struct Balances;
+
+impl Projection for Balances {
+    const NAME: &'static str = "balances";
+    const VERSION: u32 = 1;
+    const FILTERS: &'static [&'static str] = &["band"];
+    type Row = BalanceRow;
+
+    fn sources(&self) -> &[&str] {
+        &["account"]
+    }
+
+    async fn rows(&self, actor: &SourceActor) -> Result<Rows<BalanceRow>, HandlerError> {
+        let AccountState { balance } = serde_json::from_value(actor.state.clone())?;
+        let band = if balance >= 10 { "high" } else { "low" };
+        Ok(Rows::new().row("balance", balance, BalanceRow { band: band.into(), balance }))
+    }
+}
+
+/// A node hosting `account` and declaring `balances`, behind `wrap`, with the accounts `b:1` to `b:5` at the balances
+/// 1, 3, 10, 12 and 20; its base URL, once their rows are there.
+async fn projection_server(wrap: impl FnOnce(Router) -> Router) -> String {
+    let s = server_hosting(|node| node.host(AccountActor).project(Balances), wrap).await;
+    for (id, balance) in [(1, 1), (2, 3), (3, 10), (4, 12), (5, 20)] {
+        let state = format!("{{\"balance\":{balance}}}");
+        cicada(&s, &["create", "actor", &format!("account/b:{id}"), "--state", &state]).await;
+    }
+    for _ in 0..200 {
+        if json(&s, &["get", "rows", "balances", "--all"]).await.as_array().unwrap().len() == 5 {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the rows of balances never came");
+}
+
+/// Scenario: Rows from the command line.
+#[tokio::test]
+async fn the_projections_and_their_rows_are_listed_filtered_and_paged() {
+    let s = projection_server(|app| app).await;
+    let listed = cicada(&s, &["get", "projections"]).await;
+    assert_eq!(listed.lines().next(), Some("NAME      VERSION  STATE     BEHIND  FAILING"), "{listed}");
+    assert_eq!(rows(&listed)[0].split_whitespace().take(3).collect::<Vec<_>>(), ["balances", "1", "complete"]);
+
+    let page = cicada(&s, &["get", "rows", "balances", "--filter", "band=high", "--limit", "2"]).await;
+    let expected = "SOURCE       KEY      ORD  ROW\n\
+                    account/b:3  balance  10   {\"band\":\"high\",\"balance\":10}\n\
+                    account/b:4  balance  12   {\"band\":\"high\",\"balance\":12}\n";
+    assert_eq!(page, expected);
+    let all = cicada(&s, &["get", "rows", "balances", "--filter", "band=high", "--limit", "2", "--all"]).await;
+    assert_eq!(rows(&all).len(), 3);
+    let last = cicada(&s, &["get", "rows", "balances", "--desc", "--limit", "1"]).await;
+    assert!(rows(&last)[0].starts_with("account/b:5"), "{last}");
+    let items = json(&s, &["get", "rows", "balances", "--filter", "band=low"]).await;
+    let source =
+        serde_json::json!({"source": "account/b:1", "key": "balance", "ord": 1, "row": {"band": "low", "balance": 1}});
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0], source);
+
+    let error = cicada_fails(&s, &["get", "rows", "balances", "--filter", "colour=red"]).await;
+    assert!(error.contains("declares no filter 'colour': its filters are band"), "{error}");
+    let error = cicada_fails(&s, &["get", "rows", "nosuch"]).await;
+    assert!(error.contains("projection nosuch not found"), "{error}");
+    let usage = usage_error(&["get", "rows", "balances", "--filter", "band"]).await;
+    assert!(usage.contains("--filter"), "{usage}");
+}
+
+/// Scenario: Paging through a new version.
+#[tokio::test]
+async fn get_rows_all_fails_when_the_projection_changes_versions_between_pages() {
+    // The server answers every later page as it does after a newer version completed.
+    let changed = middleware::from_fn(|request: Request, next: Next| async move {
+        let later = request.uri().path().starts_with("/projections/")
+            && request.uri().query().is_some_and(|q| q.contains("cursor="));
+        if !later {
+            return next.run(request).await;
+        }
+        let problem = serde_json::json!({
+            "type": cicada::api::problem_types::PROJECTION_VERSION_CHANGED, "title": "Projection version changed",
+            "status": 409, "detail": "read again from the first page",
+        });
+        (StatusCode::CONFLICT, [(header::CONTENT_TYPE, cicada_axum::PROBLEM_JSON)], problem.to_string()).into_response()
+    });
+    let s = projection_server(|app| app.layer(changed)).await;
+    assert_eq!(rows(&cicada(&s, &["get", "rows", "balances", "--limit", "2"]).await).len(), 2, "one page");
+    let error = cicada_fails(&s, &["get", "rows", "balances", "--limit", "2", "--all"]).await;
+    assert!(error.contains("projection balances changed versions while it was read; run the command again"), "{error}");
 }

@@ -4,11 +4,11 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use cicada::api::{BulkRequest, PageView};
+use cicada::api::{BulkRequest, PageView, ProjectedRowView, problem_types};
 use cicada::store::RemoveTypeResult;
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, SendOptions};
-use cicada_client::{ActorClient, CancelOutcome};
+use cicada_client::{ActorClient, CancelOutcome, RowsQuery};
 use serde_json::json;
 
 use crate::Env;
@@ -241,7 +241,48 @@ async fn get_command(
             list(out, format, &items.await?)
         }
         Get::Type { name } => one(out, format, &found(client.get_type(&name).await?, || format!("type {name}"))?),
+        Get::Projections => list(out, format, &client.projections().await?),
+        Get::Rows { name, filters, desc, page } => {
+            let query = filters.into_iter().fold(RowsQuery::new(), |q, (f, v)| q.filter(f, v)).limit(page.limit);
+            let query = if desc { query.descending() } else { query };
+            list(out, format, &rows(client, &name, query, page.all).await?)
+        }
     }
+}
+
+/// The rows of the projection `name` that `query` reads, of every page when `all`. The first page of a version that is
+/// not complete adds [`building`] on standard error; a `409` on a later page fails, as the pages before were of another
+/// version.
+async fn rows(client: &ActorClient, name: &str, query: RowsQuery, all: bool) -> anyhow::Result<Vec<ProjectedRowView>> {
+    let mut items = Vec::new();
+    let mut warned = false;
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = match cursor.take() {
+            Some(cursor) => client.rows(name, &query.clone().after(cursor)).await,
+            None => client.rows(name, &query).await,
+        };
+        let page = match page {
+            Err(e) if e.problem().is_some_and(|p| p.problem_type == problem_types::PROJECTION_VERSION_CHANGED) => {
+                bail!("projection {name} changed versions while it was read; run the command again")
+            }
+            page => found(page?, || format!("projection {name}"))?,
+        };
+        if !page.complete && !warned {
+            eprintln!("{}", building(name, page.version));
+            warned = true;
+        }
+        items.extend(page.items);
+        match page.next {
+            Some(next) if all => cursor = Some(next),
+            _ => return Ok(items),
+        }
+    }
+}
+
+/// The line on standard error for a page of `version` of `name` that is not complete.
+fn building(name: &str, version: u32) -> String {
+    format!("version {version} of {name} is still being built: rows may be missing")
 }
 
 async fn describe_command(
@@ -351,5 +392,16 @@ fn bulk(selection: Selection) -> BulkRequest {
         ids: (!selection.ids.is_empty()).then_some(selection.ids),
         prefix: selection.prefix,
         message_type: selection.message_type,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decision 3: the line on standard error for a page of a version still being built.
+    #[test]
+    fn a_page_not_complete_says_which_version_is_still_being_built() {
+        assert_eq!(building("runs", 2), "version 2 of runs is still being built: rows may be missing");
     }
 }

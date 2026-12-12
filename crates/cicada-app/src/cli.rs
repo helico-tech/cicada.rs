@@ -237,6 +237,27 @@ pub enum Get {
         #[arg(value_parser = type_name)]
         name: TypeName,
     },
+    /// The projections the server declares, with their state on that server.
+    Projections,
+    /// The rows of one projection, in its order: `ord`, then source and key.
+    ///
+    /// A row is printed as one line of JSON; `-o json` gives the items with their rows. A page of a version that is
+    /// still being built adds a line on standard error. With `--all`, a newer version completing between two pages
+    /// fails the command: run it again.
+    Rows {
+        /// The projection's name.
+        name: String,
+        /// Only rows whose field is the value, `FIELD=VALUE` split at the first `=`; repeat it for more, all of which
+        /// must match, each field once. The field must be one of the projection's filters.
+        #[arg(long = "filter", value_name = "FIELD=VALUE", value_parser = pair)]
+        filters: Vec<(String, String)>,
+        /// The rows in the reverse order.
+        #[arg(long)]
+        desc: bool,
+        /// Paging.
+        #[command(flatten)]
+        page: Page,
+    },
     /// The stored watches, in the order of target and watcher.
     Watches {
         /// Only the watches of this watcher, `type/key`.

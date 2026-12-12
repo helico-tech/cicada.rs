@@ -7,7 +7,7 @@ use chrono::Utc;
 use cicada::ActorAddress;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
-    RunningTurnView, StatsView, TypeView, WatchView,
+    ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView,
 };
 use cicada::time::{Timestamp, format_instant};
 use clap::ValueEnum;
@@ -352,6 +352,31 @@ impl Columns for StatsView {
             maybe_when(self.oldest_due, wide, now),
             dash(self.failed),
         ]
+    }
+}
+
+impl Columns for ProjectionView {
+    fn headers(_: bool) -> Vec<&'static str> {
+        vec!["NAME", "VERSION", "STATE", "BEHIND", "FAILING"]
+    }
+    fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.version.to_string(),
+            escaped(Some(&self.state)),
+            self.behind.to_string(),
+            self.failing.count.to_string(),
+        ]
+    }
+}
+
+/// A row as one line of JSON, which escapes every control character.
+impl Columns for ProjectedRowView {
+    fn headers(_: bool) -> Vec<&'static str> {
+        vec!["SOURCE", "KEY", "ORD", "ROW"]
+    }
+    fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
+        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), self.row.to_string()]
     }
 }
 
