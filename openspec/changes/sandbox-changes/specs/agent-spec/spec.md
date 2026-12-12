@@ -13,4 +13,4 @@ SHALL answer the parsed `changes.json` in its `RunEnd`.
 #### Scenario: The changes in the answer
 
 - **WHEN** a run that asked for changes completes with a `changes.json`
-- **THEN** its `RunEnd` holds it as `changes`
+- **THEN** its `RunEnd` holds it as `changes`, with a file the output store does not hold reported `lost`
