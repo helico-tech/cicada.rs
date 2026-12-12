@@ -6,15 +6,15 @@
 //! door's URL is not `http://<host>:<port>`, before the program starts); for Claude Code writes a config folder of the
 //! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
 //! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
-//! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key
-//! of the image's is used; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and
-//! their lowercase names at the door's proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the
-//! image's own entries of both, the loopback names and the door's host, and waits for its `GET /ready` to answer
-//! `204`, asking every 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5
-//! minutes; runs the harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of
+//! the image's is used; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their
+//! lowercase names at the door's proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the image's
+//! own entries of both, the loopback names and the door's host, and waits for its `GET /ready` to answer `204`, asking
+//! every 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the
+//! harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
 //! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
-//! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
-//! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
+//! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a partial
+//! result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
 //! `<out>/result.json` against the schema; and writes `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the
 //! program and ends as `stopped`.
 

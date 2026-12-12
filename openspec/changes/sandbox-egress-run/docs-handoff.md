@@ -32,8 +32,8 @@ Public items:
 Proven by, in `crates/cicada-agents/tests/run.rs`: `the_door_gets_the_profiles_hosts`,
 `a_run_replayed_after_its_check_gives_the_door_the_saved_hosts`, `a_host_policys_bad_profile_is_refused_with_the_cause`
 and `the_ends_egress_is_what_the_doors_proxy_did`; `a_command_spec_with_a_profile_is_refused` in `tests/spec.rs`;
-`a_read_without_egress_has_none` in `src/usage.rs`. In `crates/cicada-sandbox/tests/runner.rs`:
-`a_run_with_a_door_points_the_program_at_its_proxy`, `both_no_proxy_names_get_the_images_lists_merged` and
+`a_read_without_egress_has_none` and `a_newer_doors_unknown_fields_pass` in `src/usage.rs`. In
+`crates/cicada-sandbox/tests/runner.rs`: `a_run_with_a_door_points_the_program_at_its_proxy`, `both_no_proxy_names_get_the_images_lists_merged` and
 `a_run_without_a_door_sets_no_proxy_variable`, and `both_names_get_the_merged_list_with_loopback_and_the_door` in
 `src/runner.rs`. End to end:
 `a_runs_egress_passes_a_listed_host_only` of `AgentRunDockerTest`. The recording of the pinned Claude Code 2.1.346 is
@@ -112,3 +112,10 @@ warnings`, and with `--all-features` for `cicada-agents` and `cicada-sandbox`; `
 `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-egress-run --strict`; and
 `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest` (9 passed, 0 failed). All text above is proposed; no protected prose
 is written.
+
+Code review 2, on head `d7b183db`: passed `cargo fmt --all --check`; `cargo clippy -p cicada-sandbox -p cicada-agents
+-p cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox -p cicada-agents
+--all-features` (374 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11 passed);
+`openspec validate sandbox-egress-run --strict`; and `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest` (9 passed,
+0 failed), run again as the review changed the E2E step's expected `NO_PROXY`. Its notes changed docs and line wraps
+only.

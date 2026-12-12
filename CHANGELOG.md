@@ -34,9 +34,9 @@ new `egress`, and the trifecta rule: a run whose mounts and profile together bri
 a way out is refused (`trifecta`), for every author and harness; a mount counts as private and a profile as untrusted
 and a way out unless the catalog marks them otherwise. A Claude Code run now uses its profile: the node gives the
 door the profile's hosts, the runner points the agent's programs at the door's proxy with `HTTPS_PROXY`, `HTTP_PROXY`
-and their lowercase names, keeping loopback and the door itself in `NO_PROXY`, and turns off WebFetch's preflight, and the run's end
-counts the tunnels and the refused names (`egress`); a `command` spec with a profile is refused (`egress.harness`), as
-only a Claude Code run has a door.
+and their lowercase names, keeping loopback and the door itself in `NO_PROXY`, and turns off WebFetch's preflight, and
+the run's end counts the tunnels and the refused names (`egress`); a `command` spec with a profile is refused
+(`egress.harness`), as only a Claude Code run has a door.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -280,12 +280,12 @@ takes the spec's budget as a third argument; a caller that matches on `RunOutcom
   `HTTP_PROXY` and `http_proxy` to `http://run:<token>@<door host>:<port>`, over an image's own, and sets `NO_PROXY`
   and `no_proxy` both to one list: the image's entries of the two, merged without duplicates or empty entries, then
   `localhost`, `127.0.0.1` and `::1` when missing, then the door's host, so the agent's own local servers stay direct
-  and the calls to the door itself never go through a proxy, which the door refuses; without a door it sets none. Claude Code's `settings.json` sets
-  `skipWebFetchPreflight` in every run, as WebFetch would ask `api.anthropic.com`, which no profile may list, and
-  refuse every page without an answer. The pinned Claude Code 2.1.346 was recorded honouring both
-  (`openspec/changes/sandbox-egress-run/recording.md`). Covered by `a_run_with_a_door_points_the_program_at_its_proxy`
-  `both_no_proxy_names_get_the_images_lists_merged` and `a_run_without_a_door_sets_no_proxy_variable` in
-  `tests/runner.rs`.
+  and the calls to the door itself never go through a proxy, which the door refuses; without a door it sets none.
+  Claude Code's `settings.json` sets `skipWebFetchPreflight` in every run, as WebFetch would ask `api.anthropic.com`,
+  which no profile may list, and refuse every page without an answer. The pinned Claude Code 2.1.346 was recorded
+  honouring both (`openspec/changes/sandbox-egress-run/recording.md`). Covered by
+  `a_run_with_a_door_points_the_program_at_its_proxy`, `both_no_proxy_names_get_the_images_lists_merged` and
+  `a_run_without_a_door_sets_no_proxy_variable` in `tests/runner.rs`.
 - `e2e`: the step `a_runs_egress_passes_a_listed_host_only` of `AgentRunDockerTest` serves HTTP on the egress network
   under two names, which the test profile lists with and without `private`; the fake `claude`, whose image gains curl,
   asks for both and an unlisted name through the proxy the runner gives it: the first passes, the second is refused

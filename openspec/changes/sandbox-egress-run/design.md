@@ -53,7 +53,8 @@ the LLM upstream's host is refused at the run's check (`egress.invalid`); a Clau
 profile's hosts, without a profile none; the end's `egress` matches a `usage.json` with one, and an old journal's
 `DoorRead::Read` without it reads as none; a replay writes the same hosts. `cicada-sandbox`: with a door, the program
 sees the four proxy variables with the token, and `NO_PROXY` and `no_proxy` both the merged list of decision 3, for an
-image with only `NO_PROXY`, only `no_proxy`, both and neither; without a door, none of them; `settings.json` holds `skipWebFetchPreflight` with a door and without.
+image with only `NO_PROXY`, only `no_proxy`, both and neither; without a door, none of them; `settings.json` holds
+`skipWebFetchPreflight` with a door and without.
 E2E (`AgentRunDockerTest`): a test container on the egress network serves HTTP under two network aliases; the test
 catalog's profile lists one alias with `private` and the other without, marked `[exit]` so the trifecta rule lets it
 through with no mount; the fake `claude` (its image gains a client that can ask a proxy for a tunnel, such as `curl`)
