@@ -89,6 +89,20 @@ code 1 and `task <name> ended before the stop`, so the process supervisor restar
 the process. Two tasks with one name refuse `serve` and `worker` with exit code 2; operator commands run no task. A
 task that ignores `Stopping` is aborted at the end of the grace period; one that never yields cannot be aborted.
 
+### Projections in an app
+
+From 0.36.3 `App::new().host(SigridRepoActor).project(CodeFindings)` declares a
+[projection](core.md#projections-lists-for-a-screen). The node of `serve` and of `worker` on the store runs it, also
+under `--types none` or a `--types` that leaves the source types to other nodes; such a node runs no turns but still
+runs the projections. A worker over HTTP has no store and runs none. Every source a projection names must be a type of
+some `App::host`, or `serve` and `worker` refuse to start with exit code 2, before they open the store:
+`projection code-findings: its source x is a type that no App::host names`. Each node of the app repeats the work of
+each projection, the price of having no lease (ADR 0102). Example:
+[`crates/cicada-app/tests/projections.rs`](../../crates/cicada-app/tests/projections.rs).
+
+`serve` gives the rows to clients over [HTTP](http.md#read-projections-over-http), and the operator reads them with
+`cicada get rows` ([below](#projections-on-the-command-line)).
+
 ### Commands of the host
 
 From 0.32.0 a host adds commands of its own with `App::command(name, about, run)`, also in a binary without types: a
@@ -483,11 +497,11 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 
 | Task | Command |
 | --- | --- |
-| Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID` |
+| Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
-| Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR` |
+| Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
 | Diagnose | `get outcomes --status failed`, `get turns`, `get nodes`, `stats`, `health` |
 
 Choose a pin when creating a new instance, for example:
@@ -552,6 +566,37 @@ A usage error hides URL passwords: `postgres://u:pw@h/db` prints as `postgres://
 with a raw `'` and each address in a list. This covers only `scheme://user:password@host` in usage errors;
 other output and libpq-style settings are not scrubbed. Percent-encode `/`, `?`, `#`, `"`, `` ` `` and spaces
 in passwords, as URLs require.
+
+### Projections on the command line
+
+From 0.36.3 `get projections` lists the [projections](core.md#projections-lists-for-a-screen) the server declares,
+with their status, and `get rows NAME` reads one's rows:
+
+```text
+$ cicada get projections
+NAME           VERSION  STATE     BEHIND  FAILING
+code-findings  1        complete  0       0
+
+$ cicada get rows code-findings --filter repo=monorepo --limit 20
+SOURCE                KEY     ORD  ROW
+sigrid.repo/monorepo  f-1042  3    {"repo":"monorepo","state":"proposed"}
+```
+
+`--filter FIELD=VALUE` repeats, each field once, and every field must be one of the projection's filters. `--desc`
+reverses the order; `--limit` and `--all` page as the other listings do, and `-o json` gives the items. A malformed
+name (`Balances`, `a/b`) is a usage error before any request. A page of a version still being built prints
+`version N of NAME is still being built: rows may be missing` on standard error, in every output format. With `--all`,
+a newer version that completes between two pages fails the command: `projection NAME changed versions while it was
+read; run the command again`. The ROW column, and the STATE column of `get actors -o wide`, write DEL and the C1
+controls as JSON escapes (`\u007f`), so the cell stays JSON and no control reaches the terminal. The output is that of
+`the_projections_and_their_rows_are_listed_filtered_and_paged` in
+[`crates/cicada-app/tests/cli.rs`](../../crates/cicada-app/tests/cli.rs).
+
+`delete projection NAME` removes every stored version of a projection the server does not declare, with its rows, and
+prints `projection NAME removed: 2 versions`; with `-o json` it prints `{"name", "versions"}`, while the other `delete`
+commands ignore `-o`. It fails with `projection NAME not found` when nothing is stored, and with `projection NAME is
+declared by the server; remove it from the app on every node first`. Read [remove a
+projection](../operations.md#remove-a-projection) before you run it.
 
 ### Server and credentials
 

@@ -505,6 +505,134 @@ upgraded nodes on the same schema.
 `stop()` leaves the feed open; `Store::close()` ends it. Keep a periodic full read for separately opened SQLite stores,
 older PostgreSQL writers or manual SQL. See [HTTP changes](http.md#follow-changes-over-http) for browser consumers.
 
+### Projections: lists for a screen
+
+A screen often needs a list that no single actor holds in the right shape: one actor that becomes many rows, a list
+over several types, or rows that need a file. Reading every actor's state per request is slow (about 0.5 s at 5,000
+actors). From 0.36.3 declare a **projection** instead ([ADR 0102](../adr/0102-projections-rows-an-app-shapes.md)): a
+function from one actor of its source types to any number of rows. Cicada runs it outside the turn, soon after a commit
+changed the actor, and replaces that actor's rows in one transaction. This one lists the findings of each repository:
+
+<!-- doctest
+# async fn example(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
+# use cicada::prelude::*;
+# use serde::{Deserialize, Serialize};
+# #[derive(Serialize, Deserialize, JsonSchema)]
+# struct FindingRow { repo: String, state: String, title: String }
+# #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+# struct Finding { id: String, severity: i64, state: String, title: String }
+# #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+# struct RepoState { name: String, findings: Vec<Finding> }
+# #[derive(Debug, Clone, Serialize, Deserialize)]
+# struct SigridRepo { name: String }
+# impl ActorRef for SigridRepo { const TYPE: &'static str = "sigrid.repo"; type Message = RepoMsg; }
+# #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# enum RepoMsg { Found { finding: Finding } }
+# struct SigridRepoActor;
+# impl Actor for SigridRepoActor {
+#     type Ref = SigridRepo;
+#     type State = RepoState;
+#     async fn handle(&self, turn: &mut Turn<Self>, message: RepoMsg) -> HandlerResult {
+#         let RepoMsg::Found { finding } = message;
+#         turn.state_mut().findings.push(finding);
+#         Ok(())
+#     }
+# }
+@@26
+# let _ = page;
+# Ok(())
+# }
+-->
+```rust
+use cicada::{ActorSystem, HandlerError};
+use cicada::projection::{Projection, Rows, SourceActor};
+
+struct CodeFindings;
+
+impl Projection for CodeFindings {
+    const NAME: &'static str = "code-findings";
+    const VERSION: u32 = 1; // raise it and the rows are built again
+    const FILTERS: &'static [&'static str] = &["repo", "state"];
+    type Row = FindingRow;
+
+    fn sources(&self) -> &[&str] {
+        &["sigrid.repo"]
+    }
+
+    async fn rows(&self, repo: &SourceActor) -> Result<Rows<FindingRow>, HandlerError> {
+        let state: RepoState = serde_json::from_value(repo.state.clone())?;
+        Ok(state.findings.iter().fold(Rows::new(), |rows, f| {
+            let row = FindingRow { repo: state.name.clone(), state: f.state.clone(), title: f.title.clone() };
+            rows.row(&f.id, f.severity, row)
+        }))
+    }
+}
+
+let system = ActorSystem::builder(store).host(SigridRepoActor).project(CodeFindings).build();
+let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).page().await?;
+```
+
+`FindingRow` is a serde type with a `JsonSchema`; `RepoState` is the state of the `sigrid.repo` actor.
+`App::project` declares one in an [app](app.md#projections-in-an-app). The rules:
+
+- **Rows.** A key is unique within its actor (1 to 256 bytes; a key given twice is an error of that actor). The order
+  is one `i64`: a read sorts by `(ord, source, key)`, or the reverse with `.descending()`. An actor has at most 10,000
+  rows and 16 MiB of them, and a row at most 64 KiB.
+- **Filters.** Each name in `FILTERS` (at most 8, `[a-zA-Z][a-zA-Z0-9_]*`) is a top-level field of the row's JSON. A
+  string is its value; a missing field or `null` gives none; any other type is an error of that actor. A read filters by
+  equality only. A name that is not declared, or given twice, is `RowsError::Invalid`, whose text names the declared
+  filters.
+- **When rows change.** Soon after the commit, not in it: a read right after a send may still see the old rows, and a
+  busy actor's rows may lag by one call. A scan at start, after every `Resync` of the change feed, every 60 s and when a
+  retry fixed the last failing actor finds every actor whose rows were not made from its current snapshot. So a restart,
+  a missed hint and a new version are the same case. Deleting an actor removes its rows in the delete's transaction.
+- **The read.** `system.rows::<P>()` takes `.filter(name, value)`, `.descending()`, `.after(cursor)` and `.limit(n)`
+  (1 to 1,000, default 100); `.page()` gives a `RowsPage { version, complete, items, next }`, each item a
+  `ProjectedRow { source, key, ord, row }`. It reads the highest complete version, built by any node. While no version
+  is complete it reads `P::VERSION` as far as it is built (`complete: false`), and before the first write an empty
+  page. A read needs no declared projection, so any node can read.
+- **Raising `VERSION`.** The new version is built beside the old one, which reads serve until a scan of the new one went
+  through every actor with none failing. Completing it removes the old rows. A cursor of the old version then fails
+  with `RowsError::VersionChanged`: read again from the first page. `VERSION` only rises: a node whose version is below
+  a complete one stops and writes nothing, so roll back by raising `VERSION` again, never by lowering it. Dropping a
+  source type or changing `FILTERS` without raising `VERSION` leaves the rows already written as they are.
+- **A `Row` that changes.** A read decodes every row of the version it serves as `P::Row`: also rows older code wrote,
+  until the new version completes, and during a rolling deploy a newer complete version's rows on an older node. Give an
+  added field `#[serde(default)]`; a row that does not decode fails the page with `RowsError::Invalid`.
+- **What `rows` may read.** Every node with a store that declares the projection runs it: `serve`, `worker --store`
+  and a node that hosts no type. There is no lease; the store refuses an older result. So `rows` reads only the actor
+  and what every such node can reach: a node that cannot reach a file fails that actor for good.
+- **Errors.** An error, a panic or a time-out (60 s) of `rows`, rows the store refuses, or an actor the store reads as
+  corrupt keep that actor's old rows. It is tried again after 1 s, doubling to 5 min, with a warning in the log each
+  time. A failing actor keeps its version from completing, so the older version stays served. A store error, such as
+  a lost connection, ends the work under way, and a scan follows after the same back-off.
+- **The status.** `system.projections()` gives a `ProjectionStatus` per declared projection: its `version`, the
+  `served_version`, `state` (`Building`, `Complete` or `Stopped`), `behind` (the actors the last scan found behind),
+  `failing` with up to 10 `failing_actors` (each with its error and `next_try`), and `last_scan_at`.
+- **Connections.** A node needs one PostgreSQL connection more per declared projection; the pool warning at start
+  counts them, also on a node that hosts no type.
+
+Not provided: rows made from several actors together, sums and counts (read the rows and add them up), rows that
+outlive their actor, rows in the same commit as the actor, reading one's own write, and any order across actors. A
+screen that must show its own write at once reads the actor.
+
+**Hints of new rows.** `system.projection("code-findings")` gives the `DeclaredProjection` of a projection this node
+declares (`None` otherwise), with its `schema()`, its untyped `rows()` and its `changes()`: a stream of
+`ProjectionChange::Changed { source }` and `ProjectionChange::Resync`. The node's own runner sends them, only after the
+rows a read returns changed, so a read after a hint sees the change. Read the rows again on each item; `Resync` comes
+first. The rules are those of the [HTTP stream](http.md#follow-a-projection). Under `TestActors`, `run_until_idle`
+sends the hints of its scans, so a test can follow them on virtual time; a deleted source sends no `Changed` there.
+
+**Removing a projection.** A projection the app no longer declares keeps its rows: no node runs it and nothing removes
+it. `system.remove_projection(name)` removes every stored version of a projection this node does not declare, with its
+rows, and answers `RemoveProjectionResult::Removed { versions }`; `Declared` while this node declares it, `Absent` when
+none is stored. Remove it only after every node runs without it ([remove a
+projection](../operations.md#remove-a-projection)).
+
+Every node runs 0.36.3 or later before any node declares a projection
+([upgrade to 0.36.3](../how-to/upgrading.md#upgrade-to-0363)).
+
 ### The contract of a type
 
 `contract_of::<A>()` generates state and message schemas. Every executor that runs a type's turns has exactly the
@@ -797,6 +925,49 @@ assert!(test.failures().await.is_empty());
 
 `advance_time_by(duration)` processes work along the virtual timeline. `pending`, `outcome`, `version` and `state_json`
 inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too.
+
+**Projections.** Declare a [projection](#projections-lists-for-a-screen) on the test node as on any node.
+`run_until_idle`, and so `advance_time_by`, runs a scan of each declared projection once the turns are idle, in the
+test's task and without hints, until a scan writes no rows and completes nothing. Its count of turns does not count
+rows. Then the rows hold the state the turns left. Here `RunsList` makes one row per sync run of the reports actor:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# use cicada::HandlerError;
+# use cicada::projection::{Projection, Rows, SourceActor};
+# use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
+# use cicada_test::TestActors;
+# struct RunsList;
+# impl Projection for RunsList {
+#     const NAME: &'static str = "sync-runs";
+#     const VERSION: u32 = 1;
+#     const FILTERS: &'static [&'static str] = &[];
+#     type Row = i32;
+#     fn sources(&self) -> &[&str] { &["reports"] }
+#     async fn rows(&self, actor: &SourceActor) -> Result<Rows<i32>, HandlerError> {
+#         let state: ReportsState = serde_json::from_value(actor.state.clone())?;
+#         Ok(state.runs.iter().enumerate().fold(Rows::new(), |rows, (i, n)| rows.row(i.to_string(), i as i64, *n)))
+#     }
+# }
+@@7
+# Ok(())
+# }
+-->
+```rust
+let test = TestActors::builder().with(|node| node.host(ReportsActor).project(RunsList)).build().await?;
+let reports = Reports { tenant: "acme".into() };
+test.create(&reports, &ReportsState::default()).await;
+test.send(&reports, ReportsMsg::SyncFinished { imported: 5 }).await;
+test.run_until_idle().await;
+let page = test.system().rows::<RunsList>().page().await?;
+assert_eq!(page.items.iter().map(|item| item.row).collect::<Vec<_>>(), [5]);
+```
+
+An actor whose `rows` fails waits out its back-off on virtual time: `run_until_idle` returns with it failing (see
+`projections()`), and `advance_time_by(Duration::from_secs(1))` after the fix writes its rows. See
+`a_failing_actor_waits_out_its_back_off_on_virtual_time` in
+[`crates/cicada/tests/projections.rs`](../../crates/cicada/tests/projections.rs).
 Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
 
 To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:

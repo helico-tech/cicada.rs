@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 13 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 14 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -280,6 +280,39 @@ migrated database.
 is a `400`. `ActorClient` leaves absent optional fields out of request bodies (no `"retry": null`), so a new client
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
+
+## Upgrade to 0.36.3
+
+Version 0.36.3 breaks no Rust code, and the guarantees do not change. It adds
+[projections](../guide/core.md#projections-lists-for-a-screen) with their HTTP routes and commands, an agent run's
+[transcript](../guide/agents.md#reading-a-transcript) and [changes](../guide/agents.md#the-changes-in-the-answer), and
+the `door` command of `cicada-sandbox`, which no run starts yet.
+
+**Migration 14 adds the tables of projections and is additive**: start new nodes first, then stop old ones, and do not
+restart 0.36.2 nodes against the migrated schema. **Every node runs 0.36.3 before any node declares a projection**: an
+older node deletes an actor without its projection rows, which then stay until a higher version of the projection
+completes.
+
+**The agent run and container types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 1 to
+2, as the spec gains `changes` and `RunEnd` gains `changes`. The first 0.36.3 node to start replaces both types'
+registrations; the host raises no `VERSION`. A run saved by 0.36.2 reads unchanged, as both fields are left out when
+unset. Record the contract snapshots of the run and container types again with `CICADA_UPDATE_CONTRACTS=true`: their
+version rises by one. `RunSpec`, `RunEnd`, `RunFile` and `RunnerEnd` are `non_exhaustive`, so Rust code compiles
+unchanged.
+
+**Rebuild agent images from 0.36.3** before a run asks for changes: an older runner refuses the `changes` field of
+`run.json`, so such a run fails with `badInput`. Every checkout now runs git in a cleared environment, so an image's
+system or user git config, such as Git LFS or `core.autocrlf`, no longer applies to `/work`
+([the folders](../guide/agents.md#the-folders)).
+
+**Stored logs of agent containers lose their `delta` lines.** From 0.36.3 the container actor of `runs.containers()`
+and the archiver store the containers' logs without the stdout lines that are `delta` events. A log stored by 0.36.2
+can still hold them, and stderr lines; the transcript reader never gives those from the store.
+
+**`cicada-sandbox` has a second default feature, `door`** (`axum`, and `reqwest` on rustls with `aws-lc-rs`, whose
+musl build compiles `aws-lc-sys`). A host that depends on `cicada-sandbox` with `default-features = false`, as
+`cicada-agents` does, builds neither; one that wants the binary without the door turns on `cli` alone. `cicada-agents`
+now depends on `axum`, for its transcript router.
 
 ## Upgrade to 0.36.1
 

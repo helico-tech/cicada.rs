@@ -106,6 +106,11 @@ For `GET /changes`, disable buffering/compression and use idle/response timeouts
 Limit concurrent subscriptions in the host/proxy. Browser EventSource uses cookies rather than custom authorization
 headers. A store close ends streams; node stop alone does not. App bounds the drain for you.
 
+`GET /projections/{name}/changes` is an open stream too, behind the same proxy rules. Unlike `GET /changes`, stopping
+the node ends it, at the start of the stop, so `serve`'s drain does not wait for it; the browser connects again, to
+another node behind the balancer. An agent run's transcript route, `GET /agent-runs/{type}/{key}/transcript`, which a
+host merges ([a transcript over HTTP](guide/agents.md#a-transcript-over-http)), is one more.
+
 ### Changing a contract
 
 From 0.34.0 a type has a version ([ADR 0100](adr/0100-a-version-per-type.md)). A node starts with the registered
@@ -156,6 +161,10 @@ and do not restart 0.33 nodes against the migrated schema. On PostgreSQL migrati
 builds the index, one pass over the table. Children that old nodes create inherit no labels, and an old node's
 in-place restart on PostgreSQL keeps the old life's labels. Every node runs 0.34 before any type raises its version;
 follow the [0.34.0 procedure](how-to/upgrading.md#upgrade-to-0340).
+Version 0.36.3's schema 14 adds the tables `projections`, `projection_sources` and `projection_rows`; it is additive:
+start new nodes first, then stop old ones, and do not restart 0.36.2 nodes against the migrated schema. Every node runs
+0.36.3 before any node declares a projection, as an older node deletes an actor without its projection rows; follow
+the [0.36.3 procedure](how-to/upgrading.md#upgrade-to-0363).
 Version 0.20.0's schema 8 requires draining every old direct-store node and worker before migration; old claimers
 ignore pins. Follow the [0.20.0 procedure](how-to/upgrading.md#upgrade-to-0200).
 Version 0.21.0 changes the contract of every container job type and of every type that takes a `ContainerEnded`;
@@ -284,6 +293,46 @@ on each layer that writes ([containers](guide/containers.md)). A container actor
 ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that node. Send `Remove`
 before deleting a container actor; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
 [`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports containers whose actor is gone.
+
+A node that serves the [transcripts](guide/agents.md#reading-a-transcript) of agent runs on its own Docker holds one
+Docker log stream per live viewer, at most 32 per `AgentRuns`. Viewers on other nodes, or past that cap, see events at
+the archiver's interval (2 s by default), later while it backs off.
+
+### Projections
+
+`cicada get projections` shows each [projection](guide/core.md#projections-lists-for-a-screen) the node declares:
+
+- `STATE`: `building` (its version is not complete; reads serve an older one, or the rows built so far), `complete`,
+  or `stopped` (a higher version is complete, so this node writes nothing more: a newer node owns it).
+- `BEHIND`: the actors the last scan found behind.
+- `FAILING`: the actors whose rows could not be made. `-o json`, or `GET /projections`, lists up to 10 of them with
+  their error and next try. Each failure is also a warning in the log; it is tried again after 1 s, doubling to 5 min.
+
+Each node answers for itself: ask the node whose status you want. During a first build with mixed `VERSION`s behind
+one address, a paged read can meet `409 projection-version-changed` until one version completes
+([whose view](guide/http.md#read-projections-over-http)).
+
+### Remove a projection
+
+A projection the app no longer declares keeps its rows in the store: no node runs it, and nothing removes it. Remove
+it once every node runs without it, after the rollout that dropped `App::project`:
+
+```text
+cicada delete projection old-findings
+projection old-findings removed: 2 versions
+```
+
+Every version goes, with its rows and what each version had handled, in one transaction. On PostgreSQL it must end
+within the 30-second socket time-out; on SQLite it holds the only writer while it runs. One that times out removes
+nothing and answers `503`: run it again. The server refuses with `409 projection-declared` while it declares the
+projection itself; a name with no version stored is `404 no-such-projection`.
+
+The store does not record which nodes declare a projection, so only the serving node's declaration is checked. Another
+node that still declares it is not stopped: its next scan, within 60 seconds, finds every actor behind and builds the
+version again (a rebuild; nothing is lost). A node whose runner had stopped because a newer version completed rebuilds
+only after it restarts. A scan of such a node that ran across the removal may still mark its version complete: readers
+then get `complete: true` with rows missing until that node's next scan writes them. So remove only after every node
+runs without the projection.
 
 ### Destructive controls
 

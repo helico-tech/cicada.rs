@@ -200,6 +200,9 @@ Use `{type}/{key}` from the canonical address, preserving its percent-encoded ke
 | Inspect/register/remove types | `GET /types`; `GET`, `PUT`, `DELETE /types/{name}` |
 | Manage watches | `GET`, `PUT`, `DELETE /watches` |
 | Follow state changes | `GET /changes` (SSE) |
+| [Read projections](#read-projections-over-http) | `GET /projections`, `GET /projections/{name}`, `GET /projections/{name}/schema` |
+| [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
+| [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 
@@ -379,11 +382,11 @@ redirect resends a POST and is not `Fatal`, and too many redirects come out as `
 classify these statuses under `actorApi` in `status.json`.
 
 For a worker implementation in another language, test against the portable fixtures shipped from 0.18.12 onward.
-Download the archive matching your server version; for 0.36.2:
+Download the archive matching your server version; for 0.36.3:
 
 ```sh
-gh release download v0.36.2 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
-tar -xzf cicada-fixtures-v0.36.2.tar.gz
+gh release download v0.36.3 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
+tar -xzf cicada-fixtures-v0.36.3.tar.gz
 ```
 
 `cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`
@@ -459,6 +462,115 @@ Disable proxy buffering/compression for this route and allow timeouts longer tha
 set an Authorization header: use the host’s session cookies and appropriate credentialed CORS.
 From Rust, read it with [`ActorClient::changes`](#the-client). A node stop leaves streams open; store close ends them. A request after store close
 is the special case of an empty 200 response.
+
+### Read projections over HTTP
+
+From 0.36.3 a screen reads the rows of a [projection](core.md#projections-lists-for-a-screen) over HTTP. A node
+serves the projections it declares (`App::project` or `ActorSystemBuilder::project`), on both routers with the
+`operator` scope; any other name is `404 no-such-projection`.
+
+```text
+GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=50
+```
+
+```json
+{
+  "version": 1,
+  "complete": true,
+  "items": [
+    { "source": "sigrid.repo/monorepo", "key": "f-1042", "ord": 3, "row": { "repo": "monorepo", "state": "proposed" } }
+  ],
+  "next": null
+}
+```
+
+- `filter` is `field=value`, split at the first `=`, and repeats for more fields, all of which must match. Only the
+  declared filters count: another field is `400`, and the detail names the declared ones. A `filter` without `=` or a
+  field given twice is `400` too.
+- `order=desc` reverses the order. `limit` is 1 to 1,000, 100 by default.
+- Pass `next` back as `cursor`, with the same filters and order. A cursor of a version no longer read is
+  `409 projection-version-changed`: read again from the first page.
+- `complete: false` says the version's rows are still being built, so rows may be missing.
+- `GET /projections/{name}/schema` gives `{version, schema}`: the JSON Schema (draft 2020-12) of a row, to generate a
+  frontend's row type from. Compare its `version` with a page's.
+- `GET /projections` lists each declared projection with its status: `name`, `version` (this node's),
+  `servedVersion` (the complete version reads serve, any node's, or `null`), `filters`, `sources`, `state`
+  (`building`, `complete` or `stopped`), `behind`, `failing` (`count` and up to 10 `actors`, each with `source`,
+  `error` and `nextTry`) and `lastScanAt`.
+
+From Rust, `ActorClient::rows` reads a page, with `cicada_client::RowsQuery`; it answers `None` for
+`no-such-projection`, and a plain `404` (a server without the routes) is an error. `ActorClient::projections` and
+`projection_schema` read the other two routes.
+
+<!-- doctest
+# async fn example(actors: cicada_client::ActorClient) -> cicada_client::ClientResult<()> {
+@@8
+# Ok(()) }
+-->
+```rust,no_run
+use cicada_client::RowsQuery;
+
+let query = RowsQuery::new().filter("repo", "monorepo").limit(50);
+if let Some(page) = actors.rows("code-findings", &query).await? {
+    if let Some(next) = page.next {
+        let more = actors.rows("code-findings", &query.after(next)).await?;
+    }
+}
+```
+
+**Whose view.** The filters, the schema, the status and the `404` are the serving node's declaration; the rows are
+those of the version reads serve, which another node may have built. During a rolling upgrade that adds a filter, a
+newer node takes `filter=owner=x` and answers an empty page of the older version, while an older node answers `400`.
+During a first build, while no version is complete, nodes with different `VERSION`s behind one address each serve
+their own, so paging through a load balancer can meet the `409` again and again until one version completes.
+
+### Follow a projection
+
+A page that shows a projection's rows opens `GET /projections/{name}/changes` and reads its rows again on every event:
+
+```text
+GET /projections/code-findings/changes
+
+event: resync
+data: {}
+
+event: changed
+data: {"source":"sigrid.repo/monorepo"}
+```
+
+`changed` names the source actor whose rows changed in the version reads serve, a deleted one too. `resync` asks for a
+full read and is always the first event. The serving node's own runner sends them, only after the rows a read returns
+changed, so a read after an event sees the change; a hint of `GET /changes` can come before the rows. The stream has
+the framing of `GET /changes`: no `id`, no replay, a keep-alive comment after 15 seconds without output.
+
+- Read again after a short pause (debounce): one commit can send several events, and right after a node starts a reader
+  may get up to three `resync` events in a row (the stream's first, the first scan's, and the one after the scan that
+  follows the change feed's first `resync`).
+- When the stream closes, open it again after a few seconds, also after a `404`, which a rolling deploy that adds the
+  projection can answer for a while. A page that connects again reads its rows.
+- Stopping the node ends the stream at the start of the stop, and so does a newer version completing (this node's
+  runner then stops), after a last `resync`. A node that is not started, or whose runner stopped, answers a `200` that
+  ends at once without an event, so a browser's `EventSource` connects again every few seconds, possibly to another
+  node.
+- During a rolling upgrade that raises `VERSION`, a page on a newer node gets no `changed` while the new version builds
+  beside the old one, then one `resync` when it completes.
+- Not promised: a hint when one commit deletes an actor and creates it again at the same address while the node builds
+  beside an older complete version. The served version loses the old life's rows without a `changed` until the next
+  `resync`.
+
+From Rust, `ActorClient::projection_changes(name)` gives the same stream as `cicada_client::ProjectionChange` items,
+`None` for the `404`, with the time-outs and errors of [`ActorClient::changes`](#the-client); its rustdoc shows the
+loop with a debounce.
+
+### Remove a projection
+
+`DELETE /projections/{name}`, on the full router only and with the `operator` scope, removes every stored version of a
+projection the serving node does not declare: `200 {"versions": n}`; `404 no-such-projection` when nothing is stored;
+`409 projection-declared` while the serving node declares it; `503` when the store is unavailable, which removes
+nothing. For a read, `no-such-projection` means the node declares no such projection; for a delete, that nothing is
+stored. From Rust, `ActorClient::remove_projection(name)` answers `RemoveProjectionResult::Removed { versions }`,
+`Absent` or `Declared`. Another node that still declares the projection builds it again: remove it only after every
+node runs without it ([remove a projection](../operations.md#remove-a-projection)).
 
 ### The schema check
 

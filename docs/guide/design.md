@@ -105,6 +105,16 @@ flowchart TB
 This map uses the websocket example's actual message families. Solid arrows are queued messages; dashed arrows are
 state observation and socket I/O, outside a turn's commit. The host reads state explicitly; hints carry no state.
 
+### What each screen reads
+
+Ask what each screen lists, filters and sorts. A list that one actor holds in the right shape is read from that
+actor. A list over many actors, or one actor that becomes many rows, is a
+[projection](core.md#projections-lists-for-a-screen) (from 0.36.3): the app shapes the rows, as the actor does not
+know which screens exist; Cicada keeps them current soon after each commit; and the screen pages through them by
+filters and one order. Keep in the actor what decides; put in a projection what only shows. The app adds up sums and
+counts over many actors from the rows. A row that needs data outside the actor reads only what every node with a store
+can reach. Rows lag the commit a little: a screen that must show its own write at once reads the actor.
+
 ## Design protocols
 
 A cart asks for a price; a quote can be refused or can arrive after the cart has changed. Define the request,
