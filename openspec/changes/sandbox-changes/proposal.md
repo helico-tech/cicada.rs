@@ -24,7 +24,7 @@ it exists.
 
 ## Order
 
-After `agent-run`. Before `app-projections`.
+After `agent-image`. Before `app-projections`.
 
 ## Impact
 

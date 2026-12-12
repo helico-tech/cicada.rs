@@ -3,50 +3,48 @@
 ## Why
 
 The agent sandbox (ADR 0097) is a ready-made run: one spec in, one answer out. This change builds the run itself in
-the new crate `cicada-agents`, on Cicada's container actor, with the agent container on no network. Command runs work
-from this change on; agent runs that need the LLM wait for `sandbox-door-llm`.
+`cicada-agents`, on Cicada's container actor, with the agent container on no network. Command runs work from this
+change on; agent runs that need the LLM wait for `sandbox-door-llm`. The spec and the policy come from `agent-spec`;
+the image from `agent-image`.
 
 ## What Changes
 
-- A new crate `cicada-agents`, depending on `cicada-containers`.
-- `RunSpec`: plain JSON with the harness, the image (a catalog name), the prompt, the instructions, the inputs by
-  value, the mounts and Git checkout, the limits and the output schema.
-- `RunPolicy` and the ready-made `Catalog`: images, mounts and limits, and the trifecta marks (`private`,
-  `untrusted`, `exit`) for the later parts. A refusal names its rule.
-- The run, a flow under the host's type name: check the spec; take a permit and a place when the host gives pools;
-  start the agent container as a container actor child; wait for its end; remove it; answer once with `RunEnd`
-  (`completed`, `refused`, `notStarted`, `timedOut`, `invalidOutput`, `failed`, `stopped`), the session id, the
-  output store's key and the usage. Cancelling removes the container. No retries.
+- The run, a flow under the host's type name: check the spec with the policy again (the journal keeps the answer);
+  take a permit and a place when the host gives pools; start the agent container as a container actor child, with
+  `/in/run.json` in `cicada-sandbox`'s `RunFile` format, the instructions, skills and inputs under `/in`, the mounts,
+  the limits and no network; wait for its end; remove it; answer once with `RunEnd` (`completed`, `refused`,
+  `notStarted`, `timedOut`, `invalidOutput`, `failed`, `stopped`), the session id, the output store's key and the
+  usage, read from `/out/end.json`. The run checks `/out/result.json` against the schema again on the node, as the
+  agent can write it. Cancelling removes the container. No retries.
 - Tests on virtual time with `TestActors` and `FakeRuntime`.
 
 ## To decide
 
-- The catalog's format: Rust values, TOML, or both.
 - The flow's steps and their journal, so later changes add the network and the door without a new contract, or with
   `type-versions`.
 - The labels and child keys the run gives its children (`actor-labels`, `actor-child-key`).
+- How `cicada-agents` gets `RunFile` and `RunnerEnd`: a dependency on `cicada-sandbox`'s library.
 
 ## Findings to take
 
-From the design review of `sandbox-runner` (2026-12-12): the image is this change's. A Dockerfile stage that builds
-a static Linux binary of `cicada-sandbox` from the tag (where the stage comes from, its build context and a
-`.dockerignore`), an example agent image (Node, Claude Code pinned, `git`, a user that is not root, `/work` and `/out`
-owned by it, the runner as the entrypoint so it is process 1), and their build in this change's E2E. No published
-image: a user builds it from the tag. The run checks `/out/result.json` again on the node, as the agent can write it.
+From the design review of `agent-spec` (2026-12-12): `cicada-agents` gains its dependency on `cicada-containers` here,
+maps its own `MountKind` and `Pull` onto the container crate's, and gets its exemption in
+`scripts/ci/dependency-trees.sh` (ADR 0097 already decided the dependency; ADR 0056 forbids it for other crates). What
+the run does with `PolicyError::Unavailable` (retry the step, or answer) is decided here.
 
 ## Out of scope
 
 - The network and the door: `sandbox-door-llm`.
 - The follower and live transcripts: `agent-transcripts`.
 - Inputs by reference: `agent-inputs`.
+- The image and the run in Docker: `agent-image`.
 
 ## Order
 
-After `sandbox-mcp`. Before `sandbox-changes`.
+After `agent-spec`. Before `agent-image`.
 
 ## Impact
 
 Crates: cicada-agents.
 
-A new crate and its workspace entry; a new flow contract under the host's type name. The docs handoff carries a guide
-for the crate.
+A new flow contract under the host's type name. The docs handoff adds the run to the crate's guide.

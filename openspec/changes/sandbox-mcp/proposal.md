@@ -25,7 +25,7 @@ stdio; an artifact is a file from `/work` of at most 10 MiB, at most 100 a run.
 
 ## Order
 
-After `sandbox-runner`. Before `agent-run`.
+After `sandbox-runner`. Before `agent-spec`.
 
 ## Impact
 
