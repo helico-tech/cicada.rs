@@ -121,3 +121,19 @@ async fn a_failing_actor_waits_out_its_back_off_on_virtual_time() {
     let status = test.system().projections().await.unwrap().remove(0);
     assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
 }
+
+/// Code review 1, note 1: a full scan drops a failing actor it no longer finds, also when no time passed.
+#[tokio::test(start_paused = true)]
+async fn a_failing_actor_that_is_deleted_no_longer_holds_back_completion() {
+    let test = test_with(&Arc::new(AtomicBool::new(true))).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.run_until_idle().await;
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.failing), (ProjectionState::Building, 1));
+
+    test.system().delete_actor(&counter.address().unwrap()).await.unwrap();
+    test.run_until_idle().await;
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
+}

@@ -109,7 +109,8 @@ fn pool_warning(pool: Option<u32>, concurrency: usize, hosts_types: bool, projec
     let mut parts =
         if hosts_types { format!("concurrency {concurrency} + 4") } else { "no hosted types: 4".to_owned() };
     if projections > 0 {
-        parts.push_str(&format!(" + {projections} projections"));
+        let noun = if projections == 1 { "projection" } else { "projections" };
+        parts.push_str(&format!(" + {projections} {noun}"));
     }
     Some(format!(
         "The PostgreSQL pool has {pool} connections, fewer than the {needed} this node needs ({parts}): lease renewals \
@@ -2297,6 +2298,6 @@ mod tests {
         assert!(warning.contains("the 70 this node needs (concurrency 64 + 4 + 2 projections)"), "{warning}");
         assert_eq!(pool_warning(Some(5), 64, false, 1), None, "no turns, so no concurrency");
         let warning = pool_warning(Some(4), 64, false, 1).expect("one connection short");
-        assert!(warning.contains("the 5 this node needs (no hosted types: 4 + 1 projections)"), "{warning}");
+        assert!(warning.contains("the 5 this node needs (no hosted types: 4 + 1 projection)"), "{warning}");
     }
 }

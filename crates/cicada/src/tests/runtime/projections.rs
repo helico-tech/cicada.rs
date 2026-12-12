@@ -458,6 +458,27 @@ async fn status_of(system: &ActorSystem) -> ProjectionStatus {
     status(system).await
 }
 
+/// Code review 1, note 2: a retry that fixes the last failing actor asks for a scan, which completes the version.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_fixes_the_last_failing_actor_completes_the_version_before_the_periodic_scan() {
+    let control = Control::default();
+    control.with(|b| b.fail.insert("c2".into()));
+    let system = node(virtual_store(), "a").host(CounterActor).project(Totals::<1>(control.clone())).build();
+    for key in ["c1", "c2"] {
+        create(&system, key, 1).await;
+    }
+    system.start().await.unwrap();
+    wait_total(&system, "c1", 1).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(status(&system).await.state, ProjectionState::Building);
+    let fixed = Instant::now();
+    control.with(|b| b.fail.clear());
+    wait_complete(&system).await;
+    let waited = fixed.elapsed();
+    assert!(waited < Duration::from_secs(30), "completed {waited:?} after the fix, not at the periodic scan");
+    system.stop().await;
+}
+
 /// Scenario: A store error while a hint is handled.
 #[tokio::test(start_paused = true)]
 async fn a_store_error_while_a_hint_is_handled_ends_in_a_scan_after_the_back_off() {

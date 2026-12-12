@@ -18,6 +18,7 @@ const PICKS: usize = 3;
 
 /// A row as a read gives it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ProjectedRow<R> {
     /// The actor it was made from.
     pub source: ActorAddress,
@@ -31,6 +32,7 @@ pub struct ProjectedRow<R> {
 
 /// One page of a read.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RowsPage<R> {
     /// The version read: the highest complete one, or the declared one while none is complete.
     pub version: u32,

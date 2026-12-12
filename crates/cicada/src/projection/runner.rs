@@ -57,8 +57,8 @@ struct Failure {
     tries: u32,
     /// When it may be tried again.
     next: Instant,
-    /// When it last failed.
-    at: Instant,
+    /// The number of the last scan started when it last failed.
+    scan: u64,
 }
 
 #[derive(Default)]
@@ -67,6 +67,10 @@ struct WorkState {
     behind: u64,
     last_scan: Option<Instant>,
     stopped: bool,
+    /// The number of the last scan started; 0 before the first.
+    scans: u64,
+    /// Set when a try outside a scan fixed the last failing actor: a scan may complete the version now.
+    rescan: bool,
 }
 
 /// A declared projection on a node: what its runner and `TestActors` share, and what its status reads.
@@ -116,7 +120,15 @@ impl Work {
     }
 
     fn clear(&self, address: &ActorAddress) {
-        self.state().failing.remove(address);
+        let mut state = self.state();
+        if state.failing.remove(address).is_some() && state.failing.is_empty() {
+            state.rescan = true;
+        }
+    }
+
+    /// True once since a try fixed the last failing actor.
+    fn take_rescan(&self) -> bool {
+        std::mem::take(&mut self.state().rescan)
     }
 
     fn fail(&self, address: &ActorAddress, error: String) {
@@ -129,7 +141,8 @@ impl Work {
             self.name(),
             self.version()
         );
-        state.failing.insert(address.clone(), Failure { error, tries, next: now + delay, at: now });
+        let scan = state.scans;
+        state.failing.insert(address.clone(), Failure { error, tries, next: now + delay, scan });
     }
 
     /// True while `address` waits out its back-off.
@@ -246,7 +259,7 @@ impl Work {
             served_version,
             state: projection_state,
             behind: state.behind,
-            failing: state.failing.len(),
+            failing: state.failing.len() as u64,
             failing_actors: state
                 .failing
                 .iter()
@@ -299,6 +312,9 @@ impl Runner {
                 return;
             }
             self.receive();
+            if work.take_rescan() {
+                self.scan_due = true;
+            }
             let now = Instant::now();
             if now >= periodic {
                 self.scan_due = true;
@@ -416,7 +432,11 @@ impl Runner {
     pub(crate) async fn scan(&mut self, cancel: &CancellationToken) -> Result<bool, Halt> {
         let work = self.work.clone();
         let (name, version) = (work.name(), work.version());
-        let started = Instant::now();
+        let number = {
+            let mut state = work.state();
+            state.scans += 1;
+            state.scans
+        };
         let versions = work.store.projection_versions(name).await.map_err(Halt::Store)?;
         if versions.iter().any(|v| v.complete && v.version > version) {
             return Err(Halt::Superseded);
@@ -447,7 +467,9 @@ impl Runner {
         let failing = {
             let mut state = work.state();
             // An actor no longer behind has its rows, unless it failed during this scan, after its page.
-            state.failing.retain(|address, f| found.contains(address) || f.at >= started);
+            state.failing.retain(|address, f| found.contains(address) || f.scan >= number);
+            // This scan completes the version itself when it can.
+            state.rescan = false;
             state.behind = found.len() as u64;
             state.last_scan = Some(Instant::now());
             state.failing.len()

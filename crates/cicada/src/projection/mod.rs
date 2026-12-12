@@ -202,7 +202,7 @@ pub struct ProjectionStatus {
     /// The actors the last scan found behind.
     pub behind: u64,
     /// The actors whose last try failed.
-    pub failing: usize,
+    pub failing: u64,
     /// Up to 10 of them, in address order.
     pub failing_actors: Vec<FailingActor>,
     /// Store time of the end of the last scan; `None` before the first.
