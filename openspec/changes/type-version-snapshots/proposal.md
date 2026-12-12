@@ -31,6 +31,6 @@ After `type-versions`. Before `flow-keep`.
 
 ## Impact
 
-Crates: cicada-test, cicada-actors, cicada-containers.
+Crates: cicada, cicada-axum, cicada-test, cicada-actors, cicada-containers.
 
 The contract snapshots and their reference files. The actors and app guides through the handoff.
