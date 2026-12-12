@@ -7,6 +7,8 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.35.1 — unreleased
+
 ## 0.35.0 — 2026-12-12
 
 A container's log can be followed as a stream: `ContainerRuntime::follow_logs` gives each line as it is written, with
