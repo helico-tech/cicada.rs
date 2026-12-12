@@ -196,11 +196,31 @@ fn changes_without_a_checkout_are_refused_before_the_schema() {
     assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
 }
 
+/// Scenario: A command run with a profile. Refused by `egress.harness`, after `egress.name` and before
+/// `changes.checkout`; a `claudeCode` spec with the same profile passes.
+#[test]
+fn a_command_spec_with_a_profile_is_refused() {
+    let (rule, message) = refused(&with("egress", json!("registries")));
+    assert_eq!(rule, "egress.harness");
+    assert_eq!(message, r#"egress profile "registries": only a claudeCode run has a door to reach it through"#);
+    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name", "after egress.name");
+    let mut json = full();
+    json["egress"] = json!("registries");
+    json["changes"] = json!(true);
+    json.as_object_mut().unwrap().remove("checkout");
+    assert_eq!(refused(&spec(json)).0, "egress.harness", "before changes.checkout");
+    let mut json = full();
+    json["harness"] = json!({"kind": "claudeCode"});
+    json["egress"] = json!("registries");
+    assert!(spec(json).check().is_ok());
+}
+
 /// A spec's egress profile round-trips, is left out when none, and a bad name is refused after `checkout.mount` and
 /// before `changes.checkout`.
 #[test]
 fn an_egress_profile_round_trips_and_a_bad_name_is_refused() {
     let mut json = full();
+    json["harness"] = json!({"kind": "claudeCode"});
     json["egress"] = json!("registries");
     let named = spec(json.clone());
     assert_eq!(named.egress.as_deref(), Some("registries"));

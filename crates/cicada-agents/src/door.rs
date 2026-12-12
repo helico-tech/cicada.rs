@@ -14,6 +14,7 @@ use cicada_containers::{
 use serde::{Deserialize, Serialize};
 
 use crate::container::{CONTAINER_MAX_TURN, PIDS_LIMIT, RunNetwork, pull_policy};
+use crate::egress::EgressEntry;
 use crate::llm::ResolvedLlm;
 use crate::run::{AGENTS_VERSION, END_ROOM, Runs};
 use crate::secret::{SecretStore, read_secret};
@@ -46,9 +47,10 @@ const OUT_BYTES: u64 = 2 * MAX_USAGE_BYTES as u64;
 /// The least stop grace of a door's container: 10 seconds, above the door's own 5 and its last write of `usage.json`.
 pub(crate) const DOOR_STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// What one door runs: its run's network, the run token, the run's LLM section and the run's time limit. It is the
-/// request of [`DoorContainer`], kept in the container actor's state, from which each create builds the container. It
-/// holds no key: the container job reads that from the host's secret store at each create.
+/// What one door runs: its run's network, the run token, the run's LLM section, the run's time limit and the hosts of
+/// its egress profile. It is the request of [`DoorContainer`], kept in the container actor's state, from which each
+/// create builds the container. It holds no key: the container job reads that from the host's secret store at each
+/// create.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -64,12 +66,17 @@ pub struct DoorRequest {
     #[serde(with = "cicada::time::serde_duration")]
     #[schemars(with = "String")]
     pub time: Duration,
+    /// The hosts of the run's egress profile, which the door's proxy lets the agent reach; none by default, and for a
+    /// request saved before 0.37.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<EgressEntry>,
 }
 
 impl DoorRequest {
-    /// The door of the run on `network` with the token `token`, the section `llm` and the time limit `time`.
+    /// The door of the run on `network` with the token `token`, the section `llm` and the time limit `time`, and no
+    /// egress host.
     pub fn new(network: RunNetwork, token: impl Into<String>, llm: ResolvedLlm, time: Duration) -> Self {
-        DoorRequest { network, token: token.into(), llm, time }
+        DoorRequest { network, token: token.into(), llm, time, egress: Vec::new() }
     }
 }
 
@@ -87,9 +94,9 @@ impl DoorRequest {
 /// `/out/usage.json`, so an operator's own image needs both.
 ///
 /// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
-/// `/in/door.json`, the door's config with the run token and `keyFile` `key`, and `/in/key`, the real key, read from
-/// the host's secret store at each create. Without a store, or without the secret, the container ends `failed` as
-/// `notStarted`. Its outputs: `/out`, copied into the host's output store at its end under its container's name, at
+/// `/in/door.json`, the door's config with the run token, `keyFile` `key` and the request's egress hosts, and
+/// `/in/key`, the real key, read from the host's secret store at each create. Without a store, or without the secret,
+/// the container ends `failed` as `notStarted`. Its outputs: `/out`, copied into the host's output store at its end under its container's name, at
 /// most 16 entries and 2 MiB, from which the run reads `usage.json` ([`RunEnd::llm`](crate::RunEnd::llm)); they go
 /// away as the agent's do. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its
 /// job's network is the run's, which the last container of the run removes.
@@ -160,7 +167,8 @@ impl<R: Runs> ContainerJob for DoorContainer<R> {
     fn inputs(&self, _name: &str, request: &DoorRequest) -> Result<Inputs, String> {
         let llm = &request.llm;
         let key = read_secret(self.secrets.as_deref(), &llm.key_secret)?;
-        let door = llm.door_file(&request.token, KEY_FILE);
+        let mut door = llm.door_file(&request.token, KEY_FILE);
+        door.egress = request.egress.iter().map(EgressEntry::door_host).collect();
         let door = serde_json::to_vec(&door).map_err(|e| format!("door.json does not encode: {e}"))?;
         let mut inputs = Inputs::default();
         for (path, contents) in [(format!("{IN}/door.json"), door), (format!("{IN}/{KEY_FILE}"), key.expose().to_vec())]

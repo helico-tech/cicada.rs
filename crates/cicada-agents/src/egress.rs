@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::Refusal;
+use crate::spec::quoted;
 
 /// An egress profile of a [`CatalogConfig`](crate::CatalogConfig): the hosts a run that names it may reach besides
 /// the LLM, through its door's proxy, and its marks.
@@ -91,6 +92,28 @@ impl EgressEntry {
         let host = EgressHost::new(&self.host).port(self.port);
         if self.private { host.private() } else { host }
     }
+
+    /// Checks it as the door does ([`EgressHost::check`]), and that it is not the LLM upstream's host `upstream` on
+    /// any port, which a run reaches only through its door.
+    pub(crate) fn check(&self, upstream: Option<&str>) -> Result<(), String> {
+        let host = self.door_host();
+        host.check().map_err(|why| format!("the door would refuse a host: {why}"))?;
+        if let Some(upstream) = upstream
+            && host.matches(upstream, host.port)
+        {
+            return Err(format!(
+                "host {}: matches the LLM upstream's host {}, which a run reaches only through its door",
+                quoted(&self.host),
+                quoted(upstream)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The host of the LLM upstream's URL `upstream`, if it has one.
+pub(crate) fn upstream_host(upstream: &str) -> Option<String> {
+    url::Url::parse(upstream).ok().and_then(|url| url.host_str().map(str::to_owned))
 }
 
 /// The egress profile a run gets: its name in the catalog and its hosts, for the node to give the run's door.

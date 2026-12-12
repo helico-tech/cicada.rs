@@ -10,7 +10,7 @@ starts.
   change's folder, with what was run and seen, no raw system prompt or key. Verify: its calls to the door's host
   arrive in origin form with the four proxy variables set and `NO_PROXY` holding the host, and it reads
   `skipWebFetchPreflight`. If either fails, stop and report.
-- [ ] 2. **The rules and the door's hosts.** Decisions 1 and 2: `egress.harness` in `RunSpec::check` after
+- [x] 2. **The rules and the door's hosts.** Decisions 1 and 2: `egress.harness` in `RunSpec::check` after
   `egress.name`; `egress.invalid` at the run's check step; `DoorRequest.egress` written into `/in/door.json`; the list
   of rules on `Refusal`. Verify: "A command run with a profile", "A host's policy gives a bad profile", "The door gets
   the hosts", a replay writes the same hosts.

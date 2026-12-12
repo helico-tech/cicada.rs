@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
-use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress};
+use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
 use crate::llm::{LlmConfig, ResolvedLlm, dollars};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
@@ -289,25 +289,14 @@ impl Catalog {
             ResolvedLlm::new(llm, &llm.default_model, None)
                 .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
         }
-        let upstream = config.llm.as_ref().and_then(|llm| url::Url::parse(&llm.upstream).ok());
-        let upstream = upstream.as_ref().and_then(|url| url.host_str());
+        let upstream = config.llm.as_ref().and_then(|llm| upstream_host(&llm.upstream));
         for (name, profile) in &config.egress {
             let error = |message: String| CatalogError { entry: format!("egress.{name}"), message };
             if profile.hosts.is_empty() {
                 return Err(error("it lists no host".into()));
             }
             for entry in &profile.hosts {
-                let host = entry.door_host();
-                host.check().map_err(|why| error(format!("the door would refuse a host: {why}")))?;
-                if let Some(upstream) = upstream
-                    && host.matches(upstream, host.port)
-                {
-                    return Err(error(format!(
-                        "host {}: matches the LLM upstream's host {}, which a run reaches only through its door",
-                        quoted(&entry.host),
-                        quoted(upstream)
-                    )));
-                }
+                entry.check(upstream.as_deref()).map_err(error)?;
             }
         }
         Ok(Catalog { config })

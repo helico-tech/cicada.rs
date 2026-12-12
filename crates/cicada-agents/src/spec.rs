@@ -172,8 +172,8 @@ impl RunSpec {
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `changes.checkout` and `schema.invalid`. See
-    /// the crate's list of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`, `changes.checkout` and
+    /// `schema.invalid`. See the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();
@@ -225,6 +225,12 @@ impl RunSpec {
         }
         if let Some(profile) = &self.egress {
             check_name("egress.name", "egress profile", profile)?;
+            if let HarnessSpec::Command { .. } = &self.harness {
+                return Err(Refusal::new(
+                    "egress.harness",
+                    format!("egress profile {}: only a claudeCode run has a door to reach it through", quoted(profile)),
+                ));
+            }
         }
         if self.changes && self.checkout.is_none() {
             return Err(Refusal::new("changes.checkout", "the spec asks for changes and has no checkout"));

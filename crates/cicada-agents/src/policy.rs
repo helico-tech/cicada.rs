@@ -66,6 +66,7 @@ impl From<Refusal> for PolicyError {
 /// | `checkout.commit` | a commit that is not 7 to 64 hex digits |
 /// | `checkout.mount` | a checkout on a mount the spec does not list |
 /// | `egress.name` | an egress profile name that is not such a name |
+/// | `egress.harness` | a `command` spec with an egress profile: only a `claudeCode` run has a door |
 /// | `changes.checkout` | a spec that asks for changes without a checkout |
 /// | `schema.invalid` | an output schema that does not compile (draft 2020-12) |
 ///
@@ -90,6 +91,7 @@ impl From<Refusal> for PolicyError {
 /// | --- | --- |
 /// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
 /// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
+/// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

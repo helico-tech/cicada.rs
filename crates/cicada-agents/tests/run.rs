@@ -88,6 +88,9 @@ fn catalog_config() -> Value {
             "mirror": {"kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror"},
             "host": {"kind": "bind", "source": "relative/dir", "target": "/mnt/host"}
         },
+        "egress": {"web": {"marks": ["exit"], "hosts": [
+            {"host": "docs.rs"}, {"host": "src.example.com", "port": 8443, "private": true}
+        ]}},
         "limits": {
             "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
             "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
@@ -1219,6 +1222,100 @@ async fn a_run_replayed_after_its_secret_step_keeps_its_token() {
     let agent: ContainerState<ContainerRequest> = test.state(&Container::<Job>::named(container)).await;
     assert_eq!(agent.request.door_token.as_deref(), Some("the-saved-token"));
     assert_eq!(run_file(&fake).door, Some(DoorAccess::new("http://door:8080", "the-saved-token")));
+}
+
+/// The hosts of the test catalog's profile `web`, as `door.json` and the door's request list them.
+fn web_hosts() -> Value {
+    json!([{"host": "docs.rs", "port": 443}, {"host": "src.example.com", "port": 8443, "private": true}])
+}
+
+/// The `door.json` the door of the run `key` was given.
+async fn door_json(test: &TestActors, fake: &FakeRuntime, key: &str) -> Value {
+    let files = fake.secret_files(&door_name(test, key).await);
+    serde_json::from_slice(&files[0].contents).unwrap()
+}
+
+/// Scenario: The door gets the hosts. A Claude Code run's door gets its profile's hosts in its request and in
+/// `door.json`; without a profile, none, and `door.json` has no `egress`.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_profiles_hosts() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"egress": "web"}))).await;
+    assert_eq!(door_json(&test, &fake, "r1").await["egress"], web_hosts());
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert_eq!(serde_json::to_value(&state.request.egress).unwrap(), web_hosts());
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    assert_eq!(door_json(&test, &fake, "r2").await.get("egress"), None);
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r2").await).await;
+    assert!(state.request.egress.is_empty());
+}
+
+/// A run replayed after its check gives its door the hosts the check saved, whatever the catalog says now.
+#[tokio::test(start_paused = true)]
+async fn a_run_replayed_after_its_check_gives_the_door_the_saved_hosts() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = claude_code(json!({"egress": "web"}));
+    let mut resolved = serde_json::to_value(catalog().resolve(&spec, &author()).unwrap()).unwrap();
+    resolved["egress"] = json!({"profile": "web", "hosts": [{"host": "saved.example.com"}]});
+    let container = "0123456789abcdef0123456789abcdef";
+    let journal = [
+        ("setup", json!({"container": container, "door": true})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+        ("secret", json!({"token": "the-saved-token"})),
+    ];
+    create_with(&test, "r1", spec, &journal).await;
+    let saved = json!([{"host": "saved.example.com", "port": 443}]);
+    let door: ContainerState<DoorRequest> = test.state(&Container::<Door>::named(container)).await;
+    assert_eq!(serde_json::to_value(&door.request.egress).unwrap(), saved);
+    let files = fake.secret_files(&format!("{PREFIX}door-{container}"));
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    assert_eq!(door_json["egress"], saved);
+}
+
+/// A host's own policy that answers the catalog's resolution with `egress` in place of its profile.
+struct WithEgress(Value);
+
+#[async_trait]
+impl RunPolicy for WithEgress {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog().resolve(spec, author)?).unwrap();
+        resolved["egress"] = self.0.clone();
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// Scenario: A host's policy gives a bad profile. An entry the door refuses, or the LLM upstream's host on another
+/// port, is refused by the run's check (`egress.invalid`) with the cause, before its door starts.
+#[tokio::test(start_paused = true)]
+async fn a_host_policys_bad_profile_is_refused_with_the_cause() {
+    let cases = [
+        (json!({"host": "*.example.com", "private": true}), r#"egress profile "bad": the door would refuse a host: "#),
+        (
+            json!({"host": "API.anthropic.com", "port": 8443}),
+            r#"egress profile "bad": host "API.anthropic.com": matches the LLM upstream's host "api.anthropic.com""#,
+        ),
+    ];
+    for (entry, message) in cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithEgress(json!({"profile": "bad", "hosts": [{"host": "docs.rs"}, entry]})));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!(end.outcome, RunOutcome::Refused);
+        let refusal = end.refusal.unwrap();
+        assert_eq!(refusal.rule, "egress.invalid");
+        assert!(refusal.message.starts_with(message), "{refusal:?}");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+        assert_eq!(creates(&fake), 0);
+    }
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithEgress(json!({"profile": "good", "hosts": [{"host": "docs.rs"}]})));
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(door_json(&test, &fake, "r1").await["egress"], json!([{"host": "docs.rs", "port": 443}]));
 }
 
 /// Scenario: The run file names the door. A `claudeCode` run's agent gets the door's URL and the token its `secret`

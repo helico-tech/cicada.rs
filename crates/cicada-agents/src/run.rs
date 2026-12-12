@@ -22,12 +22,13 @@ use tokio::sync::Semaphore;
 
 use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
 use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest};
+use crate::egress::upstream_host;
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::llm::ResolvedLlm;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
 use crate::secret::{SecretStore, read_secret};
-use crate::spec::{HarnessSpec, RunSpec};
+use crate::spec::{HarnessSpec, RunSpec, quoted};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 use crate::usage::{DoorRead, LlmUsage, read_usage};
 
@@ -448,9 +449,10 @@ impl<R: Runs> AgentRuns<R> {
 ///
 /// Its steps: `setup` saves the host's pools and a random container id of 32 hex digits, so a host that changes its
 /// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, then its
-/// own rules of the LLM section, and saves the answer: a `command` spec's section is dropped, unchecked, and a
-/// `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
-/// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`). A refusal answers `refused`, and a policy that
+/// own rules of the LLM section and the egress profile, and saves the answer: a `command` spec's section is dropped,
+/// unchecked, and a `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
+/// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
+/// refuse, or the upstream's host (`egress.invalid`). A refusal answers `refused`, and a policy that
 /// cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run whose check
 /// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model.
 ///
@@ -560,8 +562,10 @@ impl Checked {
         }
     }
 
-    /// The run's own rules of the policy's LLM section, whatever the policy: a `command` spec's is dropped, unchecked,
-    /// so its run gets no door; a `claudeCode` spec needs one (`llm.missing`) that passes its check (`llm.invalid`).
+    /// The run's own rules of the policy's LLM section and egress profile, whatever the policy: a `command` spec's
+    /// section is dropped, unchecked, so its run gets no door; a `claudeCode` spec needs one (`llm.missing`) that
+    /// passes its check (`llm.invalid`), and a profile whose hosts its door accepts, none the upstream's
+    /// (`egress.invalid`).
     fn llm(spec: &RunSpec, mut resolved: Resolved) -> Checked {
         match (&spec.harness, &resolved.llm) {
             (HarnessSpec::Command { .. }, _) => {
@@ -572,10 +576,19 @@ impl Checked {
                 let message = "a claudeCode spec needs an LLM section, and the policy answered none";
                 Checked::Refused { refusal: Refusal::new("llm.missing", message) }
             }
-            (HarnessSpec::ClaudeCode { .. }, Some(llm)) => match llm.check() {
-                Ok(()) => Checked::Resolved { resolved: Box::new(resolved) },
-                Err(error) => Checked::Refused { refusal: Refusal::new("llm.invalid", clean(&error.message)) },
-            },
+            (HarnessSpec::ClaudeCode { .. }, Some(llm)) => {
+                if let Err(error) = llm.check() {
+                    return Checked::Refused { refusal: Refusal::new("llm.invalid", clean(&error.message)) };
+                }
+                if let Some(egress) = &resolved.egress {
+                    let upstream = upstream_host(&llm.upstream);
+                    if let Err(why) = egress.hosts.iter().try_for_each(|entry| entry.check(upstream.as_deref())) {
+                        let message = format!("egress profile {}: {why}", quoted(&egress.profile));
+                        return Checked::Refused { refusal: Refusal::new("egress.invalid", clean(&message)) };
+                    }
+                }
+                Checked::Resolved { resolved: Box::new(resolved) }
+            }
         }
     }
 }
@@ -748,7 +761,10 @@ impl<R: Runs> Flow for AgentRun<R> {
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         let mut door = None;
         if let (Some(llm), Some(token)) = (door_llm, token.clone()) {
-            let initial = ContainerState::new(DoorRequest::new(network.clone(), token, llm, resolved.limits.time));
+            let mut door_request = DoorRequest::new(network.clone(), token, llm, resolved.limits.time);
+            // From the saved check, so every replay gives the door the same hosts.
+            door_request.egress = resolved.egress.as_ref().map(|egress| egress.hosts.clone()).unwrap_or_default();
+            let initial = ContainerState::new(door_request);
             let door_container = Self::door(&setup);
             let mut target = Target::child(&door_container, &initial);
             if let Some(node) = &node {

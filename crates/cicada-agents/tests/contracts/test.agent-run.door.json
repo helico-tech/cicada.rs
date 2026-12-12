@@ -175,8 +175,15 @@
         "type": "object"
       },
       "DoorRequest": {
-        "description": "What one door runs: its run's network, the run token, the run's LLM section and the run's time limit. It is the\nrequest of [`DoorContainer`], kept in the container actor's state, from which each create builds the container. It\nholds no key: the container job reads that from the host's secret store at each create.",
+        "description": "What one door runs: its run's network, the run token, the run's LLM section, the run's time limit and the hosts of\nits egress profile. It is the request of [`DoorContainer`], kept in the container actor's state, from which each\ncreate builds the container. It holds no key: the container job reads that from the host's secret store at each\ncreate.",
         "properties": {
+          "egress": {
+            "description": "The hosts of the run's egress profile, which the door's proxy lets the agent reach; none by default, and for a\nrequest saved before 0.37.0.",
+            "items": {
+              "$ref": "#/$defs/EgressEntry"
+            },
+            "type": "array"
+          },
           "llm": {
             "$ref": "#/$defs/ResolvedLlm",
             "description": "The run's LLM section: the door's image, the upstream, the key's secret, the egress network, the prices, the\nbetas, the budget and the door's limits."
@@ -199,6 +206,32 @@
           "token",
           "llm",
           "time"
+        ],
+        "type": "object"
+      },
+      "EgressEntry": {
+        "additionalProperties": false,
+        "description": "One host of an [`EgressProfile`], as the door's [`EgressHost`] lists it, with a schema for the resolved run.\n\n`host` is a DNS name, or `*.` and a name, which matches every name below that name but not the name itself. `port`\nis 443 by default. `private` lets the name's private addresses be used besides its global ones; it is refused on a\n`*.` entry. The catalog checks each entry by the door's own check ([`EgressHost::check`]) when it is made.",
+        "properties": {
+          "host": {
+            "description": "The DNS name, or `*.` and a name for every name below it.",
+            "type": "string"
+          },
+          "port": {
+            "default": 443,
+            "description": "The port, 1 to 65535; 443 by default.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "private": {
+            "description": "Whether the name's private addresses may be used too; false by default.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host"
         ],
         "type": "object"
       },
