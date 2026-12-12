@@ -24,7 +24,7 @@ use cicada_containers::{
     Method, NetworkSpec, OUT_OF_MEMORY, Outcome, OutputStore, OutputsReport, PREFIX_LABEL, Phase, Swept, Tmpfs,
     VolumeSpec,
 };
-use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes};
+use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -2031,34 +2031,99 @@ fn sorted(value: &Value) -> Value {
 }
 
 /// Compares `contract` with its fixture in `tests/contracts` as text, descriptions included; with `update`, a fixture
-/// that differs or is missing is written instead.
+/// that differs or is missing is written instead, except a changed contract whose versions were not raised
+/// (`cicada_test::version_problem`): that fails also with `update` and leaves the fixture as it was.
 fn check_fixture(contract: &Contract, update: bool) -> Result<(), String> {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/contracts/{}.json", contract.type_name()));
+    check_fixture_file(&file, contract, update)
+}
+
+/// [`check_fixture`] against `file`.
+fn check_fixture_file(file: &Path, contract: &Contract, update: bool) -> Result<(), String> {
     let current = serde_json::to_string_pretty(&sorted(&contract.to_json())).unwrap() + "\n";
-    let recorded = std::fs::read_to_string(&file).ok();
+    let recorded = std::fs::read_to_string(file).ok();
     if recorded.as_deref() == Some(current.as_str()) {
         return Ok(());
     }
-    if update {
+    let parsed = recorded.as_deref().map(serde_json::from_str::<Value>);
+    let old = match &parsed {
+        Some(Ok(json)) => Contract::from_json(json).ok(),
+        _ => None,
+    };
+    let refused = old.as_ref().and_then(|old| version_problem(old, contract));
+    if update && refused.is_none() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        return std::fs::write(&file, &current).map_err(|e| format!("Cannot write {}: {e}", file.display()));
+        return std::fs::write(file, &current).map_err(|e| format!("Cannot write {}: {e}", file.display()));
     }
-    let changes = match recorded.as_deref().map(serde_json::from_str::<Value>) {
-        None => vec!["the fixture is missing".to_owned()],
-        Some(Err(e)) => vec![format!("the fixture is not JSON: {e}")],
-        Some(Ok(json)) => match Contract::from_json(&json) {
-            Err(e) => vec![format!("the fixture is not a contract: {e}")],
-            Ok(old) if old.hash() == contract.hash() => vec!["a description (doc comment) changed".to_owned()],
-            Ok(old) => describe_changes(&old, contract),
-        },
+    let changes = match (parsed, old) {
+        (None, _) => vec!["the fixture is missing".to_owned()],
+        (Some(Err(e)), _) => vec![format!("the fixture is not JSON: {e}")],
+        (Some(Ok(json)), None) => {
+            vec![format!("the fixture is not a contract: {}", Contract::from_json(&json).unwrap_err())]
+        }
+        (Some(Ok(_)), Some(old)) if old.hash() == contract.hash() => {
+            vec!["a description (doc comment) changed".to_owned()]
+        }
+        (Some(Ok(_)), Some(old)) => describe_changes(&old, contract),
+    };
+    let advice = match refused {
+        Some(sentence) => sentence,
+        None => format!("If the change is meant, rewrite it with {UPDATE_CONTRACTS_ENV}=true and commit it."),
     };
     Err(format!(
-        "The contract of {} differs from {}:\n  - {}\nIf the change is meant, rewrite it with {UPDATE_CONTRACTS_ENV}=true \
-         and commit it.",
+        "The contract of {} differs from {}:\n  - {}\n{advice}",
         contract.type_name(),
         file.display(),
         changes.join("\n  - ")
     ))
+}
+
+/// [`TestJob`] with its version raised.
+struct RaisedJob;
+
+impl ContainerJob for RaisedJob {
+    const TYPE: &'static str = "test.container";
+    const VERSION: u32 = 2;
+    type Request = Run;
+
+    fn spec(&self, name: &str, run: &Run) -> Result<ContainerSpec, String> {
+        TestJob::plain().spec(name, run)
+    }
+}
+
+/// Scenarios: Hashes stay; a host raises a job's version. A job without a `VERSION` has version 1, Cicada's base
+/// version 0 and the hash of its fixture; one with `VERSION = 2` has version 2 and base version 0. A changed fixture at
+/// the same version fails, also with update, and stays.
+#[test]
+fn a_container_job_has_its_version_and_cicadas_base_version() {
+    let plain = contract_of::<ContainerActor<TestJob>>().unwrap();
+    assert_eq!((plain.version(), plain.base_version()), (1, 0));
+    assert_eq!(cicada_containers::CONTAINER_VERSION, 0);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts/test.container.json");
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+    assert_eq!(Contract::from_json(&recorded).unwrap().hash(), plain.hash(), "the hash of before");
+    let raised = contract_of::<ContainerActor<RaisedJob>>().unwrap();
+    assert_eq!((raised.version(), raised.base_version()), (2, 0));
+    assert_eq!(version_problem(&plain, &raised), None, "a raise");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.container.json");
+    check_fixture_file(&file, &plain, true).unwrap();
+    let before = std::fs::read_to_string(&file).unwrap();
+    let changed = {
+        let mut json = plain.to_json();
+        json["messages"].as_object_mut().unwrap().remove("Check");
+        Contract::from_json(&json).unwrap()
+    };
+    for update in [false, true] {
+        let error = check_fixture_file(&file, &changed, update).unwrap_err();
+        assert!(error.contains("message type removed: Check") && error.contains("raise VERSION to 2"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "update {update}");
+    }
+    let error = check_fixture_file(&file, &raised, false).unwrap_err();
+    assert!(error.contains(UPDATE_CONTRACTS_ENV), "{error}");
+    check_fixture_file(&file, &raised, true).unwrap();
+    check_fixture_file(&file, &raised, false).unwrap();
 }
 
 /// A container job's contract is the host's: pinned with the actor tests, not in `docs/reference/contracts`.

@@ -59,6 +59,13 @@ const FIRST_SKIPPED: usize = 10;
 /// finds a job's containers by it. A container made before 0.22.1 does not carry it.
 pub const PREFIX_LABEL: &str = "cicada.container.prefix";
 
+/// The version of Cicada's part of every container job's contract (ADR 0100): its messages, [`ContainerMsg`], and its
+/// state, [`ContainerState`], besides the host's request. It is the base version of each container job type, next to
+/// the host's [`ContainerJob::VERSION`]. Cicada raises it in the release that changes that part, so such a release does
+/// not ask any host to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which keeps
+/// every job's hash.
+pub const CONTAINER_VERSION: u32 = 0;
+
 /// A container job: a host-named actor type whose actors each run one container, built from a small typed request.
 ///
 /// ```
@@ -94,6 +101,10 @@ pub const PREFIX_LABEL: &str = "cicada.container.prefix";
 pub trait ContainerJob: Send + Sync + 'static {
     /// The type name of the actors, chosen by the host.
     const TYPE: &'static str;
+    /// The version of the host's part of the type, 1 to 2³¹−1: [`Actor::VERSION`] of the job type, with the rule
+    /// written there. Raise it when [`Request`](Self::Request) changes, so that a node with the new code takes the type
+    /// over; Cicada's part has its own number, [`CONTAINER_VERSION`].
+    const VERSION: u32 = 1;
     /// The request of one container, fixed at its create and kept in its state; its schema is part of the contract.
     type Request: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static;
     /// The maximum duration of one turn of these actors, their [`Actor::MAX_TURN`]: it wins over the node's default
@@ -589,6 +600,8 @@ impl<J: ContainerJob> Actor for ContainerActor<J> {
     type Ref = Container<J>;
     type State = ContainerState<J::Request>;
     const MAX_TURN: Option<Duration> = J::MAX_TURN;
+    const VERSION: u32 = J::VERSION;
+    const BASE_VERSION: u32 = CONTAINER_VERSION;
 
     async fn handle(&self, turn: &mut ContainerTurn<J>, message: ContainerMsg) -> HandlerResult {
         match message {
