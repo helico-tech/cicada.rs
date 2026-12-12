@@ -1,0 +1,27 @@
+# Tasks
+
+Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `specs/sandbox-runner`. Built after
+`sandbox-events` landed, in its crate `cicada-sandbox`.
+
+- [ ] 1. **The binary and its file.** Decisions 1, 2 and 7: the binary target `cicada-sandbox` with the command `run`
+  (`clap`; flags for `/in`, `/out`, `/work`); `RunFile` with `deny_unknown_fields`; the checks before the program (the
+  folders, the schema, the checkout with `git`); `RunnerEnd`, `end.json` and the exit codes in their order of
+  precedence. Verify: tests for every scenario of "The runner reads one file" and "The runner prepares the work
+  folder" (a Git repository made in a temporary folder), with `Command` programs.
+- [ ] 2. **Claude Code's config.** Decision 3: the config folder, `settings.json`, `CLAUDE.md` with the checkout's
+  import, `skills/`, `--setting-sources user`, `--permission-mode bypassPermissions`, `ClaudeCode::extra_args`, the
+  environment through `RunContext`. Check once with the local Claude Code 2.1.346 as the design says (Haiku, no API
+  call beyond that one run, nothing of this machine committed), and take the design's fallback if the import is not
+  followed; write what you found in the handoff. Verify: tests for "Claude Code gets the run's own config" with a
+  script in place of `claude` that prints its arguments and the config folder's files.
+- [ ] 3. **Events and the session.** Decisions 4 and 5: the stdout cap with `cut` (`AgentEvent` gains `cut`),
+  `/out/transcript.jsonl`, the session copy. Verify: tests for "Events go to stdout and the transcript" and "A Claude
+  Code session is kept".
+- [ ] 4. **The end of the program and a stop.** Decisions 5 and 6: the program's process group, the kill of what is
+  left (`kill(-1)` only as process 1), the result check, SIGTERM. Verify: tests for "Nothing runs after the program",
+  "A stop ends the run cleanly" (the runner as a child process of the test, sent SIGTERM) and every scenario of "The
+  runner reports how the run ended". Never call `kill(-1)` in a test.
+- [ ] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
+  Added; `docs-handoff.md` from the design's Breakage section. `cargo fmt --all --check`; `cargo clippy --workspace
+  --all-targets`; `cargo test -p cicada-sandbox`; `cargo deny check advisories` if a dependency was added;
+  `cargo test -p cicada-examples --test docs`; `openspec validate sandbox-runner --strict`. Commit.

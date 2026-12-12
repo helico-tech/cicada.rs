@@ -39,6 +39,7 @@ no Cicada crate, as a static Linux binary will be built from it (`sandbox-runner
    Code repeats a message's usage on each partial line, so counting it is error-prone, and nobody needs it yet).
 
 4. **The trait.** `#[async_trait] Harness: Send + Sync` (so `dyn Harness` works) with `fn name(&self) -> &'static str`
+   (`claudeCode` or `command`, as `started.program` and `sandbox-runner`'s `run.json` spell them)
    and `async fn run(&self, ctx: &RunContext, events: &mut dyn EventSink) -> Result<HarnessEnd, HarnessError>`. Every
    harness emits `started {program}` as soon as its program has started, and `ended` last after it exited (review
    B1): a program that exits before its first line still has both. A program that cannot start emits nothing and

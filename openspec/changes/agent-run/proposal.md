@@ -26,6 +26,14 @@ from this change on; agent runs that need the LLM wait for `sandbox-door-llm`.
   `type-versions`.
 - The labels and child keys the run gives its children (`actor-labels`, `actor-child-key`).
 
+## Findings to take
+
+From the design review of `sandbox-runner` (2026-12-12): the image is this change's. A Dockerfile stage that builds
+a static Linux binary of `cicada-sandbox` from the tag (where the stage comes from, its build context and a
+`.dockerignore`), an example agent image (Node, Claude Code pinned, `git`, a user that is not root, `/work` and `/out`
+owned by it, the runner as the entrypoint so it is process 1), and their build in this change's E2E. No published
+image: a user builds it from the tag. The run checks `/out/result.json` again on the node, as the agent can write it.
+
 ## Out of scope
 
 - The network and the door: `sandbox-door-llm`.
