@@ -41,6 +41,21 @@ differs from its own, and SHALL remove an actor's projection data in the transac
 - **WHEN** one actor was never handled, one committed since it was handled and one is unchanged
 - **THEN** the listing holds the first two and not the third
 
+#### Scenario: Deleted and created in one commit
+
+- **WHEN** a commit removes a handled actor and creates it again at the same address
+- **THEN** its old rows are gone, on every store
+
+#### Scenario: A write against a delete on PostgreSQL
+
+- **WHEN** a delete of an actor and a write of its rows run at once
+- **THEN** either the write answers `Gone` or the delete removes the written rows; no row of it remains
+
+#### Scenario: A write against a completion on PostgreSQL
+
+- **WHEN** version 2 completes while rows of version 1 are written
+- **THEN** either the write answers `Superseded` or the completion removes them; no version 1 row remains
+
 #### Scenario: A deleted and recreated actor
 
 - **WHEN** a handled actor is deleted and created again at the same address and the same store time
@@ -83,5 +98,5 @@ descending, holding every given filter value, in pages that continue from a curs
 
 #### Scenario: Bounds
 
-- **WHEN** a row holds a filter field that is not a string, or an actor gives 10,001 rows
+- **WHEN** a row holds a filter field that is not a string, or an actor gives 10,001 rows or more than 16 MiB
 - **THEN** the store refuses it as invalid and writes nothing
