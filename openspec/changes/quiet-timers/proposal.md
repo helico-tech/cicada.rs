@@ -22,12 +22,11 @@ chose to hide background messages on 2026-12-12 (N2).
 
 - No new setting, message or field.
 
-## To decide
+## Decided
 
-- Which messages. My proposal: `Offer`, `Check`, `Tick`, `Run` and `Poll`. Not a flow's `Continue`: it stands between a
-  message and what it caused, and a hidden record answers 404, so the chain of `cicada get caused` would break there.
-- The same question for a scheduler's `Run`, which causes the message it delivers.
-- Whether the minimal record that stays for the dedup window is enough for an operator who looks into a silent node.
+In the change loop on 2026-12-12, under the owner's standing yes: `Offer`, `Check`, `Tick`, the container's and the
+node-down monitor's `Poll`; not `Run`, `Flush`, `Expire` or `Continue`, which cause what an operator traces; the
+minimal record is enough, as a failed one stays in full (`design.md`).
 
 ## Out of scope
 
