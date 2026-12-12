@@ -13,10 +13,10 @@ it exists.
   checked-out one, and a patch of the uncommitted changes, untracked files included.
 - The run spec gets the field that asks for it.
 
-## To decide
+## Decided
 
-- Bounds: a bundle or patch over the output size limit.
-- Binary files in the patch.
+In the change loop on 2026-12-12, under the owner's standing yes: a file over the run's output limit is left out and
+marked `tooLarge`; binary files go into the patch as Git binary patches. `design.md` holds the rest.
 
 ## Out of scope
 
