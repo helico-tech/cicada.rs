@@ -11,10 +11,10 @@ use super::Price;
 pub const USAGE_FILE: &str = "usage.json";
 
 /// The decimal places of a price: it is read in micro-dollars.
-pub(super) const PRICE_PLACES: u32 = 6;
+pub const PRICE_PLACES: u32 = 6;
 
 /// The decimal places of the budget: it is read in nano-dollars.
-pub(super) const BUDGET_PLACES: u32 = 9;
+pub const BUDGET_PLACES: u32 = 9;
 
 /// What one run's door sent and spent, as it writes it to `/out/usage.json`: before it is ready (empty), after each
 /// counted answer and each refusal, and at its end, each time whole, through a temporary file and a rename.
@@ -111,8 +111,16 @@ impl ModelUsage {
 }
 
 /// `value` as a whole number of its `places`-th decimal parts, read from its shortest decimal form: `Err` completing
-/// "… which", when it has more places or does not fit. `value` is finite and not negative.
-pub(super) fn decimal(value: f64, places: u32) -> Result<u64, String> {
+/// "… which", when it has more places or does not fit. `value` is finite and not negative. The door reads its prices
+/// with it at [`PRICE_PLACES`] and its budget at [`BUDGET_PLACES`]; the node reads its catalog's amounts the same way.
+///
+/// ```
+/// use cicada_sandbox::door::{PRICE_PLACES, decimal};
+///
+/// assert_eq!(decimal(6.25, PRICE_PLACES), Ok(6_250_000));
+/// assert_eq!(decimal(0.000_000_1, PRICE_PLACES), Err("has more than 6 decimal places".to_owned()));
+/// ```
+pub fn decimal(value: f64, places: u32) -> Result<u64, String> {
     if value == 0.0 {
         return Ok(0);
     }

@@ -5,7 +5,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 `AGENTS_VERSION` rises once per release: if the unreleased version already raised it (`sandbox-network` does), leave
 it, but regenerate the contract snapshots (`CICADA_UPDATE_CONTRACTS=true`).
 
-- [ ] 1. **The door's rules outside its feature.** Decision 2: `decimal` and `upstream_base` of `cicada-sandbox` public
+- [x] 1. **The door's rules outside its feature.** Decision 2: `decimal` and `upstream_base` of `cicada-sandbox` public
   and outside the `door` feature, with the `url` crate for the URL; `DoorFile::check` stays where it is. Verify:
   `cargo test -p cicada-sandbox --no-default-features --lib`, `bash scripts/ci/feature-builds.sh`, and that
   `cargo tree -p cicada-agents -e features` shows no `door` feature of `cicada-sandbox`.

@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +20,6 @@ use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER, USER_
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use reqwest::Url;
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
@@ -30,7 +28,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use super::count::{Counters, End, Flight, Ledger, Progress, Sse};
 use super::rules::{self, Refused, refused};
 use super::usage::{BUDGET_PLACES, DoorUsage, Rates, USAGE_FILE, decimal};
-use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES};
+use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES, upstream_base};
 
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
@@ -167,26 +165,6 @@ impl Door {
         }
         seen
     }
-}
-
-/// The upstream's URL without a trailing `/`: `https`, or `http` to a loopback address; no user, query or fragment.
-fn upstream_base(upstream: &str) -> Result<String, String> {
-    let url = Url::parse(upstream).map_err(|error| format!("door.json's upstream {upstream:?} is no URL: {error}"))?;
-    let host = url.host_str().unwrap_or_default();
-    let loopback = host == "localhost"
-        || host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    match url.scheme() {
-        "https" => {}
-        "http" if loopback => {}
-        _ => return Err(format!("door.json's upstream {upstream:?} is not https, nor http to a loopback address")),
-    }
-    if host.is_empty() || !url.username().is_empty() || url.password().is_some() {
-        return Err(format!("door.json's upstream {upstream:?} has no host, or has a user"));
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(format!("door.json's upstream {upstream:?} has a query or a fragment"));
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// Why [`serve`] ended without its usage written whole.

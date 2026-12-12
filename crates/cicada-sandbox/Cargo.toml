@@ -31,6 +31,8 @@ subtle = { workspace = true, optional = true }
 # Claude Code's config folder of a run, fresh under the temporary folder; the folders of the tests.
 tempfile.workspace = true
 thiserror.workspace = true
+# The door's rule of the upstream's URL, outside the feature `door` so the node checks it when its catalog loads.
+url.workspace = true
 # The agent program's process, its stdin and its output lines; the runner's SIGTERM; the door's listener.
 tokio.workspace = true
 

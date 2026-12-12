@@ -18,7 +18,8 @@
 //! `<out>/usage.json` ([`DoorUsage`], which says what is counted and how).
 //!
 //! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` and `DoorUsage` are always built, for
-//! the node that writes the one and reads the other.
+//! the node that writes the one and reads the other, and so are the rules the node checks its catalog by:
+//! [`upstream_base`] and [`decimal`].
 //!
 //! ```
 //! use cicada_sandbox::door::{DoorFile, Price};
@@ -39,10 +40,12 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
 
 #[cfg(feature = "door")]
 mod count;
@@ -54,7 +57,7 @@ mod usage;
 
 #[cfg(feature = "door")]
 pub use server::{Door, ServeError, serve, serve_all};
-pub use usage::{DoorUsage, ModelUsage, USAGE_FILE};
+pub use usage::{BUDGET_PLACES, DoorUsage, ModelUsage, PRICE_PLACES, USAGE_FILE, decimal};
 
 /// The name of the door's config in its input folder.
 pub const DOOR_FILE: &str = "door.json";
@@ -243,4 +246,36 @@ impl DoorFile {
     pub fn key_path(&self, input: &Path) -> PathBuf {
         input.join(&self.key_file)
     }
+}
+
+/// The upstream's URL without a trailing `/`, as the door appends a request's path to it: `Err` with why, unless it is
+/// `https`, or `http` to a loopback address, with a host and no user, query or fragment. The door checks its
+/// [`DoorFile::upstream`] with it when it starts; the node checks its catalog's upstream with it when the catalog
+/// loads.
+///
+/// ```
+/// use cicada_sandbox::door::upstream_base;
+///
+/// assert_eq!(upstream_base("https://api.anthropic.com/").unwrap(), "https://api.anthropic.com");
+/// assert_eq!(upstream_base("http://127.0.0.1:8080/v0").unwrap(), "http://127.0.0.1:8080/v0");
+/// assert!(upstream_base("http://api.anthropic.com").is_err());
+/// assert!(upstream_base("https://user@api.anthropic.com").is_err());
+/// ```
+pub fn upstream_base(upstream: &str) -> Result<String, String> {
+    let url = Url::parse(upstream).map_err(|error| format!("door.json's upstream {upstream:?} is no URL: {error}"))?;
+    let host = url.host_str().unwrap_or_default();
+    let loopback = host == "localhost"
+        || host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        _ => return Err(format!("door.json's upstream {upstream:?} is not https, nor http to a loopback address")),
+    }
+    if host.is_empty() || !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("door.json's upstream {upstream:?} has no host, or has a user"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(format!("door.json's upstream {upstream:?} has a query or a fragment"));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
