@@ -55,7 +55,7 @@ use cicada::api::{
 use cicada::contract::Contract;
 use cicada::store::{MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
 use cicada::time::{Timestamp, format_instant};
-use cicada::{ActorAddress, ActorRef, CreateOptions, SendOptions, WatchTarget, message};
+use cicada::{ActorAddress, ActorFilter, ActorRef, CreateOptions, SendOptions, WatchTarget, message};
 use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -76,7 +76,8 @@ pub enum ClientError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
     /// A success response whose body is not what the API sends. For [`ActorClient::changes`], also a missing or
-    /// wrong content type on a `200`, or no response headers within 10 s.
+    /// wrong content type on a `200`, or no response headers within 10 s. For a listing of actors with labels, also a
+    /// `200` without `Cicada-Label-Filter: applied`: the server ignored the filter.
     #[error("Unexpected response body: {0}")]
     Body(String),
     /// The request cannot be made: a ref, message or state that cannot be encoded, an address this client cannot
@@ -124,6 +125,8 @@ pub enum CancelOutcome {
 struct Answer {
     status: StatusCode,
     text: String,
+    /// The answer has `Cicada-Label-Filter: applied`: a listing applied the label filter of the request.
+    label_filter_applied: bool,
 }
 
 impl Answer {
@@ -365,31 +368,37 @@ impl ActorClient {
         self.delete_actor(&address_of(r)?).await
     }
 
-    /// Instance URIs starting with `prefix` (`GET /actors?prefix=`), one page at a time; pass [`PageView::next`] as
-    /// `cursor` for the following page.
+    /// Instance URIs that pass `filter` (`GET /actors?prefix=&label=`), one page at a time; pass [`PageView::next`] as
+    /// `cursor` for the following page. A prefix converts into a filter without labels, so
+    /// `list_actors("runs.", None, None)` lists by prefix alone; [`ActorFilter::label`] adds labels, each sent as
+    /// `label=name=value`, and the server refuses a bad one (`400`). With labels, an answer without
+    /// `Cicada-Label-Filter: applied` is a [`ClientError::Body`]: a server before 0.34.0 ignores the filter and would
+    /// list every actor under the prefix, so upgrade every server before a client filters by labels.
     pub async fn list_actors(
         &self,
-        prefix: &str,
+        filter: impl Into<ActorFilter>,
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> ClientResult<PageView<ActorAddress>> {
-        let query = listing(prefix, None, cursor, limit);
-        self.call(Method::GET, self.url("/actors", &query)?, None).await?.ok()
+        let filter = filter.into();
+        let query = actor_listing(&filter, cursor, limit);
+        filtered(&filter, self.call(Method::GET, self.url("/actors", &query)?, None).await?)
     }
 
-    /// The instances [`Self::list_actors`] pages, each with the view [`Self::get_actor`] returns
-    /// (`GET /actors/states?prefix=`; ADR 0033), one page at a time; pass [`PageView::next`] as `cursor` for the
+    /// The instances [`Self::list_actors`] pages, with its filter, each with the view [`Self::get_actor`] returns
+    /// (`GET /actors/states?prefix=&label=`; ADR 0033), one page at a time; pass [`PageView::next`] as `cursor` for the
     /// following page. A page is one read of the store; there is no snapshot across pages. Large states make large
     /// pages: pick a smaller `limit` for them. A server before 0.16.9 has no such route and answers with an error; this
     /// method does not fall back to reading each actor.
     pub async fn list_actors_with_state(
         &self,
-        prefix: &str,
+        filter: impl Into<ActorFilter>,
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> ClientResult<PageView<ActorView>> {
-        let query = listing(prefix, None, cursor, limit);
-        self.call(Method::GET, self.url("/actors/states", &query)?, None).await?.ok()
+        let filter = filter.into();
+        let query = actor_listing(&filter, cursor, limit);
+        filtered(&filter, self.call(Method::GET, self.url("/actors/states", &query)?, None).await?)
     }
 
     // ---- messages ----
@@ -835,8 +844,12 @@ impl ActorClient {
         }
         let response = request.send().await?;
         let status = response.status();
+        let label_filter_applied = response
+            .headers()
+            .get(cicada::api::LABEL_FILTER_HEADER)
+            .is_some_and(|v| v.as_bytes() == cicada::api::LABEL_FILTER_APPLIED.as_bytes());
         let text = response.text().await?;
-        Ok(Answer { status, text })
+        Ok(Answer { status, text, label_filter_applied })
     }
 }
 
@@ -899,6 +912,27 @@ fn listing(
         query.push(("limit", limit.to_string()));
     }
     query
+}
+
+/// The query of an actor listing: [`listing`] with one `label=name=value` per label of `filter`.
+fn actor_listing(filter: &ActorFilter, cursor: Option<&str>, limit: Option<usize>) -> Vec<(&'static str, String)> {
+    let mut query = listing(&filter.prefix, None, cursor, limit);
+    query.extend(filter.labels.iter().map(|(name, value)| ("label", format!("{name}={value}"))));
+    query
+}
+
+/// The page of an actor listing's `answer`; with labels in `filter`, an error when the server did not say that it
+/// applied them, as a server before 0.34.0 ignores `label`.
+fn filtered<T: DeserializeOwned>(filter: &ActorFilter, answer: Answer) -> ClientResult<T> {
+    let page = answer.ok()?;
+    if !filter.labels.is_empty() && !answer.label_filter_applied {
+        return Err(ClientError::Body(format!(
+            "the server ignored the label filter (no {}: {} in the answer); upgrade it to 0.34.0 or later",
+            cicada::api::LABEL_FILTER_HEADER,
+            cicada::api::LABEL_FILTER_APPLIED
+        )));
+    }
+    Ok(page)
 }
 
 /// Refuses a path segment that URL parsing would remove (`.`, `..`), also escaped.

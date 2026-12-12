@@ -269,7 +269,8 @@ mod tests {
                 "not a problem".to_owned(),
                 String::new(),
             ] {
-                let answer = Answer { status: StatusCode::from_u16(status).unwrap(), text };
+                let answer =
+                    Answer { status: StatusCode::from_u16(status).unwrap(), text, label_filter_applied: false };
                 let error = unexpected("Calling", &answer);
                 assert_eq!(kind(&error), expected, "HTTP {status} with {}: {error}", answer.text);
             }

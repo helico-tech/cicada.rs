@@ -28,7 +28,7 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
   `crates/cicada/src/tests/runtime/labels.rs` for both system listings and a bad filter; in
   `crates/cicada-axum/tests/api.rs`, every scenario of the spec's second requirement and the header present with
   labels and absent without. Run `cargo test -p cicada --all-features` and `cargo test -p cicada-axum`.
-- [ ] 3. **The client.** Decisions 2 and 5: the client's `list_actors` and `list_actors_with_state` take
+- [x] 3. **The client.** Decisions 2 and 5: the client's `list_actors` and `list_actors_with_state` take
   `impl Into<ActorFilter>`, send each label as `label=name=value` (percent-encoded), and with labels fail with a
   `ClientError` that says the server ignored the label filter when the answer lacks the header. Verify: in
   `crates/cicada-client/tests/client.rs`, a filtered listing against a real router, and against a stub server that

@@ -19,7 +19,7 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
 use cicada::time::parse_instant;
-use cicada::{ActorAddress, ActorSystem, CreateOptions, WatchTarget};
+use cicada::{ActorAddress, ActorFilter, ActorSystem, CreateOptions, WatchTarget};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, CancelOutcome, ClientError};
 use common::*;
@@ -549,6 +549,76 @@ async fn get_actor_and_the_state_listing_return_the_time_of_the_last_turn() {
     assert_eq!(actors.get_actor(&address).await.unwrap().expect("there").last_turn_at, finished);
     let listed = actors.list_actors_with_state("account/", None, None).await.unwrap();
     assert_eq!(listed.items[0].last_turn_at, finished);
+}
+
+/// Scenarios: Filter across types; Every label must match; A value may hold an equals sign. Both listings send each
+/// label as `label=name=value`, percent-encoded, and keep taking a prefix; the server refuses a bad label (`400`).
+#[tokio::test]
+async fn both_listings_send_a_label_filter_and_the_server_refuses_a_bad_one() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let labelled = |pairs: &[(&str, &str)]| pairs.iter().fold(CreateOptions::new(), |o, (n, v)| o.label(*n, *v));
+    let state = AccountState::default();
+    actors
+        .create_with(&account("acme", 1), &state, labelled(&[("repo", "monorepo"), ("expr", "a=b&c")]))
+        .await
+        .unwrap();
+    actors.create_with(&account("acme", 2), &state, labelled(&[("repo", "monorepo")])).await.unwrap();
+    actors.create_with(&account("other", 1), &state, labelled(&[("repo", "monorepo")])).await.unwrap();
+    actors.create(&account("acme", 3), &state).await.unwrap();
+
+    let repo = ActorFilter::new().label("repo", "monorepo");
+    let all = actors.list_actors(repo.clone(), None, None).await.unwrap().items;
+    assert_eq!(all, [account("acme", 1), account("acme", 2), account("other", 1)].map(|a| a.address().unwrap()));
+    let acme = ActorFilter::prefix("account/acme:").label("repo", "monorepo");
+    let first = actors.list_actors_with_state(acme.clone(), None, Some(1)).await.unwrap();
+    assert_eq!(first.items[0].labels["repo"], "monorepo");
+    let second = actors.list_actors_with_state(acme, first.next.as_deref(), Some(1)).await.unwrap();
+    assert_eq!(second.items[0].address, account("acme", 2).address().unwrap());
+    assert!(second.next.is_none());
+    let both = repo.clone().label("expr", "a=b&c");
+    assert_eq!(
+        actors.list_actors(both.clone(), None, None).await.unwrap().items,
+        [account("acme", 1).address().unwrap()]
+    );
+    assert_eq!(actors.list_actors_with_state(both, None, None).await.unwrap().items.len(), 1);
+    assert_eq!(
+        actors.list_actors("account/acme:", None, None).await.unwrap().items.len(),
+        3,
+        "a prefix lists as before"
+    );
+
+    for bad in [ActorFilter::new().label("Repo", "x"), ActorFilter::new().label("repo", "")] {
+        assert_problem(actors.list_actors(bad.clone(), None, None).await, 400, pt::BAD_REQUEST);
+        assert_problem(actors.list_actors_with_state(bad, None, None).await, 400, pt::BAD_REQUEST);
+    }
+}
+
+/// Scenarios: An older server ignores the filter; A listing without labels. A server that answers `200` without
+/// `Cicada-Label-Filter: applied` (one before 0.34.0 ignores `label`) makes a filtered listing an error that says so;
+/// a listing without labels does not look for the header.
+#[tokio::test]
+async fn a_filtered_listing_fails_when_the_server_did_not_apply_the_filter_and_one_without_labels_does_not() {
+    let older = |router: Router| {
+        router.layer(middleware::from_fn(|req: Request, next: Next| async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().remove(cicada::api::LABEL_FILTER_HEADER);
+            response
+        }))
+    };
+    let (actors, _, _) = client_test(older).await;
+    let options = CreateOptions::new().label("repo", "monorepo");
+    actors.create_with(&acme(), &AccountState::default(), options).await.unwrap();
+
+    let repo = ActorFilter::new().label("repo", "monorepo");
+    for e in [
+        actors.list_actors(repo.clone(), None, None).await.unwrap_err(),
+        actors.list_actors_with_state(repo, None, None).await.unwrap_err(),
+    ] {
+        assert!(matches!(e, ClientError::Body(_)), "{e:?}");
+        assert!(e.to_string().contains("the server ignored the label filter"), "{e}");
+    }
+    assert_eq!(actors.list_actors("", None, None).await.unwrap().items, [acme().address().unwrap()]);
+    assert_eq!(actors.list_actors_with_state(ActorFilter::new(), None, None).await.unwrap().items.len(), 1);
 }
 
 /// Scenario: The generated contract and client describe the new route. Against a server without `GET /actors/states`
