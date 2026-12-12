@@ -18,7 +18,9 @@ use crate::{Draft, EventBody, EventSink, HarnessError, Usage};
 /// Every harness emits `started` as soon as its program has started, and `ended` last, after it exited, also when it
 /// exited before its first line. A program that cannot start emits nothing and returns [`HarnessError::Start`]; a
 /// failed emit kills the program and returns that error. The program gets the prompt on stdin, which is then closed,
-/// and is killed when the future of `run` is dropped.
+/// and is killed when the future of `run` is dropped. On Unix the program runs in a process group of its own, and
+/// the harness kills the whole group when the run ends, fails or is dropped, so what the program started does not
+/// outlive the run; a process that starts a session of its own leaves the group and is not reached.
 #[async_trait]
 pub trait Harness: Send + Sync {
     /// The harness's name, as `started.program` spells it: `claudeCode` or `command`.
@@ -97,7 +99,8 @@ pub(crate) enum Line {
 
 /// Starts `program` with `args` in the run's folder, emits `started {program: name}`, writes the prompt to its stdin
 /// and closes it, hands each output line to `on_line`, and returns the exit code once both streams ended and the
-/// program exited. On an error after the start it kills the program.
+/// program exited. On Unix the program runs in a process group of its own, which is killed when the run ends, fails
+/// or is dropped; elsewhere only the program is killed, on an error or a drop.
 pub(crate) async fn run_program(
     name: &'static str,
     program: &str,
@@ -106,23 +109,57 @@ pub(crate) async fn run_program(
     events: &mut dyn EventSink,
     on_line: impl FnMut(Line, &mut dyn EventSink) -> Result<(), HarnessError>,
 ) -> Result<Option<i32>, HarnessError> {
-    let mut child = tokio::process::Command::new(program)
+    let mut command = tokio::process::Command::new(program);
+    command
         .args(args)
         .current_dir(&ctx.dir)
         .envs(&ctx.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| HarnessError::Start { program: program.to_owned(), source })?;
-    match drive(&mut child, name, ctx, events, on_line).await {
-        Ok(code) => Ok(code),
-        Err(error) => {
-            // Already exited or already killed: nothing more to stop.
-            let _ = child.kill().await;
-            Err(error)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|source| HarnessError::Start { program: program.to_owned(), source })?;
+    let mut group = Group::of(&child);
+    let result = drive(&mut child, name, ctx, events, on_line).await;
+    group.kill();
+    if result.is_err() {
+        // Already exited or already killed: nothing more to stop.
+        let _ = child.kill().await;
+    }
+    result
+}
+
+/// The program's process group, killed once: by [`Group::kill`], or when the guard is dropped with the run's future.
+struct Group {
+    /// The group's id, the program's process id; none once killed, or where groups are not used.
+    #[cfg(unix)]
+    id: Option<nix::unistd::Pid>,
+}
+
+impl Group {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn of(child: &Child) -> Self {
+        Group {
+            #[cfg(unix)]
+            id: child.id().and_then(|id| i32::try_from(id).ok()).map(nix::unistd::Pid::from_raw),
         }
+    }
+
+    /// Sends SIGKILL to every process of the group and disarms the guard, so a later kill cannot reach a group that
+    /// reused the id. A group that is gone already is not an error.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(id) = self.id.take() {
+            let _ = nix::sys::signal::killpg(id, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 
@@ -163,6 +200,11 @@ async fn drive(
                 None => err = None,
             },
         }
+    }
+    // The output ended before the whole prompt was written: finish the write, which closes stdin, before waiting, so
+    // a program that reads its stdin after its output ends cannot hang the run.
+    if writing {
+        write_prompt.await?;
     }
     Ok(child.wait().await?.code())
 }

@@ -54,6 +54,8 @@ http-body = "1.1.0"
 jsonschema = { version = "0.61.1", default-features = false }
 libsqlite3-sys = { version = ">=0.39", default-features = false }
 log = "0.4.35"
+# The SIGKILL of cicada-sandbox to its program's process group, on Unix: the workspace forbids `unsafe` code.
+nix = { version = "0.31.4", default-features = false, features = ["signal"] }
 # `ObjectOutputStore` of cicada-containers (feature `objects`): its default `fs` gives `LocalFileSystem` and `InMemory`,
 # with no HTTP or TLS library; the features `objects-aws` and `objects-azure` add its S3 and Azure Blob backends, on
 # reqwest's rustls with aws-lc-rs.

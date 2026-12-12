@@ -167,28 +167,78 @@ mod tests {
         }
     }
 
+    /// The process id the script wrote to `name` in `dir`, by a write and a rename so that it is never read half
+    /// written.
+    fn pid(dir: &std::path::Path, name: &str) -> i32 {
+        std::fs::read_to_string(dir.join(name)).unwrap().trim().parse().unwrap()
+    }
+
+    /// Waits until no process has the id `pid`, at most 5 s, for the reaper of an orphan to collect it.
+    async fn assert_gone(pid: i32) {
+        use nix::sys::signal::kill;
+        use nix::unistd::Pid;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while kill(Pid::from_raw(pid), None) != Err(nix::errno::Errno::ESRCH) {
+            assert!(std::time::Instant::now() < deadline, "process {pid} still runs");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Writes the shell's id to `sh.pid` and starts `sleep 30` in the background with its id in `sleep.pid`.
+    const SH_AND_SLEEP: &str =
+        "echo $$ > sh.tmp; mv sh.tmp sh.pid; sleep 30 & echo $! > sleep.tmp; mv sleep.tmp sleep.pid;";
+
     #[tokio::test]
     async fn a_failed_emit_kills_the_program() {
         let dir = tempfile::tempdir().unwrap();
-        let harness = Command::new(["sh", "-c", "echo first; sleep 30; touch survived"]);
+        let harness = Command::new(["sh", "-c", &format!("{SH_AND_SLEEP} echo first; wait; touch survived")]);
         let started = std::time::Instant::now();
         let end = harness.run(&RunContext::new(dir.path(), ""), &mut Refuses(0)).await;
         assert!(matches!(end, Err(HarnessError::Sink(_))), "{end:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
+        assert_gone(pid(dir.path(), "sh.pid")).await;
+        assert_gone(pid(dir.path(), "sleep.pid")).await;
+        assert!(!dir.path().join("survived").exists(), "the program ran on");
+    }
+
+    #[tokio::test]
+    async fn a_background_process_is_killed_after_a_normal_exit() {
+        let script = "sleep 30 >/dev/null 2>&1 & echo $! > sleep.tmp; mv sleep.tmp sleep.pid";
+        let (end, _events, dir) = run(&["sh", "-c", script], "").await;
+        assert_eq!(end.unwrap().exit_code, Some(0));
+        assert_gone(pid(dir.path(), "sleep.pid")).await;
     }
 
     #[tokio::test]
     async fn dropping_the_run_kills_the_program() {
         let dir = tempfile::tempdir().unwrap();
-        let harness = Command::new(["sh", "-c", "touch started; sleep 1; touch survived"]);
+        let harness = Command::new(["sh", "-c", &format!("{SH_AND_SLEEP} wait; touch survived")]);
         let ctx = RunContext::new(dir.path(), "");
         let mut recorder = Recorder::new();
-        let started = dir.path().join("started");
+        let started = dir.path().join("sleep.pid");
         tokio::select! {
             _ = harness.run(&ctx, &mut recorder) => panic!("the program ended by itself"),
             _ = async { while !started.exists() { tokio::time::sleep(Duration::from_millis(10)).await } } => {}
         }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_gone(pid(dir.path(), "sh.pid")).await;
+        assert_gone(pid(dir.path(), "sleep.pid")).await;
         assert!(!dir.path().join("survived").exists(), "the program ran on");
+    }
+
+    #[tokio::test]
+    async fn a_program_that_reads_stdin_after_its_output_gets_the_whole_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        // Larger than a pipe's buffer, so the write is still going when the output ends.
+        let prompt = "a prompt line\n".repeat(100_000);
+        let harness = Command::new(["sh", "-c", "exec >/dev/null 2>&1; cat > prompt.txt"]);
+        let mut recorder = Recorder::new();
+        let end = tokio::time::timeout(
+            Duration::from_secs(20),
+            harness.run(&RunContext::new(dir.path(), prompt.as_str()), &mut recorder),
+        )
+        .await
+        .expect("the run hangs");
+        assert_eq!(end.unwrap().exit_code, Some(0));
+        assert_eq!(std::fs::read_to_string(dir.path().join("prompt.txt")).unwrap(), prompt);
     }
 }
