@@ -56,14 +56,15 @@ version; nothing breaks.
    version is served until the error is fixed.
 
 5. **The read**: `system.rows::<P>()` builds a query: `.filter(name, value)` for each declared filter (another name
-   is `OpError::Invalid`), `.descending()`, `.after(cursor)`, `.limit(n)` (1–1,000, default 100), and `.page().await`
+   is `RowsError::Invalid`), `.descending()`, `.after(cursor)`, `.limit(n)` (1–1,000, default 100), and `.page().await`
    gives `RowsPage { version, complete, items: Vec<ProjectedRow<P::Row>>, next }`, each item `{source, key, ord, row}`.
    It reads the highest complete version, any node's; with none complete, `P::VERSION` as far as it is built, with
    `complete: false`, and an empty page while `projection_versions` does not list it yet (no first write; review
-   B1). A `Superseded` answer picks the version again, at most 3 times, then fails with `StoreError::Unavailable`
-   ("the projection changed versions; read again"). A cursor carries its version: one whose version is no longer
-   the one read fails with `OpError::Invalid`, and the app reads from the start. A row that does not decode as
-   `P::Row` fails the page with `OpError::Invalid` naming its version and key: an older version's row after a change
+   B1). Its error is a new `RowsError` (`#[non_exhaustive]`; `OpError` is exhaustive and keeps its variants): a
+   `Superseded` answer picks the version again, at most 3 times, then fails with `RowsError::Store` of the store's
+   `Unavailable`. A cursor carries its version: one whose version is no longer the one read fails with
+   `RowsError::VersionChanged`, so a screen knows to read from page one (`projection-api` round 2, B2). A row that
+   does not decode as `P::Row` fails the page with `RowsError::Invalid` naming its version and key: an older version's row after a change
    of `Row`, until the new version completes, and during a rolling deploy a newer complete version's row on an older
    node (round 2, note 4). A `Row` that changes keeps old rows readable with `#[serde(default)]` (the rustdoc says so).
    Reading needs no declared projection.

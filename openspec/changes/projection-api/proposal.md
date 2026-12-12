@@ -2,9 +2,9 @@
 
 ## Why
 
-The rows of `app-projections` are there for a screen, and a screen asks over HTTP and wants to know when to ask again.
-The actor change feed is the wrong signal for that: its hint can arrive before the rows have the change, and Factory
-built a stream of its own for this reason. The owner chose on 2026-12-12 that the browser listens to the projection.
+The rows of `app-projections` are there for a screen, and a screen asks over HTTP: a list filtered on a declared
+field, in its order, a page at a time, and the type of a row to generate its own code from, as Factory does for its
+routes. An operator wants to see each projection's state and read its rows from the command line.
 
 ## What Changes
 

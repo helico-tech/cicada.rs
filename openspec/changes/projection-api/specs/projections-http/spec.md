@@ -21,6 +21,22 @@ projections the serving node declares, and 404 for any other name.
 - **WHEN** a query holds `order=sideways`, or a cursor that does not decode
 - **THEN** the answer is 400
 
+#### Scenario: A cursor of a replaced version
+
+- **WHEN** a client asks for the next page with a cursor after a new version completed
+- **THEN** the answer is 409 with the problem type `projection-version-changed`
+
+#### Scenario: A name the node does not declare
+
+- **WHEN** a client asks for a projection the serving node does not declare
+- **THEN** the answer is 404 with the problem type `no-such-projection`
+
+#### Scenario: A filter the served version lacks
+
+- **WHEN** a node declares the filter `owner` in version 2 while version 1 is complete and served, and a client asks
+  with `filter=owner=x`
+- **THEN** the answer is a page of version 1 without rows, whose `version` differs from the one `/schema` gives
+
 #### Scenario: The row's schema
 
 - **WHEN** a client asks `GET /projections/code-findings/schema`

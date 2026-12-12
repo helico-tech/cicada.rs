@@ -83,7 +83,7 @@ built when none is complete, filtered on declared fields by equality, in its ord
 #### Scenario: An undeclared filter
 
 - **WHEN** an app reads with a filter name the projection does not declare
-- **THEN** the read fails with `OpError::Invalid`
+- **THEN** the read fails with `RowsError::Invalid`
 
 #### Scenario: Before the first write
 
@@ -94,7 +94,8 @@ built when none is complete, filtered on declared fields by equality, in its ord
 
 - **WHEN** a read uses a cursor of a version no longer read, finds a row that does not decode as the projection's row,
   or gets `Superseded` three times in a row
-- **THEN** the first two fail with `OpError::Invalid`, and the third with the store's `Unavailable`
+- **THEN** they fail with `RowsError::VersionChanged`, `RowsError::Invalid` and `RowsError::Store` of the store's
+  `Unavailable`
 
 #### Scenario: Nothing complete yet
 
