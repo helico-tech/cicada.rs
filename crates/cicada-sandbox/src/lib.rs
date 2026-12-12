@@ -23,11 +23,13 @@
 //! assert!(line.contains(r#""kind":"message","role":"assistant","text":"Done.","item":"msg_1""#));
 //! ```
 
+mod claude_code;
 mod command;
 mod error;
 mod event;
 mod harness;
 
+pub use claude_code::{ClaudeCode, ClaudeCodeParser};
 pub use command::Command;
 pub use error::HarnessError;
 pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};

@@ -60,7 +60,8 @@ impl Harness for Command {
     }
 }
 
-#[cfg(test)]
+// The tests run `sh`.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Duration;

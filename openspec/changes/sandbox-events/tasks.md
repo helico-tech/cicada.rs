@@ -10,10 +10,10 @@ Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `s
 - [x] 2. **The trait and `Command`.** Decisions 4 and 6: `Harness`, `RunContext`, `HarnessEnd`, `HarnessError`, and
   `Command` (prompt on stdin, lossy UTF-8, kill on drop). Verify: tests for every scenario of "The command harness
   reports its output", with `sh -c` programs in a temporary folder.
-- [ ] 3. **`ClaudeCode`.** Decision 5: `ClaudeCodeParser` and the harness. Verify: parser tests line by line (each
+- [x] 3. **`ClaudeCode`.** Decision 5: `ClaudeCodeParser` and the harness. Verify: parser tests line by line (each
   kind, `parent`, a delta of a thought, an unknown line, a line that is not JSON), and harness tests for every scenario
   of "The Claude Code harness maps its stream", running a script that prints a recording.
-- [ ] 4. **Recordings.** Decision 7: record the two streams with the local Claude Code 2.1.346 as the design says
+- [x] 4. **Recordings.** Decision 7: record the two streams with the local Claude Code 2.1.346 as the design says
   (Haiku, an empty folder under `.claude/worktrees/` or the scratchpad, `--setting-sources project`,
   `--strict-mcp-config`, an empty MCP config, the prompt on stdin), cut and rewrite them, and write the note. Check
   that no path, user name, email or local MCP server, plugin or hook name of this machine is left (`grep` the files).
