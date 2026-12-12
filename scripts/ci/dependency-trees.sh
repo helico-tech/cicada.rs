@@ -10,6 +10,9 @@
 # - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056),
 #   but cicada-agents, whose run is a container job (ADR 0097).
 # - cicada-sandbox has no other Cicada crate in its tree: its binary runs inside the agent's container (ADR 0097).
+#   Its door builds reqwest; without features it builds no HTTP library. cicada-agents, which turns its default
+#   features off, builds no reqwest, and no axum or hyper through cicada-sandbox (it has axum itself, for the
+#   transcript's router).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
 # - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
 #   objects-azure each build object_store and rustls, and neither native-tls nor openssl (openssl-probe, which only
@@ -48,6 +51,21 @@ done
 if grep -E '^cicada(-[a-z]+)* v' "$trees/lib-cicada-sandbox.txt" | grep -qv '^cicada-sandbox v'; then
     echo "cicada-sandbox depends on a Cicada crate"; exit 1
 fi
+
+cargo tree -p cicada-sandbox -e normal --target all > "$trees/sandbox.txt"
+cargo tree -p cicada-sandbox -e normal --target all --no-default-features > "$trees/sandbox-none.txt"
+grep -q 'reqwest v' "$trees/sandbox.txt" || { echo "cicada-sandbox's door does not build reqwest"; exit 1; }
+if grep -qE '(axum|hyper|reqwest) v' "$trees/sandbox-none.txt"; then
+    echo "cicada-sandbox without features builds an HTTP library"; exit 1
+fi
+cargo tree -p cicada-agents -e normal --target all > "$trees/agents.txt"
+if grep -q 'reqwest v' "$trees/agents.txt"; then echo "cicada-agents builds reqwest"; exit 1; fi
+for http in axum hyper; do
+    cargo tree -p cicada-agents -e normal --target all -i "$http" --prefix none > "$trees/agents-$http.txt"
+    if grep -q '^cicada-sandbox v' "$trees/agents-$http.txt"; then
+        echo "cicada-agents builds $http through cicada-sandbox"; exit 1
+    fi
+done
 
 cargo tree -p cicada-containers -e normal --target all > "$trees/containers.txt"
 cargo tree -p cicada-containers -e normal --target all --features docker > "$trees/containers-docker.txt"

@@ -10,18 +10,26 @@ publish.workspace = true
 # No Cicada crate: a static Linux binary is built from this crate to run inside the agent's container (ADR 0097).
 [dependencies]
 async-trait.workspace = true
+# The door's server (feature `door`).
+axum = { workspace = true, optional = true }
 # The event's time, RFC 3339 in UTC with milliseconds.
 chrono.workspace = true
 # The binary's command line (feature `cli`).
 clap = { workspace = true, optional = true }
+# The door's limit of a request's body (feature `door`).
+http-body-util = { workspace = true, optional = true }
 # The run's output schema, compiled before the program starts and checked against `/out/result.json` after it.
 jsonschema.workspace = true
+# The door's client of the LLM upstream, on rustls, with the answer streamed (feature `door`).
+reqwest = { workspace = true, optional = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
+# The door's comparison of the run token in constant time (feature `door`).
+subtle = { workspace = true, optional = true }
 # Claude Code's config folder of a run, fresh under the temporary folder; the folders of the tests.
 tempfile.workspace = true
 thiserror.workspace = true
-# The agent program's process, its stdin and its output lines; the runner's SIGTERM.
+# The agent program's process, its stdin and its output lines; the runner's SIGTERM; the door's listener.
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -30,13 +38,17 @@ tokio.workspace = true
 nix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+# The fake upstream's streamed answer, in the door's tests.
+futures.workspace = true
 # A schema with `$defs` and a `$ref`, as `submit_result`'s tool schema must keep its links.
 schemars.workspace = true
 
 [features]
-default = ["cli"]
+default = ["cli", "door"]
 # The binary `cicada-sandbox` and its command line; a library user turns it off with `default-features = false`.
 cli = ["dep:clap"]
+# The door's server, `door::serve`, and with `cli` the command `cicada-sandbox door`; `DoorFile` is built without it.
+door = ["dep:axum", "dep:http-body-util", "dep:reqwest", "dep:subtle"]
 
 [[bin]]
 name = "cicada-sandbox"
@@ -46,6 +58,10 @@ required-features = ["cli"]
 [[test]]
 name = "runner"
 required-features = ["cli"]
+
+[[test]]
+name = "door"
+required-features = ["cli", "door"]
 
 [lints]
 workspace = true

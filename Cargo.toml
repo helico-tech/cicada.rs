@@ -52,6 +52,8 @@ futures-core = "0.3.34"
 hmac = "0.13.0"
 http = "1"
 http-body = "1.1.0"
+# The body limit of cicada-sandbox's door, whose error tells a body over the limit from a broken one.
+http-body-util = "0.1.5"
 jsonschema = { version = "0.61.1", default-features = false }
 libsqlite3-sys = { version = ">=0.39", default-features = false }
 log = "0.4.35"

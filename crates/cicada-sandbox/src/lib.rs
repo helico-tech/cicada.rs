@@ -15,6 +15,9 @@
 //!   [`Outcome`]).
 //! - The binary `cicada-sandbox mcp` ([`mcp`]): Claude Code's local MCP server with the built-in tools
 //!   `submit_result`, `report_progress` and `add_artifact`, which the runner registers as `cicada`.
+//! - The binary `cicada-sandbox door` ([`door`]): the agent's route to the LLM, behind the run token, with the real
+//!   key swapped in and only what the run may use let through; its server is behind the default feature `door`, its
+//!   config ([`door::DoorFile`], `/in/door.json`) is always built.
 //!
 //! ```
 //! use cicada_sandbox::{Draft, EventBody, EventSink, Recorder, Role};
@@ -32,6 +35,7 @@
 mod changes;
 mod claude_code;
 mod command;
+pub mod door;
 mod error;
 mod event;
 mod harness;

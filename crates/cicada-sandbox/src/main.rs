@@ -1,5 +1,6 @@
 //! `cicada-sandbox`: the agent sandbox's binary (ADR 0097). `run` runs one agent program inside its container; `mcp`
-//! is the MCP server of its built-in tools, which Claude Code starts.
+//! is the MCP server of its built-in tools, which Claude Code starts; `door` is the run's route to the LLM, in the door
+//! container.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,6 +43,20 @@ enum Commands {
         #[arg(long, value_name = "DIR", default_value = "/work")]
         work: PathBuf,
     },
+    /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile. Exits 2
+    /// before it listens on bad input or a port it cannot bind, 0 after SIGTERM, 6 when it cannot start otherwise.
+    #[cfg(feature = "door")]
+    Door {
+        /// The door's inputs: door.json and its key file.
+        #[arg(long = "in", value_name = "DIR", default_value = "/in")]
+        input: PathBuf,
+        /// Where the door's results go.
+        #[arg(long, value_name = "DIR", default_value = "/out")]
+        out: PathBuf,
+        /// The address it listens on.
+        #[arg(long, value_name = "ADDRESS", default_value = "0.0.0.0:8080")]
+        listen: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -57,6 +72,8 @@ fn main() -> ExitCode {
     let (input, out, work) = match cli.command {
         Commands::Run { input, out, work } => (input, out, work),
         Commands::Mcp { input, out, work } => return mcp(&input, out, work),
+        #[cfg(feature = "door")]
+        Commands::Door { input, out: _, listen } => return door(&input, &listen),
     };
     #[cfg(unix)]
     return run(cicada_sandbox::runner::Folders { input, output: out, work });
@@ -79,6 +96,65 @@ fn run(folders: cicada_sandbox::runner::Folders) -> ExitCode {
     };
     let end = runtime.block_on(cicada_sandbox::runner::run(folders));
     ExitCode::from(u8::try_from(end.outcome.exit_code()).unwrap_or(6))
+}
+
+/// Reads the door's config and key and binds its port, each failure exit 2 before it listens; then serves until
+/// SIGTERM, and exits 0.
+#[cfg(feature = "door")]
+fn door(input: &std::path::Path, listen: &str) -> ExitCode {
+    let door = match cicada_sandbox::door::Door::open(input) {
+        Ok(door) => door,
+        Err(why) => {
+            eprintln!("cicada-sandbox: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("cicada-sandbox: cannot start the runtime: {error}");
+            return ExitCode::from(6);
+        }
+    };
+    runtime.block_on(async {
+        let listener = match tokio::net::TcpListener::bind(listen).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("cicada-sandbox: cannot listen on {listen}: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        let stop = match stop_signal() {
+            Ok(stop) => stop,
+            Err(error) => {
+                eprintln!("cicada-sandbox: cannot handle SIGTERM: {error}");
+                return ExitCode::from(6);
+            }
+        };
+        match cicada_sandbox::door::serve(door, listener, stop).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("cicada-sandbox: the door failed: {error}");
+                ExitCode::from(6)
+            }
+        }
+    })
+}
+
+/// A future that resolves on SIGTERM (Ctrl-C off Unix).
+#[cfg(feature = "door")]
+fn stop_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static> {
+    #[cfg(unix)]
+    {
+        let mut terms = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        Ok(async move {
+            terms.recv().await;
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }
 
 fn mcp(input: &std::path::Path, out: PathBuf, work: PathBuf) -> ExitCode {

@@ -800,13 +800,18 @@ name = "cicada-sandbox"
 version = "0.36.3"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "clap",
+ "futures",
+ "http-body-util",
  "jsonschema",
  "nix 0.31.4",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
