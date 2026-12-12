@@ -36,7 +36,7 @@ so keys grow with each level, and several hosts write the same small hash functi
 
 ## Order
 
-After `actor-labels`. Before `type-versions`.
+After `actor-label-filter`. Before `type-versions`.
 
 ## Impact
 
