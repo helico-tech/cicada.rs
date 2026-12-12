@@ -9,17 +9,16 @@ for one change).
 
 ## What Changes
 
-- A new crate `cicada-agents`, depending on `cicada-containers`.
+- A new crate `cicada-agents`; the dependency on `cicada-containers` comes with `agent-run`.
 - `RunSpec`: plain JSON with the harness, the image (a catalog name), the prompt, the instructions and skills, the
   inputs by value, the mounts (catalog names) and the Git checkout, the limits and the output schema; no secret, no
   image reference, host, path or URL typed by an author.
 - `RunPolicy`: checks a spec for an `Author` and resolves its catalog names; a refusal names its rule.
 - `Catalog`: the ready-made policy from plain config: images, mounts and limits per group of authors.
 
-## To decide
+## Decided
 
-- The catalog's format: Rust values, TOML, or both.
-- The JSON shape of the spec and of the resolved spec, and the caps.
+- The catalog is a serde struct a host builds in Rust or reads from TOML; the shapes and caps are in `design.md`.
 
 ## Out of scope
 

@@ -1,0 +1,72 @@
+## ADDED Requirements
+
+### Requirement: A run spec is plain JSON that checks itself
+
+A `RunSpec` SHALL be camelCase JSON that fails to parse with an unknown field, and its check SHALL answer the first
+refusal, with a fixed rule name, for a spec over 256 KiB, a bad or reserved name, an empty command, a bad commit, an
+unknown checkout mount or an output schema that does not compile.
+
+#### Scenario: A command spec round-trips
+
+- **WHEN** the spec with a `command` harness, an image, a prompt and an input is written as JSON and read back
+- **THEN** it equals the original, and its JSON matches the fixed sample in the tests
+
+#### Scenario: An unknown field
+
+- **WHEN** a spec's JSON has a field `imageRef`
+- **THEN** it fails to parse
+
+#### Scenario: Bad names
+
+- **WHEN** a spec has an input named `../etc/passwd`, an input named `run.json`, or an instruction named `NOTES.txt`
+- **THEN** the check refuses with `input.name`, `input.reserved` or `instruction.name`, and the message names the item
+
+#### Scenario: Too much
+
+- **WHEN** a spec's JSON is over 256 KiB, or its output schema is nested 40 deep
+- **THEN** the check refuses with `spec.size` or `spec.depth`
+
+#### Scenario: A bad command or checkout
+
+- **WHEN** a spec has an empty `argv`, a commit `xyz`, or a checkout on a mount it does not list
+- **THEN** the check refuses with `harness.argv`, `checkout.commit` or `checkout.mount`
+
+#### Scenario: A schema that does not compile
+
+- **WHEN** a spec's output schema is `{"type": 7}`
+- **THEN** the check refuses with `schema.invalid`
+
+### Requirement: The catalog resolves a spec for its author
+
+The ready-made `Catalog` SHALL resolve a spec's image, mounts, checkout and limits from its config, and SHALL refuse an
+unknown name, or a limit over the author's maximum or under its floor, with the rule that failed.
+
+#### Scenario: A resolved spec
+
+- **WHEN** a spec names a known image and mount and asks for no limits
+- **THEN** the catalog answers with the image's reference, the mount read-only at its target, and the default limits
+
+#### Scenario: Unknown names
+
+- **WHEN** a spec names an image, or a mount, the catalog does not list
+- **THEN** the catalog refuses with `image.unknown` or `mount.unknown`
+
+#### Scenario: A limit of zero
+
+- **WHEN** a spec asks for `memoryBytes` 0 or `cpuMillis` 0
+- **THEN** the catalog refuses with `limits.memory` or `limits.cpu`
+
+#### Scenario: A limit per group
+
+- **WHEN** a spec asks for 4 hours, the catalog's maximum is 2 hours and the author's group `admins` allows 8
+- **THEN** an author in `admins` is resolved with 4 hours, and one without that group is refused with `limits.time`
+
+#### Scenario: A group that lowers a limit
+
+- **WHEN** the default time is 30 minutes and the author's only group `guests` has a maximum of 10
+- **THEN** a spec that sets no time is resolved with 10 minutes
+
+#### Scenario: A bad catalog
+
+- **WHEN** a catalog's mount target is `/out/x` or `/`, or a default is over its maximum
+- **THEN** `Catalog::new` fails and names the entry

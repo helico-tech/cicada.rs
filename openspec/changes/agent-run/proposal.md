@@ -25,6 +25,13 @@ the image from `agent-image`.
 - The labels and child keys the run gives its children (`actor-labels`, `actor-child-key`).
 - How `cicada-agents` gets `RunFile` and `RunnerEnd`: a dependency on `cicada-sandbox`'s library.
 
+## Findings to take
+
+From the design review of `agent-spec` (2026-12-12): `cicada-agents` gains its dependency on `cicada-containers` here,
+maps its own `MountKind` and `Pull` onto the container crate's, and gets its exemption in
+`scripts/ci/dependency-trees.sh` (ADR 0097 already decided the dependency; ADR 0056 forbids it for other crates). What
+the run does with `PolicyError::Unavailable` (retry the step, or answer) is decided here.
+
 ## Out of scope
 
 - The network and the door: `sandbox-door-llm`.
