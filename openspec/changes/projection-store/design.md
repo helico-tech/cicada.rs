@@ -72,11 +72,13 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    value. The cursor encodes the last `(ord, source, key)`. SQLite tests each filter with `json_extract` in the
    version's range; PostgreSQL uses `filters @> $n::jsonb`.
 
-7. **Bounds**, checked in `Store` before any backend, as `StoreError::Invalid`: a name of 1–128 characters of `a-z`,
-   `0-9`, `.`, `-`, `_`; a version from 1; a key of 1–256 bytes without NUL, unique within one call (a duplicate is `Invalid`, not a
+7. **Bounds**, checked in `Store` before any backend, as `StoreError::Invalid`: a name of 1–128 characters matching
+   the type-name rule `[a-z][a-z0-9._-]*`, so a URL or a command line cannot misread it (`.`, `..`, a leading `-`;
+   `projection-api` round 3, note 4); a version from 1; a key of 1–256 bytes without NUL, unique within one call (a duplicate is `Invalid`, not a
    constraint error the runner would take for an outage; round 3, B2); at most 10,000 rows per source (a CVE list holds up to
    5,000) and at most 16 MiB of rows per source, so a delete never waits long on a write; a row of at most 64 KiB of canonical JSON, nested at most `MAX_DEPTH`, without NUL; at most 8 filter
-   fields per row, each named by 1–64 characters of `a-z`, `0-9`, `_` (the SQLite path is built from it) with a string
+   fields per row, each named by 1–64 characters matching `[a-zA-Z][a-zA-Z0-9_]*`, so a camelCase field such as
+   `endedAt` can be one (the SQLite path is built from it; `app-projections` round 3, note 4) with a string
    value of at most 256 bytes without NUL; `ord` an `i64`.
 
 ## Not done
