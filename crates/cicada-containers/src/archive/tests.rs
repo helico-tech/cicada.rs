@@ -13,7 +13,7 @@ use tokio::time::sleep;
 use super::*;
 use crate::{
     Call, ContainerSpec, ContainerSummary, CopyFile, FakeRuntime, LogEnd, LogLine, LogPage, LogStream,
-    MemoryOutputStore, Method, NetworkSpec, StoredLine, Swept, VolumeSpec,
+    MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, StoredLine, Swept, VolumeSpec,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -231,6 +231,9 @@ impl ContainerRuntime for Hanging {
     }
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
         self.fake.ensure_network(spec).await
+    }
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        self.fake.remove_network(name).await
     }
     async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
         self.fake.ensure_volume(spec).await

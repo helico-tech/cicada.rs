@@ -34,8 +34,8 @@ use crate::logs::{Counter, Pager, check_max_lines};
 use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkSpec, Resource, RuntimeInfo, Skipped,
-    Swept, VolumeSpec,
+    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkRemoval, NetworkSpec, Resource,
+    RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -655,9 +655,30 @@ impl ContainerRuntime for DockerRuntime {
             Ok(_) => Ok(()),
             Err(e) if status_code(&e) == Some(409) => match existing().await? {
                 Some(flags) => compare(flags),
-                None => Err(fail("create network", name, &e)),
+                None => Err(map::create_network_failed(name, &e)),
             },
-            Err(e) => Err(fail("create network", name, &e)),
+            Err(e) => Err(map::create_network_failed(name, &e)),
+        }
+    }
+
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        let docker = self.docker().await?;
+        // Docker's delete also takes an id or a prefix of one: delete only the id found under the exact name.
+        let id = match docker.inspect_network(name, None::<InspectNetworkOptions>).await {
+            Ok(network) if network.name.as_deref() == Some(name) => network.id,
+            Ok(_) => return Ok(NetworkRemoval::Absent),
+            Err(e) if status_code(&e) == Some(404) => return Ok(NetworkRemoval::Absent),
+            Err(e) => return Err(fail("inspect network", name, &e)),
+        };
+        let Some(id) = id else {
+            return Err(ContainerError::new(ErrorKind::Other, format!("remove network {name}: Docker gave no id")));
+        };
+        match docker.remove_network(&id).await {
+            Ok(()) => Ok(NetworkRemoval::Removed),
+            Err(e) if status_code(&e) == Some(404) => Ok(NetworkRemoval::Absent), // removed since the inspect
+            // Active endpoints: 403, and 409 on some versions.
+            Err(e) if matches!(status_code(&e), Some(403 | 409)) => Ok(NetworkRemoval::InUse),
+            Err(e) => Err(fail("remove network", name, &e)),
         }
     }
 

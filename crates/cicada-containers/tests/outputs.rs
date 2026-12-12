@@ -16,8 +16,8 @@ use cicada_containers::{
     ArchiveSettings, Call, Container, ContainerActor, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
     ContainerSummary, CopyFile, CopyLimits, CopyOut, ErrorKind, FakeRuntime, Goal, Label, LogArchiver, LogCursor,
-    LogEnd, LogPage, MemoryOutputStore, Method, NetworkSpec, Outcome, OutputError, OutputErrorKind, OutputStore,
-    Outputs, OutputsReport, PREFIX_LABEL, Phase, SkippedFile, StoredFile, StoredLine, Swept, VolumeSpec,
+    LogEnd, LogPage, MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, Outcome, OutputError, OutputErrorKind,
+    OutputStore, Outputs, OutputsReport, PREFIX_LABEL, Phase, SkippedFile, StoredFile, StoredLine, Swept, VolumeSpec,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -722,6 +722,9 @@ impl ContainerRuntime for Gated {
     }
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
         self.fake.ensure_network(spec).await
+    }
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        self.fake.remove_network(name).await
     }
     async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
         self.fake.ensure_volume(spec).await

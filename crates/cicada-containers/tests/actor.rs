@@ -21,8 +21,8 @@ use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
     ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, MemoryOutputStore,
-    Method, NetworkSpec, OUT_OF_MEMORY, Outcome, OutputStore, OutputsReport, PREFIX_LABEL, Phase, Swept, Tmpfs,
-    VolumeSpec,
+    Method, NetworkRemoval, NetworkSpec, OUT_OF_MEMORY, Outcome, OutputStore, OutputsReport, PREFIX_LABEL, Phase,
+    Swept, Tmpfs, VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
 use serde::{Deserialize, Serialize};
@@ -940,6 +940,9 @@ macro_rules! wrapper {
             }
             async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
                 self.fake.ensure_network(spec).await
+            }
+            async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+                self.fake.remove_network(name).await
             }
             async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
                 self.fake.ensure_volume(spec).await

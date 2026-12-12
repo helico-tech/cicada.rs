@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the OCI runtime, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the OCI runtime, the hardening, the secret files, the network read, the network removal and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
-    NetworkAttachment, NetworkInfo, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, Ulimit,
-    VolumeSpec,
+    NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs,
+    Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -82,6 +82,7 @@ pub fn class() -> Class {
                 step!(a_broken_stream_exits_1_before_the_command),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
                 step!(inspect_network_reads_flags_and_labels_and_creates_nothing),
+                step!(remove_network_keeps_one_in_use_and_never_takes_an_id_prefix),
                 step!(an_isolated_network_keeps_containers_from_reaching_the_host),
                 step!(a_sweep_removes_in_order_and_skips_a_network_in_use),
             ],
@@ -1306,6 +1307,32 @@ async fn inspect_network_reads_flags_and_labels_and_creates_nothing() {
 
     let id = network_inspect("{{.Id}}", &isolated.name).await.unwrap();
     assert_eq!(runtime().inspect_network(&id[..12]).await.unwrap(), None, "an id prefix is not a name");
+}
+
+/// Scenarios: A network in use, A free network, and A name that is a prefix of an id. A network whose only container
+/// exited is free.
+async fn remove_network_keeps_one_in_use_and_never_takes_an_id_prefix() {
+    let mut network = NetworkSpec::new(name("remove-net"));
+    network.labels.insert(CONTAINER_LABEL.0.into(), CONTAINER_LABEL.1.into());
+    network.internal = true;
+    runtime().ensure_network(&network).await.unwrap();
+    let mut user = spec("remove-net-user", "sleep 600");
+    user.network = Networking::Attach(vec![NetworkAttachment::new(&network.name)]);
+    runtime().create(&user).await.unwrap();
+    runtime().start(&user.name).await.unwrap();
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::InUse);
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await.as_deref(), Some(network.name.as_str()));
+
+    runtime().stop(&user.name, secs(1)).await.unwrap();
+    assert!(matches!(ended(&user.name).await, ContainerStatus::Exited { .. }));
+    let id = network_inspect("{{.Id}}", &network.name).await.unwrap();
+    assert_eq!(runtime().remove_network(&id[..12]).await.unwrap(), NetworkRemoval::Absent, "an id prefix");
+    assert_eq!(runtime().remove_network(&id).await.unwrap(), NetworkRemoval::Absent, "a whole id is no name either");
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await.as_deref(), Some(network.name.as_str()));
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::Removed);
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await, None);
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::Absent);
+    runtime().remove(&user.name).await.unwrap();
 }
 
 async fn an_isolated_network_keeps_containers_from_reaching_the_host() {
