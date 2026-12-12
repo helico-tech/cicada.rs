@@ -113,9 +113,13 @@ None.
 
 ## Status
 
-Proposed text only; no protected file changed, no prose written yet. Checks run on the head that holds this text are
-listed in the build report: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
-`cargo clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox
---all-features`; `cargo test -p cicada-agents`; `scripts/ci/feature-builds.sh`; `scripts/ci/dependency-trees.sh`;
-`cargo test -p cicada-examples --test docs`; `openspec validate sandbox-door-budget --strict`. The E2E class
+Proposed text only; no protected file changed, no prose written yet. After code review 2, rebased on main c4fe61ad,
+these ran on the branch's tree, all passing; the head that holds this text differs from it only in this Status and in
+`openspec/changes/sandbox-door-container/`, from its rebase on main 12aeff84:
+`cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox
+--all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features --test door` (54); `cargo
+doc -p cicada-sandbox --no-deps`; `cargo test -p cicada-agents` (80); `scripts/ci/feature-builds.sh`;
+`scripts/ci/dependency-trees.sh`; `cargo test -p cicada-examples --test docs` (11); `openspec validate
+sandbox-door-budget --strict`. The whole `cargo test -p cicada-sandbox --all-features` (unit 66, door 54, runner 41,
+the rest 16) last ran after code review 1 (head 19ebb281); code review 2 changed only rustdoc and prose. The E2E class
 `AgentRunDockerTest` is the batch gate's.

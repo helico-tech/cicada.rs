@@ -217,7 +217,8 @@ the usage to `/out/usage.json`; no run starts it yet.
   door closed, and a request that waits for a place answers 503 `api_error`; after 5 seconds each answer still under
   way is counted as a cut, and a final write that fails exits 1. `door::serve` takes the output folder and answers the
   final `DoorUsage` or a `ServeError`. The log line of a forwarded request comes at its end, with its tokens and cost,
-  and a method or a path the client chose freely is escaped and cut to 64 characters, as the model is. Covered by `tests/door.rs` and the unit tests of `door`.
+  and a method or a path the client chose freely is escaped and cut to 64 characters, as the model is. Covered by
+  `tests/door.rs` and the unit tests of `door`.
 
 ### Changed
 
