@@ -8,25 +8,34 @@
 //! 403 `permission_error`, naming the rule, for a query other than `beta=true`, another `anthropic-version`, a beta
 //! the config does not list, a model without a price, a top-level field, message key, role, content block type or
 //! block key it does not know, a tool of a server type the config does not name, a server tool's blocks, a `source`
-//! that is not inline and a `file_id` in a block or its source. Content blocks are walked at every depth: `system`,
-//! each message's `content`, and the `content` of a `tool_result`, of a `document`'s source and of a `search_result`.
-//! It forwards the body it checked, encoded again, so a key that occurs twice reaches the upstream as checked.
+//! that is not inline, a `file_id` in a block or its source, and a message request without a positive `max_tokens`.
+//! Content blocks are walked at every depth: `system`, each message's `content`, and the `content` of a
+//! `tool_result`, of a `document`'s source and of a `search_result`. It forwards the body it checked, encoded again,
+//! so a key that occurs twice reaches the upstream as checked.
 //!
-//! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` is always built, for the node that
-//! writes it.
+//! It counts what each answer costs by the config's prices and keeps the run to its `budget`: at most [`PLACES`]
+//! requests at once, a message request refused with 403 once the cost reaches the budget, and the usage written to
+//! `<out>/usage.json` ([`DoorUsage`], which says what is counted and how).
+//!
+//! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` and `DoorUsage` are always built, for
+//! the node that writes the one and reads the other.
 //!
 //! ```
 //! use cicada_sandbox::door::{DoorFile, Price};
 //!
 //! let file = DoorFile::parse(r#"{"format": 1, "token": "run-token", "upstream": "https://api.anthropic.com",
-//!     "keyFile": "anthropic.key", "betas": ["claude-code-20250219"], "prices": {"claude-opus-5-5": {"input": 5,
-//!     "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5, "serverToolRequest": 0.01,
-//!     "contextTokens": 200000}}}"#).unwrap();
+//!     "keyFile": "anthropic.key", "budget": 20, "betas": ["claude-code-20250219"], "prices": {"claude-opus-5-5":
+//!     {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
+//!     "serverToolRequest": 0.01, "contextTokens": 200000}}}"#).unwrap();
 //! assert_eq!(file.prices["claude-opus-5-5"].context_tokens, 200_000);
 //!
 //! let error = DoorFile::parse(r#"{"format": 1, "token": "", "upstream": "https://api.anthropic.com",
-//!     "keyFile": "anthropic.key", "prices": {}}"#).unwrap_err();
+//!     "keyFile": "anthropic.key", "budget": 20, "prices": {}}"#).unwrap_err();
 //! assert!(error.contains("token"), "{error}");
+//!
+//! let error = DoorFile::parse(r#"{"format": 1, "token": "run-token", "upstream": "https://api.anthropic.com",
+//!     "keyFile": "anthropic.key", "budget": 0, "prices": {}}"#).unwrap_err();
+//! assert!(error.contains("budget"), "{error}");
 //! ```
 
 use std::collections::BTreeMap;
@@ -36,12 +45,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg(feature = "door")]
+mod count;
+#[cfg(feature = "door")]
 mod rules;
 #[cfg(feature = "door")]
 mod server;
+mod usage;
 
 #[cfg(feature = "door")]
-pub use server::{Door, serve};
+pub use server::{Door, ServeError, serve};
+pub use usage::{DoorUsage, ModelUsage, USAGE_FILE};
 
 /// The name of the door's config in its input folder.
 pub const DOOR_FILE: &str = "door.json";
@@ -49,12 +62,16 @@ pub const DOOR_FILE: &str = "door.json";
 /// The most bytes of a request's body, as the API takes them: 32 MiB.
 pub const MAX_BODY: usize = 32 << 20;
 
+/// The most requests the door has under way at once, token counting included; more wait for a place.
+pub const PLACES: usize = 8;
+
 /// The config of one run's door, as the node writes it to `/in/door.json`: the run token, the LLM upstream, the file
-/// of the real key, and what the run may use. Paths are those of the door's container.
+/// of the real key, the budget, and what the run may use. Paths are those of the door's container.
 ///
-/// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, at
-/// least one model, every price's rates finite and not negative with a `contextTokens` above 0, a `keyFile` relative
-/// to the input folder and below it, and no empty server-tool prefix or beta.
+/// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
+/// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
+/// at most 6 decimal places, with a `contextTokens` above 0, a `keyFile` relative to the input folder and below it,
+/// and no empty server-tool prefix or beta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
@@ -68,7 +85,11 @@ pub struct DoorFile {
     pub upstream: String,
     /// The file of the real key, relative to the input folder; its trailing whitespace is trimmed.
     pub key_file: PathBuf,
-    /// The type prefixes of the server tools the run may use, such as `web_search`; none by default.
+    /// What the run may spend, in USD, read exactly to the nano-dollar: once the cost reaches it, the door refuses
+    /// the next message request. Required, and above 0.
+    pub budget: f64,
+    /// The type prefixes of the server tools the run may use, such as `web_search`; none by default. With one, the
+    /// cost is an estimate that can be lower than the bill ([`DoorUsage`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server_tools: Vec<String>,
     /// The `anthropic-beta` names the run may send; none by default.
@@ -79,6 +100,8 @@ pub struct DoorFile {
 }
 
 /// What a model costs, in USD per million tokens, per server-tool request, and how many tokens its context holds.
+/// Each rate is read exactly, to the micro-dollar; give the model's highest price tier, so that the cost the door
+/// counts is not lower than the bill.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Price {
@@ -88,13 +111,14 @@ pub struct Price {
     pub output: f64,
     /// Per million tokens written to the cache for 5 minutes.
     pub cache_write_5m: f64,
-    /// Per million tokens written to the cache for 1 hour.
+    /// Per million tokens written to the cache for 1 hour; also the price of a cache write the usage does not split,
+    /// and of a cut answer's estimated input.
     pub cache_write_1h: f64,
     /// Per million tokens read from the cache.
     pub cache_read: f64,
     /// Per request of a server tool, such as one web search.
     pub server_tool_request: f64,
-    /// The tokens of the model's context window.
+    /// The tokens of the model's context window: a cut answer's input when it saw none, and the most output it counts.
     pub context_tokens: u64,
 }
 
@@ -102,13 +126,20 @@ impl DoorFile {
     /// The only format this version reads and writes.
     pub const FORMAT: u32 = 1;
 
-    /// A door for `token` before `upstream`, with the key in `key_file`, with no model, server tool or beta yet.
-    pub fn new(token: impl Into<String>, upstream: impl Into<String>, key_file: impl Into<PathBuf>) -> Self {
+    /// A door for `token` before `upstream`, with the key in `key_file` and `budget` USD to spend, with no model,
+    /// server tool or beta yet.
+    pub fn new(
+        token: impl Into<String>,
+        upstream: impl Into<String>,
+        key_file: impl Into<PathBuf>,
+        budget: f64,
+    ) -> Self {
         DoorFile {
             format: DoorFile::FORMAT,
             token: token.into(),
             upstream: upstream.into(),
             key_file: key_file.into(),
+            budget,
             server_tools: Vec::new(),
             betas: Vec::new(),
             prices: BTreeMap::new(),
@@ -134,7 +165,7 @@ impl DoorFile {
     }
 
     /// Reads a door's file: `Err` with why, when it is not JSON, has another `format`, has a field this version does
-    /// not know or of the wrong type, or fails [`DoorFile::check`].
+    /// not know, lacks one or has one of the wrong type, or fails [`DoorFile::check`].
     pub fn parse(text: &str) -> Result<DoorFile, String> {
         let value: Value = serde_json::from_str(text).map_err(|error| format!("door.json is not JSON: {error}"))?;
         match value.get("format") {
@@ -150,9 +181,10 @@ impl DoorFile {
         Ok(file)
     }
 
-    /// Checks what the types do not: a token, at least one model, every price's rates finite and not negative with
-    /// a `contextTokens` above 0, a `keyFile` below the input folder, and no empty server-tool prefix or beta. The
-    /// upstream's URL is checked by the door when it starts.
+    /// Checks what the types do not: a token, a budget above 0 of at most 9 decimal places, at least one model, every
+    /// price's rates finite, not negative and of at most 6 decimal places, with a `contextTokens` above 0, a `keyFile`
+    /// below the input folder, and no empty server-tool prefix or beta. The upstream's URL is checked by the door when
+    /// it starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());
@@ -168,6 +200,11 @@ impl DoorFile {
                 self.key_file.display()
             ));
         }
+        if !self.budget.is_finite() || self.budget <= 0.0 {
+            return Err(format!("door.json's budget {} is not above 0", self.budget));
+        }
+        usage::decimal(self.budget, usage::BUDGET_PLACES)
+            .map_err(|why| format!("door.json's budget {} {why}", self.budget))?;
         if self.prices.is_empty() {
             return Err("door.json's prices name no model".to_owned());
         }
@@ -182,6 +219,10 @@ impl DoorFile {
             ];
             if let Some((name, rate)) = rates.iter().find(|(_, rate)| !rate.is_finite() || *rate < 0.0) {
                 return Err(format!("door.json's price of {model} has {name} {rate}, which is negative"));
+            }
+            for (name, rate) in rates {
+                usage::decimal(rate, usage::PRICE_PLACES)
+                    .map_err(|why| format!("door.json's price of {model} has {name} {rate}, which {why}"))?;
             }
             if price.context_tokens == 0 {
                 return Err(format!("door.json's price of {model} has contextTokens 0"));

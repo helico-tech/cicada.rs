@@ -1,0 +1,248 @@
+//! What the door spent: [`DoorUsage`], the file `<out>/usage.json`, and the exact arithmetic of its cost.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "door")]
+use super::Price;
+
+/// The name of the door's usage in its output folder.
+pub const USAGE_FILE: &str = "usage.json";
+
+/// The decimal places of a price: it is read in micro-dollars.
+pub(super) const PRICE_PLACES: u32 = 6;
+
+/// The decimal places of the budget: it is read in nano-dollars.
+pub(super) const BUDGET_PLACES: u32 = 9;
+
+/// What one run's door sent and spent, as it writes it to `/out/usage.json`: before it is ready (empty), after each
+/// counted answer and each refusal, and at its end, each time whole, through a temporary file and a rename.
+///
+/// An answer is counted to its end, whether its client stays or not, by its last `usage` (each counter's last value
+/// in `message_start` and the `message_delta`s of a stream, or a JSON body's), with `usage.iterations` summed. A cache
+/// write the usage does not split is priced at the 1-hour rate. Each counter's cost is its price times its tokens,
+/// rounded up to the nano-dollar, so the cost is not lower than the bill while the run may use no server tool; with
+/// one it is an estimate that can be low. Nothing is counted for token counting, an upstream the door cannot reach,
+/// an answer whose status is not 2xx and an SSE `error` before `message_start`. Any other failure after the request
+/// went out is a cut: it counts the request's `max_tokens` as output (at most the model's `contextTokens`) and the
+/// last input counters it saw, or, when it saw none, the model's `contextTokens` as 1-hour cache writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DoorUsage {
+    /// The file's format, [`DoorUsage::FORMAT`].
+    pub format: u32,
+    /// The requests sent upstream, per endpoint (`/v1/messages`, `/v1/messages/count_tokens`).
+    pub requests: BTreeMap<String, u64>,
+    /// The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`
+    /// or `maxTokens`), `budget`, and `stopping` after SIGTERM.
+    pub refusals: BTreeMap<String, u64>,
+    /// The tokens and cost of each model, by the model the request named.
+    pub models: BTreeMap<String, ModelUsage>,
+    /// The cost of every counted answer, in whole nano-dollars.
+    pub cost_nano_usd: u64,
+    /// Whether the door refused a request for the budget.
+    pub budget_exceeded: bool,
+}
+
+/// The tokens one model used and what they cost. Sums saturate at the largest number rather than wrap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ModelUsage {
+    /// Input tokens not read from or written to the cache.
+    pub input_tokens: u64,
+    /// Output tokens.
+    pub output_tokens: u64,
+    /// Tokens written to the cache for 5 minutes.
+    pub cache_write_5m_tokens: u64,
+    /// Tokens written to the cache for 1 hour, and those of a write the usage did not split.
+    pub cache_write_1h_tokens: u64,
+    /// Tokens read from the cache.
+    pub cache_read_tokens: u64,
+    /// Requests of server tools, such as web searches.
+    pub server_tool_requests: u64,
+    /// What they cost, in whole nano-dollars.
+    pub cost_nano_usd: u64,
+}
+
+impl DoorUsage {
+    /// The only format this version writes.
+    pub const FORMAT: u32 = 1;
+
+    /// Nothing sent and nothing spent.
+    pub fn new() -> Self {
+        DoorUsage {
+            format: DoorUsage::FORMAT,
+            requests: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            models: BTreeMap::new(),
+            cost_nano_usd: 0,
+            budget_exceeded: false,
+        }
+    }
+
+    /// Adds `usage`, its cost included, to its model's and to the total.
+    #[cfg(feature = "door")]
+    pub(super) fn add(&mut self, model: &str, usage: &ModelUsage) {
+        self.models.entry(model.to_owned()).or_default().add(usage);
+        self.cost_nano_usd = self.cost_nano_usd.saturating_add(usage.cost_nano_usd);
+    }
+}
+
+impl Default for DoorUsage {
+    fn default() -> Self {
+        DoorUsage::new()
+    }
+}
+
+impl ModelUsage {
+    /// Adds each counter of `other` to this one's, saturating.
+    pub fn add(&mut self, other: &ModelUsage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_write_5m_tokens = self.cache_write_5m_tokens.saturating_add(other.cache_write_5m_tokens);
+        self.cache_write_1h_tokens = self.cache_write_1h_tokens.saturating_add(other.cache_write_1h_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.server_tool_requests = self.server_tool_requests.saturating_add(other.server_tool_requests);
+        self.cost_nano_usd = self.cost_nano_usd.saturating_add(other.cost_nano_usd);
+    }
+}
+
+/// `value` as a whole number of its `places`-th decimal parts, read from its shortest decimal form: `Err` completing
+/// "… which", when it has more places or does not fit. `value` is finite and not negative.
+pub(super) fn decimal(value: f64, places: u32) -> Result<u64, String> {
+    if value == 0.0 {
+        return Ok(0);
+    }
+    // Rust writes an f64 in its shortest form that reads back the same, and never with an exponent.
+    let text = value.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    if fraction.len() > places as usize {
+        return Err(format!("has more than {places} decimal places"));
+    }
+    let digits = format!("{whole}{fraction:0<width$}", width = places as usize);
+    digits.parse::<u64>().map_err(|_| "is too large".to_owned())
+}
+
+/// A model's price in micro-dollars: per million tokens, and per server-tool request.
+#[cfg(feature = "door")]
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Rates {
+    input: u64,
+    output: u64,
+    cache_write_5m: u64,
+    cache_write_1h: u64,
+    cache_read: u64,
+    server_tool_request: u64,
+    /// The tokens of the model's context window.
+    pub(super) context_tokens: u64,
+}
+
+#[cfg(feature = "door")]
+impl Rates {
+    /// The rates of a checked `price`.
+    pub(super) fn of(price: &Price) -> Result<Rates, String> {
+        let micro = |rate: f64| decimal(rate, PRICE_PLACES);
+        Ok(Rates {
+            input: micro(price.input)?,
+            output: micro(price.output)?,
+            cache_write_5m: micro(price.cache_write_5m)?,
+            cache_write_1h: micro(price.cache_write_1h)?,
+            cache_read: micro(price.cache_read)?,
+            server_tool_request: micro(price.server_tool_request)?,
+            context_tokens: price.context_tokens,
+        })
+    }
+
+    /// What `usage` costs, in nano-dollars: each token counter's rate times its tokens divided by 1,000, rounded up,
+    /// and each server-tool request's rate times 1,000; the sum saturates.
+    pub(super) fn cost(&self, usage: &ModelUsage) -> u64 {
+        let tokens = |rate: u64, tokens: u64| (u128::from(rate) * u128::from(tokens)).div_ceil(1_000);
+        let total = tokens(self.input, usage.input_tokens)
+            + tokens(self.output, usage.output_tokens)
+            + tokens(self.cache_write_5m, usage.cache_write_5m_tokens)
+            + tokens(self.cache_write_1h, usage.cache_write_1h_tokens)
+            + tokens(self.cache_read, usage.cache_read_tokens);
+        let requests = u128::from(self.server_tool_request).saturating_mul(u128::from(usage.server_tool_requests));
+        u64::try_from(total.saturating_add(requests.saturating_mul(1_000))).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_are_read_exactly_or_refused() {
+        assert_eq!(decimal(0.0375, PRICE_PLACES), Ok(37_500));
+        assert_eq!(decimal(6.25, PRICE_PLACES), Ok(6_250_000));
+        assert_eq!(decimal(0.1, BUDGET_PLACES), Ok(100_000_000));
+        assert_eq!(decimal(20.0, BUDGET_PLACES), Ok(20_000_000_000));
+        assert_eq!(decimal(0.000_000_1, PRICE_PLACES), Err("has more than 6 decimal places".to_owned()));
+        assert_eq!(decimal(0.000_000_000_1, BUDGET_PLACES), Err("has more than 9 decimal places".to_owned()));
+        assert_eq!(decimal(1e30, PRICE_PLACES), Err("is too large".to_owned()));
+        assert_eq!(decimal(-0.0, PRICE_PLACES), Ok(0));
+    }
+
+    #[cfg(feature = "door")]
+    fn rates(input: f64) -> Rates {
+        let price = Price {
+            input,
+            output: 25.0,
+            cache_write_5m: 6.25,
+            cache_write_1h: 10.0,
+            cache_read: 0.5,
+            server_tool_request: 0.01,
+            context_tokens: 200_000,
+        };
+        Rates::of(&price).unwrap()
+    }
+
+    #[cfg(feature = "door")]
+    #[test]
+    fn a_cost_at_a_fraction_of_a_nano_dollar_is_rounded_up() {
+        // $0.0375 per million tokens is 37.5 nano-dollars a token: one token costs 38, two 75.
+        let rates = rates(0.0375);
+        let usage = |input_tokens| ModelUsage { input_tokens, ..ModelUsage::default() };
+        assert_eq!(rates.cost(&usage(0)), 0);
+        assert_eq!(rates.cost(&usage(1)), 38);
+        assert_eq!(rates.cost(&usage(2)), 75);
+        assert_eq!(rates.cost(&usage(3)), 113);
+        assert_eq!(rates.cost(&usage(1_000_000)), 37_500_000);
+        let all = ModelUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_write_5m_tokens: 1_000_000,
+            cache_write_1h_tokens: 1_000_000,
+            cache_read_tokens: 1_000_000,
+            server_tool_requests: 2,
+            cost_nano_usd: 0,
+        };
+        assert_eq!(
+            rates.cost(&all),
+            37_500_000 + 25_000_000_000 + 6_250_000_000 + 10_000_000_000 + 500_000_000 + 20_000_000
+        );
+    }
+
+    #[cfg(feature = "door")]
+    #[test]
+    fn sums_and_costs_saturate() {
+        let huge = ModelUsage {
+            input_tokens: u64::MAX,
+            output_tokens: u64::MAX,
+            server_tool_requests: u64::MAX,
+            cost_nano_usd: u64::MAX,
+            ..ModelUsage::default()
+        };
+        assert_eq!(rates(5.0).cost(&huge), u64::MAX);
+        let mut sum = huge;
+        sum.add(&huge);
+        assert_eq!((sum.input_tokens, sum.cost_nano_usd), (u64::MAX, u64::MAX));
+        let mut usage = DoorUsage::new();
+        usage.add("m", &huge);
+        usage.add("m", &huge);
+        assert_eq!((usage.cost_nano_usd, usage.models["m"].output_tokens), (u64::MAX, u64::MAX));
+    }
+}

@@ -1,15 +1,20 @@
-//! The door's server: the run token, the checks of [`super::rules`], the request sent on with the real key, and the
-//! answer passed through.
+//! The door's server: the run token, the checks of [`super::rules`], a place, the budget, and the exchange with the
+//! upstream in a task of its own, which relays the answer to the client and counts it to its end, whatever the
+//! client does.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::io;
 use std::net::IpAddr;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -19,19 +24,29 @@ use reqwest::Url;
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
-use super::{DOOR_FILE, DoorFile, MAX_BODY, rules};
+use super::count::{Counters, End, Flight, Ledger, Progress, Sse};
+use super::rules::{self, Refused, refused};
+use super::usage::{BUDGET_PLACES, DoorUsage, Rates, USAGE_FILE, decimal};
+use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES};
 
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
+
+/// The endpoint whose answers are counted and kept to the budget.
+const MESSAGES: &str = ENDPOINTS[0];
+
+/// The methods the log line shows as they are.
+const METHODS: [&str; 9] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TRACE", "CONNECT"];
 
 /// The request headers sent on as they came; `content-type` is `application/json`, as the door encodes the body
 /// itself, `anthropic-beta` is sent as one header of the betas checked, and `x-api-key` is the real key.
 const REQUEST_HEADERS: [HeaderName; 4] =
     [ACCEPT, HeaderName::from_static("anthropic-version"), USER_AGENT, HeaderName::from_static("x-app")];
 
-/// The most characters of a model without a price in the log line, which shows it escaped.
-const LOGGED_MODEL_CHARS: usize = 64;
+/// The most characters of a method, a path or a model the log line shows of one the client chose freely, escaped.
+const LOGGED_CHARS: usize = 64;
 
 /// The answer's headers sent back: the SDK reads a body by its `content-type`, and Claude Code's retries read the
 /// last two. Hop-by-hop headers and `content-length` stay behind, as the door frames the body itself.
@@ -44,10 +59,17 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The TCP keep-alive of the connections to the upstream.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 
-/// How long the door waits for the requests under way after its shutdown starts.
+/// How long the door waits for the exchanges under way after its shutdown starts.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// A door ready to serve: its config, the real key, the upstream's base and the client that reaches it.
+/// The pieces of an answer the relay holds before the exchange waits for its client.
+const RELAY_PIECES: usize = 16;
+
+/// The name of the temporary file `usage.json` is written to before its rename.
+const USAGE_TEMPORARY: &str = ".usage.json.tmp";
+
+/// A door ready to serve: its config, the real key, the upstream's base and the client that reaches it, and the
+/// prices and the budget in exact units.
 #[derive(Clone)]
 pub struct Door {
     inner: Arc<Inner>,
@@ -59,6 +81,9 @@ struct Inner {
     base: String,
     key: HeaderValue,
     client: reqwest::Client,
+    rates: BTreeMap<String, Rates>,
+    /// The budget in nano-dollars.
+    budget: u64,
 }
 
 impl fmt::Debug for Door {
@@ -88,6 +113,13 @@ impl Door {
         let mut key = HeaderValue::from_str(key)
             .map_err(|_| format!("the key in {} does not fit a header", key_path.display()))?;
         key.set_sensitive(true);
+        let rates = file
+            .prices
+            .iter()
+            .map(|(model, price)| Rates::of(price).map(|rates| (model.clone(), rates)))
+            .collect::<Result<_, _>>()
+            .map_err(|why| format!("door.json has a price that {why}"))?;
+        let budget = decimal(file.budget, BUDGET_PLACES).map_err(|why| format!("door.json's budget {why}"))?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // No proxy from the environment: the key goes to the upstream's host only.
@@ -96,7 +128,7 @@ impl Door {
             .tcp_keepalive(KEEP_ALIVE)
             .build()
             .map_err(|error| format!("cannot build the upstream's client: {error}"))?;
-        Ok(Door { inner: Arc::new(Inner { file, base, key, client }) })
+        Ok(Door { inner: Arc::new(Inner { file, base, key, client, rates, budget }) })
     }
 
     /// The door's config.
@@ -146,98 +178,310 @@ fn upstream_base(upstream: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// Serves `door` on `listener` until `shutdown` resolves; then it stops accepting and waits up to 5 seconds for the
-/// requests under way. `GET /ready` answers 204 without a token.
+/// Why [`serve`] ended without its usage written whole.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ServeError {
+    /// The usage file cannot be written before the door is ready: bad input, which `cicada-sandbox door` exits 2 for.
+    #[error("cannot write the usage file {}: {source}", path.display())]
+    Output {
+        /// The usage file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The server failed; `cicada-sandbox door` exits 6.
+    #[error("the door failed: {0}")]
+    Server(io::Error),
+    /// The usage file cannot be written at the end; `cicada-sandbox door` exits 1.
+    #[error("cannot write the usage file {} at the end: {source}", path.display())]
+    FinalWrite {
+        /// The usage file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+}
+
+/// The door at work: its config, its places, its account, and whether it stops.
+struct Run {
+    door: Door,
+    places: Arc<Semaphore>,
+    stopping: watch::Receiver<bool>,
+    ledger: Mutex<Ledger>,
+    /// The usage to write, sent to the one task that writes it.
+    published: watch::Sender<DoorUsage>,
+}
+
+impl Run {
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sends the usage of `ledger` to the writer, when it changed.
+    fn publish(&self, ledger: &Ledger) {
+        self.published.send_if_modified(|usage| {
+            let changed = *usage != ledger.usage;
+            if changed {
+                usage.clone_from(&ledger.usage);
+            }
+            changed
+        });
+    }
+
+    /// Changes the ledger with `change`, and publishes its usage.
+    fn account<T>(&self, change: impl FnOnce(&mut Ledger) -> T) -> T {
+        let mut ledger = self.ledger();
+        let result = change(&mut ledger);
+        self.publish(&ledger);
+        result
+    }
+}
+
+/// Serves `door` on `listener` until `shutdown` resolves, and keeps its usage in `<output>/usage.json`: written empty
+/// before the first request is answered, after each counted answer and refusal, and at the end. `GET /ready` answers
+/// 204 without a token.
+///
+/// At `shutdown` it stops accepting, answers 503 to a request that waits for a place or comes, waits up to 5 seconds
+/// for the exchanges under way, counts each still under way as cut, writes the usage and answers it.
 pub async fn serve(
     door: Door,
     listener: TcpListener,
+    output: PathBuf,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    let router = Router::new().fallback(handle).with_state(door);
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+) -> Result<DoorUsage, ServeError> {
+    let usage = DoorUsage::new();
+    write_usage(&output, &usage).map_err(|source| ServeError::Output { path: output.join(USAGE_FILE), source })?;
+    let (published, changes) = watch::channel(usage);
+    let (stop, stopping) = watch::channel(false);
+    let ledger = Ledger::new(door.inner.rates.clone(), door.inner.budget);
+    let places = Arc::new(Semaphore::new(PLACES));
+    let run = Arc::new(Run { door, places: places.clone(), stopping, ledger: Mutex::new(ledger), published });
+    let writer = tokio::spawn(write_changes(changes, output.clone()));
+    let router = Router::new().fallback(handle).with_state(run.clone());
+    let (graceful, stopped) = oneshot::channel::<()>();
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         let _ = stopped.await;
     });
     let mut server = std::pin::pin!(server.into_future());
-    tokio::select! {
-        result = &mut server => return result,
-        () = shutdown => {}
+    let mut served = tokio::select! {
+        served = &mut server => Some(served),
+        () = shutdown => None,
+    };
+    let _ = stop.send(true);
+    let _ = graceful.send(());
+    if served.is_none() {
+        let drained = async {
+            let served = (&mut server).await;
+            // Every place free: no exchange is under way.
+            let _ = places.acquire_many(PLACES as u32).await;
+            served
+        };
+        served = tokio::time::timeout(GRACE, drained).await.ok();
     }
-    let _ = stop.send(());
-    tokio::time::timeout(GRACE, server).await.unwrap_or(Ok(()))
+    let usage = {
+        let mut ledger = run.ledger();
+        for line in ledger.settle_all() {
+            eprintln!("cicada-sandbox door: {line} at the stop");
+        }
+        ledger.usage.clone()
+    };
+    writer.abort();
+    let _ = writer.await;
+    write_usage(&output, &usage).map_err(|source| ServeError::FinalWrite { path: output.join(USAGE_FILE), source })?;
+    match served {
+        Some(Err(error)) => Err(ServeError::Server(error)),
+        _ => Ok(usage),
+    }
 }
 
-/// One request: `/ready`, then the token (401), the endpoint (404), the body (413, 400), the rules (403), and the
-/// upstream's answer, or 502. One line on stderr per request.
-async fn handle(State(door): State<Door>, request: Request) -> Response {
+/// The one writer of `usage.json`: writes each usage it is sent; a write that fails is logged, and the next tries
+/// again.
+async fn write_changes(mut changes: watch::Receiver<DoorUsage>, output: PathBuf) {
+    while changes.changed().await.is_ok() {
+        let usage = changes.borrow_and_update().clone();
+        if let Err(error) = write_usage(&output, &usage) {
+            eprintln!(
+                "cicada-sandbox door: cannot write {}: {error}; the next write tries again",
+                output.join(USAGE_FILE).display()
+            );
+        }
+    }
+}
+
+/// Writes `usage` whole to `<output>/usage.json`, through a temporary file and a rename.
+fn write_usage(output: &Path, usage: &DoorUsage) -> io::Result<()> {
+    let temporary = output.join(USAGE_TEMPORARY);
+    std::fs::write(&temporary, serde_json::to_vec_pretty(usage)?)?;
+    std::fs::rename(&temporary, output.join(USAGE_FILE))
+}
+
+/// The answer to a request the door made itself: its status, error type, rule and message, and the request's model.
+struct Refusal {
+    status: StatusCode,
+    kind: &'static str,
+    refused: Refused,
+    model: Option<String>,
+}
+
+impl Refusal {
+    fn new(status: StatusCode, kind: &'static str, rule: &'static str, message: impl Into<String>) -> Self {
+        Refusal { status, kind, refused: refused(rule, message), model: None }
+    }
+
+    /// A 403 for a rule of what passes.
+    fn forbidden(refused: Refused, model: Option<String>) -> Self {
+        let message = format!("the door refuses: {}", refused.message);
+        Refusal {
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_error",
+            refused: Refused { message, ..refused },
+            model,
+        }
+    }
+}
+
+/// One request: `/ready`; then the token (401), the endpoint (404), the body (413, 400), the rules (403), a place
+/// (503 once the door stops) and the budget (403), and the upstream's answer, or 502. One line on stderr per request:
+/// a refusal's at once, an exchange's at its end, with what it counted.
+async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     if method == Method::GET && path == "/ready" {
         return StatusCode::NO_CONTENT.into_response();
     }
-    let (response, model) = answer(&door, request).await;
-    let model = match model {
-        // A model the client chose freely is escaped and cut, so it cannot write lines or bulk into the log.
-        Some(model) if door.inner.file.prices.contains_key(&model) => model,
-        Some(model) => format!("{:?}", model.chars().take(LOGGED_MODEL_CHARS).collect::<String>()),
-        None => "-".to_owned(),
-    };
-    eprintln!("cicada-sandbox door: {method} {path} {model} {}", response.status().as_u16());
-    response
+    // A method or a path the client chose freely is escaped and cut, so it cannot write lines or bulk into the log.
+    let line = format!(
+        "{} {}",
+        logged(method.as_str(), METHODS.contains(&method.as_str())),
+        logged(&path, ENDPOINTS.contains(&path.as_str()))
+    );
+    match answer(&run, request, &line).await {
+        Ok(response) => response,
+        Err(refusal) => {
+            run.account(|ledger| ledger.refuse(refusal.refused.rule));
+            let model = match refusal.model {
+                Some(model) => logged(&model, run.door.inner.file.prices.contains_key(&model)),
+                None => "-".to_owned(),
+            };
+            eprintln!("cicada-sandbox door: {line} {model} {}", refusal.status.as_u16());
+            error(refusal.status, refusal.kind, &refusal.refused.message)
+        }
+    }
 }
 
-/// The answer to a request other than `/ready`, and its model when the body names one.
-async fn answer(door: &Door, request: Request) -> (Response, Option<String>) {
+/// `text` as it is when `known`, else escaped and cut to [`LOGGED_CHARS`] characters.
+fn logged(text: &str, known: bool) -> String {
+    if known { text.to_owned() } else { format!("{:?}", text.chars().take(LOGGED_CHARS).collect::<String>()) }
+}
+
+/// The answer to a request other than `/ready`: the upstream's, relayed, or a refusal.
+async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response, Refusal> {
+    let door = &run.door;
     if !door.authorised(request.headers()) {
-        return (error(StatusCode::UNAUTHORIZED, "authentication_error", "the run token is missing or wrong"), None);
+        let message = "the run token is missing or wrong";
+        return Err(Refusal::new(StatusCode::UNAUTHORIZED, "authentication_error", "token", message));
     }
-    let path = request.uri().path().to_owned();
-    if request.method() != Method::POST || !ENDPOINTS.contains(&path.as_str()) {
-        let message = format!("the door serves only POST {}", ENDPOINTS.join(" and POST "));
-        return (error(StatusCode::NOT_FOUND, "not_found_error", &message), None);
-    }
+    let endpoint = match ENDPOINTS.iter().find(|endpoint| **endpoint == request.uri().path()) {
+        Some(endpoint) if request.method() == Method::POST => *endpoint,
+        _ => {
+            let message = format!("the door serves only POST {}", ENDPOINTS.join(" and POST "));
+            return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
+        }
+    };
     let query = request.uri().query().map(str::to_owned);
     let (parts, body) = request.into_parts();
     let bytes = match Limited::new(body, MAX_BODY).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(why) if why.downcast_ref::<LengthLimitError>().is_some() => {
             let message = format!("the body is over {MAX_BODY} bytes");
-            return (error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", &message), None);
+            return Err(Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "body", message));
         }
         Err(why) => {
             let message = format!("the body cannot be read: {why}");
-            return (error(StatusCode::BAD_REQUEST, "invalid_request_error", &message), None);
+            return Err(Refusal::new(StatusCode::BAD_REQUEST, "invalid_request_error", "body", message));
         }
     };
     let body: Map<String, Value> = match serde_json::from_slice(&bytes) {
         Ok(body) => body,
         Err(why) => {
             let message = format!("the body is not a JSON object: {why}");
-            return (error(StatusCode::BAD_REQUEST, "invalid_request_error", &message), None);
+            return Err(Refusal::new(StatusCode::BAD_REQUEST, "invalid_request_error", "body", message));
         }
     };
     let model = body.get("model").and_then(Value::as_str).map(str::to_owned);
+    let messages = endpoint == MESSAGES;
     let checked = rules::check_query(query.as_deref())
         .and_then(|()| rules::check_headers(&parts.headers, &door.inner.file))
-        .and_then(|betas| rules::check_body(&body, &door.inner.file).map(|()| betas));
-    let betas = match checked {
-        Ok(betas) => betas,
-        Err(rule) => {
-            return (error(StatusCode::FORBIDDEN, "permission_error", &format!("the door refuses: {rule}")), model);
-        }
+        .and_then(|betas| rules::check_body(&body, &door.inner.file).map(|()| betas))
+        .and_then(|betas| (if messages { rules::check_max_tokens(&body) } else { Ok(0) }).map(|max| (betas, max)));
+    let (betas, max_tokens) = checked.map_err(|refused| Refusal::forbidden(refused, model.clone()))?;
+    // Every rule passed, so the model has a price.
+    let model = model.unwrap_or_default();
+    let request = upstream_request(door, endpoint, query.as_deref(), &parts.headers, &betas, &body);
+    let Some(place) = take_place(run).await else {
+        let refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "api_error", "stopping", "the door is stopping");
+        return Err(Refusal { model: Some(model), ..refusal });
     };
-    (forward(door, &path, query.as_deref(), &parts.headers, &betas, &body).await, model)
+    let flight = Flight {
+        model: model.clone(),
+        endpoint,
+        messages,
+        max_tokens,
+        line: format!("{line} {model}"),
+        answered: None,
+        status: None,
+        stream: false,
+        progress: Progress::default(),
+        json: None,
+    };
+    let id = {
+        let mut ledger = run.ledger();
+        if messages && ledger.budget_spent() { None } else { Some(ledger.start(flight)) }
+    };
+    let Some(id) = id else {
+        let refusal = refused("budget", "the run's budget is spent");
+        return Err(Refusal::forbidden(refusal, Some(model)));
+    };
+    let (head, headed) = oneshot::channel();
+    tokio::spawn(exchange(run.clone(), id, place, request, head));
+    // The exchange goes on, and is counted, if this handler is dropped with its client.
+    match headed.await {
+        Ok(Some((status, headers, pieces))) => {
+            let mut response = Response::builder().status(status);
+            for name in &RESPONSE_HEADERS {
+                for value in headers.get_all(name) {
+                    response = response.header(name, value);
+                }
+            }
+            Ok(response.body(Body::from_stream(Relay(pieces))).unwrap_or_else(|why| {
+                error(StatusCode::BAD_GATEWAY, "api_error", &format!("the upstream's answer cannot be passed: {why}"))
+            }))
+        }
+        _ => Ok(error(StatusCode::BAD_GATEWAY, "api_error", "the door cannot reach the LLM upstream")),
+    }
 }
 
-/// Sends the checked request to the upstream with the real key, and passes its answer through as it streams.
-async fn forward(
+/// A place for a request, once one is free; none once the door stops, also while it waits.
+async fn take_place(run: &Run) -> Option<OwnedSemaphorePermit> {
+    let mut stopping = run.stopping.clone();
+    let place = tokio::select! {
+        biased;
+        _ = stopping.wait_for(|stopping| *stopping) => return None,
+        place = run.places.clone().acquire_owned() => place.ok()?,
+    };
+    (!*run.stopping.borrow()).then_some(place)
+}
+
+/// The checked request to the upstream, with the real key.
+fn upstream_request(
     door: &Door,
     path: &str,
     query: Option<&str>,
     received: &HeaderMap,
     betas: &[String],
     body: &Map<String, Value>,
-) -> Response {
+) -> reqwest::RequestBuilder {
     let mut url = format!("{}{path}", door.inner.base);
     if let Some(query) = query {
         url.push('?');
@@ -257,28 +501,139 @@ async fn forward(
         }
     }
     headers.insert("x-api-key", door.inner.key.clone());
-    // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked.
-    let body = match serde_json::to_vec(body) {
-        Ok(body) => body,
-        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, "api_error", &format!("cannot encode: {why}")),
-    };
-    let upstream = match door.inner.client.post(url).headers(headers).body(body).send().await {
+    // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked. A map of
+    // JSON values always encodes.
+    let body = serde_json::to_vec(body).unwrap_or_default();
+    door.inner.client.post(url).headers(headers).body(body)
+}
+
+/// The pieces of an answer, relayed from its exchange to the client.
+type Pieces = mpsc::Receiver<io::Result<Bytes>>;
+
+/// The upstream's status, the headers and the pieces of its answer, or none when it failed before them.
+type Head = Option<(StatusCode, HeaderMap, Pieces)>;
+
+/// One exchange with the upstream, in a task of its own: it holds its place until its answer is read to its end and
+/// counted, whether its client stays or not.
+async fn exchange(
+    run: Arc<Run>,
+    id: u64,
+    place: OwnedSemaphorePermit,
+    request: reqwest::RequestBuilder,
+    head: oneshot::Sender<Head>,
+) {
+    let end = carry(&run, id, request, head).await;
+    let line = run.account(|ledger| ledger.settle(id, end));
+    if let Some(line) = line {
+        eprintln!("cicada-sandbox door: {line}");
+    }
+    drop(place);
+}
+
+/// Sends the request, relays the answer while its client reads it, and reads it to its end: how it ended. A stream's
+/// usage is put in the ledger as it comes, so the budget sees its input; a JSON body's once read whole.
+async fn carry(run: &Run, id: u64, request: reqwest::RequestBuilder, head: oneshot::Sender<Head>) -> End {
+    let mut upstream = match request.send().await {
         Ok(upstream) => upstream,
         Err(why) => {
             // The error names the URL, never a header.
             eprintln!("cicada-sandbox door: the upstream failed before its answer: {why}");
-            return error(StatusCode::BAD_GATEWAY, "api_error", "the door cannot reach the LLM upstream");
+            let unreachable = why.is_connect();
+            if let Some(flight) = run.ledger().flight(id) {
+                flight.answered = Some(StatusCode::BAD_GATEWAY.as_u16());
+            }
+            let _ = head.send(None);
+            return if unreachable { End::Unreachable } else { End::Failed };
         }
     };
-    let mut response = Response::builder().status(upstream.status());
+    let status = upstream.status();
+    let stream = upstream
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"));
+    let counted = {
+        let mut ledger = run.ledger();
+        match ledger.flight(id) {
+            Some(flight) => {
+                flight.status = Some(status.as_u16());
+                flight.answered = Some(status.as_u16());
+                flight.stream = stream;
+                flight.messages && status.is_success()
+            }
+            None => false,
+        }
+    };
+    let mut headers = HeaderMap::new();
     for name in &RESPONSE_HEADERS {
         for value in upstream.headers().get_all(name) {
-            response = response.header(name, value);
+            headers.append(name, value.clone());
         }
     }
-    response.body(Body::from_stream(upstream.bytes_stream())).unwrap_or_else(|why| {
-        error(StatusCode::BAD_GATEWAY, "api_error", &format!("the upstream's answer cannot be passed: {why}"))
-    })
+    let (pieces, relayed) = mpsc::channel(RELAY_PIECES);
+    let mut pieces = head.send(Some((status, headers, relayed))).is_ok().then_some(pieces);
+    let mut sse = Sse::default();
+    let mut progress = Progress::default();
+    let mut body = Vec::new();
+    let mut whole = true;
+    let end = loop {
+        match upstream.chunk().await {
+            Ok(Some(bytes)) => {
+                if counted && stream {
+                    let mut changed = false;
+                    for event in sse.feed(&bytes) {
+                        changed |= progress.event(&event);
+                    }
+                    if changed && let Some(flight) = run.ledger().flight(id) {
+                        flight.progress = progress;
+                    }
+                } else if counted && whole {
+                    whole = body.len() + bytes.len() <= MAX_BODY;
+                    if whole {
+                        body.extend_from_slice(&bytes);
+                    } else {
+                        body = Vec::new();
+                    }
+                }
+                // A client that went away ends the relay, not the exchange.
+                if let Some(relay) = &pieces
+                    && relay.send(Ok(bytes)).await.is_err()
+                {
+                    pieces = None;
+                }
+            }
+            Ok(None) => break End::Complete,
+            Err(why) => {
+                if let Some(relay) = &pieces {
+                    let _ = relay.send(Err(io::Error::other(why))).await;
+                }
+                break End::Failed;
+            }
+        }
+    };
+    if counted && !stream && whole && end == End::Complete {
+        let usage =
+            serde_json::from_slice::<Value>(&body).ok().and_then(|mut body| body.get_mut("usage").map(Value::take));
+        if let Some(usage) = usage.filter(Value::is_object) {
+            let mut counters = Counters::default();
+            counters.read(&usage);
+            if let Some(flight) = run.ledger().flight(id) {
+                flight.json = Some(counters);
+            }
+        }
+    }
+    end
+}
+
+/// The client's side of an exchange's relay, as a body's stream.
+struct Relay(Pieces);
+
+impl futures_core::Stream for Relay {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(context)
+    }
 }
 
 /// An error as the API answers one: `{"type": "error", "error": {"type", "message"}}`.

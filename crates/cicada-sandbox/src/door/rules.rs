@@ -1,10 +1,22 @@
 //! What passes the door: the query, the headers and the body of a request to an endpoint it serves. Each check
-//! answers `Err` with the rule it breaks, which the door names in its 403.
+//! answers `Err` with the rule it breaks, which the door names in its 403 and counts in its usage.
 
 use axum::http::HeaderMap;
 use serde_json::{Map, Value};
 
 use super::DoorFile;
+
+/// A refusal: the rule broken, by the name the usage counts it under, and why, which the 403 says.
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub(super) rule: &'static str,
+    pub(super) message: String,
+}
+
+/// A refusal of `rule`, saying `message`.
+pub(super) fn refused(rule: &'static str, message: impl Into<String>) -> Refused {
+    Refused { rule, message: message.into() }
+}
 
 /// The `anthropic-version` the door lets through, the one the pinned Claude Code sends.
 pub(super) const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -66,33 +78,34 @@ fn source_keys(kind: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The query: none, or `beta=true`, which is sent on as it came.
-pub(super) fn check_query(query: Option<&str>) -> Result<(), String> {
+pub(super) fn check_query(query: Option<&str>) -> Result<(), Refused> {
     match query {
         None | Some("beta=true") => Ok(()),
-        Some(query) => Err(format!("the query {query:?} is not allowed")),
+        Some(query) => Err(refused("query", format!("the query {query:?} is not allowed"))),
     }
 }
 
 /// The headers: `anthropic-version` [`ANTHROPIC_VERSION`] on every line, and every beta of every `anthropic-beta`
 /// line in the config's list. Answers the betas, in their order and each once, for the one header sent on.
-pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<String>, String> {
+pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<String>, Refused> {
     let versions: Vec<_> = headers.get_all("anthropic-version").iter().collect();
     if versions.is_empty() {
-        return Err(format!("the header anthropic-version is missing; the door lets through {ANTHROPIC_VERSION}"));
+        let message = format!("the header anthropic-version is missing; the door lets through {ANTHROPIC_VERSION}");
+        return Err(refused("anthropicVersion", message));
     }
     for version in versions {
         if version.as_bytes() != ANTHROPIC_VERSION.as_bytes() {
-            return Err(format!(
-                "the anthropic-version {version:?} is not allowed; the door lets through {ANTHROPIC_VERSION}"
-            ));
+            let message =
+                format!("the anthropic-version {version:?} is not allowed; the door lets through {ANTHROPIC_VERSION}");
+            return Err(refused("anthropicVersion", message));
         }
     }
     let mut betas: Vec<String> = Vec::new();
     for line in headers.get_all("anthropic-beta") {
-        let line = line.to_str().map_err(|_| "an anthropic-beta header is not text".to_owned())?;
+        let line = line.to_str().map_err(|_| refused("beta", "an anthropic-beta header is not text"))?;
         for name in line.split(',').map(str::trim).filter(|name| !name.is_empty()) {
             if !file.betas.iter().any(|beta| beta == name) {
-                return Err(format!("the beta {name:?} is not allowed"));
+                return Err(refused("beta", format!("the beta {name:?} is not allowed")));
             }
             if !betas.iter().any(|beta| beta == name) {
                 betas.push(name.to_owned());
@@ -104,35 +117,43 @@ pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<
 
 /// The body: its top-level fields, the model, `context_management`'s edits, the tools, and the content blocks of
 /// `system` and of each message, walked at every depth.
-pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(), String> {
+pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(), Refused> {
     if let Some(field) = body.keys().find(|key| !FIELDS.contains(&key.as_str())) {
-        return Err(format!("the top-level field {field:?} is not allowed"));
+        return Err(refused("field", format!("the top-level field {field:?} is not allowed")));
     }
     match body.get("model") {
         Some(Value::String(model)) if file.prices.contains_key(model) => {}
-        Some(Value::String(model)) => return Err(format!("the model {model:?} is not allowed")),
-        Some(_) => return Err("the model is not a string".to_owned()),
-        None => return Err("the request names no model".to_owned()),
+        Some(Value::String(model)) => return Err(refused("model", format!("the model {model:?} is not allowed"))),
+        Some(_) => return Err(refused("model", "the model is not a string")),
+        None => return Err(refused("model", "the request names no model")),
     }
     if let Some(management) = body.get("context_management") {
-        check_context_management(management)?;
+        check_context_management(management).map_err(|message| refused("contextManagement", message))?;
     }
     if let Some(tools) = body.get("tools") {
-        let tools = tools.as_array().ok_or("tools is not a list")?;
+        let tools = tools.as_array().ok_or_else(|| refused("tool", "tools is not a list"))?;
         for tool in tools {
-            check_tool(tool, file)?;
+            check_tool(tool, file).map_err(|message| refused("tool", message))?;
         }
     }
     if let Some(system) = body.get("system") {
-        check_content(system, "system")?;
+        check_content(system, "system").map_err(|message| refused("content", message))?;
     }
     if let Some(messages) = body.get("messages") {
-        let messages = messages.as_array().ok_or("messages is not a list")?;
+        let messages = messages.as_array().ok_or_else(|| refused("message", "messages is not a list"))?;
         for message in messages {
             check_message(message)?;
         }
     }
     Ok(())
+}
+
+/// The `max_tokens` of a message request, a positive integer: a cut answer counts it as output.
+pub(super) fn check_max_tokens(body: &Map<String, Value>) -> Result<u64, Refused> {
+    match body.get("max_tokens").and_then(Value::as_u64) {
+        Some(tokens) if tokens > 0 => Ok(tokens),
+        _ => Err(refused("maxTokens", "max_tokens is missing or not a positive integer")),
+    }
 }
 
 /// An edit of `context_management` clears (`clear_thinking_20251015`, `clear_tool_uses_…`); a compaction edit,
@@ -164,18 +185,20 @@ fn check_tool(tool: &Value, file: &DoorFile) -> Result<(), String> {
 }
 
 /// A message holds only `role`, one of [`ROLES`], and `content`.
-fn check_message(message: &Value) -> Result<(), String> {
-    let message = message.as_object().ok_or("a message is not an object")?;
+fn check_message(message: &Value) -> Result<(), Refused> {
+    let message = message.as_object().ok_or_else(|| refused("message", "a message is not an object"))?;
     if let Some(key) = message.keys().find(|key| !MESSAGE_KEYS.contains(&key.as_str())) {
-        return Err(format!("the message key {key:?} is not allowed"));
+        return Err(refused("message", format!("the message key {key:?} is not allowed")));
     }
     match message.get("role") {
         Some(Value::String(role)) if ROLES.contains(&role.as_str()) => {}
-        Some(Value::String(role)) => return Err(format!("the message role {role:?} is not allowed")),
-        _ => return Err("a message has no role".to_owned()),
+        Some(Value::String(role)) => {
+            return Err(refused("message", format!("the message role {role:?} is not allowed")));
+        }
+        _ => return Err(refused("message", "a message has no role")),
     }
     match message.get("content") {
-        Some(content) => check_content(content, "a message's content"),
+        Some(content) => check_content(content, "a message's content").map_err(|message| refused("content", message)),
         None => Ok(()),
     }
 }

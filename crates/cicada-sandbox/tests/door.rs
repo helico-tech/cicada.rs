@@ -14,10 +14,11 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use cicada_sandbox::door::Door;
+use cicada_sandbox::door::{Door, DoorUsage, ModelUsage, ServeError};
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 const TOKEN: &str = "run-token-7f3a";
 const KEY: &str = "sk-ant-real-key";
@@ -60,6 +61,19 @@ struct Upstream {
 
 impl Upstream {
     async fn start(answer: impl Fn() -> Response + Clone + Send + Sync + 'static) -> Upstream {
+        Upstream::start_async(move || {
+            let response = answer();
+            async move { response }
+        })
+        .await
+    }
+
+    /// Records each request before it awaits its answer.
+    async fn start_async<F, A>(answer: F) -> Upstream
+    where
+        F: Fn() -> A + Clone + Send + Sync + 'static,
+        A: Future<Output = Response> + Send + 'static,
+    {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = seen.clone();
         let router = Router::new().fallback(move |request: Request| {
@@ -70,7 +84,7 @@ impl Upstream {
                 let headers = request.headers().clone();
                 let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap().to_vec();
                 record.lock().unwrap().push(Seen { uri, headers, body });
-                answer()
+                answer().await
             }
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -79,7 +93,8 @@ impl Upstream {
         Upstream { url, seen }
     }
 
-    /// Answers JSON with `content-type`, `request-id`, `retry-after`, `x-should-retry` and another header.
+    /// Answers JSON with `content-type`, `request-id`, `retry-after`, `x-should-retry` and another header, and a
+    /// usage of [`JSON_USAGE`].
     async fn json() -> Upstream {
         Upstream::start(|| {
             Response::builder()
@@ -89,15 +104,42 @@ impl Upstream {
                 .header("retry-after", "3")
                 .header("x-should-retry", "false")
                 .header("x-other", "kept upstream")
-                .body(Body::from(r#"{"type":"message","content":[]}"#))
+                .body(Body::from(JSON_ANSWER))
                 .unwrap()
         })
         .await
     }
 
+    /// Answers `status` with `body` as JSON.
+    async fn answering(status: u16, body: &'static str) -> Upstream {
+        Upstream::start(move || {
+            Response::builder()
+                .status(status)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        })
+        .await
+    }
+
+    /// Answers [`JSON_ANSWER`] once a permit of its gate is free: each request takes one for good.
+    async fn gated() -> (Upstream, Arc<Semaphore>) {
+        let gate = Arc::new(Semaphore::new(0));
+        let permits = gate.clone();
+        let upstream = Upstream::start_async(move || {
+            let permits = permits.clone();
+            async move {
+                permits.acquire().await.unwrap().forget();
+                Response::builder().header("content-type", "application/json").body(Body::from(JSON_ANSWER)).unwrap()
+            }
+        })
+        .await;
+        (upstream, gate)
+    }
+
     /// Streams the pieces sent on the answer's channel, and ends when it closes.
-    async fn streaming() -> (Upstream, mpsc::UnboundedSender<&'static str>) {
-        let (pieces, receiver) = mpsc::unbounded_channel::<&'static str>();
+    async fn streaming() -> (Upstream, mpsc::UnboundedSender<String>) {
+        let (pieces, receiver) = mpsc::unbounded_channel::<String>();
         let receiver = Arc::new(Mutex::new(Some(receiver)));
         let upstream = Upstream::start(move || {
             let receiver = receiver.lock().unwrap().take().expect("one streamed answer");
@@ -111,6 +153,42 @@ impl Upstream {
         (upstream, pieces)
     }
 
+    /// Reads each request whole and closes the connection without an answer.
+    async fn resetting() -> Upstream {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_owned)
+                            })
+                            .and_then(|length| length.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if read == 0 || whole {
+                        break;
+                    }
+                }
+                record.lock().unwrap().push(Seen { uri: String::new(), headers: HeaderMap::new(), body: request });
+                drop(socket);
+            }
+        });
+        Upstream { url, seen }
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -122,9 +200,22 @@ fn price() -> Value {
 }
 
 fn config(upstream: &str) -> Value {
-    json!({"format": 1, "token": TOKEN, "upstream": upstream, "keyFile": "anthropic.key", "betas": BETAS,
-        "prices": {OPUS: price(), "claude-haiku-5-5": price()}})
+    json!({"format": 1, "token": TOKEN, "upstream": upstream, "keyFile": "anthropic.key", "budget": 1000,
+        "betas": BETAS, "prices": {OPUS: price(), "claude-haiku-5-5": price()}})
 }
+
+/// `config` with a budget of `usd`.
+fn with_budget(upstream: &str, usd: f64) -> Value {
+    let mut config = config(upstream);
+    config["budget"] = json!(usd);
+    config
+}
+
+/// The answer of [`Upstream::json`]: 10 input and 5 output tokens, which cost 175,000 nano-dollars.
+const JSON_ANSWER: &str = r#"{"type":"message","content":[],"usage":{"input_tokens":10,"output_tokens":5}}"#;
+
+/// What [`JSON_ANSWER`] costs at [`price`]: 10 × 5,000 + 5 × 25,000 nano-dollars.
+const JSON_COST: u64 = 175_000;
 
 /// Writes `door.json` and the key file (with a trailing newline, trimmed by the door) into `folder`.
 fn write_inputs(folder: &Path, config: &Value) {
@@ -132,20 +223,56 @@ fn write_inputs(folder: &Path, config: &Value) {
     std::fs::write(folder.join("anthropic.key"), format!("{KEY}\n")).unwrap();
 }
 
-/// A door served in-process on a loopback port.
+/// A door served in-process on a loopback port, its usage in its own output folder.
 struct Served {
     url: String,
     _input: tempfile::TempDir,
+    out: tempfile::TempDir,
+    stop: tokio::sync::oneshot::Sender<()>,
+    served: tokio::task::JoinHandle<Result<DoorUsage, ServeError>>,
+}
+
+impl Served {
+    /// The usage file once `ready` holds for it, within 5 seconds.
+    async fn usage_when(&self, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage {
+        usage_when(self.out.path(), ready).await
+    }
+
+    /// Stops the door, which waits for its exchanges: the usage it wrote last, which the file holds.
+    async fn end(self) -> DoorUsage {
+        let _ = self.stop.send(());
+        let usage = self.served.await.unwrap().unwrap();
+        assert_eq!(usage_when(self.out.path(), |_| true).await, usage);
+        usage
+    }
+}
+
+/// The usage file in `out` once `ready` holds for it, within 5 seconds.
+async fn usage_when(out: &Path, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage {
+    let start = Instant::now();
+    loop {
+        let usage = std::fs::read(out.join("usage.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(usage) = usage.filter(&ready) {
+            return usage;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", std::fs::read_to_string(out.join("usage.json")));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn serve(config: Value) -> Served {
     let input = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config);
     let door = Door::open(input.path()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(cicada_sandbox::door::serve(door, listener, std::future::pending()));
-    Served { url, _input: input }
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        let _ = stopped.await;
+    };
+    let served = tokio::spawn(cicada_sandbox::door::serve(door, listener, out.path().to_owned(), shutdown));
+    Served { url, _input: input, out, stop, served }
 }
 
 /// What the door answered.
@@ -659,7 +786,7 @@ async fn a_json_answer_keeps_its_named_headers_only() {
     let door = serve(config(&upstream.url)).await;
     let answer = post(&door, "/v1/messages", &request()).await;
     assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(answer.body, r#"{"type":"message","content":[]}"#);
+    assert_eq!(answer.body, JSON_ANSWER);
     assert_eq!(answer.headers["content-type"], "application/json");
     assert_eq!(answer.headers["request-id"], "req_011");
     assert_eq!(answer.headers["retry-after"], "3");
@@ -695,7 +822,7 @@ async fn a_streamed_response_passes_in_pieces_as_they_come() {
         "event: end\n\n",
     ];
     for piece in PIECES {
-        pieces.send(piece).unwrap();
+        pieces.send(piece.to_owned()).unwrap();
         // The next piece is sent only once this one came: a door that held the answer back would time out here.
         let chunk = tokio::time::timeout(Duration::from_secs(5), response.chunk()).await.unwrap().unwrap().unwrap();
         assert_eq!(chunk, piece);
@@ -724,6 +851,422 @@ async fn the_upstreams_path_is_kept() {
     assert_eq!(upstream.seen()[0].uri, "/anthropic/v1/messages?beta=true");
 }
 
+// ---- What it costs ----
+
+/// One SSE event of `data`, named by its type.
+fn event(data: Value) -> String {
+    format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap())
+}
+
+fn message_start(usage: Value) -> String {
+    event(json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
+        "model": "claude-opus-5-5-20261201", "content": [], "usage": usage}}))
+}
+
+fn message_delta(usage: Value) -> String {
+    event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}))
+}
+
+fn message_stop() -> String {
+    event(json!({"type": "message_stop"}))
+}
+
+fn overloaded() -> String {
+    event(json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
+}
+
+/// `request()` with `stream: true`.
+fn streamed() -> Value {
+    let mut body = request();
+    body["stream"] = json!(true);
+    body
+}
+
+/// Posts `body` to the door's messages: the response, its body still to read.
+async fn open(url: &str, body: &Value) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{url}/v1/messages"))
+        .header("x-api-key", TOKEN)
+        .header("anthropic-version", "2023-06-01")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Posts `body` to the door's messages in a task of its own: its status and body, unless it is aborted.
+fn spawn_post(url: &str, body: Value) -> tokio::task::JoinHandle<(StatusCode, String)> {
+    let url = url.to_owned();
+    tokio::spawn(async move {
+        let response = open(&url, &body).await;
+        (response.status(), response.text().await.unwrap())
+    })
+}
+
+/// Waits until the upstream got `count` requests, within 5 seconds.
+async fn seen_reaches(upstream: &Upstream, count: usize) {
+    let start = Instant::now();
+    while upstream.seen().len() < count {
+        assert!(start.elapsed() < Duration::from_secs(5), "the upstream got {} requests", upstream.seen().len());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The usage of Opus, or none.
+fn opus(usage: &DoorUsage) -> ModelUsage {
+    usage.models.get(OPUS).copied().unwrap_or_default()
+}
+
+/// The usage `input`, `output`, `cache_write_1h` and `cost` of Opus.
+fn opus_counts(usage: &DoorUsage) -> (u64, u64, u64, u64) {
+    let opus = opus(usage);
+    (opus.input_tokens, opus.output_tokens, opus.cache_write_1h_tokens, opus.cost_nano_usd)
+}
+
+#[tokio::test]
+async fn a_streamed_response_in_ten_pieces_is_counted() {
+    let (upstream, pieces) = Upstream::streaming().await;
+    let door = serve(config(&upstream.url)).await;
+    let response = open(&door.url, &streamed()).await;
+    let whole = [
+        message_start(json!({"input_tokens": 100, "output_tokens": 1})),
+        event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})),
+        event(json!({"type": "ping"})),
+        event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}})),
+        event(json!({"type": "content_block_stop", "index": 0})),
+        message_delta(json!({"output_tokens": 50})),
+        message_stop(),
+    ]
+    .concat();
+    // Ten pieces, cut anywhere, mid-line too.
+    for piece in whole.as_bytes().chunks(whole.len().div_ceil(10)) {
+        pieces.send(String::from_utf8(piece.to_vec()).unwrap()).unwrap();
+    }
+    drop(pieces);
+    assert_eq!(response.text().await.unwrap(), whole);
+    let usage = door.end().await;
+    assert_eq!(usage.requests["/v1/messages"], 1);
+    assert_eq!(opus_counts(&usage), (100, 50, 0, 100 * 5_000 + 50 * 25_000));
+    assert_eq!(usage.cost_nano_usd, 1_750_000);
+}
+
+#[tokio::test]
+async fn input_grown_in_the_last_delta_and_both_cache_writes_are_counted() {
+    let (upstream, pieces) = Upstream::streaming().await;
+    let door = serve(config(&upstream.url)).await;
+    let response = open(&door.url, &streamed()).await;
+    pieces
+        .send(message_start(json!({"input_tokens": 10, "output_tokens": 1, "cache_read_input_tokens": 1000,
+            "cache_creation_input_tokens": 300,
+            "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200}})))
+        .unwrap();
+    pieces.send(message_delta(json!({"input_tokens": 20, "output_tokens": 7}))).unwrap();
+    pieces.send(message_stop()).unwrap();
+    drop(pieces);
+    response.text().await.unwrap();
+    let opus = opus(&door.end().await);
+    assert_eq!(
+        (opus.input_tokens, opus.output_tokens, opus.cache_write_5m_tokens, opus.cache_write_1h_tokens),
+        (20, 7, 100, 200)
+    );
+    assert_eq!(opus.cache_read_tokens, 1000);
+    // 20 × 5,000 + 7 × 25,000 + 100 × 6,250 + 200 × 10,000 + 1,000 × 500 nano-dollars.
+    assert_eq!(opus.cost_nano_usd, 3_400_000);
+}
+
+#[tokio::test]
+async fn a_json_answer_is_counted_with_its_iterations_summed() {
+    let upstream = Upstream::answering(
+        200,
+        r#"{"type":"message","usage":{"input_tokens":1,"output_tokens":1,"server_tool_use":{"web_search_requests":2},
+            "iterations":[{"input_tokens":100,"output_tokens":10},
+            {"input_tokens":200,"output_tokens":20,"cache_read_input_tokens":50}]}}"#,
+    )
+    .await;
+    let door = serve(config(&upstream.url)).await;
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::OK);
+    let opus = opus(&door.end().await);
+    assert_eq!((opus.input_tokens, opus.output_tokens, opus.cache_read_tokens), (300, 30, 50));
+    assert_eq!(opus.server_tool_requests, 2);
+    assert_eq!(opus.cost_nano_usd, 300 * 5_000 + 30 * 25_000 + 50 * 500 + 2 * 10_000_000);
+}
+
+#[tokio::test]
+async fn a_client_that_goes_away_mid_stream_is_counted_to_the_end() {
+    let (upstream, pieces) = Upstream::streaming().await;
+    let door = serve(config(&upstream.url)).await;
+    let mut response = open(&door.url, &streamed()).await;
+    pieces.send(message_start(json!({"input_tokens": 100, "output_tokens": 1}))).unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    drop(response);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pieces.send(message_delta(json!({"output_tokens": 50}))).unwrap();
+    pieces.send(message_stop()).unwrap();
+    drop(pieces);
+    let usage = door.end().await;
+    assert_eq!(opus_counts(&usage), (100, 50, 0, 1_750_000), "counted whole, not cut");
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_before_the_headers_is_counted_and_holds_its_place() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    // Every client hangs up before its answer's headers.
+    for client in &clients {
+        client.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let ninth = spawn_post(&door.url, request());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(upstream.seen().len(), 8, "a 9th request went out while 8 answers were under way");
+    gate.add_permits(1);
+    let usage = door.usage_when(|usage| opus(usage).input_tokens == 10).await;
+    assert_eq!(usage.cost_nano_usd, JSON_COST);
+    seen_reaches(&upstream, 9).await;
+    gate.add_permits(8);
+    assert_eq!(ninth.await.unwrap().0, StatusCode::OK);
+    let usage = door.end().await;
+    assert_eq!(usage.requests["/v1/messages"], 9);
+    assert_eq!(opus_counts(&usage), (90, 45, 0, 9 * JSON_COST));
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_while_it_waits_is_never_sent() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    let ninth = spawn_post(&door.url, request());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ninth.abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    gate.add_permits(8);
+    for client in clients {
+        assert_eq!(client.await.unwrap().0, StatusCode::OK);
+    }
+    let usage = door.end().await;
+    assert_eq!(upstream.seen().len(), 8, "the 9th went out after its client hung up");
+    assert_eq!(usage.requests["/v1/messages"], 8);
+}
+
+#[tokio::test]
+async fn a_cut_stream_counts_max_tokens_and_its_last_input() {
+    for after in [Some(overloaded()), None] {
+        let (upstream, pieces) = Upstream::streaming().await;
+        let door = serve(config(&upstream.url)).await;
+        let response = open(&door.url, &streamed()).await;
+        pieces.send(message_start(json!({"input_tokens": 1000, "output_tokens": 1}))).unwrap();
+        if let Some(error) = &after {
+            pieces.send(error.clone()).unwrap();
+        }
+        // The stream ends without message_stop.
+        drop(pieces);
+        response.text().await.unwrap();
+        let usage = door.end().await;
+        assert_eq!(opus_counts(&usage), (1000, 1024, 0, 1000 * 5_000 + 1024 * 25_000), "{after:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_reset_after_the_request_went_out_is_a_cut_at_the_context_window() {
+    let upstream = Upstream::resetting().await;
+    let door = serve(config(&upstream.url)).await;
+    for body in [request(), streamed()] {
+        let answer = post(&door, "/v1/messages", &body).await;
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY, "{}", answer.body);
+        assert_eq!(answer.error_type(), "api_error");
+    }
+    let usage = door.end().await;
+    assert_eq!(upstream.seen().len(), 2);
+    assert_eq!(usage.requests["/v1/messages"], 2);
+    // Each cut: 200,000 tokens of the context window at the 1-hour cache write's $10, and 1,024 of output at $25.
+    assert_eq!(opus_counts(&usage), (0, 2048, 400_000, 2 * (200_000 * 10_000 + 1024 * 25_000)));
+}
+
+#[tokio::test]
+async fn failures_that_cost_nothing() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let door = serve(config(&format!("http://{address}"))).await;
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::BAD_GATEWAY);
+    let usage = door.end().await;
+    assert_eq!((usage.requests.len(), usage.models.len(), usage.cost_nano_usd), (0, 0, 0));
+
+    let body = r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+    let upstream = Upstream::answering(529, body).await;
+    let door = serve(config(&upstream.url)).await;
+    let answer = post(&door, "/v1/messages", &request()).await;
+    assert_eq!((answer.status.as_u16(), answer.body.as_str()), (529, body));
+    let usage = door.end().await;
+    assert_eq!((usage.requests["/v1/messages"], usage.models.len(), usage.cost_nano_usd), (1, 0, 0));
+
+    let (upstream, pieces) = Upstream::streaming().await;
+    let door = serve(config(&upstream.url)).await;
+    let response = open(&door.url, &streamed()).await;
+    pieces.send(overloaded()).unwrap();
+    drop(pieces);
+    assert_eq!(response.text().await.unwrap(), overloaded());
+    let usage = door.end().await;
+    assert_eq!((usage.requests["/v1/messages"], usage.models.len(), usage.cost_nano_usd), (1, 0, 0));
+}
+
+#[tokio::test]
+async fn token_counting_is_free() {
+    let upstream = Upstream::json().await;
+    let door = serve(config(&upstream.url)).await;
+    let mut body = request();
+    body.as_object_mut().unwrap().remove("max_tokens");
+    assert_eq!(post(&door, "/v1/messages/count_tokens", &body).await.status, StatusCode::OK);
+    let usage = door.end().await;
+    assert_eq!((usage.requests["/v1/messages/count_tokens"], usage.models.len()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_message_request_without_a_positive_max_tokens_is_refused() {
+    for max_tokens in [None, Some(json!(0)), Some(json!(-1)), Some(json!(1.5)), Some(json!("1024"))] {
+        let mut body = request();
+        match max_tokens {
+            Some(max_tokens) => body["max_tokens"] = max_tokens,
+            None => drop(body.as_object_mut().unwrap().remove("max_tokens")),
+        }
+        let upstream = Upstream::json().await;
+        let door = serve(config(&upstream.url)).await;
+        let answer = post(&door, "/v1/messages", &body).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(answer.error_type(), "permission_error");
+        assert!(answer.body.contains("max_tokens"), "{}", answer.body);
+        assert!(upstream.seen().is_empty());
+        assert_eq!(door.end().await.refusals["maxTokens"], 1);
+    }
+}
+
+#[tokio::test]
+async fn a_huge_max_tokens_is_counted_at_the_context_window() {
+    let upstream = Upstream::resetting().await;
+    let door = serve(config(&upstream.url)).await;
+    let mut body = request();
+    body["max_tokens"] = json!(1_000_000_000_000u64);
+    assert_eq!(post(&door, "/v1/messages", &body).await.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(opus(&door.end().await).output_tokens, 200_000);
+}
+
+#[tokio::test]
+async fn the_budget_is_spent_and_the_next_request_refused_but_token_counting() {
+    let upstream = Upstream::json().await;
+    // The budget is one answer's cost.
+    let door = serve(with_budget(&upstream.url, 0.000_175)).await;
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::OK);
+    let usage = door.usage_when(|usage| usage.cost_nano_usd == JSON_COST).await;
+    assert!(!usage.budget_exceeded, "the budget is reached, but nothing was refused yet");
+    let answer = post(&door, "/v1/messages", &request()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.error_type(), "permission_error");
+    assert!(answer.body.contains("the run's budget is spent"), "{}", answer.body);
+    assert_eq!(upstream.seen().len(), 1);
+    let usage = door.usage_when(|usage| usage.budget_exceeded).await;
+    assert_eq!(usage.refusals["budget"], 1);
+    assert_eq!(post(&door, "/v1/messages/count_tokens", &request()).await.status, StatusCode::OK);
+    assert_eq!(upstream.seen().len(), 2);
+    let usage = door.end().await;
+    assert_eq!((usage.cost_nano_usd, usage.requests["/v1/messages/count_tokens"]), (JSON_COST, 1));
+}
+
+#[tokio::test]
+async fn a_response_under_way_at_the_budget_ends_whole() {
+    let (upstream, pieces) = Upstream::streaming().await;
+    let door = serve(with_budget(&upstream.url, 0.000_175)).await;
+    let response = open(&door.url, &streamed()).await;
+    let whole = [
+        message_start(json!({"input_tokens": 10, "output_tokens": 1})),
+        message_delta(json!({"output_tokens": 1000})),
+        message_stop(),
+    ];
+    for piece in &whole {
+        pieces.send(piece.clone()).unwrap();
+    }
+    drop(pieces);
+    assert_eq!(response.text().await.unwrap(), whole.concat());
+    let usage = door.usage_when(|usage| usage.cost_nano_usd > 0).await;
+    assert_eq!(usage.cost_nano_usd, 10 * 5_000 + 1000 * 25_000);
+    assert!(!usage.budget_exceeded);
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::FORBIDDEN);
+    assert!(door.end().await.budget_exceeded);
+}
+
+#[tokio::test]
+async fn an_answer_under_way_counts_its_input_for_the_budget() {
+    let (upstream, pieces) = Upstream::streaming().await;
+    // The budget is 10 input tokens.
+    let door = serve(with_budget(&upstream.url, 0.000_05)).await;
+    let mut response = open(&door.url, &streamed()).await;
+    pieces.send(message_start(json!({"input_tokens": 10, "output_tokens": 1}))).unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::FORBIDDEN);
+    pieces.send(message_stop()).unwrap();
+    drop(pieces);
+    while response.chunk().await.unwrap().is_some() {}
+    let usage = door.end().await;
+    assert_eq!((opus(&usage).input_tokens, usage.requests["/v1/messages"], usage.budget_exceeded), (10, 1, true));
+}
+
+#[tokio::test]
+async fn a_request_that_waited_for_a_place_is_refused_once_the_budget_is_spent() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(with_budget(&upstream.url, 0.000_175)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    let ninth = spawn_post(&door.url, request());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // One answer spends the budget and frees the place the 9th takes.
+    gate.add_permits(1);
+    let (status, body) = ninth.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("budget"), "{body}");
+    gate.add_permits(7);
+    for client in clients {
+        assert_eq!(client.await.unwrap().0, StatusCode::OK);
+    }
+    let usage = door.end().await;
+    assert_eq!(upstream.seen().len(), 8);
+    assert_eq!((usage.cost_nano_usd, usage.refusals["budget"]), (8 * JSON_COST, 1));
+}
+
+#[tokio::test]
+async fn the_usage_is_written_empty_before_ready_and_after_each_refusal() {
+    let upstream = Upstream::json().await;
+    let door = serve(config(&upstream.url)).await;
+    let response = reqwest::get(format!("{}/ready", door.url)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let written: Value = serde_json::from_slice(&std::fs::read(door.out.path().join("usage.json")).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        json!({"format": 1, "requests": {}, "refusals": {}, "models": {}, "costNanoUsd": 0, "budgetExceeded": false})
+    );
+    let without_token = reqwest::Client::new().post(format!("{}/v1/messages", door.url)).send().await.unwrap();
+    assert_eq!(without_token.status(), StatusCode::UNAUTHORIZED);
+    door.usage_when(|usage| usage.refusals.get("token") == Some(&1)).await;
+    assert_eq!(post(&door, "/v1/files", &request()).await.status, StatusCode::NOT_FOUND);
+    let mut body = request();
+    body["model"] = json!("claude-unpriced");
+    assert_eq!(post(&door, "/v1/messages", &body).await.status, StatusCode::FORBIDDEN);
+    let usage = door.usage_when(|usage| usage.refusals.len() == 3).await;
+    assert_eq!((usage.refusals["path"], usage.refusals["model"]), (1, 1));
+    assert!(usage.requests.is_empty());
+    assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::OK);
+    let written: Value = serde_json::from_slice(&std::fs::read(door.out.path().join("usage.json")).unwrap()).unwrap();
+    let usage = door.end().await;
+    assert_eq!(usage.requests["/v1/messages"], 1);
+    assert!(written["refusals"]["token"] == 1, "{written}");
+    assert_eq!(
+        serde_json::to_value(usage.models[OPUS]).unwrap(),
+        json!({"inputTokens": 10, "outputTokens": 5, "cacheWrite5mTokens": 0, "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 0, "serverToolRequests": 0, "costNanoUsd": 175_000})
+    );
+}
+
 // ---- The binary: start and stop ----
 
 fn free_address() -> SocketAddr {
@@ -731,17 +1274,22 @@ fn free_address() -> SocketAddr {
     listener.local_addr().unwrap()
 }
 
+/// Starts the door with `input` as its input and output folder.
 fn start_door(input: &Path, listen: &str) -> Child {
     start_door_with(input, listen, |_| {})
 }
 
 fn start_door_with(input: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Child {
+    start_door_out(input, input, listen, configure)
+}
+
+fn start_door_out(input: &Path, out: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Child {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
     command
         .args(["door", "--in"])
         .arg(input)
         .args(["--out"])
-        .arg(input)
+        .arg(out)
         .args(["--listen", listen])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -798,6 +1346,17 @@ async fn a_model_without_a_price_is_logged_escaped_and_cut() {
     let model = format!("evil\ncicada-sandbox door: POST /v1/messages forged 200\n{}", "x".repeat(100_000));
     assert_eq!(post_model(address, &model).await, StatusCode::FORBIDDEN);
     assert_eq!(post_model(address, OPUS).await, StatusCode::OK);
+    // A long path and a method of the client's own are cut and escaped as the model is.
+    let long = reqwest::Client::new()
+        .post(format!("http://{address}/v1/{}", "p".repeat(65_000)))
+        .header("x-api-key", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(long.status(), StatusCode::NOT_FOUND);
+    let method = reqwest::Method::from_bytes("M".repeat(1000).as_bytes()).unwrap();
+    let odd = reqwest::Client::new().request(method, format!("http://{address}/v1/messages")).send().await.unwrap();
+    assert_eq!(odd.status(), StatusCode::UNAUTHORIZED);
     sigterm(&child);
     let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
@@ -805,7 +1364,9 @@ async fn a_model_without_a_price_is_logged_escaped_and_cut() {
     assert!(lines.iter().all(|line| line.len() < 200), "{stderr}");
     assert!(!lines.iter().any(|line| line.starts_with("cicada-sandbox door: POST /v1/messages forged")), "{stderr}");
     assert!(stderr.contains(r#"POST /v1/messages "evil\ncicada-sandbox door: POST"#), "{stderr}");
-    assert!(stderr.contains(&format!("POST /v1/messages {OPUS} 200")), "{stderr}");
+    assert!(stderr.contains(&format!("POST /v1/messages {OPUS} 200 in=10 out=5 ")), "{stderr}");
+    assert!(stderr.contains(&format!(r#"POST "/v1/{}" - 404"#, "p".repeat(60))), "{stderr}");
+    assert!(stderr.contains(&format!(r#""{}" /v1/messages - 401"#, "M".repeat(64))), "{stderr}");
 }
 
 /// Waits for `child` to end within `limit`: its exit code and stderr.
@@ -846,9 +1407,17 @@ fn a_bad_config_exits_2_before_it_listens() {
         config
     };
     let cases: Vec<(&str, Value)> = vec![
-        ("budget", {
+        ("missing field `budget`", {
             let mut config = config("https://api.anthropic.com");
-            config["budget"] = json!(10);
+            config.as_object_mut().unwrap().remove("budget");
+            config
+        }),
+        ("budget 0 is not above 0", with_budget("https://api.anthropic.com", 0.0)),
+        ("budget -1 is not above 0", with_budget("https://api.anthropic.com", -1.0)),
+        ("more than 9 decimal places", with_budget("https://api.anthropic.com", 0.000_000_000_1)),
+        ("more than 6 decimal places", {
+            let mut config = config("https://api.anthropic.com");
+            config["prices"][OPUS]["input"] = json!(0.000_000_1);
             config
         }),
         ("no model", {
@@ -932,46 +1501,104 @@ async fn sigterm_waits_for_the_response_under_way_and_exits_0() {
         .send()
         .await
         .unwrap();
-    pieces.send("event: message_start\n\n").unwrap();
-    assert_eq!(response.chunk().await.unwrap().unwrap(), "event: message_start\n\n");
+    let start = message_start(json!({"input_tokens": 100, "output_tokens": 1}));
+    pieces.send(start.clone()).unwrap();
+    assert_eq!(response.chunk().await.unwrap().unwrap(), start);
     sigterm(&child);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut child = child;
     assert!(child.try_wait().unwrap().is_none(), "the door ended with a response under way");
     assert!(reqwest::get(format!("http://{address}/ready")).await.is_err(), "the door still accepts");
-    pieces.send("event: message_stop\n\n").unwrap();
+    pieces.send(message_stop()).unwrap();
     drop(pieces);
-    assert_eq!(response.chunk().await.unwrap().unwrap(), "event: message_stop\n\n");
+    assert_eq!(response.chunk().await.unwrap().unwrap(), message_stop());
     assert!(response.chunk().await.unwrap().is_none());
     let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(5))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stderr.contains("POST /v1/messages claude-opus-5-5 200"), "{stderr}");
+    assert!(stderr.contains("POST /v1/messages claude-opus-5-5 200 in=100 out=1 "), "{stderr}");
     assert!(!stderr.contains(KEY) && !stderr.contains(TOKEN), "{stderr}");
+    let usage = usage_when(input.path(), |_| true).await;
+    assert_eq!(opus_counts(&usage), (100, 1, 0, 100 * 5_000 + 25_000), "counted whole");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_waits_at_most_5_seconds() {
-    let (upstream, pieces) = Upstream::streaming().await;
+async fn sigterm_answers_503_to_a_waiting_request_and_cuts_what_does_not_end_in_5_seconds() {
+    let (upstream, _gate) = Upstream::gated().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
     let address = free_address();
     let child = start_door(input.path(), &address.to_string());
     wait_ready(address).await;
-    let mut response = reqwest::Client::new()
-        .post(format!("http://{address}/v1/messages"))
-        .header("x-api-key", TOKEN)
-        .header("anthropic-version", "2023-06-01")
-        .body(request().to_string())
-        .send()
-        .await
-        .unwrap();
-    pieces.send("event: message_start\n\n").unwrap();
-    assert!(response.chunk().await.unwrap().is_some());
+    let url = format!("http://{address}");
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    let ninth = spawn_post(&url, request());
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let started = Instant::now();
     sigterm(&child);
+    let (status, body) = ninth.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("api_error") && body.contains("the door is stopping"), "{body}");
     let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8), "{waited:?}");
-    drop(pieces);
+    for client in clients {
+        let _ = client.await;
+    }
+    assert_eq!(upstream.seen().len(), 8, "the waiting request went out");
+    let usage = usage_when(input.path(), |_| true).await;
+    assert_eq!((usage.requests["/v1/messages"], usage.refusals["stopping"]), (8, 1));
+    // Eight cuts, none of which saw its input: the context window and max_tokens each.
+    assert_eq!(opus_counts(&usage), (0, 8 * 1024, 8 * 200_000, 8 * (200_000 * 10_000 + 1024 * 25_000)));
+    assert_eq!(stderr.matches(" cut at the stop").count(), 8, "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_folder_that_cannot_be_written_exits_2_before_ready() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    let address = free_address();
+    let missing = input.path().join("missing");
+    let child = start_door_out(input.path(), &missing, &address.to_string(), |_| {});
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("usage.json"), "{stderr}");
+    assert!(std::net::TcpStream::connect(address).is_err(), "something listens");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_write_that_fails_is_logged_and_the_next_writes_it_all() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    let address = free_address();
+    let child = start_door(input.path(), &address.to_string());
+    wait_ready(address).await;
+    // A folder where the temporary file goes fails each write until it is gone.
+    let blocker = input.path().join(".usage.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let refuse = || reqwest::Client::new().post(format!("http://{address}/v1/messages")).send();
+    assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    usage_when(input.path(), |usage| usage.refusals.get("token") == Some(&2)).await;
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("the next write tries again"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_final_write_that_fails_exits_1() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    let address = free_address();
+    let child = start_door(input.path(), &address.to_string());
+    wait_ready(address).await;
+    std::fs::create_dir(input.path().join(".usage.json.tmp")).unwrap();
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("at the end"), "{stderr}");
 }

@@ -43,8 +43,10 @@ enum Commands {
         #[arg(long, value_name = "DIR", default_value = "/work")]
         work: PathBuf,
     },
-    /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile. Exits 2
-    /// before it listens on bad input or a port it cannot bind, 0 after SIGTERM, 6 when it cannot start otherwise.
+    /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile, within
+    /// its budget, and keeps what it spent in <out>/usage.json. Exits 2 before it is ready on bad input, a port it
+    /// cannot bind or an <out> it cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be written, 6 when
+    /// it cannot start otherwise.
     #[cfg(feature = "door")]
     Door {
         /// The door's inputs: door.json and its key file.
@@ -73,7 +75,7 @@ fn main() -> ExitCode {
         Commands::Run { input, out, work } => (input, out, work),
         Commands::Mcp { input, out, work } => return mcp(&input, out, work),
         #[cfg(feature = "door")]
-        Commands::Door { input, out: _, listen } => return door(&input, &listen),
+        Commands::Door { input, out, listen } => return door(&input, &out, &listen),
     };
     #[cfg(unix)]
     return run(cicada_sandbox::runner::Folders { input, output: out, work });
@@ -98,10 +100,10 @@ fn run(folders: cicada_sandbox::runner::Folders) -> ExitCode {
     ExitCode::from(u8::try_from(end.outcome.exit_code()).unwrap_or(6))
 }
 
-/// Reads the door's config and key and binds its port, each failure exit 2 before it listens; then serves until
-/// SIGTERM, and exits 0.
+/// Reads the door's config and key, binds its port and writes its empty usage, each failure exit 2 before it is
+/// ready; then serves until SIGTERM, and exits 0, or 1 when its last usage cannot be written.
 #[cfg(feature = "door")]
-fn door(input: &std::path::Path, listen: &str) -> ExitCode {
+fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCode {
     let door = match cicada_sandbox::door::Door::open(input) {
         Ok(door) => door,
         Err(why) => {
@@ -131,11 +133,15 @@ fn door(input: &std::path::Path, listen: &str) -> ExitCode {
                 return ExitCode::from(6);
             }
         };
-        match cicada_sandbox::door::serve(door, listener, stop).await {
-            Ok(()) => ExitCode::SUCCESS,
+        match cicada_sandbox::door::serve(door, listener, out.to_path_buf(), stop).await {
+            Ok(_) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("cicada-sandbox: the door failed: {error}");
-                ExitCode::from(6)
+                eprintln!("cicada-sandbox: {error}");
+                ExitCode::from(match error {
+                    cicada_sandbox::door::ServeError::Output { .. } => 2,
+                    cicada_sandbox::door::ServeError::FinalWrite { .. } => 1,
+                    _ => 6,
+                })
             }
         }
     })

@@ -804,6 +804,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
+ "futures-core",
  "http-body-util",
  "jsonschema",
  "nix 0.31.4",

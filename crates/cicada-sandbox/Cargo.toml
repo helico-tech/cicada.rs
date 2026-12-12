@@ -16,6 +16,8 @@ axum = { workspace = true, optional = true }
 chrono.workspace = true
 # The binary's command line (feature `cli`).
 clap = { workspace = true, optional = true }
+# The door's relay of an answer from its exchange to the client, as a body's stream (feature `door`).
+futures-core = { workspace = true, optional = true }
 # The door's limit of a request's body (feature `door`).
 http-body-util = { workspace = true, optional = true }
 # The run's output schema, compiled before the program starts and checked against `/out/result.json` after it.
@@ -48,7 +50,7 @@ default = ["cli", "door"]
 # The binary `cicada-sandbox` and its command line; a library user turns it off with `default-features = false`.
 cli = ["dep:clap"]
 # The door's server, `door::serve`, and with `cli` the command `cicada-sandbox door`; `DoorFile` is built without it.
-door = ["dep:axum", "dep:http-body-util", "dep:reqwest", "dep:subtle"]
+door = ["dep:axum", "dep:futures-core", "dep:http-body-util", "dep:reqwest", "dep:subtle"]
 
 [[bin]]
 name = "cicada-sandbox"
