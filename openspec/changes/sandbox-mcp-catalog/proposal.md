@@ -15,10 +15,11 @@ it) and `sandbox-app-tools` (the app's own tools).
 - `RunSpec.tools`: the tools a run asks for, by server and tool name; the catalog refuses an unknown one.
 - The tools' marks join the trifecta rule; `Resolved.tools` holds the servers and tools for the node to give the door.
 
-## To decide
+## Decided
 
-- Whether a spec names a tool (`github/create_issue`) or a whole server.
-- The default marks of a tool.
+In `design.md`, in the change loop (2026-12-13): a spec names tools, not whole servers; a tool is `private`,
+`untrusted` and `exit` until the host marks it; `app`, `cicada` and `door` are reserved server names; a `command` spec
+with tools is refused.
 
 ## Order
 
