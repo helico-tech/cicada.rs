@@ -12,6 +12,7 @@ use cicada::api::{
 use cicada::time::{Timestamp, format_instant};
 use clap::ValueEnum;
 use serde::Serialize;
+use serde_json::Value;
 
 /// The `-o` formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -137,6 +138,21 @@ fn escaped(text: Option<&str>) -> String {
     cell
 }
 
+/// `value` as one line of JSON for one cell of a table: JSON escapes U+0000 to U+001F, and this the controls it leaves
+/// as they are, DEL and the C1 controls, as JSON does (`\u007f`), so that the cell stays JSON and no control reaches
+/// the terminal.
+fn json_cell(value: &Value) -> String {
+    let mut cell = String::new();
+    for c in value.to_string().chars() {
+        if c.is_control() {
+            cell.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            cell.push(c);
+        }
+    }
+    cell
+}
+
 fn dash(text: Option<impl ToString>) -> String {
     text.map(|t| t.to_string()).unwrap_or_else(|| "-".into())
 }
@@ -169,7 +185,7 @@ impl Columns for ActorView {
             when(self.created_at, wide, now),
         ];
         if wide {
-            cells.extend([dash(self.parent.as_ref()), dash(self.pinned_to.as_ref()), self.state.to_string()]);
+            cells.extend([dash(self.parent.as_ref()), dash(self.pinned_to.as_ref()), json_cell(&self.state)]);
         }
         cells
     }
@@ -370,15 +386,13 @@ impl Columns for ProjectionView {
     }
 }
 
-/// A row as one line of JSON, escaped as a cell: JSON escapes U+0000 to U+001F, and the cell DEL and the C1 controls,
-/// which JSON leaves as they are.
+/// A row as one line of JSON, a [`json_cell`].
 impl Columns for ProjectedRowView {
     fn headers(_: bool) -> Vec<&'static str> {
         vec!["SOURCE", "KEY", "ORD", "ROW"]
     }
     fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
-        let row = escaped(Some(&self.row.to_string()));
-        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), row]
+        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), json_cell(&self.row)]
     }
 }
 
@@ -515,20 +529,44 @@ mod tests {
         assert_eq!(escaped(Some("Zürich 東京 🦀 \\n")), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
     }
 
-    /// Code review 1, note 1: the ROW column escapes DEL and the C1 controls, which JSON leaves as they are, as the KEY
-    /// column does; the controls JSON escapes stay JSON's escapes.
+    /// `projection-api`, code reviews 1 and 2: the ROW column escapes DEL and the C1 controls, which JSON leaves as
+    /// they are, as JSON escapes, so that the cell stays JSON; the KEY column escapes them as any cell does.
     #[test]
     fn a_projected_row_escapes_del_and_the_c1_controls_in_its_key_and_row() {
+        let note = "a\u{7f}b\u{9b}c\u{85}\nd";
         let row = ProjectedRowView {
             source: ActorAddress::parse("account/b:1").unwrap(),
             key: "k\u{7f}\u{9b}".into(),
             ord: 1,
-            row: serde_json::json!({"note": "a\u{7f}b\u{9b}c\u{85}\nd"}),
+            row: serde_json::json!({"note": note}),
         };
         let cells = row.cells(false, now());
         assert_eq!(cells[1], "k\\u{7f}\\u{9b}");
-        assert_eq!(cells[3], "{\"note\":\"a\\u{7f}b\\u{9b}c\\u{85}\\nd\"}");
+        assert_eq!(cells[3], "{\"note\":\"a\\u007fb\\u009bc\\u0085\\nd\"}");
         assert!(!cells.iter().any(|c| c.chars().any(char::is_control)), "{cells:?}");
+        let read: Value = serde_json::from_str(&cells[3]).expect("the cell is JSON");
+        assert_eq!(read["note"], note);
+    }
+
+    /// `projection-api`, code review 1: the STATE column of the wide actor listing escapes DEL and the C1 controls as
+    /// the ROW column does.
+    #[test]
+    fn the_state_column_escapes_del_and_the_c1_controls_as_json() {
+        let actor = ActorView {
+            address: ActorAddress::parse("account/acme").unwrap(),
+            type_name: "account".into(),
+            state: serde_json::json!({"note": "a\u{7f}b\u{9b}\tc"}),
+            version: 1,
+            created_at: now(),
+            paused: false,
+            parent: None,
+            pinned_to: None,
+            labels: Default::default(),
+            last_turn_at: None,
+        };
+        let state = &actor.cells(true, now())[6];
+        assert_eq!(state, "{\"note\":\"a\\u007fb\\u009b\\tc\"}");
+        assert!(!state.chars().any(char::is_control), "{state}");
     }
 
     #[test]

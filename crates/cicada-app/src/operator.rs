@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use cicada::api::{BulkRequest, PageView, ProjectedRowView, problem_types};
+use cicada::projection::RemoveProjectionResult;
 use cicada::store::RemoveTypeResult;
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, SendOptions};
@@ -80,6 +81,17 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
             RemoveTypeResult::Removed => writeln!(out, "type {name} removed").map_err(Into::into),
             RemoveTypeResult::Absent => bail!("type {name} not found"),
             RemoveTypeResult::InUse => bail!("type {name} is in use: actors of it exist"),
+        },
+        Command::Delete(Delete::Projection { name }) => match client.remove_projection(&name).await? {
+            RemoveProjectionResult::Removed { versions } => {
+                let noun = if versions == 1 { "version" } else { "versions" };
+                let text = format!("projection {name} removed: {versions} {noun}");
+                done(out, format, &text, json!({"name": name, "versions": versions}))
+            }
+            RemoveProjectionResult::Absent => bail!("projection {name} not found"),
+            RemoveProjectionResult::Declared => {
+                bail!("projection {name} is declared by the server; remove it from the app on every node first")
+            }
         },
         Command::Send(args) => {
             let mut options = SendOptions::new();

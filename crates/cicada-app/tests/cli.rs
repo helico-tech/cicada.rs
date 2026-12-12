@@ -151,7 +151,15 @@ async fn server_hosting(
     host: impl FnOnce(ActorSystemBuilder) -> ActorSystemBuilder,
     wrap: impl FnOnce(Router) -> Router,
 ) -> String {
-    let store = cicada::Store::memory();
+    server_on(cicada::Store::memory(), host, wrap).await
+}
+
+/// [`server_hosting`] on `store`.
+async fn server_on(
+    store: cicada::Store,
+    host: impl FnOnce(ActorSystemBuilder) -> ActorSystemBuilder,
+    wrap: impl FnOnce(Router) -> Router,
+) -> String {
     // A short heartbeat, so a cancelled turn ends within the wait of `eventually_status`.
     let config = NodeConfig {
         poll_interval: Duration::from_millis(50),
@@ -1616,6 +1624,32 @@ async fn the_projections_and_their_rows_are_listed_filtered_and_paged() {
         let usage = usage_error(&["get", "rows", bad]).await;
         assert!(usage.contains("A projection name is 1 to 128 characters"), "{bad:?}: {usage}");
     }
+}
+
+/// Scenario: A projection no longer declared, and A projection the node declares (on the command line). `delete
+/// projection` through a server that does not declare it prints the count of versions removed; one that declares it,
+/// a name with no version, and a name no projection can have are refused.
+#[tokio::test]
+async fn delete_projection_removes_what_the_server_does_not_declare_and_prints_the_count() {
+    let store = cicada::Store::memory();
+    let here = server_on(store.clone(), |node| node.host(AccountActor).project(Balances), |app| app).await;
+    cicada(&here, &["create", "actor", "account/b:1", "--state", "{\"balance\":3}"]).await;
+    for _ in 0..200 {
+        if json(&here, &["get", "rows", "balances"]).await.as_array().unwrap().len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let error = cicada_fails(&here, &["delete", "projection", "balances"]).await;
+    assert!(error.contains("projection balances is declared by the server"), "{error}");
+
+    let elsewhere = server_on(store, |node| node, |app| app).await;
+    let removed = cicada(&elsewhere, &["delete", "projection", "balances"]).await;
+    assert_eq!(removed, "projection balances removed: 1 version\n");
+    let error = cicada_fails(&elsewhere, &["delete", "projection", "balances"]).await;
+    assert!(error.contains("projection balances not found"), "{error}");
+    let usage = usage_error(&["delete", "projection", "Balances"]).await;
+    assert!(usage.contains("A projection name is 1 to 128 characters"), "{usage}");
 }
 
 /// A projection whose rows always fail, so its version is never complete.

@@ -22,7 +22,7 @@ projection routes are theirs).
   `docs/openapi.json` (`CICADA_UPDATE_OPENAPI=true`); `ActorClient::remove_projection(name)`, telling the problem
   types apart from a plain `not-found`. Verify: "A projection no longer declared", "A projection the node declares",
   "An unknown or malformed name".
-- [ ] 4. **The command.** Decision 3: `cicada delete projection <name>`, printing the count of versions removed;
+- [x] 4. **The command.** Decision 3: `cicada delete projection <name>`, printing the count of versions removed;
   `docs/reference/cli.md` (`CICADA_UPDATE_CLI=true`). From `projection-api`'s code review: the STATE column of the
   wide actor listing in `crates/cicada-app/src/output.rs` prints the state without the `escaped` helper, so DEL and
   the C1 controls reach the terminal; pass it through the helper, with a test. The helper writes `\u{7f}`, which is

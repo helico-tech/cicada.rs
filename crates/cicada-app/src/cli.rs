@@ -45,7 +45,7 @@ pub enum Command {
     /// Create an actor or a watch.
     #[command(subcommand)]
     Create(Create),
-    /// Delete an actor, a type registration or a watch.
+    /// Delete an actor, a type registration, a projection or a watch.
     #[command(subcommand)]
     Delete(Delete),
     /// Send a message to an actor.
@@ -353,6 +353,15 @@ pub enum Delete {
         /// The type name.
         #[arg(value_parser = type_name)]
         name: TypeName,
+    },
+    /// Remove every stored version of a projection, with its rows; refused while the server declares it.
+    ///
+    /// Another node that still declares the projection builds it again within a minute: remove it once every node runs
+    /// without it.
+    Projection {
+        /// The projection's name.
+        #[arg(value_parser = projection_name)]
+        name: String,
     },
     /// Remove a watch.
     Watch(WatchArgs),

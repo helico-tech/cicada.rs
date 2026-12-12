@@ -20,7 +20,7 @@ Commands:
   get          List or show resources
   describe     Show one resource in full
   create       Create an actor or a watch
-  delete       Delete an actor, a type registration or a watch
+  delete       Delete an actor, a type registration, a projection or a watch
   send         Send a message to an actor
   cancel       Cancel a message, messages, or a running turn
   retry        Send failed or cancelled messages again
@@ -1218,15 +1218,16 @@ Global options:
 ## `cicada delete`
 
 ```text
-Delete an actor, a type registration or a watch
+Delete an actor, a type registration, a projection or a watch
 
 Usage: cicada delete [OPTIONS] <COMMAND>
 
 Commands:
-  actor  Delete an actor and every descendant (its children, theirs, and so on), and purge their mailboxes
-  type   Remove a type's registration; refused while actors of the type exist
-  watch  Remove a watch
-  help   Print this message or the help of the given subcommand(s)
+  actor       Delete an actor and every descendant (its children, theirs, and so on), and purge their mailboxes
+  type        Remove a type's registration; refused while actors of the type exist
+  projection  Remove every stored version of a projection, with its rows; refused while the server declares it
+  watch       Remove a watch
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -1303,6 +1304,46 @@ Usage: cicada delete type [OPTIONS] <NAME>
 Arguments:
   <NAME>
           The type name
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada delete projection`
+
+```text
+Remove every stored version of a projection, with its rows; refused while the server declares it.
+
+Another node that still declares the projection builds it again within a minute: remove it once every node runs without it.
+
+Usage: cicada delete projection [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          The projection's name
 
 Options:
   -h, --help
