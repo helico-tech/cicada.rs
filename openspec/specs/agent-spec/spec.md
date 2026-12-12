@@ -106,3 +106,12 @@ SHALL NOT name one.
 
 - **WHEN** a run spec has a field `runtime`
 - **THEN** it is refused as a field the spec does not know
+
+### Requirement: A spec asks for changes only with a checkout
+
+A `RunSpec` with `changes: true` SHALL be refused with `changes.checkout` when it has no checkout.
+
+#### Scenario: Changes without a checkout
+
+- **WHEN** a spec sets `changes: true` and no checkout
+- **THEN** its check refuses it with `changes.checkout`
