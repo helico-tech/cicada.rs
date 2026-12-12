@@ -1,12 +1,15 @@
-//! Log pages: [`LogPage`], [`LogLine`], [`LogStream`], the opaque [`LogCursor`], and the private pager that both
-//! runtimes feed, so the fake pages exactly as Docker does.
+//! Log pages and follows: [`LogPage`], [`FollowedLine`], [`LogFollow`], [`LogLine`], [`LogStream`], the opaque
+//! [`LogCursor`], and the private pager and counter that both runtimes feed, so the fake pages and follows exactly as
+//! Docker does.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::Pin;
 use std::str::FromStr;
 
 use cicada::time::Timestamp;
+use futures_core::Stream;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -31,6 +34,29 @@ impl LogPage {
         Self { lines, next }
     }
 }
+
+/// A line of [`follow_logs`](crate::ContainerRuntime::follow_logs), and the cursor after it: the cursor
+/// [`logs_since`](crate::ContainerRuntime::logs_since) would give after that line, so a follower that keeps it goes on
+/// from there, with either call, without a gap or a repeat.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedLine {
+    /// The line.
+    pub line: LogLine,
+    /// The cursor to read on from after it.
+    pub next: LogCursor,
+}
+
+impl FollowedLine {
+    /// The line `line`, after which a read goes on from `next`.
+    pub fn new(line: LogLine, next: LogCursor) -> Self {
+        Self { line, next }
+    }
+}
+
+/// The stream of [`follow_logs`](crate::ContainerRuntime::follow_logs): each line with the cursor after it, in log
+/// order, until the log ends. Read it with any `StreamExt`; dropping it closes the read.
+pub type LogFollow = Pin<Box<dyn Stream<Item = Result<FollowedLine, ContainerError>> + Send>>;
 
 /// One log line: its time, its stream and its text as lossy UTF-8 without the newline. Its serde form, for a store
 /// that writes it: `{"time": "<RFC 3339>", "stream": "out" | "err", "text": "…"}`.
@@ -139,30 +165,63 @@ pub(crate) fn check_max_lines(name: &str, max_lines: u32) -> Result<(), Containe
     }
 }
 
-/// Builds a page from the lines of a read from the cursor's second, in log order (design, decisions 1 and 6). It
-/// drops every line stamped before that second, whatever the runtime's filter let through, skips the lines the
-/// cursor counts and takes up to `max_lines`. The next cursor holds the second of the last line taken and the number
-/// of lines up to it, the skipped ones too, stamped at or after that second.
-pub(crate) struct Pager {
+/// Counts the lines of a read from a cursor's second, in log order (design of `logs_since`, decisions 1 and 6): it
+/// drops every line stamped before that second, whatever the runtime's filter let through, and skips the lines the
+/// cursor counts. The cursor after a line holds that line's second and the number of lines up to it, the skipped ones
+/// too, stamped at or after that second. [`Pager`] and every follow count with it, so both give the same cursors.
+pub(crate) struct Counter {
     cursor: LogCursor,
-    max_lines: usize,
-    /// Lines kept so far, the skipped ones too.
+    /// Lines counted so far, the skipped ones too.
     seen: u64,
-    /// How many of the kept lines fall in each second.
+    /// How many of the counted lines fall in each second.
     per_second: BTreeMap<i64, u64>,
+}
+
+impl Counter {
+    /// A counter from `cursor` (the start for `None`).
+    pub(crate) fn new(cursor: Option<LogCursor>) -> Self {
+        Self { cursor: cursor.unwrap_or(LogCursor::START), seen: 0, per_second: BTreeMap::new() }
+    }
+
+    /// The cursor the read started from.
+    pub(crate) fn cursor(&self) -> LogCursor {
+        self.cursor
+    }
+
+    /// Counts the next line of the read: the cursor after it when it comes after the cursor, `None` when it is
+    /// dropped or skipped.
+    pub(crate) fn push(&mut self, line: &LogLine) -> Option<LogCursor> {
+        let second = line.time.timestamp();
+        if second < self.cursor.second {
+            return None;
+        }
+        self.seen += 1;
+        *self.per_second.entry(second).or_default() += 1;
+        (self.seen > self.cursor.skip)
+            .then(|| LogCursor { second, skip: self.per_second.range(second..).map(|(_, count)| count).sum() })
+    }
+
+    /// The line `line` with the cursor after it, when it comes after the cursor.
+    #[cfg(any(test, feature = "testing", feature = "docker"))]
+    pub(crate) fn follow(&mut self, line: LogLine) -> Option<FollowedLine> {
+        self.push(&line).map(|next| FollowedLine::new(line, next))
+    }
+}
+
+/// Builds a page from the lines of a read from the cursor's second, in log order, as [`Counter`] counts them, taking
+/// up to `max_lines`. The next cursor is the one after the last line taken.
+pub(crate) struct Pager {
+    counter: Counter,
+    max_lines: usize,
     lines: Vec<LogLine>,
+    /// The cursor after the last line taken.
+    next: Option<LogCursor>,
 }
 
 impl Pager {
     /// A pager from `cursor` (the start for `None`) for pages of up to `max_lines` lines.
     pub(crate) fn new(cursor: Option<LogCursor>, max_lines: u32) -> Self {
-        Self {
-            cursor: cursor.unwrap_or(LogCursor::START),
-            max_lines: max_lines as usize,
-            seen: 0,
-            per_second: BTreeMap::new(),
-            lines: Vec::new(),
-        }
+        Self { counter: Counter::new(cursor), max_lines: max_lines as usize, lines: Vec::new(), next: None }
     }
 
     /// Whether the page holds `max_lines` lines: the caller stops reading.
@@ -172,23 +231,19 @@ impl Pager {
 
     /// Takes the next line of the read; ignored once the page is full.
     pub(crate) fn push(&mut self, line: LogLine) {
-        let second = line.time.timestamp();
-        if self.is_full() || second < self.cursor.second {
+        if self.is_full() {
             return;
         }
-        self.seen += 1;
-        *self.per_second.entry(second).or_default() += 1;
-        if self.seen > self.cursor.skip {
+        if let Some(next) = self.counter.push(&line) {
             self.lines.push(line);
+            self.next = Some(next);
         }
     }
 
     /// The page, and its next cursor.
     pub(crate) fn finish(self) -> LogPage {
-        let Some(last) = self.lines.last() else { return LogPage::new(self.lines, self.cursor) };
-        let second = last.time.timestamp();
-        let skip = self.per_second.range(second..).map(|(_, count)| count).sum();
-        LogPage::new(self.lines, LogCursor { second, skip })
+        let next = self.next.unwrap_or_else(|| self.counter.cursor());
+        LogPage::new(self.lines, next)
     }
 }
 
@@ -327,6 +382,29 @@ mod tests {
         let page = pager.finish();
         assert_eq!(texts(&page), ["0", "1", "2", "3"]);
         assert_eq!(page.next, cursor("100:4"));
+    }
+
+    #[test]
+    fn a_followed_line_carries_the_cursor_a_page_ending_there_gives() {
+        let log = vec![
+            at(100, 500, LogStream::Out, "a"),
+            at(100, 100, LogStream::Err, "b"),
+            at(101, 0, LogStream::Out, "c"),
+            at(99, 900, LogStream::Err, "d"),
+            at(101, 200, LogStream::Out, "e"),
+            at(102, 0, LogStream::Out, "f"),
+        ];
+        for from in [None, Some(cursor("100:1")), Some(cursor("101:1"))] {
+            let mut counter = Counter::new(from);
+            let followed: Vec<FollowedLine> = log.iter().cloned().filter_map(|line| counter.follow(line)).collect();
+            for (taken, line) in followed.iter().enumerate() {
+                let page = page(log.clone(), from, taken as u32 + 1);
+                assert_eq!(page.lines.last(), Some(&line.line), "{from:?} {taken}");
+                assert_eq!(page.next, line.next, "{from:?} {taken}");
+            }
+            let rest = page(log.clone(), from, 1000);
+            assert_eq!(followed.iter().map(|f| f.line.clone()).collect::<Vec<_>>(), rest.lines, "{from:?}");
+        }
     }
 
     #[test]

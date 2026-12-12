@@ -1,23 +1,24 @@
 //! [`FakeRuntime`]: an in-memory [`ContainerRuntime`] for tests (feature `testing`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_core::Stream;
 
 use crate::copy::{Collector, EntryKind};
 use crate::dirs::{Stat, ToMake, named, walk};
-use crate::logs::{check_max_lines, page};
+use crate::logs::{Counter, check_max_lines, page};
 use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogLine, LogPage, LogStream, MountKind, NetworkInfo, NetworkSpec, Networking,
-    Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    CopyOut, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogPage, LogStream, MountKind, NetworkInfo,
+    NetworkSpec, Networking, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The exit code of a container the fake stops, as Docker reports one ended by SIGTERM.
@@ -27,7 +28,9 @@ const STOPPED_CODE: i64 = 143;
 ///
 /// It keeps containers, networks and volumes by name with their labels and states, and answers at once: it uses no
 /// timer, so it runs under paused time. A test scripts it: [`exit_with`](Self::exit_with) ends a running container,
-/// [`set_logs`](Self::set_logs) and [`push_log`](Self::push_log) give it output, [`put_file`](Self::put_file) gives
+/// [`set_logs`](Self::set_logs) and [`push_log`](Self::push_log) give it output, which
+/// [`follow_logs`](ContainerRuntime::follow_logs) streams and [`fail_follows`](Self::fail_follows) breaks,
+/// [`put_file`](Self::put_file) gives
 /// it a file to copy out, [`make_dirs`](ContainerRuntime::make_dirs) keeps the folders it makes with their modes,
 /// [`start_with_files`](ContainerRuntime::start_with_files) keeps the secret files it gives, which
 /// [`secret_files`](Self::secret_files) reads back,
@@ -53,6 +56,84 @@ struct State {
     fail_always: Vec<(Method, ErrorKind)>,
     /// What `info` answers; `amd64` on `linux` for `None`.
     info: Option<RuntimeInfo>,
+    /// The open follows of `follow_logs`, by id, until their stream is dropped.
+    follows: BTreeMap<u64, OpenFollow>,
+    /// The id of the next follow.
+    next_follow: u64,
+}
+
+/// An open follow: the lines it has still to give, and how it ends.
+#[derive(Debug)]
+struct OpenFollow {
+    /// The container it follows.
+    name: String,
+    /// The lines not given yet, the ones before the cursor too: the stream's counter drops those.
+    pending: VecDeque<LogLine>,
+    /// Whether the log ends after `pending`: the container ended or was removed, or was created at the call.
+    ended: bool,
+    /// The error of `fail_follows`, given in place of the pending lines and then the end.
+    error: Option<ErrorKind>,
+    /// The task that waits for a line or the end.
+    waker: Option<Waker>,
+}
+
+impl OpenFollow {
+    fn wake(&mut self) {
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+impl State {
+    /// Ends the open follows of `name` after the lines they hold: the container ended or is gone.
+    fn end_follows(&mut self, name: &str) {
+        for follow in self.follows.values_mut().filter(|follow| follow.name == name) {
+            follow.ended = true;
+            follow.wake();
+        }
+    }
+}
+
+/// The stream of a follow of the fake: it reads its [`OpenFollow`] and drops it when dropped.
+struct FakeFollow {
+    state: Arc<Mutex<State>>,
+    id: u64,
+    name: String,
+    counter: Counter,
+}
+
+impl Stream for FakeFollow {
+    type Item = Result<FollowedLine, ContainerError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let mut state = this.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(follow) = state.follows.get_mut(&this.id) else { return Poll::Ready(None) };
+        if let Some(kind) = follow.error.take() {
+            follow.pending.clear();
+            follow.ended = true;
+            let message = format!("scripted failure of the follow of {}", this.name);
+            return Poll::Ready(Some(Err(ContainerError::new(kind, message))));
+        }
+        while let Some(line) = follow.pending.pop_front() {
+            if let Some(followed) = this.counter.follow(line) {
+                return Poll::Ready(Some(Ok(followed)));
+            }
+        }
+        if follow.ended {
+            return Poll::Ready(None);
+        }
+        follow.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for FakeFollow {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.follows.remove(&self.id);
+    }
 }
 
 #[derive(Debug)]
@@ -114,6 +195,8 @@ pub enum Method {
     Logs,
     /// [`ContainerRuntime::logs_since`].
     LogsSince,
+    /// [`ContainerRuntime::follow_logs`]: its call; [`fail_follows`](FakeRuntime::fail_follows) breaks an open follow.
+    FollowLogs,
     /// [`ContainerRuntime::copy_out`].
     CopyOut,
     /// [`ContainerRuntime::stop`].
@@ -181,6 +264,13 @@ pub enum Call {
         /// The page size asked for.
         max_lines: u32,
     },
+    /// [`ContainerRuntime::follow_logs`].
+    FollowLogs {
+        /// The container.
+        name: String,
+        /// The cursor given.
+        cursor: Option<LogCursor>,
+    },
     /// [`ContainerRuntime::copy_out`].
     CopyOut {
         /// The container.
@@ -224,6 +314,7 @@ impl Call {
             Self::Inspect(_) => Method::Inspect,
             Self::Logs { .. } => Method::Logs,
             Self::LogsSince { .. } => Method::LogsSince,
+            Self::FollowLogs { .. } => Method::FollowLogs,
             Self::CopyOut { .. } => Method::CopyOut,
             Self::Stop { .. } => Method::Stop,
             Self::Remove(_) => Method::Remove,
@@ -257,11 +348,13 @@ impl FakeRuntime {
         let container = state.containers.get_mut(name).unwrap_or_else(|| panic!("exit_with: no container {name:?}"));
         assert_eq!(container.status, ContainerStatus::Running, "exit_with: container {name:?} is not running");
         container.status = status;
+        state.end_follows(name);
     }
 
     /// Sets the output of the container `name`, which [`logs`](ContainerRuntime::logs) returns the tail of: one
     /// [`LogStream::Out`] line per line of `text`, stamped at the Unix epoch, in place of every earlier line.
-    /// [`logs_since`](ContainerRuntime::logs_since) pages the same lines.
+    /// [`logs_since`](ContainerRuntime::logs_since) pages the same lines. An open
+    /// [`follow_logs`](ContainerRuntime::follow_logs) keeps the lines it had: the new ones reach only later calls.
     ///
     /// # Panics
     ///
@@ -273,13 +366,32 @@ impl FakeRuntime {
     }
 
     /// Adds `line` to the end of the log of the container `name`. Times may repeat or go back, as on Docker, where
-    /// stdout and stderr are stamped apart; [`logs_since`](ContainerRuntime::logs_since) pages them as Docker does.
+    /// stdout and stderr are stamped apart; [`logs_since`](ContainerRuntime::logs_since) pages them as Docker does,
+    /// and every open [`follow_logs`](ContainerRuntime::follow_logs) of the container gives it next.
     ///
     /// # Panics
     ///
     /// When there is no container `name`.
     pub fn push_log(&self, name: &str, line: LogLine) {
-        self.change(name, "push_log", |container| container.logs.push(line));
+        let mut state = self.lock();
+        for follow in state.follows.values_mut().filter(|follow| follow.name == name && !follow.ended) {
+            follow.pending.push_back(line.clone());
+            follow.wake();
+        }
+        let container = state.containers.get_mut(name).unwrap_or_else(|| panic!("push_log: no container {name:?}"));
+        container.logs.push(line);
+    }
+
+    /// Ends every open [`follow_logs`](ContainerRuntime::follow_logs) of the container `name` with an error of `kind`
+    /// as its next item, in place of the lines it has not given yet, and then the end: a broken read, so a test can
+    /// make a follower call again from its last cursor. Later follows are not affected; with no open follow it does
+    /// nothing.
+    pub fn fail_follows(&self, name: &str, kind: ErrorKind) {
+        let mut state = self.lock();
+        for follow in state.follows.values_mut().filter(|follow| follow.name == name && !follow.ended) {
+            follow.error = Some(kind);
+            follow.wake();
+        }
     }
 
     /// Adds `file` to the container `name`, in any state, as if its program wrote it there, in place of a file at the
@@ -493,6 +605,23 @@ impl ContainerRuntime for FakeRuntime {
         Ok(page(container.logs.iter().cloned(), cursor, max_lines))
     }
 
+    async fn follow_logs(&self, name: &str, cursor: Option<LogCursor>) -> Result<LogFollow, ContainerError> {
+        let mut state = self.enter(Call::FollowLogs { name: name.into(), cursor })?;
+        let container = state.containers.get(name).ok_or_else(|| conflict(format!("no container {name}")))?;
+        let (pending, ended) = match container.status {
+            ContainerStatus::Created => (VecDeque::new(), true),
+            ContainerStatus::Running => (container.logs.iter().cloned().collect(), false),
+            _ => (container.logs.iter().cloned().collect(), true),
+        };
+        let id = state.next_follow;
+        state.next_follow += 1;
+        state.follows.insert(id, OpenFollow { name: name.into(), pending, ended, error: None, waker: None });
+        drop(state);
+        let follow =
+            FakeFollow { state: Arc::clone(&self.state), id, name: name.into(), counter: Counter::new(cursor) };
+        Ok(Box::pin(follow))
+    }
+
     async fn copy_out(&self, name: &str, path: &str, limits: CopyLimits) -> Result<CopyOut, ContainerError> {
         let state = self.enter(Call::CopyOut { name: name.into(), path: path.into(), limits })?;
         let mut collector = Collector::new(name, path, limits)?;
@@ -531,6 +660,7 @@ impl ContainerRuntime for FakeRuntime {
             && container.status == ContainerStatus::Running
         {
             container.status = ContainerStatus::Exited { code: STOPPED_CODE };
+            state.end_follows(name);
         }
         Ok(())
     }
@@ -538,6 +668,7 @@ impl ContainerRuntime for FakeRuntime {
     async fn remove(&self, name: &str) -> Result<(), ContainerError> {
         let mut state = self.enter(Call::Remove(name.into()))?;
         state.containers.remove(name);
+        state.end_follows(name);
         Ok(())
     }
 
@@ -602,6 +733,9 @@ impl ContainerRuntime for FakeRuntime {
             !labelled
         });
         let state = &mut *state;
+        for name in &swept.containers {
+            state.end_follows(name);
+        }
         let user_of_network = |network: &str| {
             state.containers.iter().find_map(|(name, container)| match &container.spec.network {
                 Networking::Attach(attached) if attached.iter().any(|a| a.name == network) => Some(name.clone()),
@@ -932,6 +1066,202 @@ mod tests {
         assert_eq!(fake.calls().iter().filter(|c| **c == call).count(), 2);
     }
 
+    /// A line of `text` on stdout at Unix second `second`.
+    fn line(second: i64, text: &str) -> LogLine {
+        LogLine::new(cicada::time::from_micros(second * 1_000_000), LogStream::Out, text)
+    }
+
+    /// The next item of `follow` if there is one now: `Pending` when it waits.
+    fn poll(follow: &mut LogFollow) -> Poll<Option<Result<FollowedLine, ContainerError>>> {
+        follow.as_mut().poll_next(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// The lines `follow` gives until it ends; it must not wait.
+    fn to_end(follow: &mut LogFollow) -> Vec<FollowedLine> {
+        let mut lines = Vec::new();
+        loop {
+            match poll(follow) {
+                Poll::Ready(Some(item)) => lines.push(item.unwrap()),
+                Poll::Ready(None) => return lines,
+                Poll::Pending => panic!("the follow waits after {lines:?}"),
+            }
+        }
+    }
+
+    fn followed_texts(lines: &[FollowedLine]) -> Vec<&str> {
+        lines.iter().map(|followed| followed.line.text.as_str()).collect()
+    }
+
+    /// Scenario: Following a running container.
+    #[test]
+    fn a_follow_gives_the_lines_there_are_then_each_new_one_and_ends_with_the_container() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        for (second, text) in [(100, "1"), (100, "2"), (101, "3")] {
+            fake.push_log("job-1", line(second, text));
+        }
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+            let Poll::Ready(Some(Ok(followed))) = poll(&mut follow) else { panic!("a line") };
+            lines.push(followed);
+        }
+        assert!(poll(&mut follow).is_pending(), "it waits for the next line");
+        fake.push_log("job-1", line(101, "4"));
+        fake.push_log("job-1", line(102, "5"));
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        lines.extend(to_end(&mut follow));
+        assert_eq!(followed_texts(&lines), ["1", "2", "3", "4", "5"]);
+        let nexts: Vec<String> = lines.iter().map(|followed| followed.next.to_string()).collect();
+        assert_eq!(nexts, ["100:1", "100:2", "101:1", "101:2", "102:1"]);
+        assert!(poll(&mut follow).is_ready(), "an ended follow stays ended");
+        assert_eq!(fake.calls().last(), Some(&Call::FollowLogs { name: "job-1".into(), cursor: None }));
+    }
+
+    /// Scenario: Going on from a kept cursor.
+    #[test]
+    fn a_follow_from_a_kept_cursor_starts_after_it_as_logs_since_does() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        for (second, text) in [(100, "1"), (100, "2"), (100, "3"), (100, "4"), (101, "5")] {
+            fake.push_log("job-1", line(second, text));
+        }
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        let all = to_end(&mut now(fake.follow_logs("job-1", None)).unwrap());
+        let kept: LogCursor = serde_json::from_str(&serde_json::to_string(&all[2].next).unwrap()).unwrap();
+        let rest = to_end(&mut now(fake.follow_logs("job-1", Some(kept))).unwrap());
+        assert_eq!(followed_texts(&rest), ["4", "5"]);
+        assert_eq!(rest, all[3..]);
+        let page = now(fake.logs_since("job-1", Some(kept), 2)).unwrap();
+        assert_eq!(page.lines, [rest[0].line.clone(), rest[1].line.clone()]);
+        assert_eq!(page.next, rest[1].next, "both calls give one cursor after a line");
+    }
+
+    /// Scenario: A missing and a created container.
+    #[test]
+    fn a_follow_of_a_missing_container_conflicts_and_of_a_created_one_ends_at_once() {
+        let fake = FakeRuntime::new();
+        let error = now(fake.follow_logs("gone", None)).err().expect("no follow");
+        assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
+        now(fake.create(&ContainerSpec::new("job-1", "alpine:3"))).unwrap();
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        now(fake.start("job-1")).unwrap();
+        fake.push_log("job-1", line(100, "late"));
+        assert!(to_end(&mut follow).is_empty());
+    }
+
+    /// Scenario: A container removed during the follow.
+    #[test]
+    fn a_follow_of_a_removed_container_gives_the_lines_before_and_ends() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        fake.push_log("job-1", line(100, "before"));
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        assert!(matches!(poll(&mut follow), Poll::Ready(Some(Ok(_)))));
+        assert!(poll(&mut follow).is_pending());
+        fake.push_log("job-1", line(101, "last"));
+        now(fake.remove("job-1")).unwrap();
+        assert_eq!(followed_texts(&to_end(&mut follow)), ["last"]);
+        // A sweep and a stop end a follow the same way.
+        for end in ["sweep", "stop"] {
+            let spec = labelled(end, "r");
+            now(fake.create(&spec)).unwrap();
+            now(fake.start(end)).unwrap();
+            let mut follow = now(fake.follow_logs(end, None)).unwrap();
+            assert!(poll(&mut follow).is_pending(), "{end}");
+            if end == "sweep" {
+                now(fake.sweep(&Label::new("run", "r"))).unwrap();
+            } else {
+                now(fake.stop(end, Duration::from_secs(1))).unwrap();
+            }
+            assert!(to_end(&mut follow).is_empty(), "{end}");
+        }
+    }
+
+    /// Scenario: A log that can never be read, as the fake scripts it.
+    #[test]
+    fn a_failed_follow_gives_the_error_in_place_of_its_lines_and_ends() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        fake.push_log("job-1", line(100, "unread"));
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        fake.fail_follows("job-1", ErrorKind::Unsupported);
+        let Poll::Ready(Some(Err(error))) = poll(&mut follow) else { panic!("an error first") };
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        assert!(to_end(&mut follow).is_empty());
+        // Later follows are not affected.
+        assert_eq!(followed_texts(&to_end_or_wait(&mut now(fake.follow_logs("job-1", None)).unwrap())), ["unread"]);
+    }
+
+    /// The lines `follow` gives until it ends or waits.
+    fn to_end_or_wait(follow: &mut LogFollow) -> Vec<FollowedLine> {
+        let mut lines = Vec::new();
+        while let Poll::Ready(Some(item)) = poll(follow) {
+            lines.push(item.unwrap());
+        }
+        lines
+    }
+
+    #[test]
+    fn a_follower_goes_on_from_its_last_cursor_after_a_broken_read() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        fake.push_log("job-1", line(100, "1"));
+        fake.push_log("job-1", line(100, "2"));
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        let Poll::Ready(Some(Ok(first))) = poll(&mut follow) else { panic!("a line") };
+        fake.fail_follows("job-1", ErrorKind::DaemonUnavailable);
+        fake.push_log("job-1", line(100, "3"));
+        let Poll::Ready(Some(Err(error))) = poll(&mut follow) else { panic!("the error") };
+        assert!(error.is_retryable(), "{error}");
+        assert!(matches!(poll(&mut follow), Poll::Ready(None)));
+        drop(follow);
+        let mut again = now(fake.follow_logs("job-1", Some(first.next))).unwrap();
+        fake.push_log("job-1", line(101, "4"));
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        assert_eq!(followed_texts(&to_end(&mut again)), ["2", "3", "4"], "no gap and no repeat");
+        assert_eq!(fake.lock().follows.len(), 1, "an ended follow stays open until dropped");
+        drop(again);
+        assert!(fake.lock().follows.is_empty(), "a dropped follow is closed");
+    }
+
+    #[test]
+    fn a_scripted_failure_of_follow_logs_fails_the_call_and_set_logs_changes_only_later_ones() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        fake.set_logs("job-1", "one");
+        fake.fail_next(Method::FollowLogs, ErrorKind::DaemonUnavailable);
+        let error = now(fake.follow_logs("job-1", None)).err().expect("no follow");
+        assert_eq!(error.kind, ErrorKind::DaemonUnavailable, "{error}");
+        let mut follow = now(fake.follow_logs("job-1", None)).unwrap();
+        fake.set_logs("job-1", "two");
+        assert_eq!(followed_texts(&to_end_or_wait(&mut follow)), ["one"]);
+        assert_eq!(followed_texts(&to_end_or_wait(&mut now(fake.follow_logs("job-1", None)).unwrap())), ["two"]);
+        let call = Call::FollowLogs { name: "job-1".into(), cursor: None };
+        assert_eq!(fake.calls().iter().filter(|c| **c == call).count(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_follow_wakes_its_task_for_each_line_and_the_end() {
+        let fake = FakeRuntime::new();
+        started(&fake, "job-1");
+        let mut follow = fake.follow_logs("job-1", None).await.unwrap();
+        let reader = tokio::spawn(async move {
+            let mut texts = Vec::new();
+            while let Some(item) = std::future::poll_fn(|cx| follow.as_mut().poll_next(cx)).await {
+                texts.push(item.unwrap().line.text);
+            }
+            texts
+        });
+        for i in 0..3 {
+            tokio::task::yield_now().await;
+            fake.push_log("job-1", line(100 + i, &i.to_string()));
+        }
+        tokio::task::yield_now().await;
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        assert_eq!(reader.await.unwrap(), ["0", "1", "2"]);
+    }
+
     #[test]
     fn info_answers_amd64_on_linux_until_a_test_sets_another_machine() {
         let fake = FakeRuntime::new();
@@ -970,8 +1300,10 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_without_logs_since_copy_out_make_dirs_info_or_inspect_network_compiles_and_fails_with_unsupported() {
-        /// A host's runtime written before `logs_since`, `copy_out`, `make_dirs`, `info` and `inspect_network`.
+    fn a_runtime_without_logs_since_copy_out_make_dirs_info_inspect_network_or_follow_logs_compiles_and_fails_with_unsupported()
+     {
+        /// A host's runtime written before `logs_since`, `copy_out`, `make_dirs`, `info`, `inspect_network` and
+        /// `follow_logs`.
         struct Older;
 
         #[async_trait]
@@ -1025,6 +1357,10 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
         assert!(error.message.contains("not supported"), "{error}");
         let error = now(runtime.inspect_network("net")).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        assert!(error.message.contains("not supported"), "{error}");
+        // Scenario: A runtime without it.
+        let error = now(runtime.follow_logs("job-1", None)).err().expect("no follow");
         assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
         assert!(error.message.contains("not supported"), "{error}");
     }

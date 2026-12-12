@@ -28,6 +28,8 @@ cicada.workspace = true
 # `ReplyTo`, the route of a flow that starts a container with `StartWithReply` (ADR 0085).
 cicada-actors.workspace = true
 futures = { workspace = true, optional = true }
+# The `Stream` of `follow_logs`.
+futures-core.workspace = true
 object_store = { workspace = true, optional = true }
 schemars.workspace = true
 serde.workspace = true

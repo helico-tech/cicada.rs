@@ -656,6 +656,7 @@ dependencies = [
  "cicada-containers",
  "cicada-test",
  "futures",
+ "futures-core",
  "object_store",
  "schemars",
  "serde",

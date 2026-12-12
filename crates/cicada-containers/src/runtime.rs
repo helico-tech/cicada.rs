@@ -6,8 +6,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::{
-    ContainerError, ContainerSpec, CopyDir, CopyFile, CopyLimits, CopyOut, ErrorKind, Label, LogCursor, LogPage,
-    NetworkSpec, VolumeSpec,
+    ContainerError, ContainerSpec, CopyDir, CopyFile, CopyLimits, CopyOut, ErrorKind, Label, LogCursor, LogFollow,
+    LogPage, NetworkSpec, VolumeSpec,
 };
 
 /// The reason of [`ContainerStatus::Failed`] for a container the runtime killed for lack of memory, exactly; the
@@ -148,6 +148,39 @@ pub trait ContainerRuntime: Send + Sync + 'static {
         Err(ContainerError::new(
             ErrorKind::Unsupported,
             format!("logs of {name}: logs_since is not supported by this runtime"),
+        ))
+    }
+
+    /// Follows the log of the container `name` after `cursor` (from the first line for `None`): a stream of the lines
+    /// there are now, then of each line as it is written, each with its time, its stream, its text as lossy UTF-8
+    /// without the newline, and [`next`](crate::FollowedLine::next), the cursor [`logs_since`](Self::logs_since) would give
+    /// after it. For a follower outside a turn that shows a run's output within a second, such as a live view; a
+    /// follower that pages a store keeps polling `logs_since`. Never read it in a turn: it waits as long as the
+    /// container runs.
+    ///
+    /// **A cursor to go on from.** Keep the `next` of the last line kept: a follow, or a `logs_since`, from it goes on
+    /// with the next line, without a gap or a repeat.
+    ///
+    /// **The end.** The stream ends by itself after the last line of a container that ended, also when the container is
+    /// removed during the follow (Docker kills it first, which closes its log), and at once, without lines, for a
+    /// created one. An end looks the same in each case: call [`inspect`](Self::inspect) after it to learn whether the
+    /// container still runs, and so whether to call again from the last `next`. Dropping the stream closes the read.
+    ///
+    /// **Errors.** A missing container fails the call with `Conflict`. A container whose log the runtime can never
+    /// read, such as Docker's log driver `none`, gives `Unsupported` as the first item, so a follower stops. A read
+    /// error is the last item: call again from the last `next`, counting errors in a row.
+    ///
+    /// Limits, as for `logs_since`: a line stamped before the cursor's second but written after it is missed; log
+    /// rotation that removes part of that second shifts the cursor's count; a line longer than 16 KiB comes as several
+    /// lines, as Docker stores it in parts; a cursor after January 2038 fails the call with `Other` on Docker.
+    ///
+    /// The default fails with `Unsupported`, so a runtime written before this method compiles unchanged; the fake and
+    /// the Docker backend implement it.
+    async fn follow_logs(&self, name: &str, cursor: Option<LogCursor>) -> Result<LogFollow, ContainerError> {
+        let _ = cursor;
+        Err(ContainerError::new(
+            ErrorKind::Unsupported,
+            format!("follow the logs of {name}: follow_logs is not supported by this runtime"),
         ))
     }
 
