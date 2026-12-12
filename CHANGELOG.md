@@ -55,8 +55,9 @@ version deletes an actor without its projection data.
   version, which removes the older ones; listing the versions; and reading rows by filters, in `(order, source, key)`
   order ascending or descending, in pages. Every removal of an actor (a delete, a stop, a delete and create in one
   commit) removes its projection data in the same transaction. The store refuses rows beyond their bounds before any
-  backend: a name of 1 to 128 characters of `a-z`, `0-9`, `.`, `-`, `_`; keys of 1 to 256 bytes, unique per call; at
-  most 10,000 rows and 16 MiB per actor, 64 KiB per row; at most 8 string filter fields per row.
+  backend: a name of 1 to 128 characters by the rule of a type name (`[a-z][a-z0-9._-]*`); keys of 1 to 256 bytes,
+  unique per call; at most 10,000 rows and 16 MiB per actor, 64 KiB per row; at most 8 string filter fields per row,
+  named `[a-zA-Z][a-zA-Z0-9_]*` (so `endedAt` is one).
   Rolling upgrade: every node runs schema 14 before any node declares a projection.
 
 ## 0.36.2 — 2026-12-12

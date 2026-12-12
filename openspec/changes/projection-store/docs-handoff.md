@@ -33,7 +33,7 @@ version 13 …").
 **Where.** `docs/architecture.md`, the migrations paragraph ("is at version 13", and the sentence after "Migration 13
 adds `actor_types.version` …").
 **Text.** The schema is at version 14. Migration 14 adds the tables of projections
-([ADR 0102](adr/0102-projections-rows-an-app-shapes.md)): `projections`, `projection_sources` and `projection_rows`,
+(ADR 0102, linked as `adr/0102-projections-rows-an-app-shapes.md` from the architecture): `projections`, `projection_sources` and `projection_rows`,
 with indexes in read order `(name, version, ord, source, key)` and by `source`, and on PostgreSQL a GIN index on the
 rows' `filters`. It is additive: a schema-13 node never reads or writes them, but it deletes actors without their
 projection data, so every node runs schema 14 before any node declares a projection.
@@ -55,7 +55,7 @@ projection completes.
 **Where.** `docs/operations.md`, `Upgrading`, after the paragraph on "Version 0.34.0's schemas 11 to 13".
 **Text.** Version 0.36.3's schema 14 adds the tables `projections`, `projection_sources` and `projection_rows`; it is
 additive: start new nodes first, then stop old ones, and do not restart 0.36.2 nodes against the migrated schema. Every
-node runs 0.36.3 before any node declares a projection; follow the [0.36.3 procedure](how-to/upgrading.md#upgrade-to-0363).
+node runs 0.36.3 before any node declares a projection; follow the 0.36.3 procedure (a link to `how-to/upgrading.md#upgrade-to-0363`).
 **Caveats.** The anchor exists once item 3 is written.
 
 ## Blocking

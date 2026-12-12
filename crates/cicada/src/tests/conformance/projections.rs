@@ -473,15 +473,26 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
             assert!(matches!(&result, Err(StoreError::Invalid(text)) if text.contains(reason)), "{reason}: {result:?}");
         }
         assert!(store.projection_versions(NAME).await.unwrap().is_empty(), "nothing written");
-        let result = store.replace_rows("Not A Name", 1, &a, created_at, version, vec![]).await;
-        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        for name in ["Not A Name", "..", "-x", "9a"] {
+            let result = store.replace_rows(name, 1, &a, created_at, version, vec![]).await;
+            assert!(matches!(result, Err(StoreError::Invalid(_))), "{name}: {result:?}");
+        }
         let result = store.complete_projection(NAME, 0).await;
         assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
-        let bad_filter = BTreeMap::from([("State".to_owned(), "open".to_owned())]);
+        let bad_filter = BTreeMap::from([("_state".to_owned(), "open".to_owned())]);
         let result = store.read_rows(NAME, 1, &bad_filter, false, None, 10).await;
         assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
         let ok: Arc<dyn Backend> = Arc::new(store.clone());
-        assert_eq!(write(&*ok, 1, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced, "within the bounds");
+        let mut camel = row("k", 1, "open");
+        camel.filters.insert("endedAt".into(), json!("2026-12-12"));
+        assert_eq!(
+            write(&*ok, 1, &a, vec![camel, row("j", 2, "open")]).await,
+            ReplaceResult::Replaced,
+            "within the bounds"
+        );
+        let ended = BTreeMap::from([("endedAt".to_owned(), "2026-12-12".to_owned())]);
+        let read = page(store.read_rows(NAME, 1, &ended, false, None, 10).await.unwrap());
+        assert_eq!(read.items.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["k"], "a camelCase filter field");
     })
     .await
 }

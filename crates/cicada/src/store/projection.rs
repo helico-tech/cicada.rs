@@ -111,12 +111,16 @@ pub(crate) enum ReadRows {
     Superseded,
 }
 
-/// Checks a projection name: 1 to 128 characters of `a-z`, `0-9`, `.`, `-` and `_`.
+/// Checks a projection name by the rule of a type name: 1 to 128 characters, `[a-z][a-z0-9._-]*`, so neither `.`,
+/// `..` nor a leading `-` that a URL or a command line would misread.
 pub(crate) fn check_name(name: &str) -> StoreResult<()> {
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_');
-    if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH || !name.chars().all(allowed) {
+    let first = name.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    if !first || name.len() > MAX_NAME_LENGTH || !name.chars().all(allowed) {
         return Err(StoreError::Invalid(format!(
-            "A projection name is 1 to {MAX_NAME_LENGTH} characters of a-z, 0-9, '.', '-' and '_', got '{name}'"
+            "A projection name is 1 to {MAX_NAME_LENGTH} characters of a-z, 0-9, '.', '-' and '_' that start with a \
+             letter, got '{}'",
+            name.escape_debug()
         )));
     }
     Ok(())
@@ -181,13 +185,15 @@ pub(crate) fn check_filters(filters: &BTreeMap<String, String>) -> StoreResult<(
     filters.iter().try_for_each(|(name, value)| check_filter(name, value).map_err(StoreError::Invalid))
 }
 
-/// Checks one filter field: a name of 1 to 64 characters of `a-z`, `0-9` and `_` (SQLite builds a JSON path from it),
-/// and a value of at most 256 bytes without NUL.
+/// Checks one filter field: a name of 1 to 64 characters, `[a-zA-Z][a-zA-Z0-9_]*`, so `endedAt` is one (SQLite builds
+/// a JSON path from it), and a value of at most 256 bytes without NUL.
 fn check_filter(name: &str, value: &str) -> Result<(), String> {
-    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
-    if name.is_empty() || name.len() > MAX_FILTER_NAME_LENGTH || !name.chars().all(allowed) {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let first = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    if !first || name.len() > MAX_FILTER_NAME_LENGTH || !name.chars().all(allowed) {
         return Err(format!(
-            "A filter field name is 1 to {MAX_FILTER_NAME_LENGTH} characters of a-z, 0-9 and '_', got '{}'",
+            "A filter field name is 1 to {MAX_FILTER_NAME_LENGTH} characters of a-z, A-Z, 0-9 and '_' that start with \
+             a letter, got '{}'",
             name.escape_debug()
         ));
     }
@@ -237,7 +243,8 @@ mod tests {
     fn a_name_is_1_to_128_characters_of_its_alphabet() {
         check_name("cves.by-repo_2").unwrap();
         check_name(&"a".repeat(128)).unwrap();
-        for bad in ["", "Upper", "a b", "a/b", "ä", &"a".repeat(129)] {
+        check_name("a").unwrap();
+        for bad in ["", "Upper", "a b", "a/b", "ä", ".", "..", "-x", "9a", "_a", &"a".repeat(129)] {
             refused(check_name(bad), "projection name");
         }
     }
@@ -287,9 +294,12 @@ mod tests {
         let filters = |pairs: &[(&str, Value)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
         let with = |f: Map<String, Value>| check_rows(&[ProjectionRow { filters: f, ..row("a") }]);
         with(filters(&[("state", json!("open")), ("repo_2", json!("x".repeat(256)))])).unwrap();
+        with(filters(&[("endedAt", json!("2026")), ("X", json!("v"))])).unwrap();
+        refused(with(filters(&[("_x", json!("open"))])), "filter field name");
+        refused(with(filters(&[("9x", json!("open"))])), "filter field name");
+        refused(with(filters(&[("", json!("open"))])), "filter field name");
         refused(with(filters(&[("state", json!(1))])), "not a string");
         refused(with(filters(&[("state", json!(null))])), "not a string");
-        refused(with(filters(&[("State", json!("open"))])), "filter field name");
         refused(with(filters(&[("a.b", json!("open"))])), "filter field name");
         refused(with(filters(&[(&"n".repeat(65), json!("open"))])), "filter field name");
         refused(with(filters(&[("state", json!("x".repeat(257)))])), "at most 256 bytes");
@@ -301,7 +311,8 @@ mod tests {
         check_filters(&read).unwrap();
         let read: BTreeMap<String, String> = (0..9).map(|i| (format!("f{i}"), "v".into())).collect();
         refused(check_filters(&read), "At most 8");
-        refused(check_filters(&BTreeMap::from([("A".into(), "v".into())])), "filter field name");
+        check_filters(&BTreeMap::from([("endedAt".into(), "v".into())])).unwrap();
+        refused(check_filters(&BTreeMap::from([("_x".into(), "v".into())])), "filter field name");
     }
 
     #[test]
