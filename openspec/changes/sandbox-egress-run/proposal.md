@@ -9,16 +9,18 @@ them: the node gives the door the profile's hosts, and the agent's programs send
 ## What Changes
 
 - The node writes `Resolved.egress` into the door's config.
-- The runner sets `HTTPS_PROXY` and `HTTP_PROXY` to the door, with the run token, for the agent program, and
-  `NO_PROXY` to the door's host so that Claude Code's calls to `http://door:8080` do not go through the proxy.
+- The runner sets `HTTPS_PROXY` and `HTTP_PROXY` to the door, with the run token, for the agent program of every run
+  with a door, and `NO_PROXY` to the door's host so that Claude Code's calls to `http://door:8080` do not go through
+  the proxy.
 - The run's end reports the door's egress counts (tunnels, refused hosts).
 - E2E: a listed host passes, an unlisted host and a private address are refused.
 
 ## Decided
 
-In `design.md`, in the change loop (2026-12-12): only a Claude Code run gets egress (a `command` run with a profile is
-refused, `sandbox-door-command` later); all four proxy variables; `NO_PROXY` with the door's host for every run with a
-door; WebFetch's preflight off in every run; the end's own `egress`.
+In `design.md`, in the change loop (2026-12-12): only a Claude Code run gets egress (a `command` spec with a profile
+is refused, `sandbox-door-command` later); all four proxy variables and `NO_PROXY` for every run with a door, no flag
+in the run file; WebFetch's preflight off in every Claude Code run; `egress.invalid` at the run's check; the end's own
+`egress`; the pinned Claude Code recorded.
 
 ## Findings to take
 
