@@ -13,6 +13,12 @@ design had grown to two behaviours, what passes and what it costs, and each revi
 - It refuses the next request once the run's budget is spent, and takes at most 8 requests at once.
 - It writes the requests, the refusals, the usage per model, the cost and `budgetExceeded` to `/out/usage.json`.
 
+## Findings to take
+
+From the code review of `sandbox-door` (round 2, 2026-12-12): its log line writes the method and the path as sent; a
+path of about 64 KB fills it. Cut them as the model is cut (escaped, 64 characters) when this change adds the tokens to
+the line.
+
 ## Order
 
 After `sandbox-door`. Before `sandbox-door-llm`.
