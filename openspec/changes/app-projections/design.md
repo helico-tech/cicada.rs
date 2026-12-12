@@ -32,15 +32,16 @@ version; nothing breaks.
      sees the newer state. The store takes a result of an older snapshot of the actor's current life
      (`projection-store` decision 3, changed for round 2's B1), so a busy actor's rows lag by one call instead of
      never landing. A scan that went through all its pages with no actor failing calls `complete_projection` when its
-     version is not complete yet: `Stale` then means a newer result of that life is written already, so steady
-     commits do not hold a rebuild back (round 1, B3; round 2, B2). An actor created behind the scan's cursor is done
+     version is not complete yet: `Stale` then means a newer result of that life is written already, or the actor was
+     deleted and created again, whose new life its hint writes (round 4, note 3), so steady commits do not hold a
+     rebuild back (round 1, B3; round 2, B2). An actor created behind the scan's cursor is done
      by its hint;
    - between pages and while idle, the **hints**: `ActorSystem::changes("")`, filtered by the source types; a
-     `Changed` actor is done as in the scan, a failing one too, as its state may be new (round 2, note 1). Between
-     pages the runner takes only the hints already received, each address once, then goes on with the next page, so
-     a scan reaches its last page however fast hints come (the feed merges no repeats; round 3, B1). While idle it
-     takes them as they come. A `Resync`, the first one at start included, marks one more scan after the current
-     one and never restarts it;
+     `Changed` actor is done as in the scan, a failing one too, as its state may be new (round 2, note 1). One rule,
+     between pages and while idle: the runner takes the hints already received, each address once, does them, and
+     only then takes the next batch, so a scan reaches its last page however fast hints come, and one busy actor's
+     hints never queue before another's (the feed merges no repeats; round 3, B1; round 4, B2). A `Resync`, the first
+     one at start included, marks one more scan after the current one and never restarts it;
    - one actor at a time (decision 3); each `rows` call runs in a task of its own with 60 seconds: past them, or
      when it panics, it is that actor's error (decision 4), as the executor catches a turn's panic (round 3, B2).
 
@@ -74,7 +75,8 @@ version; nothing breaks.
    B1). Its error is a new `RowsError` (`#[non_exhaustive]`; `OpError` is exhaustive and keeps its variants): a
    `Superseded` answer picks the version again, at most 3 times, then fails with `RowsError::Store` of the store's
    `Unavailable`. A cursor carries its version: one whose version is no longer the one read fails with
-   `RowsError::VersionChanged`, so a screen knows to read from page one (`projection-api` round 2, B2). A row that
+   `RowsError::VersionChanged`, so a screen knows to read from page one (`projection-api` round 2, B2). A filter
+   given twice, a limit outside 1–1,000 and a cursor that does not decode are `RowsError::Invalid` (round 4, note 2). A row that
    does not decode as `P::Row` fails the page with `RowsError::Invalid` naming its version and key: an older version's row after a change
    of `Row`, until the new version completes, and during a rolling deploy a newer complete version's row on an older
    node (round 2, note 4). A `Row` that changes keeps old rows readable with `#[serde(default)]` (the rustdoc says so).
@@ -82,7 +84,11 @@ version; nothing breaks.
 
    **`VERSION` only rises.** Code rolled back to a lower `VERSION` stops (decision 2) while the higher version's rows
    are served and no longer updated: roll back by raising `VERSION` again (Q1, decided in the loop; the rustdoc says
-   so). A node's `pool_warning` adds one connection per declared projection, and warns also on a node that hosts no
+   so). The rustdoc says too that dropping a source type or changing `FILTERS` without raising `VERSION` leaves the
+   old rows as they are, as scans read only the named types (round 4, note 1). And that `rows` reads only the actor
+   and what every node with a store can reach: every such node runs it, `worker --store` included, and one that
+   cannot reach a file fails that actor for good (Q1 of round 4, decided in the loop: documented, no setting). A
+   node's `pool_warning` adds one connection per declared projection, and warns also on a node that hosts no
    type but declares projections (round 2, note 2).
 
 6. **The status** (to decide 2): `system.projections()` gives one `ProjectionStatus` per declared projection: name,
@@ -104,9 +110,13 @@ is `ClusterApiTest`.
 ## Breakage
 
 - Nothing breaks: new public API in `cicada` and `cicada-app`; no contract, wire format or guarantee changes.
+- The builder updates the rustdoc that stops being true: `ActorSystem`'s "send-only" line and the "only serves HTTP"
+  wording of `--types none` (its help text, so `docs/reference/cli.md` is regenerated), as such nodes run projections
+  now (round 4, note 5).
 - Handoff: projections in the core and app guides (the trait, the rules for filters and order, the read and its
   `complete`, raising `VERSION`, a `Row` that older rows must still decode, errors and the status, `TestActors`),
-  their place in `docs/architecture.md`, and "what does the screen need" in the design guide.
+  their place in `docs/architecture.md`, the new `projection` module in the `AGENTS.md` map, `rows` reading only what
+  every node can reach, and "what does the screen need" in the design guide.
 
 ## Design review
 
@@ -124,4 +134,9 @@ the hints already received, each address once, and a `Resync` adds one scan; B2 
 error, a store error during a hint ends in a scan. Notes taken: `TestActors` idle when a scan does nothing, when an
 actor leaves the failing set, `stop` aborts `rows`, camelCase filter names and type-name projection names in
 `projection-store` (sent to its builder), `served_version` and the state `complete` as `projection-api` shows them.
-Note 5 (size): checked when the tasks are written.
+Note 5 (size): checked when the tasks are written. Round 4
+(`app-projections.design.4`, not yet): B1 the spec's start refusal and `TestActors` wording as the design says; B2
+one rule for hints, idle too, with a scenario. Notes taken: a dropped type or changed filters without a raise, the
+scenarios of a gone actor, a corrupt one and `stop`, `RowsError::Invalid` for bad queries, the `Stale` sentence, the
+rustdoc and handoff. Q1 decided in the loop: `rows` reads only what every node with a store can reach, documented.
+The fixes were the design's own rules restated, so no round 5.

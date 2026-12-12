@@ -40,9 +40,30 @@ all its pages with no actor failing.
 
 #### Scenario: Start refusals
 
-- **WHEN** a node declares a projection with `VERSION` 0, a filter name with a capital, or a name another declared
+- **WHEN** a node declares a projection with `VERSION` 0, a filter name with a `-`, or a name another declared
   projection has, or an `App` declares one whose source no `App::host` names
 - **THEN** the node does not start, with an error that names the projection
+
+#### Scenario: A busy actor does not hold up another
+
+- **WHEN** actor A commits every second while its `rows` takes 3 seconds, and actor B commits once
+- **THEN** B's rows are written within one call of A's, not after A's queued hints
+
+#### Scenario: An actor gone during the call
+
+- **WHEN** a source actor is deleted while its `rows` call runs
+- **THEN** the write answers `Gone`, the actor has no rows, and it is not failing
+
+#### Scenario: Stop
+
+- **WHEN** the system stops while a `rows` call runs
+- **THEN** the runner ends and the call is aborted
+
+#### Scenario: The status
+
+- **WHEN** a node builds version 2 while version 1 is complete, with 3 actors behind and one failing
+- **THEN** `projections()` says version 2, served version 1, state `building`, 3 behind and the failing actor with its
+  error and next try
 
 ### Requirement: A failing actor keeps its old rows
 
@@ -75,6 +96,11 @@ second to 5 minutes, SHALL NOT hold up other actors, and SHALL keep its version 
 - **WHEN** a test's projection has one actor whose `rows` fails
 - **THEN** `run_until_idle` returns with the actor failing, and after the actor is fixed `advance_time_by(1 s)` writes
   its rows
+
+#### Scenario: A corrupt actor
+
+- **WHEN** the store reads a source actor as `Corrupt`
+- **THEN** that actor is failing with the error, its old rows stay, and the others are written
 
 #### Scenario: A key given twice
 
@@ -126,7 +152,8 @@ built when none is complete, filtered on declared fields by equality, in its ord
 
 ### Requirement: Tests run projections on virtual time
 
-`TestActors::run_until_idle` SHALL run every declared projection until a scan finds nothing to do, after the turns,
+`TestActors::run_until_idle` SHALL run every declared projection until a scan writes no rows and completes nothing,
+after the turns,
 in the test's task.
 
 #### Scenario: Rows after the turns
