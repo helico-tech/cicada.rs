@@ -25,7 +25,7 @@ Built only after `type-versions` landed: it uses `Actor::VERSION`, `Actor::BASE_
   version. `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the design's Breakage section,
   the skill's section 6 included. No edit to `README.md`, `AGENTS.md`, the guides or the skills. Verify:
   `cargo test -p cicada-examples --test docs` and `--test skill`.
-- [ ] 5. **Review notes of `type-versions`.** The rustdoc of `CONTRACT_CONFLICT` in `crates/cicada/src/api/mod.rs`
+- [x] 5. **Review notes of `type-versions`.** The rustdoc of `CONTRACT_CONFLICT` in `crates/cicada/src/api/mod.rs`
   says the version rule refused a replace and the detail names the rule. `TypeView.version` gets the bound of 1 in its
   schema (`#[schemars(range(min = 1))]`), and `docs/openapi.json` is regenerated with `CICADA_UPDATE_OPENAPI=true`.
   Verify: `cargo test -p cicada-axum`.

@@ -3772,7 +3772,7 @@
             "description": "The type's version (ADR 0100); always written, and 1 in a view of a server before 0.34.0.",
             "type": "integer",
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "default": 1
           },
           "baseVersion": {

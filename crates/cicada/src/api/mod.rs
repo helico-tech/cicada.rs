@@ -579,6 +579,7 @@ pub struct TypeView {
     pub messages: BTreeMap<String, Value>,
     /// The type's version (ADR 0100); always written, and 1 in a view of a server before 0.34.0.
     #[serde(default = "version_one")]
+    #[schemars(range(min = 1))]
     pub version: u32,
     /// The version of what Cicada writes into the type, such as a flow's journal; always written, and 0 in a view of
     /// a server before 0.34.0.
@@ -699,7 +700,9 @@ pub mod problem_types {
         MESSAGE_NOT_RETRYABLE = "urn:cicada:problem:message-not-retryable";
         /// 409: actors of the type exist, so its registration cannot be removed.
         TYPE_IN_USE = "urn:cicada:problem:type-in-use";
-        /// 409: the type is registered with a different contract hash; the detail names the type and both hashes.
+        /// 409: the type is registered with a different contract hash and the version rule (ADR 0100) refused to
+        /// replace it: the version or the base version is lower than the registered one, or both are the same. The
+        /// detail names the rule that refused it, the type and both hashes.
         CONTRACT_CONFLICT = "urn:cicada:problem:contract-conflict";
         /// 422: the address cannot be an instance of its type: its ref does not accept the name (hosting node).
         INVALID_ADDRESS = "urn:cicada:problem:invalid-address";
