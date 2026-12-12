@@ -603,6 +603,8 @@ async fn a_hook_error_stops_the_worker_and_exits_1() {
     let error = run(app, &http_env(), &args).await.unwrap_err();
     assert_eq!(error.exit_code(), 1, "{error}");
     assert!(error.to_string().contains("the dead letters cannot be created"), "{error}");
+    // The stop ended the polling loop, but a lease request it sent may still reach the server: let it land first.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let leases = server.behaviour.count("POST", "/leases");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(server.behaviour.count("POST", "/leases"), leases, "the worker leases no more");
