@@ -12,5 +12,5 @@ name the daemon does not know SHALL fail `create` as `InvalidSpec`.
 
 #### Scenario: A malformed name
 
-- **WHEN** a spec names the runtime `run sc`
-- **THEN** its check refuses it before any call to the daemon
+- **WHEN** a spec names the runtime `run sc` or `runsc.v1`
+- **THEN** its check refuses it before any call to the daemon, on Docker and on the fake

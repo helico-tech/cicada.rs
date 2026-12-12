@@ -28,4 +28,4 @@ After `agent-inputs`. Before `flow-runs-projection`.
 
 Crates: cicada-containers, cicada-agents.
 
-An additive field in a public struct marked `non_exhaustive`. A Docker test needs gVisor and is skipped without it.
+An additive field in a public struct marked `non_exhaustive`. A Docker test of an unknown runtime; no test runs under gVisor (`design.md`).
