@@ -17,8 +17,9 @@ A flow run can remove itself a set time after its end, as Kubernetes removes a f
 long with `Flow::keep`, the same time for every end; without it a run stays until it is deleted, as before. The time
 starts once the caller has its outcome: the run sends itself a `FlowMsg::Remove` due at that turn's time plus the keep
 and saves the instant as `removesAt`. The run then goes with its children and their mailboxes, and its watchers get
-`Stopped`. A run a flow requested never removes itself, and runs that ended before this release stay: delete them. The
-message and the field change the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 0
+`Stopped`. A run a flow requested never removes itself, and runs that ended before this release stay: delete them,
+except a run whose saved `reply` route belongs to a flow (`reply.run` is set), whose caller's cleanup may still send it
+`Cancel`; it goes with its caller. The message and the field change the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 0
 to 1 and every flow type replaces its registration in a rolling upgrade, with no change in the host's code. **Every
 node runs 0.34 before any node runs 0.35**: a 0.33 node does not check the registered hash in its claims. 0.35 reads
 every flow state saved since 0.17.

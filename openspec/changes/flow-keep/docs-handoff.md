@@ -17,7 +17,8 @@ A flow run can remove itself a set time after its end (ADR 0101). **BREAKING**, 
   still send it `Cancel` (`Cleanup::cancel_flow`), and a send to a removed run would reject the caller's commit. A
   child goes with its caller.
 - A keep that would end after `MAX_INSTANT` arms nothing. A `Continue` never arms a removal, so runs that ended before
-  0.35.0 have no removal: the host deletes them once.
+  0.35.0 have no removal: the host deletes them once, skipping every run whose saved `reply` route belongs to a flow
+  (`reply.run` is set), as section 1 says.
 - `FlowMsg::Remove` (`{"type":"Remove"}`) acts only when `removes_at` is set and the turn's time is at or after it: it
   stops the run (`Turn::stop`), deleting it with its descendants and their mailboxes in one commit, without their
   cleanup; the watchers of the run get `Stopped` (cause `stopped`). Otherwise it writes nothing: on a running or
@@ -70,10 +71,13 @@ impl Flow for Report {
 (Compiled as the doc example of `Flow::keep` in `crates/cicada-actors/src/flow.rs`; the tests are in
 `crates/cicada-actors/tests/flow_keep.rs`.)
 
-Which runs remove themselves when their flow has a keep: a run started by a host (`FlowRun::start`, `start_in`, a
-plain `Continue`), a run with an actor caller (`FlowMsg::start` with an actor route, and `FlowRun::start_child_in`
-included), and a child a flow started with a plain `send(Target::child(..), ..)`, which has no reply route. Any later
-send to such a run after its removal fails the sender's commit. A run that a flow requested (`request_flow`, a flow's
+Which runs remove themselves when their flow has a keep: a run started by a host (`FlowRun::start`, or a create and a
+plain `Continue`); an independent run that an actor's turn started with `FlowRun::start_in`, which has no caller; a run
+with an actor caller (`FlowMsg::start` with an actor route, and `FlowRun::start_child_in` included); and a child a flow
+started with a plain `send(Target::child(..), ..)`, which has no reply route. After the removal, a send without a
+create to such a run fails: in a turn it fails the sender's commit, and a host's `send` gets `NoSuchInstance`. A send
+with a create (`FlowRun::start`, `start_in`, a flow's `Target::child` or `Target::create`) makes a new run under the
+key instead. A run that a flow requested (`request_flow`, a flow's
 reply route) never removes itself: it goes with its caller, or, created independent, stays until deleted. A changed
 keep affects only runs that end afterwards; `removes_at` keeps the time saved at the end. Runs that ended before
 0.35.0, and a run whose `Remove` was purged, stay: delete them once, for example by listing the type's runs with
@@ -108,12 +112,22 @@ reads every flow state saved since 0.17; a 0.17 message still in a mailbox fails
 recovers the run. Record the contract snapshots of flows again with `CICADA_UPDATE_CONTRACTS=true`: they gain
 `"baseVersion": 1`, and the message `Remove` and the field `removesAt`. Rust code that builds `FlowState` by all its
 fields adds `removes_at: None` (or `..`), and an exhaustive `match` on `FlowMsg` adds `FlowMsg::Remove`. Give a flow a
-keep only once every node runs 0.35; runs that ended before do not remove themselves: delete them once.
+keep only once every node runs 0.35; runs that ended before do not remove themselves: delete them once with the steps
+of section 1, which skip every run whose saved `reply` route belongs to a flow (`reply.run` is set).
 **Caveats.** The upgrade of 0.17 registrations by a new type name (the `flows.onboarding-v2` advice under
 `Upgrade to 0.18.0` and `Upgrade to 0.32.0`) is no longer needed from 0.35: the base version takes the old
 registration over.
 
-## 4. Architecture
+## 4. Every flow's hash changes once in 0.35
+
+**Where.** `docs/guide/actors.md`, `Flows`, the paragraph that starts "From 0.34.0 a flow has `const VERSION: u32`"
+(near line 1302).
+**Text.** Replace "A flow written before keeps its hash." with: "0.34.0 kept every flow's hash (`FLOW_VERSION` 0); 0.35.0
+raised `FLOW_VERSION` to 1 (ADR 0101), so every flow's hash changes once and its contract replaces the registration in
+a rolling upgrade, without a change of the host's `VERSION`."
+**Caveats.** Record flow snapshots again after the upgrade: they show `"baseVersion": 1`.
+
+## 5. Architecture
 
 **Where.** `docs/architecture.md`, the `cicada-actors` row, in the durable-flows part after "(ADR 0081)".
 **Text.** "; a flow's `keep` makes an ended run remove itself: once its caller has the outcome (or the run ends without
