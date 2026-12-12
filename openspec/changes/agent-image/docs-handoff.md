@@ -49,7 +49,11 @@ and copy the binary in, with the user, folders and entry point of the `command` 
 ```dockerfile
 FROM debian:bookworm-slim
 COPY --from=cicada-sandbox:0.36.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
-RUN useradd --uid 10001 --user-group --create-home --home-dir /home/agent agent \
+# git: the runner checks the run's commit out with it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --user-group --create-home --home-dir /home/agent agent \
  && mkdir -p /work /out && chown agent:agent /work /out
 USER agent
 WORKDIR /work
@@ -62,8 +66,10 @@ on the Docker host.
 on the machine type of your Docker hosts (amd64 and arm64 build natively). The Claude Code version is pinned on
 purpose: raising it is a change of its own, with new recordings. Claude Code runs still need the LLM door
 (`sandbox-door-llm`); until then only command runs are useful, and `claude --version` is what the E2E class runs. The
-`/work` and `/out` folders must be in the container's own layer or owned by the user: a mount there that the user
-cannot write ends the run `badInput`.
+image's user must be able to write `/out` and make `/work`. The ready-made `Catalog` refuses a mount at, in or holding
+`/in`, `/out`, `/work` or `/tmp` (`refused`), so with it these folders come from the image. In an image whose `/out`
+the user cannot write, the runner leaves no `end.json`, and the run ends `failed` with the reason `noEndFile`; a `/work`
+the runner cannot make, or a checkout that fails, ends the run `failed` with the reason `badInput`.
 
 ## 2. `e2e/README.md`: the agent run class
 

@@ -18,10 +18,11 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 
 COPY . .
-# The registry and the target folder are build caches, as in sample-service/Dockerfile; the binary is copied out of
-# the cached target folder, which is not part of the image.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+# The registry and the target folder are build caches, as in sample-service/Dockerfile but with ids of their own, so
+# this musl build never shares a target folder with that one; the binary is copied out of the cached target folder,
+# which is not part of the image.
+RUN --mount=type=cache,id=cicada-agent-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cicada-agent-target,target=/src/target \
     cargo build --release --locked -p cicada-sandbox --bin cicada-sandbox \
  && cp target/release/cicada-sandbox /usr/local/bin/
 

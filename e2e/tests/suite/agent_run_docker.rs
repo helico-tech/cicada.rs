@@ -108,10 +108,11 @@ impl Node {
         Ok(serde_json::from_value(snapshot.ok_or_else(|| anyhow::anyhow!("no run"))?.state)?)
     }
 
-    /// The state of `run` once it is no longer running.
+    /// The state of `run` once it has ended: done, cancelled or failed, not running or still cancelling.
     async fn ended(&self, run: &Run) -> RunState {
         eventually("the run's end", secs(180), async || {
-            Ok(Some(self.state(run).await?).filter(|state| state.status != FlowStatus::Running))
+            let state = self.state(run).await?;
+            Ok((!matches!(state.status, FlowStatus::Running | FlowStatus::Cancelling)).then_some(state))
         })
         .await
     }
