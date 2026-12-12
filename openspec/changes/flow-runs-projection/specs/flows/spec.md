@@ -7,7 +7,7 @@ failure, start, end, open wait, parent and labels, filtered by type and status a
 
 #### Scenario: A failed run in the list
 
-- **WHEN** a run of a named flow fails for good and the host reads `flow-runs` with `status` `failed`
+- **WHEN** a run of a named flow fails for good and the host reads `cicada.flow-runs` with `status` `failed`
 - **THEN** the run's row holds its failure, its start and its end
 
 #### Scenario: A run waiting for a reply
@@ -15,10 +15,15 @@ failure, start, end, open wait, parent and labels, filtered by type and status a
 - **WHEN** a run is parked in an open wait `approval`
 - **THEN** its row says `waiting` `approval` and status `running`
 
-#### Scenario: A sleep that has ended
+#### Scenario: A run in a sleep
 
-- **WHEN** a run's last journal entry is a sleep that has ended and its next step is retrying
+- **WHEN** a run's last journal entry is a sleep, running or ended while its next step retries
 - **THEN** its row's `waiting` is null
+
+#### Scenario: Filtered by type
+
+- **WHEN** a host reads `cicada.flow-runs` with `type` `review`, and also hosts a flow it did not add to `FlowRuns`
+- **THEN** only the runs of `review` come back, and none of the other flow
 
 #### Scenario: Newest first
 

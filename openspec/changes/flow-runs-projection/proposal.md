@@ -11,11 +11,14 @@ of flows wants the same first list, and it should not need code. The owner agree
 - `cicada-actors` has a projection of the runs of the flow types a host names:
 
   ```rust
-  App::new().host(FlowActor::new(review)).project(FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>())
+  App::new()
+      .host(FlowActor::new(review))
+      .host(FlowActor::new(run))
+      .project(FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>())
   ```
 
   ```text
-  $ cicada get rows flow-runs --filter status=failed
+  $ cicada get rows cicada.flow-runs --filter status=failed
   SOURCE                 KEY  ORD            ROW
   runs.run/b09x3tq8w5ne  run  1765449840000  {"type":"runs.run","status":"failed","failure":"the agent exited with 1",…}
   ```
