@@ -58,11 +58,9 @@ change (ADR 0102): every node with a store that declares a projection runs it, a
 so there is no lease; a node whose version is lower than a complete one stops; filters are equality on declared string
 fields; one `i64` order per projection; a key unique per source actor; the bounds are in `projection-store`'s design.
 
-## To decide
-
-- How the runner paces a rebuild, so it does not take all the store's time.
-- What a node shows of a projection that is behind or failing.
-- How `TestActors` runs projections on virtual time.
+The three open points were decided in the loop on 2026-12-12, under the owner's standing yes (`design.md`, decisions
+3, 6 and 7): one actor at a time per projection and node; a status per projection; `TestActors` runs the scans in
+`run_until_idle`.
 
 ## Out of scope
 
