@@ -289,7 +289,7 @@ pub async fn instances_list_by_prefix_in_address_order_with_paging<B: FixtureFac
         let mut cursor: Option<PageCursor> = None;
         let mut pages = 0;
         loop {
-            let page = store.list("conformance/", cursor.as_ref(), 5).await.unwrap();
+            let page = store.list(&"conformance/".into(), cursor.as_ref(), 5).await.unwrap();
             assert!(page.items.len() <= 5);
             seen.extend(page.items);
             pages += 1;
@@ -301,9 +301,9 @@ pub async fn instances_list_by_prefix_in_address_order_with_paging<B: FixtureFac
         wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         assert_eq!(seen, wanted);
         assert!((5..=6).contains(&pages), "{pages} pages");
-        assert_eq!(store.list("", None, 100).await.unwrap().items.len(), 25);
-        assert_eq!(store.list("other", None, PAGE).await.unwrap().items, vec![address("other/x")]);
-        assert!(store.list("nothing/", None, PAGE).await.unwrap().items.is_empty());
+        assert_eq!(store.list(&"".into(), None, 100).await.unwrap().items.len(), 25);
+        assert_eq!(store.list(&"other".into(), None, PAGE).await.unwrap().items, vec![address("other/x")]);
+        assert!(store.list(&"nothing/".into(), None, PAGE).await.unwrap().items.is_empty());
     })
     .await
 }
@@ -320,10 +320,10 @@ async fn record_pages(
     let mut cursor: Option<PageCursor> = None;
     loop {
         let (items, next) = if records {
-            let page = store.list_records(prefix, cursor.as_ref(), limit).await.unwrap();
+            let page = store.list_records(&prefix.into(), cursor.as_ref(), limit).await.unwrap();
             (page.items.into_iter().map(|r| r.address).collect(), page.next)
         } else {
-            let page = store.list(prefix, cursor.as_ref(), limit).await.unwrap();
+            let page = store.list(&prefix.into(), cursor.as_ref(), limit).await.unwrap();
             (page.items, page.next)
         };
         pages.push((items, next.clone()));
@@ -368,7 +368,7 @@ pub async fn instances_list_records_pages_like_list_with_the_snapshot_get_return
                 );
             }
         }
-        let page = store.list_records("conformance/", None, 1001).await.unwrap();
+        let page = store.list_records(&"conformance/".into(), None, 1001).await.unwrap();
         assert_eq!(page.next, None);
         assert_eq!(page.items.len(), 4);
         for row in &page.items {
@@ -380,30 +380,31 @@ pub async fn instances_list_records_pages_like_list_with_the_snapshot_get_return
         assert!(page.items.iter().any(|r| r.address == one && r.version == 1 && r.state == json!({"n": 1})));
 
         // The last page has no cursor; nothing matching is an empty page with none.
-        let first = store.list_records("conformance/", None, 2).await.unwrap();
-        let last = store.list_records("conformance/", first.next.as_ref(), 2).await.unwrap();
+        let first = store.list_records(&"conformance/".into(), None, 2).await.unwrap();
+        let last = store.list_records(&"conformance/".into(), first.next.as_ref(), 2).await.unwrap();
         assert_eq!(last.items.len(), 2);
         assert_eq!(last.next, None);
-        let none = store.list_records("nothing/", None, 2).await.unwrap();
+        let none = store.list_records(&"nothing/".into(), None, 2).await.unwrap();
         assert!(none.items.is_empty());
         assert_eq!(none.next, None);
 
         // A cursor before the prefix starts at the prefix; one past every match is an empty page.
-        let before = store.list_records("other/", Some(&PageCursor("a".into())), 10).await.unwrap();
+        let before = store.list_records(&"other/".into(), Some(&PageCursor("a".into())), 10).await.unwrap();
         assert_eq!(before.items.iter().map(|r| r.address.clone()).collect::<Vec<_>>(), vec![address("other/x")]);
-        let after = store.list_records("conformance/", Some(&PageCursor("conformance/zzz".into())), 10).await.unwrap();
+        let after =
+            store.list_records(&"conformance/".into(), Some(&PageCursor("conformance/zzz".into())), 10).await.unwrap();
         assert!(after.items.is_empty());
         assert_eq!(after.next, None);
         for cursor in ["a", "conformance/zzz", "conformance/one"] {
             let cursor = Some(PageCursor(cursor.into()));
-            let records = store.list_records("conformance/", cursor.as_ref(), 10).await.unwrap();
-            let addresses = store.list("conformance/", cursor.as_ref(), 10).await.unwrap();
+            let records = store.list_records(&"conformance/".into(), cursor.as_ref(), 10).await.unwrap();
+            let addresses = store.list(&"conformance/".into(), cursor.as_ref(), 10).await.unwrap();
             assert_eq!(records.items.into_iter().map(|r| r.address).collect::<Vec<_>>(), addresses.items);
         }
 
         // Zero is refused, as by list; there is no upper cap.
-        assert_matches!(store.list_records("", None, 0).await, Err(StoreError::Invalid(_)));
-        assert_matches!(store.list("", None, 0).await, Err(StoreError::Invalid(_)));
+        assert_matches!(store.list_records(&"".into(), None, 0).await, Err(StoreError::Invalid(_)));
+        assert_matches!(store.list(&"".into(), None, 0).await, Err(StoreError::Invalid(_)));
     })
     .await
 }
@@ -424,8 +425,8 @@ pub async fn instances_list_records_takes_the_prefix_literally_like_list<B: Fixt
         ];
         all.sort_by(|x, y| x.as_str().cmp(y.as_str()));
         let listed = async |prefix: &str| {
-            let records = store.list_records(prefix, None, 100).await.unwrap();
-            let addresses = store.list(prefix, None, 100).await.unwrap();
+            let records = store.list_records(&prefix.into(), None, 100).await.unwrap();
+            let addresses = store.list(&prefix.into(), None, 100).await.unwrap();
             let records: Vec<String> = records.items.into_iter().map(|r| r.address.to_string()).collect();
             assert_eq!(records, addresses.items.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "'{prefix}'");
             records
@@ -886,7 +887,7 @@ pub async fn s3_a_page_of_records_sees_each_commit_whole_with_its_state_version_
                         }
                         let mut seen = Vec::new();
                         for _ in 0..4 {
-                            let page = peer.list_records("conformance/", None, 1000).await.unwrap();
+                            let page = peer.list_records(&"conformance/".into(), None, 1000).await.unwrap();
                             let row = page.items.iter().find(|r| r.address == main).expect("the main actor");
                             let n = row.state["n"].as_i64().expect("a number");
                             let children = page.items.iter().filter(|r| r.parent.as_ref() == Some(&main)).count();
@@ -901,7 +902,7 @@ pub async fn s3_a_page_of_records_sees_each_commit_whole_with_its_state_version_
                 .await;
             assert!(seen.iter().flatten().all(|n| *n == round || *n == round + 1));
         }
-        let page = t.store().list_records("conformance/", None, 1000).await.unwrap();
+        let page = t.store().list_records(&"conformance/".into(), None, 1000).await.unwrap();
         assert_eq!(page.items.len(), 13);
         assert_eq!(page.items[0].version, 12);
     })

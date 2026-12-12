@@ -574,7 +574,7 @@ async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_tu
         let a = address("notes/a");
         let record = store.get(&a).await.unwrap().expect("kept");
         assert_eq!((record.state, record.version, record.last_turn_at), (json!({"texts": ["kept"]}), 3, None));
-        assert_eq!(store.list_records("notes/", None, 10).await.unwrap().items[0].last_turn_at, None);
+        assert_eq!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].last_turn_at, None);
         let pending = store.pending(&a, None, 10).await.unwrap().items;
         assert_eq!(pending.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"], "the mailbox is kept");
         let types = std::collections::BTreeSet::from([a.type_name().clone()]);
@@ -615,7 +615,7 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
         let record = store.get(&a).await.unwrap().expect("kept");
         assert_eq!((record.state, record.version), (json!({"texts": ["kept"]}), 3));
         assert!(record.labels.is_empty(), "an actor made before has none");
-        assert!(store.list_records("notes/", None, 10).await.unwrap().items[0].labels.is_empty());
+        assert!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].labels.is_empty());
         store.register(contract_of::<NotesActor>().unwrap().to_type_def()).await.unwrap();
         let types = std::collections::BTreeSet::from([a.type_name().clone()]);
         let node = NodeId::new("n").unwrap();
@@ -635,6 +635,37 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
         let labels = store.get(&child).await.unwrap().expect("created").labels;
         store.close().await;
         assert_eq!(labels, own, "only its own");
+    })
+    .await;
+}
+
+/// Migration 12 adds the index of the label filter: a database of schema version 11 opens at 12, has the index, and a
+/// listing finds an actor made before by its labels.
+#[tokio::test]
+async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_labels() {
+    Old::run(11, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.actors (address, type, state, version, epoch, next_due_at, created_at, labels)
+                VALUES ('notes/a', 'notes', '{}', 1, 1, now(), now(), '{"repo":"monorepo","finding":"f1"}'),
+                       ('notes/b', 'notes', '{}', 1, 2, now(), now(), '{"repo":"monorepo"}'),
+                       ('notes/c', 'notes', '{}', 1, 3, now(), now(), '{}')"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, 12);
+        let index =
+            format!("SELECT indexname FROM pg_indexes WHERE schemaname = '{}' AND tablename = 'actors'", db.name);
+        assert!(db.texts(&index).await.contains(&"actors_labels".to_owned()), "the index of the label filter");
+        let filter = crate::store::ActorFilter::new().label("repo", "monorepo").label("finding", "f1");
+        assert_eq!(store.list(&filter, None, 10).await.unwrap().items, [address("notes/a")]);
+        let repo = crate::store::ActorFilter::prefix("notes/").label("repo", "monorepo");
+        let listed: Vec<_> =
+            store.list_records(&repo, None, 10).await.unwrap().items.into_iter().map(|r| r.address).collect();
+        assert_eq!(listed, [address("notes/a"), address("notes/b")]);
+        assert_eq!(store.list(&"notes/".into(), None, 10).await.unwrap().items.len(), 3, "without labels, all");
+        store.close().await;
     })
     .await;
 }

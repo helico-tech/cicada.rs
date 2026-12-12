@@ -14,10 +14,10 @@ use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
-    ActorCreate, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -772,26 +772,28 @@ async fn get_in(tx: &mut Tx, address: &str) -> Result<Option<ActorRecord>, TxErr
 async fn prefix_page_in<T>(
     tx: &mut Tx,
     columns: &'static str,
-    prefix: &str,
+    filter: &ActorFilter,
     cursor: Option<&PageCursor>,
     limit: usize,
     decode: impl Fn(&PgRow) -> Result<T, TxError>,
 ) -> Result<Vec<T>, TxError> {
+    let prefix = filter.prefix.as_str();
     let (lower_bound, op) = match cursor {
         Some(c) if c.0.as_str() >= prefix => (c.0.as_str(), ">"),
         _ => (prefix, ">="),
     };
+    // The labels as one object that the row's must contain, through the GIN index of migration 12; only with labels.
+    let labels = if filter.labels.is_empty() { "" } else { " AND labels @> $5::jsonb" };
     let sql = format!(
-        "SELECT {columns} FROM actors WHERE address {op} $1 AND address < $2 AND starts_with(address, $3) \
+        "SELECT {columns} FROM actors WHERE address {op} $1 AND address < $2 AND starts_with(address, $3){labels} \
          ORDER BY address LIMIT $4"
     );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(lower_bound)
-        .bind(upper_bound(prefix))
-        .bind(prefix)
-        .bind(limit as i64 + 1)
-        .fetch_all(&mut *tx.c)
-        .await?;
+    let mut query =
+        sqlx::query(AssertSqlSafe(sql)).bind(lower_bound).bind(upper_bound(prefix)).bind(prefix).bind(limit as i64 + 1);
+    if !filter.labels.is_empty() {
+        query = query.bind(labels_json(&filter.labels));
+    }
+    let rows = query.fetch_all(&mut *tx.c).await?;
     rows.iter().map(decode).collect()
 }
 
@@ -1375,24 +1377,29 @@ impl Backend for PostgresStore {
         transaction!(self, true, |tx| -> Option<ActorRecord> { commit(get_in(tx, address.as_str()).await?) })
     }
 
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>> {
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         transaction!(self, true, |tx| -> Page<ActorAddress> {
             let addresses =
-                prefix_page_in(tx, "address", prefix, cursor, limit, |row| address(row.try_get("address")?)).await?;
+                prefix_page_in(tx, "address", filter, cursor, limit, |row| address(row.try_get("address")?)).await?;
             commit(support::page_of(addresses, limit, |a| PageCursor(a.to_string())))
         })
     }
 
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
         transaction!(self, true, |tx| -> Page<ActorRecord> {
-            let records = prefix_page_in(tx, actor_columns!(), prefix, cursor, limit, actor_record).await?;
+            let records = prefix_page_in(tx, actor_columns!(), filter, cursor, limit, actor_record).await?;
             commit(support::page_of(records, limit, |r: &ActorRecord| PageCursor(r.address.to_string())))
         })
     }

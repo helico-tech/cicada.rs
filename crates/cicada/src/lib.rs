@@ -41,7 +41,7 @@ pub use runtime::{
     ActorApi, ActorApiError, ActorSystem, CreateActorResult, OpError, SendResult, SourceError, StartError,
     StartProblem, TurnSource, Worker, WorkerBuilder, WorkerConfig, WorkerError,
 };
-pub use store::Store;
+pub use store::{ActorFilter, Store};
 pub use turn::{CreateOptions, HandlerError, HandlerResult, SendOptions, Turn};
 pub use watch::{Failed, FailureCause, StopCause, Stopped, WatchTarget};
 

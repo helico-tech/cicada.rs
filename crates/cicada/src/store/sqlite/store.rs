@@ -12,10 +12,11 @@ use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
-    ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -580,24 +581,27 @@ impl SqliteStore {
     async fn prefix_page_in<T>(
         c: &mut SqliteConnection,
         columns: &'static str,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
         decode: impl Fn(&SqliteRow) -> StoreResult<T>,
     ) -> StoreResult<Vec<T>> {
+        let prefix = filter.prefix.as_str();
         let (lower_bound, op) = match cursor {
             Some(c) if c.0.as_str() >= prefix => (c.0.as_str(), ">"),
             _ => (prefix, ">="),
         };
+        // One condition per label, its JSON path bound as a parameter: no index, so the prefix range is scanned.
+        let labels = " AND json_extract(labels, ?) = ?".repeat(filter.labels.len());
         let sql = format!(
-            "SELECT {columns} FROM actors WHERE address {op} ? AND substr(address, 1, ?) = ? ORDER BY address LIMIT ?"
+            "SELECT {columns} FROM actors WHERE address {op} ? AND substr(address, 1, ?) = ?{labels} \
+             ORDER BY address LIMIT ?"
         );
-        let query = sqlx::query(AssertSqlSafe(sql))
-            .bind(lower_bound)
-            .bind(prefix_len(prefix))
-            .bind(prefix)
-            .bind(limit as i64 + 1);
-        fetch_all(c, query, decode).await
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(lower_bound).bind(prefix_len(prefix)).bind(prefix);
+        for (name, value) in &filter.labels {
+            query = query.bind(format!("$.\"{name}\"")).bind(value.as_str());
+        }
+        fetch_all(c, query.bind(limit as i64 + 1), decode).await
     }
 
     async fn actor_exists(c: &mut SqliteConnection, addr: &str) -> StoreResult<bool> {
@@ -1497,10 +1501,15 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>> {
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         let mut tx = self.read().await?;
-        let result = Self::prefix_page_in(tx.conn(), "address", prefix, cursor, limit, |row| {
+        let result = Self::prefix_page_in(tx.conn(), "address", filter, cursor, limit, |row| {
             rows::address(&col::<String>(row, "address")?)
         })
         .await
@@ -1510,13 +1519,13 @@ impl Backend for SqliteStore {
 
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
         let mut tx = self.read().await?;
-        let result = Self::prefix_page_in(tx.conn(), actor_columns!(), prefix, cursor, limit, rows::actor_record)
+        let result = Self::prefix_page_in(tx.conn(), actor_columns!(), filter, cursor, limit, rows::actor_record)
             .await
             .map(|items| support::page_of(items, limit, |r: &ActorRecord| PageCursor(r.address.to_string())));
         tx.end(result).await

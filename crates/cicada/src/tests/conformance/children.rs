@@ -51,7 +51,7 @@ async fn all_actors(store: &dyn Backend) -> Vec<ActorAddress> {
     let mut out = Vec::new();
     let mut cursor = None;
     loop {
-        let page = store.list("", cursor.as_ref(), 100).await.unwrap();
+        let page = store.list(&"".into(), cursor.as_ref(), 100).await.unwrap();
         out.extend(page.items);
         match page.next {
             Some(next) => cursor = Some(next),
@@ -354,7 +354,9 @@ pub async fn children_a_delete_racing_commits_that_create_children_leaves_no_orp
                 );
             }
             assert_eq!(orphans(&*store).await, Vec::<ActorAddress>::new(), "round {round}");
-            assert!(store.list(&format!("{}/r{round}", TYPE.as_str()), None, 100).await.unwrap().items.is_empty());
+            assert!(
+                store.list(&format!("{}/r{round}", TYPE.as_str()).into(), None, 100).await.unwrap().items.is_empty()
+            );
         }
     })
     .await

@@ -142,6 +142,75 @@ impl<T> Page<T> {
     }
 }
 
+/// Which instances a listing of actors returns: those whose address starts with [`Self::prefix`] and that have every
+/// label of [`Self::labels`] with that value. A prefix converts into a filter without labels, so
+/// `system.list_actors("runs.", None, 100)` lists as before.
+///
+/// ```
+/// use cicada::ActorFilter;
+///
+/// let filter = ActorFilter::prefix("runs.").label("repo", "monorepo").label("finding", "fafe3eb5");
+/// assert_eq!(filter.labels.len(), 2);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ActorFilter {
+    /// A plain string prefix of the canonical address; empty for every address.
+    pub prefix: String,
+    /// The labels an instance must have, name to value, all of them (ADR 0098); empty for no label condition. A name
+    /// follows the rule of a [`TypeName`] and a value has 1 to
+    /// [`MAX_LABEL_VALUE_LENGTH`](crate::runtime::limits::MAX_LABEL_VALUE_LENGTH) characters; at most
+    /// [`MAX_LABELS`](crate::runtime::limits::MAX_LABELS). A listing refuses a filter beyond these bounds.
+    pub labels: BTreeMap<String, String>,
+}
+
+impl ActorFilter {
+    /// Every instance: no prefix and no labels.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The instances whose address starts with `prefix`.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: prefix.into(), labels: BTreeMap::new() }
+    }
+
+    /// Also requires the label `name` with `value`; replaces the value of a `name` given before.
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(name.into(), value.into());
+        self
+    }
+
+    /// Checks the labels against the bounds of a label, naming the first problem.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        crate::runtime::limits::check_labels(&self.labels)
+    }
+
+    /// True when `address` and `labels` pass the filter.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn matches(&self, address: &str, labels: &BTreeMap<String, String>) -> bool {
+        address.starts_with(&self.prefix) && self.labels.iter().all(|(name, value)| labels.get(name) == Some(value))
+    }
+}
+
+impl From<&str> for ActorFilter {
+    fn from(prefix: &str) -> Self {
+        Self::prefix(prefix)
+    }
+}
+
+impl From<&String> for ActorFilter {
+    fn from(prefix: &String) -> Self {
+        Self::prefix(prefix.as_str())
+    }
+}
+
+impl From<String> for ActorFilter {
+    fn from(prefix: String) -> Self {
+        Self::prefix(prefix)
+    }
+}
+
 /// A message as held by the store: the envelope plus the store-assigned `seq` and `attempt`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {

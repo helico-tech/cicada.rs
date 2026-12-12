@@ -18,7 +18,7 @@ use super::PostgresOptions;
 #[cfg(feature = "sqlite")]
 use super::SqliteOptions;
 use super::{
-    ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
+    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
     OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
     SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
@@ -205,17 +205,22 @@ impl Backend for Store {
         self.backend.get(address).await
     }
 
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>> {
-        self.backend.list(prefix, cursor, limit).await
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>> {
+        self.backend.list(filter, cursor, limit).await
     }
 
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
-        self.backend.list_records(prefix, cursor, limit).await
+        self.backend.list_records(filter, cursor, limit).await
     }
 
     async fn children(

@@ -17,7 +17,7 @@ use crate::tests::conformance::fixture::FixtureFactory;
 /// The last turn time of `actor` as `get` reads it, after checking that `list_records` reads the same.
 async fn last_turn(store: &dyn Backend, actor: &ActorAddress) -> Option<Timestamp> {
     let got = store.get(actor).await.unwrap().expect("the actor is there").last_turn_at;
-    let listed = store.list_records(actor.as_str(), None, 100).await.unwrap().items;
+    let listed = store.list_records(&actor.as_str().into(), None, 100).await.unwrap().items;
     let record = listed.iter().find(|r| r.address == *actor).expect("listed");
     assert_eq!(record.last_turn_at, got, "list_records reads what get reads");
     got

@@ -737,7 +737,7 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         assert_eq!(stopped_of(&got[0]), Stopped { actor: x.clone(), cause: StopCause::Deleted, by: Some(p.clone()) });
         assert_eq!(got[0].caused_by.as_ref(), Some(&c.message.id));
         assert!(notifications(t, &x).await.is_empty(), "the new life has no notification");
-        let listed = store.list("", None, 100).await.unwrap().items;
+        let listed = store.list(&"".into(), None, 100).await.unwrap().items;
         assert_eq!(listed.iter().filter(|a| **a == x).count(), 1, "listed once: {listed:?}");
         assert!(!listed.contains(&y), "{listed:?}");
         // The new life is due, its claim has a greater epoch, and no cancel request is left.

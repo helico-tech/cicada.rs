@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 11.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 12.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -32,8 +32,11 @@
 //! in one commit resets the row in place without this column, so that new life keeps the old life's time. Migration 11
 //! is additive: it adds the labels of an actor (ADR 0098); a node of version 10 that keeps running inserts actors without
 //! labels, so a child it creates inherits none, and it cannot open the migrated database. Its restart of an actor in one
-//! commit resets the row in place without this column, so that new life keeps the old life's labels. Start the new
-//! nodes before stopping the old ones.
+//! commit resets the row in place without this column, so that new life keeps the old life's labels. Migration 12 is
+//! additive: it adds a GIN index on the labels of an actor, for the listings that filter by labels; a node of version
+//! 11 that keeps running never uses it, and it cannot open the migrated database. `CREATE INDEX` runs inside the
+//! migration's transaction, not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the
+//! table. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -204,6 +207,9 @@ const MIGRATIONS: &[&[&str]] = &[
     // 11: labels (ADR 0098). `actors.labels` is an object of label name to value, set at the create and never changed;
     // every existing actor has none. No index: nothing filters by it yet. Additive (see the module docs).
     &["ALTER TABLE {s}.actors ADD COLUMN labels jsonb NOT NULL DEFAULT '{}'"],
+    // 12: the index of the label filter. The listings of actors that filter by labels test `labels @> $n::jsonb`,
+    // which this index serves. It holds writes to `actors` while it builds. Additive (see the module docs).
+    &["CREATE INDEX actors_labels ON {s}.actors USING gin (labels jsonb_path_ops)"],
 ];
 
 /// The schema version this code writes.
@@ -339,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_11() {
-        assert_eq!(VERSION, 11);
+    fn the_schema_is_at_version_12() {
+        assert_eq!(VERSION, 12);
     }
 }

@@ -9,10 +9,11 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
-    ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -171,6 +172,15 @@ impl InMemoryStore {
             .map(|(_, r)| r)
             .skip_while(move |r| !r.address.as_str().starts_with(prefix) && r.address.as_str() < prefix)
             .take_while(move |r| r.address.as_str().starts_with(prefix))
+    }
+
+    /// The rows under the prefix of `filter` after `cursor` that have every label of it, in address order.
+    fn filtered_rows<'a>(
+        s: &'a State,
+        filter: &'a ActorFilter,
+        cursor: Option<&PageCursor>,
+    ) -> impl Iterator<Item = &'a ActorRow> + 'a {
+        Self::prefix_rows(s, &filter.prefix, cursor).filter(move |r| filter.matches(r.address.as_str(), &r.labels))
     }
 
     fn locked<T>(&self, f: impl FnOnce(&mut State, Timestamp) -> StoreResult<T>) -> StoreResult<T> {
@@ -528,23 +538,28 @@ impl Backend for InMemoryStore {
         self.locked(|s, _| Ok(s.actors.get(address.as_str()).map(ActorRow::snapshot)))
     }
 
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>> {
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         self.locked(|s, _| {
-            let items = Self::prefix_rows(s, prefix, cursor).take(limit + 1).map(|r| r.address.clone()).collect();
+            let items = Self::filtered_rows(s, filter, cursor).take(limit + 1).map(|r| r.address.clone()).collect();
             Ok(support::page_of(items, limit, |a| PageCursor(a.to_string())))
         })
     }
 
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
         self.locked(|s, _| {
-            let items = Self::prefix_rows(s, prefix, cursor).take(limit + 1).map(ActorRow::snapshot).collect();
+            let items = Self::filtered_rows(s, filter, cursor).take(limit + 1).map(ActorRow::snapshot).collect();
             Ok(support::page_of(items, limit, |r: &ActorRecord| PageCursor(r.address.to_string())))
         })
     }

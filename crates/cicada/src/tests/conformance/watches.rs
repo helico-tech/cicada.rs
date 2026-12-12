@@ -477,7 +477,7 @@ pub async fn watches_a_watcher_removed_in_the_same_transaction_gets_nothing_and_
                 assert_matches!(store.delete(&p, &MessageId::random()).await.unwrap(), DeleteResult::Deleted { .. });
             }
             assert!(watches(&*store, Some(&p), None, 100).await.is_empty(), "round {round}: its watches go");
-            assert!(store.list("", None, 100).await.unwrap().items.iter().all(|a| *a != p && *a != kid));
+            assert!(store.list(&"".into(), None, 100).await.unwrap().items.iter().all(|a| *a != p && *a != kid));
         }
         assert!(t.pending(&other).await.is_empty(), "nothing was written to anyone");
     })

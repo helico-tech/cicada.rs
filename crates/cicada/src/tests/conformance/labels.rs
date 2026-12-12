@@ -36,7 +36,7 @@ fn create(address: &ActorAddress, child: bool, own: Labels) -> ActorCreate {
 /// The labels of `actor` as `get` reads them, after checking that `list_records` reads the same.
 async fn labels_of(store: &dyn Backend, actor: &ActorAddress) -> Labels {
     let got = store.get(actor).await.unwrap().expect("the actor is there").labels;
-    let listed = store.list_records(actor.as_str(), None, 100).await.unwrap().items;
+    let listed = store.list_records(&actor.as_str().into(), None, 100).await.unwrap().items;
     let record = listed.iter().find(|r| r.address == *actor).expect("listed");
     assert_eq!(record.labels, got, "list_records reads what get reads");
     got

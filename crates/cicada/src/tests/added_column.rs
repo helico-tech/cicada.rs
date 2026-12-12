@@ -61,7 +61,7 @@ pub async fn operations(store: &dyn Backend, round: &str) {
         assert_eq!(store.create(address, json!({"n": 0}), None).await.unwrap(), CreateResult::Created);
     }
     assert_eq!(store.get(&actor).await.unwrap().expect("created").state, json!({"n": 0}));
-    assert_eq!(pages(|c| async move { store.list(prefix, c.as_ref(), 1).await.unwrap() }).await.len(), 3);
+    assert_eq!(pages(|c| async move { store.list(&prefix.into(), c.as_ref(), 1).await.unwrap() }).await.len(), 3);
     store.watch(&WatchTarget::from(actor.clone()), &watcher).await.unwrap();
     store.watch(&WatchTarget::parse("added").unwrap(), &watcher).await.unwrap();
     let watches = pages(|c| async move { store.watches(Some(watcher_ref), None, c.as_ref(), 1).await.unwrap() }).await;

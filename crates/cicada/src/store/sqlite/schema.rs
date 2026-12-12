@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 11: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 12: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -25,8 +25,9 @@
 //! an actor's last turn (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without
 //! setting it, so its turns leave the time as it was, and it cannot open the migrated database. Migration 11 is additive:
 //! it adds the labels of an actor (ADR 0098); a node of version 10 that keeps running inserts actors without labels, so
-//! a child it creates inherits none, and it cannot open the migrated database. Start the new nodes before stopping the
-//! old ones.
+//! a child it creates inherits none, and it cannot open the migrated database. Migration 12 is additive: it is empty,
+//! as SQLite filters by labels without an index, and keeps a schema version naming the same migrations on both stores;
+//! a node of version 11 cannot open the migrated database. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -220,6 +221,9 @@ SELECT address, type, state, version, epoch, lease_owner, lease_until, lease_mes
     // 11: labels (ADR 0098). `actors.labels` is a JSON object of label name to value, set at the create and never
     // changed; every existing actor has none. No index: nothing filters by it yet. Additive (see the module docs).
     &["ALTER TABLE actors ADD COLUMN labels TEXT NOT NULL DEFAULT '{}'"],
+    // 12: nothing. PostgreSQL adds the index of the label filter here; SQLite scans the prefix range of a listing and
+    // tests each label with `json_extract`, so a schema version names the same migrations on both stores. Additive.
+    &[],
 ];
 
 /// The schema version this code writes.

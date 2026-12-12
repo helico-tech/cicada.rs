@@ -4,7 +4,7 @@ Normal lane. Version: 0.34.0 (the batch `actor-labels` opened; **BREAKING** line
 `design.md`; the spec is `specs/actor-labels`. Built after `actor-labels` landed: it reads the `labels` column. The
 owner split this change off `actor-labels` on 2026-12-12 (S).
 
-- [ ] 1. **`ActorFilter`, the store and migration 12.** Decisions 1–3 and 6: `cicada::ActorFilter` at the crate root
+- [x] 1. **`ActorFilter`, the store and migration 12.** Decisions 1–3 and 6: `cicada::ActorFilter` at the crate root
   (not the prelude) with `new()`, `prefix(..)`, `label(name, value)` (replaces a name given before), public `prefix`
   and `labels`, `#[non_exhaustive]`, `From<&str>`, `From<&String>`, `From<String>`, and a crate-private check (the
   label bounds of `runtime/limits.rs`, at most 16). The private store trait's `list` and `list_records` take

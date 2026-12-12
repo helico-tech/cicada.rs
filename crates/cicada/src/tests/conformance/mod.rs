@@ -59,6 +59,7 @@ mod children;
 mod control;
 mod env;
 mod fixture;
+mod label_filter;
 mod labels;
 mod last_turn;
 mod lost_claims;
@@ -81,6 +82,7 @@ pub mod cases {
     pub use super::changes::*;
     pub use super::children::*;
     pub use super::control::*;
+    pub use super::label_filter::*;
     pub use super::labels::*;
     pub use super::last_turn::*;
     pub use super::lost_claims::*;
@@ -310,6 +312,12 @@ macro_rules! for_each_case {
             lost_claims_a_commit_after_the_lease_ran_out_succeeds_and_counts_nothing,
             lost_claims_the_message_of_a_lost_claim_is_cancelled_or_purged_and_the_next_one_has_none,
             lost_claims_the_message_in_an_outcome_keeps_its_count,
+            // label_filter.rs
+            label_filter_lists_matching_instances_across_types,
+            label_filter_every_label_must_match,
+            label_filter_pages_keep_their_order_cursors_and_limit,
+            label_filter_matches_values_with_equals_and_names_with_dots,
+            label_filter_without_labels_lists_as_before,
             // labels.rs
             labels_a_create_records_its_labels_and_a_repeat_keeps_the_first_ones,
             labels_commit_creates_carry_their_labels_and_disagreeing_ones_are_invalid,
@@ -390,6 +398,7 @@ fn every_case_is_generated() {
         include_str!("changes.rs"),
         include_str!("children.rs"),
         include_str!("control.rs"),
+        include_str!("label_filter.rs"),
         include_str!("labels.rs"),
         include_str!("last_turn.rs"),
         include_str!("lost_claims.rs"),

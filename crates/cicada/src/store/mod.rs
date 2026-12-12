@@ -24,8 +24,9 @@ use serde_json::Value;
 
 pub use handle::Store;
 pub use model::{
-    ActorCreate, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageId, MessageStatus, NodeId,
-    OutcomeRecord, OutcomeStatus, Page, PageCursor, RunningTurn, StoreStats, TurnOutcome, TypeDef,
+    ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageId,
+    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, Page, PageCursor, RunningTurn, StoreStats, TurnOutcome,
+    TypeDef,
 };
 pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
 #[cfg(feature = "postgres")]
@@ -169,16 +170,22 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// Snapshot of the instance, or `None` when it is absent.
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>>;
 
-    /// Instance URIs that start with `prefix` (a plain string prefix of the canonical URI), in ascending URI order,
-    /// at most `limit` per page.
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>>;
+    /// Instance URIs that pass `filter`: they start with its prefix (a plain string prefix of the canonical URI) and
+    /// the instance has every label of it with that value, in ascending URI order, at most `limit` per page. The labels
+    /// of `filter` were checked by the caller.
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>>;
 
-    /// The instances [`Self::list`] pages, with the order, prefix rule, cursors and limit of that listing, each as the
+    /// The instances [`Self::list`] pages, with the order, filter, cursors and limit of that listing, each as the
     /// snapshot [`Self::get`] returns. A page is one read of the store (one `SELECT` per read attempt, one lock in
     /// memory), so its rows share one committed snapshot; there is no snapshot across pages.
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>>;

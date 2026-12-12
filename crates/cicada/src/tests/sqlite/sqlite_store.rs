@@ -61,12 +61,12 @@ async fn a_malformed_row_fails_the_whole_page_of_records_also_as_the_row_beyond_
     }
     db.exec("UPDATE actors SET state = '{not json' WHERE address = 'x/2'").await;
     for limit in [1, 2] {
-        let page = store.list_records("x/", None, limit).await;
+        let page = store.list_records(&"x/".into(), None, limit).await;
         assert!(matches!(page, Err(StoreError::Corrupt(_))), "limit {limit}: {page:?}");
     }
     assert!(store.get(&instance("1")).await.unwrap().is_some());
     store.close().await;
-    assert!(matches!(store.list_records("x/", None, 1).await, Err(StoreError::Unavailable(_))));
+    assert!(matches!(store.list_records(&"x/".into(), None, 1).await, Err(StoreError::Unavailable(_))));
 }
 
 #[tokio::test]

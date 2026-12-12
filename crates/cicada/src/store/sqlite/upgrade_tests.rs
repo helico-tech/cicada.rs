@@ -697,7 +697,7 @@ async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_tu
     let a = address("notes/a");
     let record = store.get(&a).await.unwrap().expect("kept");
     assert_eq!((record.state, record.version, record.last_turn_at), (json!({"texts": ["kept"]}), 3, None));
-    assert_eq!(store.list_records("notes/", None, 10).await.unwrap().items[0].last_turn_at, None);
+    assert_eq!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].last_turn_at, None);
     let pending = store.pending(&a, None, 10).await.unwrap().items;
     assert_eq!(pending.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"], "the mailbox is kept");
     let types = std::collections::BTreeSet::from([a.type_name().clone()]);
@@ -741,7 +741,7 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
     let record = store.get(&a).await.unwrap().expect("kept");
     assert_eq!((record.state, record.version), (json!({"texts": ["kept"]}), 3));
     assert!(record.labels.is_empty(), "an actor made before has none");
-    assert!(store.list_records("notes/", None, 10).await.unwrap().items[0].labels.is_empty());
+    assert!(store.list_records(&"notes/".into(), None, 10).await.unwrap().items[0].labels.is_empty());
     let types = std::collections::BTreeSet::from([a.type_name().clone()]);
     let node = crate::store::NodeId::new("n").unwrap();
     let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
@@ -758,6 +758,33 @@ async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels
     }];
     assert!(matches!(store.commit(done).await.unwrap(), CommitResult::Committed { .. }));
     assert_eq!(store.get(&child).await.unwrap().expect("created").labels, own, "only its own");
+    store.close().await;
+}
+
+/// Migration 12 is empty on SQLite: a database of schema version 11 opens at 12, and a listing finds an actor made
+/// before by its labels.
+#[tokio::test]
+async fn a_database_of_schema_version_11_is_opened_and_its_actors_are_listed_by_labels() {
+    let db = Db::at_version(11).await;
+    db.exec(
+        r#"INSERT INTO actors (address, type, state, version, epoch, next_due_at, created_at, labels)
+            VALUES ('notes/a', 'notes', '{}', 1, 1, 0, 0, '{"repo":"monorepo","finding":"f1"}'),
+                   ('notes/b', 'notes', '{}', 1, 2, 0, 0, '{"repo":"monorepo"}'),
+                   ('notes/c', 'notes', '{}', 1, 3, 0, 0, '{}')"#,
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, ["12"]);
+    let filter = crate::store::ActorFilter::new().label("repo", "monorepo").label("finding", "f1");
+    assert_eq!(store.list(&filter, None, 10).await.unwrap().items, [address("notes/a")]);
+    let repo = crate::store::ActorFilter::prefix("notes/").label("repo", "monorepo");
+    let listed: Vec<_> =
+        store.list_records(&repo, None, 10).await.unwrap().items.into_iter().map(|r| r.address).collect();
+    assert_eq!(listed, [address("notes/a"), address("notes/b")]);
+    assert_eq!(store.list(&"notes/".into(), None, 10).await.unwrap().items.len(), 3, "without labels, all");
     store.close().await;
 }
 

@@ -590,7 +590,7 @@ pub async fn closed_after_close_every_operation_fails_as_unavailable<B: FixtureF
             store.remove_type(&OTHER),
             store.create(&address("conformance/closed"), json!({}), None),
             store.get(&a),
-            store.list("", None, 10),
+            store.list(&"".into(), None, 10),
             store.children(&a, None, 10),
             store.delete(&a, &MessageId::random()),
             store.enqueue(OutgoingMessage::new(a.clone(), "Msg", json!(0))),

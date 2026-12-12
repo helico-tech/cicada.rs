@@ -19,10 +19,10 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::retry::RetryPolicy;
 use crate::store::{
-    ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -680,17 +680,22 @@ impl Backend for FaultStore {
         self.gate(Method::Get, || self.inner.get(address)).await
     }
 
-    async fn list(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> StoreResult<Page<ActorAddress>> {
-        self.gate(Method::List, || self.inner.list(prefix, cursor, limit)).await
+    async fn list(
+        &self,
+        filter: &ActorFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<ActorAddress>> {
+        self.gate(Method::List, || self.inner.list(filter, cursor, limit)).await
     }
 
     async fn list_records(
         &self,
-        prefix: &str,
+        filter: &ActorFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
-        self.gate(Method::ListRecords, || self.inner.list_records(prefix, cursor, limit)).await
+        self.gate(Method::ListRecords, || self.inner.list_records(filter, cursor, limit)).await
     }
 
     async fn children(

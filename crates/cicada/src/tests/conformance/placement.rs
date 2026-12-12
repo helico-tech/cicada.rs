@@ -43,7 +43,7 @@ pub async fn placement_a_create_records_its_pin_and_a_repeat_keeps_the_first_one
         }
         let b = pinned(t, "b", None).await;
         assert_eq!(pin_of(&*store, &b).await, None, "unpinned by default");
-        let records = store.list_records("", None, 10).await.unwrap().items;
+        let records = store.list_records(&"".into(), None, 10).await.unwrap().items;
         assert_eq!(records.iter().map(|r| r.pinned_to.clone()).collect::<Vec<_>>(), [Some(future), None]);
 
         let c = ActorAddress::of(&TYPE, "c").unwrap();

@@ -273,7 +273,7 @@ impl TestActors {
         let mut out = Vec::new();
         let mut cursor: Option<PageCursor> = None;
         loop {
-            let page = self.store.list(prefix, cursor.as_ref(), 100).await.expect("store failed");
+            let page = self.store.list(&prefix.into(), cursor.as_ref(), 100).await.expect("store failed");
             out.extend(page.items);
             match page.next {
                 Some(next) => cursor = Some(next),

@@ -958,7 +958,7 @@ impl Side {
             0 => paged!(
                 this,
                 cursor,
-                |c: Option<PageCursor>| async move { store.list(prefix, c.as_ref(), limit).await },
+                |c: Option<PageCursor>| async move { store.list(&prefix.into(), c.as_ref(), limit).await },
                 |_: &mut Side, a: &ActorAddress| json!(a.as_str())
             ),
             1 => {

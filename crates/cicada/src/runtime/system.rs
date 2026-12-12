@@ -31,7 +31,7 @@ use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
 use crate::schema::SchemaCheck;
 use crate::store::{
-    ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
+    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
     OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult,
     Store, StoreError, StoreStats, TurnOutcome,
@@ -147,6 +147,12 @@ fn refusal(detail: String) -> String {
     let mut cut: String = detail.chars().take(MAX_REFUSAL_DETAIL - MARK.chars().count()).collect();
     cut.push_str(MARK);
     cut
+}
+
+/// `filter` when its labels are within the bounds of a label, [`OpError::Invalid`] otherwise.
+fn checked(filter: ActorFilter) -> Result<ActorFilter, OpError> {
+    filter.check().map_err(|e| OpError::Invalid(format!("Invalid label filter: {e}")))?;
+    Ok(filter)
 }
 
 /// The snapshot of a stored instance, as [`ActorSystem::get_actor`] and [`ActorSystem::list_actors_with_state`]
@@ -1278,8 +1284,8 @@ impl ActorSystem {
         })
     }
 
-    /// A snapshot of an instance (`GET /actors/{type}/{key}`): its address, state, version, parent, pin and the time of
-    /// its last turn, among the fields of [`ActorSnapshot`]; `None` when the instance is absent.
+    /// A snapshot of an instance (`GET /actors/{type}/{key}`): its address, state, version, parent, pin, labels and the
+    /// time of its last turn, among the fields of [`ActorSnapshot`]; `None` when the instance is absent.
     pub async fn get_actor(&self, address: &ActorAddress) -> Result<Option<ActorSnapshot>, OpError> {
         Ok(self.inner.store.get(address).await?.map(snapshot))
     }
@@ -1349,29 +1355,34 @@ impl ActorSystem {
         Ok(Some(self.inner.store.children(address, cursor, limit).await?))
     }
 
-    /// Instance URIs starting with `prefix`, paged (`GET /actors?prefix=`).
+    /// Instance URIs that pass `filter`, paged (`GET /actors?prefix=&label=`): they start with its prefix and the
+    /// instance has every label of it with that value. A prefix converts into a filter without labels, so
+    /// `list_actors("runs.", None, 100)` lists by prefix alone; [`ActorFilter::label`] adds labels. A label beyond the
+    /// bounds of a label, or more than 16, is refused with [`OpError::Invalid`].
     pub async fn list_actors(
         &self,
-        prefix: &str,
+        filter: impl Into<ActorFilter>,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> Result<Page<ActorAddress>, OpError> {
-        Ok(self.inner.store.list(prefix, cursor, limit).await?)
+        let filter = checked(filter.into())?;
+        Ok(self.inner.store.list(&filter, cursor, limit).await?)
     }
 
     /// The instances [`Self::list_actors`] pages, each with the snapshot [`Self::get_actor`] returns
-    /// (`GET /actors/states?prefix=`; ADR 0033): the same order, literal prefix, cursors and limit rule (zero is
+    /// (`GET /actors/states?prefix=&label=`; ADR 0033): the same order, filter, cursors and limit rule (zero is
     /// refused). The stored state is returned as it is, without an actor or a schema, so the node need not host the
     /// types. A page is one read of the store: its rows share one committed snapshot, each state with its version. There
     /// is no snapshot across pages: a later page shows later commits, misses an actor created before its cursor and
     /// leaves out a deleted one. Large states make large pages; pick a smaller `limit` for them.
     pub async fn list_actors_with_state(
         &self,
-        prefix: &str,
+        filter: impl Into<ActorFilter>,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> Result<Page<ActorSnapshot>, OpError> {
-        let page = self.inner.store.list_records(prefix, cursor, limit).await?;
+        let filter = checked(filter.into())?;
+        let page = self.inner.store.list_records(&filter, cursor, limit).await?;
         Ok(Page { items: page.items.into_iter().map(snapshot).collect(), next: page.next })
     }
 
