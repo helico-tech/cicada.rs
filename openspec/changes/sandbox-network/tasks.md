@@ -25,7 +25,7 @@ Normal lane. Version: 0.37.0, as this change is **BREAKING**: start a `## 0.37.0
   contract snapshots are regenerated (`CICADA_UPDATE_CONTRACTS=true`). `AgentRuns`' rustdoc names Docker 28 and the
   address pools. Verify: the agent-run scenarios "No way out" and "A run saved before the upgrade", the network's
   name, flags and label, the contract test.
-- [ ] 4. **E2E.** The teardown of `e2e/src/lib.rs` removes the networks of its container prefix too.
+- [x] 4. **E2E.** The teardown of `e2e/src/lib.rs` removes the networks of its container prefix too.
   `AgentRunDockerTest`: during a command run its container is attached to its run's network and no other, a TCP
   connect to a public address with a short time-out fails, and after the run the network is gone. Verify:
   `CICADA_E2E=1 cargo test -p cicada-e2e agent_run -- --nocapture` (or the class's filter) on this Mac's Docker.

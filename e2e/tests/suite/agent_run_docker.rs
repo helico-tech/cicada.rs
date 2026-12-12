@@ -1,7 +1,8 @@
 //! The agent run of `cicada-agents` on real Docker, with the images of `images/agent/Dockerfile` that the suite builds
 //! at its start (`AGENT_IMAGES`): in the test process, a node on a SQLite file hosts `AgentRuns` with `DockerRuntime`
 //! and a `FolderOutputStore`, on real time, and each test starts one command run. An agent container carries no label
-//! of its own, so everything is named `cicada-rs-e2e-agent-*`: the hooks remove that, and the suite's teardown too.
+//! of its own, so everything is named `cicada-rs-e2e-agent-*`, its run's network too: the hooks remove that, and the
+//! suite's teardown too.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use cicada_agents::{
 use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{AGENT_IMAGES, docker_blocking};
-use cicada_e2e::{AGENT_PREFIX, Class, agent_containers, remove_agent_containers, step};
+use cicada_e2e::{AGENT_PREFIX, Class, agent_containers, agent_networks, remove_agent_leftovers, step};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -33,6 +34,7 @@ pub fn class() -> Class {
             "AgentRunDockerTest",
             vec![
                 step!(a_command_run_completes_as_agent_with_the_runner_as_process_1),
+                step!(a_run_has_no_way_out_and_its_network_goes_with_it),
                 step!(a_result_the_schema_refuses_is_invalid_output),
                 step!(a_cancelled_run_stops_and_removes_its_container),
                 step!(claude_code_runs_in_its_image),
@@ -58,7 +60,7 @@ type RunState = FlowState<RunRequest, RunEnd>;
 const AGENT_UID: &str = "10001";
 
 async fn remove_containers() {
-    remove_agent_containers();
+    remove_agent_leftovers();
 }
 
 /// A node on a SQLite file in its own folder, hosting the runs with the agent images as the catalog's `command` and
@@ -146,9 +148,13 @@ impl Node {
     }
 }
 
-/// Waits until no `cicada-rs-e2e-agent-*` container is left: a run removes its container after it answers.
+/// Waits until no `cicada-rs-e2e-agent-*` container or network is left: a run removes its container, and then its
+/// network, after it answers.
 async fn no_container_left() {
-    eventually("no agent container left", secs(30), async || Ok(agent_containers().is_empty().then_some(()))).await;
+    eventually("no agent container or network left", secs(30), async || {
+        Ok((agent_containers().is_empty() && agent_networks().is_empty()).then_some(()))
+    })
+    .await;
 }
 
 /// The result of the first run: the user, process 1 and the owners of `/work` and `/out`, all strings.
@@ -172,6 +178,43 @@ async fn a_command_run_completes_as_agent_with_the_runner_as_process_1() {
         json!({"uid": AGENT_UID, "pid1": "/usr/local/bin/cicada-sandbox run", "work": AGENT_UID, "out": AGENT_UID});
     assert_eq!(end.result, Some(expected));
     assert!(end.outputs.as_deref().is_some_and(|name| name.starts_with(AGENT_PREFIX)), "{end:?}");
+    no_container_left().await;
+    node.stop().await;
+}
+
+/// Scenario: No way out. While a command run runs, its container is on its run's network, as `agent`, and on no
+/// other; the network is internal, isolated and labelled with the run; a TCP connect to a public address fails; and
+/// after the run the network is gone.
+async fn a_run_has_no_way_out_and_its_network_goes_with_it() {
+    let node = Node::start().await;
+    let script = r#"if timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then c=open; else c=failed; fi
+        printf '{"connect":"%s"}' "$c" > /out/result.json; sleep 5"#;
+    let schema = json!({"type": "object", "required": ["connect"], "properties": {"connect": {"type": "string"}}});
+    let run = node.run("no-way-out", "command", &["sh", "-c", script], Some(schema)).await;
+    let filter = format!("name=^{AGENT_PREFIX}");
+    let container = eventually("the agent container runs", secs(60), async || {
+        let running =
+            docker_blocking(&["ps", "--filter", &filter, "--filter", "status=running", "--format", "{{.Names}}"]);
+        Ok(running.ok().then(|| running.text.split_whitespace().next().map(str::to_owned)).flatten())
+    })
+    .await;
+    let inspected = docker_blocking(&["inspect", "-f", "{{json .NetworkSettings.Networks}}", &container]);
+    assert!(inspected.ok(), "{}", inspected.text);
+    let networks: serde_json::Map<String, Value> = serde_json::from_str(inspected.text.trim()).unwrap();
+    let network = format!("{container}-net");
+    assert_eq!(networks.keys().collect::<Vec<_>>(), [&network], "its run's network and no other");
+    let aliases = &networks[&network]["Aliases"];
+    assert!(aliases.as_array().is_some_and(|a| a.contains(&json!("agent"))), "{aliases}");
+    let format = concat!(
+        r#"{{.Internal}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}} "#,
+        r#"{{index .Labels "cicada.agent-run"}}"#,
+    );
+    let flags = docker_blocking(&["network", "inspect", "-f", format, &network]);
+    assert_eq!(flags.text.trim(), "true isolated e2e.agent-run/no-way-out");
+
+    let end = node.end(&run).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
+    assert_eq!(end.result, Some(json!({"connect": "failed"})), "no route out");
     no_container_left().await;
     node.stop().await;
 }
@@ -205,8 +248,8 @@ async fn a_cancelled_run_stops_and_removes_its_container() {
     node.stop().await;
 }
 
-/// Scenario: The Claude Code image. `claude --version` runs through a run, as the image's user, on no network, and the
-/// transcript in the run's outputs shows the pinned version.
+/// Scenario: The Claude Code image. `claude --version` runs through a run, as the image's user, on its run's network,
+/// and the transcript in the run's outputs shows the pinned version.
 async fn claude_code_runs_in_its_image() {
     let node = Node::start().await;
     let run = node.run("claude", "claude-code", &["claude", "--version"], None).await;
