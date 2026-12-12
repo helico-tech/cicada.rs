@@ -30,7 +30,7 @@ already raised it, leave it, but regenerate the contract snapshots (`CICADA_UPDA
   address on the egress network (from a probe container on it), and finds the door's `204` in the outputs and nothing
   of the run left after. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's
   filter) on this Mac's Docker.
-- [ ] 6. **Changelog, handoff and finishing checks.** `Added` entries and a **Breaking** line only if `Runs` or
+- [x] 6. **Changelog, handoff and finishing checks.** `Added` entries and a **Breaking** line only if `Runs` or
   `RunEnd` broke. `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate
   sandbox-door-container --strict`; the E2E class `AgentRunDockerTest`. Commit.

@@ -142,4 +142,8 @@ None.
 
 ## Status
 
-Base: `main` at `b584c819`. Checks: see the build report. All the text above is proposed; none is written.
+Base: `main` at `b584c819`. Checks: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+warnings`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D warnings`; `cargo test --workspace` with
+PostgreSQL (5073 passed, 0 failed); `cargo test -p cicada-agents --all-features` (118 passed);
+`bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-door-container --strict`; the E2E class
+`AgentRunDockerTest` on Docker 29 (8 steps passed). All the text above is proposed; none is written.
