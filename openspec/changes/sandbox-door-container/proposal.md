@@ -8,33 +8,25 @@ with a route out, holding the real key the agent never sees (ADR 0097, part 7). 
 
 ## What Changes
 
-- An image target `door`, with the CA certificates the door needs to check the upstream and the shell tools
-  `secret_files` needs.
+- The image target `door` and the `--listen` name are `sandbox-door-image`'s, split off after design review 4.
 - The catalog's LLM section and `SecretStore` are `sandbox-door-catalog`'s, split off after design review 2.
-- The run starts the door before the agent, on the run's network (alias `door`) and the catalog's egress network,
-  with `door.json` and the key as secret files and a random run token; the door listens only on its address on the
-  run's network. The run stops the door after the agent, waiting longer than the door's 5 seconds and its last write.
+- The run starts the door before the agent, on the run's network (alias `door`) and the catalog's egress network, with
+  `door.json` and the key as secret files and a random run token. The run stops the door after the agent, waiting longer
+  than the door's 5 seconds and its last write.
 - A run spec that asks for Claude Code gets the door; a `command` run gets none.
 
 ## Decided
 
-In `design.md`, in the change loop: the door resolves its alias `door` at start and binds its addresses there; the
-door's container has its own prefix; the run reads the secret before any container. The catalog's LLM section and its
-refusals, and the catalog findings of `sandbox-door`'s reviews, are `sandbox-door-catalog`'s.
-
-## Findings to take
-
-From the design reviews of `sandbox-door` (2026-12-12): the door's default `--listen 0.0.0.0:8080` serves every network
-of its container; the run token is meant to work only on the run's network. From the build of `sandbox-door`: the door
-checks the upstream's certificate against the system's roots, so its image needs CA certificates (the `sandbox` target
-is `FROM scratch`).
+In `design.md`, in the change loop: the door's container has its own prefix; the run reads the secret before any
+container. The catalog's LLM section and its refusals, and the catalog findings of `sandbox-door`'s reviews, are
+`sandbox-door-catalog`'s.
 
 ## Order
 
-After `sandbox-door-catalog`. Before `sandbox-door-llm`.
+After `sandbox-door-image`. Before `sandbox-door-llm`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-sandbox, cicada-e2e.
+Crates: cicada-agents, cicada-e2e.
 
-A new image target and a new container type. The docs handoff carries the door's type for the agents guide.
+A new container type. The docs handoff carries the door's type for the agents guide.

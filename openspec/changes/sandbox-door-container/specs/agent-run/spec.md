@@ -52,8 +52,13 @@ door.
 
 #### Scenario: A command run
 
-- **WHEN** a `command` run starts
+- **WHEN** a `command` run starts, also under a host's own policy that answers an LLM section for it
 - **THEN** no door is created
+
+#### Scenario: The same token on every turn
+
+- **WHEN** a `claudeCode` run's flow runs again after its `secret` step
+- **THEN** it reads the run token that step saved, and the door's request holds that token
 
 #### Scenario: The door's own prefix
 
@@ -64,10 +69,9 @@ door.
 
 ### Requirement: A run answers once with how its agent container ended
 
-An agent run SHALL check its spec with the policy, run its agent container on its own network as its child (and, for a `claudeCode` run, its door
-before it), and answer once
-with a `RunEnd` whose outcome follows the container's end, the runner's `end.json` and the result checked again on the
-node.
+An agent run SHALL check its spec with the policy, run its agent container on its own network as its child (and, for a
+`claudeCode` run, its door before it), and answer once with a `RunEnd` whose outcome follows the container's end, the
+runner's `end.json` and the result checked again on the node.
 
 #### Scenario: A completed command run
 
