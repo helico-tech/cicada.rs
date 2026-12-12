@@ -57,6 +57,10 @@ from a `seq` as Server-Sent Events that resume. Version: the batch's unreleased 
   agent (tool answers, web pages), so a page shows it as plain text; the live path is fast only when the browser's
   node runs the container, and with placement on worker nodes a viewer waits about two intervals. The `cicada-agents`
   rows of `docs/architecture.md` and of the `AGENTS.md` map gain the router and `axum` (round 2, note 5).
+- From `agent-transcripts`' code review, for the same handoff: "six errors in a row" counts until a read of the output
+  store or a followed line succeeds, so separate hiccups on a quiet run add up; a run that timed out may show `done`
+  before the last of its log is stored, so a viewer then gets the stored log without its tail and reads it whole when
+  it connects again; a viewer after the end reads the whole `/out/transcript.jsonl` into memory.
 
 ## Design review
 
