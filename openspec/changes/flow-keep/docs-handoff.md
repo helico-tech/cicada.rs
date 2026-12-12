@@ -70,12 +70,18 @@ impl Flow for Report {
 (Compiled as the doc example of `Flow::keep` in `crates/cicada-actors/src/flow.rs`; the tests are in
 `crates/cicada-actors/tests/flow_keep.rs`.)
 
-Which runs remove themselves: a run started by a host or an actor. A run that a flow requested (`request_flow`) never
-does: it goes with its caller, or, created independent, stays until deleted. A changed keep affects only runs that end
-afterwards; `removes_at` keeps the time saved at the end. Runs that ended before 0.35.0, and a run whose `Remove` was
-purged, stay: delete them once, for example by listing the type's runs with `ActorSystem::list_actors_with_state`
-(prefix: the flow's type name), keeping those whose `status` is `done`, `cancelled` or `failed`, and calling
-`delete_actor` (or `cicada delete actor`) for each.
+Which runs remove themselves when their flow has a keep: a run started by a host (`FlowRun::start`, `start_in`, a
+plain `Continue`), a run with an actor caller (`FlowMsg::start` with an actor route, and `FlowRun::start_child_in`
+included), and a child a flow started with a plain `send(Target::child(..), ..)`, which has no reply route. Any later
+send to such a run after its removal fails the sender's commit. A run that a flow requested (`request_flow`, a flow's
+reply route) never removes itself: it goes with its caller, or, created independent, stays until deleted. A changed
+keep affects only runs that end afterwards; `removes_at` keeps the time saved at the end. Runs that ended before
+0.35.0, and a run whose `Remove` was purged, stay: delete them once, for example by listing the type's runs with
+`ActorSystem::list_actors_with_state` (prefix: the flow's type name), keeping those whose `status` is `done`,
+`cancelled` or `failed`, skipping every run whose saved `reply` route belongs to a flow (`reply.run` is set), and
+calling `delete_actor` (or `cicada delete actor`) for each. Never delete such a run: its caller's cleanup may still
+send it `Cancel` through `cancel_flow`, and a send to a deleted child fails the caller's commit, so the caller stays
+cancelling for good.
 **Caveats.** The children of a removed run go at once, without their cleanup: a run cancels or waits for what it
 started before it ends. A removed run's key starts a new run whose step keys repeat the old ones: a caller that may ask
 twice with one key after the keep remembers what it asked, or never repeats a key. `Remove` sent by hand does nothing
