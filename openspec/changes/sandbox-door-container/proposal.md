@@ -19,10 +19,10 @@ with a route out, holding the real key the agent never sees (ADR 0097, part 7). 
   run's network. The run stops the door after the agent, waiting longer than the door's 5 seconds and its last write.
 - A run spec that asks for Claude Code gets the door; a `command` run gets none.
 
-## To decide
+## Decided
 
-- How the door finds its address on the run's network (its alias resolved at start, or an address the run gives).
-- What a catalog without an LLM section does with a Claude Code run: refuse it, or run it without the door.
+In `design.md`, in the change loop: the door resolves its alias `door` at start and binds that address; a Claude Code
+run under a catalog without an LLM section is refused.
 
 ## Findings to take
 
