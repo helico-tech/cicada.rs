@@ -19,7 +19,9 @@ The agent image also gains the door's own target, and `cicada-sandbox door --lis
 listens on the run's network only. The agents' catalog gains an LLM section, what each Claude Code run's door needs (its
 image, the upstream, the models' prices, the betas and the budget), checked by the door's own rules when the catalog
 loads and carried to the run; the real key comes from a new `SecretStore`, such as `FolderSecrets` for Docker's and
-Kubernetes' secret folders.
+Kubernetes' secret folders. Each Claude Code run now starts its door in a container of its own before its agent, on the
+run's network as `door` and on the catalog's egress network, with its config and the real key as secret files, and
+stops and removes it after the agent; the agent does not use it yet.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -27,7 +29,10 @@ Docker's message. Each running run holds one bridge network, so Docker's default
 bound the runs one daemon runs at once unless the operator widens them. The agent run and container types' version
 rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
 (`CICADA_UPDATE_CONTRACTS=true`). A Claude Code run is refused without an LLM section (`llm.missing`): give the catalog
-its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`.
+its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`. A host of Claude Code runs hosts
+`runs.door()` beside `runs.containers()`, and gives every node that hosts either the run or the door type its secret
+store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
+without the door type each such run waits 2 minutes for a door that never ends.
 
 ### Changed
 
@@ -105,6 +110,46 @@ its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new
   and outside the feature `door`, with the `url` crate for the URL, so the node checks its catalog by the door's rules.
   `decimal` refuses a value that is NaN or infinite ("is not a number") or negative ("is negative") by name, and the
   door's check of its prices gives the same messages.
+
+- `cicada-agents`: the door's container (ADR 0097, part 7), `DoorContainer`, a container job whose request,
+  `DoorRequest`, holds the run's network, the run token, the run's `ResolvedLlm` and its time limit, never the key. Its
+  type is the new `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door`, joined at compile time (a compile
+  error past 128 bytes: then set it), at the version `R::VERSION` plus `AGENTS_VERSION`. `AgentRuns::door()` gives its
+  actor type with the settings of the runs' containers, the prefix followed by `door-` (`agent-door-<id>`, keyed by the
+  run's container id), so an `OrphanWatch` or a `LogArchiver` of the agents' prefix never takes a door, and a stop
+  grace of at least 10 seconds; it has no output store. The container runs the section's image as user 10001, on the
+  run's network as `door` and on the egress network, both attached at its create, with the section's door limits,
+  hardened as the agent's, its timeout the run's time limit plus `END_ROOM`; its inputs are `/in/door.json` (`keyFile`
+  `key`) and `/in/key` as secret files on a tmpfs `/in` owned by 10001, the key read from the secret store at each
+  create, so it is in no state, journal or log. A missing egress network fails its create like any runtime error the
+  runtime does not class, retried until the door ends `failed`. Covered in `tests/run.rs` by
+  `a_claude_code_run_starts_its_door_before_its_agent`, `the_door_type_defaults_to_the_runs_type_with_door`,
+  `an_orphan_watch_of_the_agents_does_not_report_a_door` and the contract snapshot `test.agent-run.door.json`.
+- `cicada-agents`: a `claudeCode` run with an LLM section has a door. `AgentRuns::with_secrets(store)` gives the runs
+  their `SecretStore`. Right after its check, the run's new step `secret` reads the section's `keySecret` once without
+  keeping it and saves a random run token, so every turn and the door's request have the same one; no store, no such
+  secret, or the store's error ends the run `notStarted` with the new `EndReason::Door` and a message naming the secret
+  and the error, before any pool is asked and with no container. After the pools, `door` creates and starts the door
+  as the run's child, pinned to the place's node like the agent, without waiting for it to be up. After the agent's
+  end, on `noEnd` and on cancel, the run stops the door (`doorStop`), waits at most 2 minutes for its end (`doorEnd`;
+  past it the run goes on and logs one warning) and removes it after the agent (`doorRemove`); a cancel between `door`
+  and `start` stops and removes the door. A door that ended by itself (`exited`, `failed` or `timedOut`) makes a run
+  whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with the door's `code`,
+  `kind`, `message` and `logTail` and the agent's `outputs`, `usage`, `session`, `model`, `lastSeq` and `changes`; a
+  `noEnd` keeps its reason. A `command` run never has a door, whatever a host's policy answers, nor a run set up before
+  0.37.0 (its saved `setup` has no `door`) or one whose saved check has no section. The run's contract changes with
+  `EndReason`; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `the_door_is_stopped_after_the_agent_and_both_are_removed`, `a_missing_secret_ends_the_run_before_its_pools`,
+  `a_run_replayed_after_its_secret_step_keeps_its_token`,
+  `a_run_set_up_before_the_upgrade_or_checked_without_a_section_has_no_door`, `a_command_run_has_no_door`,
+  `a_cancel_before_the_agent_stops_and_removes_the_door`, `a_cancelled_run_stops_and_removes_its_door_too`,
+  `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_door_that_does_not_end_is_removed_and_the_run_answers`
+  and `a_door_that_ends_by_itself_fails_a_run_that_did_not_complete`, and the unit test of the same name in `end.rs`.
+- `e2e`: the suite builds the `door` target as `cicada-rs-e2e-agent:door` and the test image `e2e/images/fake-claude`,
+  the `claude-code` image whose `claude` asks `door:8080/ready`, as `cicada-rs-e2e-agent:fake-claude`. The step
+  `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` makes the egress network with the
+  suite's label, runs a Claude Code run of the fake, finds the door on the run's network as `door` and on the egress
+  network, not answering on its address there, and the door's `204` in the run's outputs, and nothing of the run left.
 
 ## 0.36.3 — 2026-12-12
 
