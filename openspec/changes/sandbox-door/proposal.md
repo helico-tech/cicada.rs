@@ -11,16 +11,16 @@ side.
 ## What Changes
 
 - `cicada-sandbox door`: it reads its config and the real key from files, answers `GET /ready`, and serves the
-  Anthropic messages and token-counting endpoints behind the run token: it swaps in the key, keeps the response
-  streaming, counts the usage, and refuses the next request once the run's cost budget is spent.
-- It refuses another endpoint, a model the config does not list, a top-level field it does not know, a server-side
-  tool the config does not name, any MCP server (`sandbox-door-mcp` adds them), and content the API would fetch from
-  outside or from the organisation's files.
-- It writes its usage and refusals to `/out/usage.json`, for the run to read.
+  Anthropic messages and token-counting endpoints behind the run token: it swaps in the key and keeps the response
+  streaming. What it costs (the usage, the budget, `/out/usage.json`) is `sandbox-door-budget`, split off after
+  design review 8.
+- It refuses another endpoint, a model the config does not list, a top-level field, message key, block type or block
+  key it does not know, a server-side tool the config does not name, any MCP server (`sandbox-door-mcp` adds the
+  door's own), and content the API would fetch from outside or from the organisation's files.
 
 ## Order
 
-After `projection-remove`. Before `sandbox-door-llm`.
+After `projection-remove`. Before `sandbox-door-budget`.
 
 ## Impact
 

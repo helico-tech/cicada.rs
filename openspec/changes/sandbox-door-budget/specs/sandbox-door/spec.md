@@ -1,0 +1,73 @@
+## ADDED Requirements
+
+### Requirement: The door counts every answer it sent for
+
+The door SHALL count each upstream answer's usage and cost to its end, whether or not its client stays, and SHALL
+count an answer that does not complete at its `max_tokens` of output.
+
+#### Scenario: A streamed response
+
+- **WHEN** the upstream streams a message in ten pieces with 100 input and 50 output tokens
+- **THEN** the usage file counts 100 input and 50 output tokens
+
+#### Scenario: A client that goes away
+
+- **WHEN** the client drops a stream before its last `message_delta`
+- **THEN** the door reads the upstream to its end and the usage file counts its real usage
+
+#### Scenario: A client that hangs up before the headers
+
+- **WHEN** a client sends a request without `stream` and hangs up before the answer's headers
+- **THEN** the door still reads and counts the answer, and holds the request's place until then
+
+#### Scenario: A cut stream
+
+- **WHEN** the upstream sends `message_start` with 1,000 input tokens, then an SSE `error` event or ends without
+  `message_stop`
+- **THEN** the usage file counts 1,000 input tokens and the request's `max_tokens` as output
+
+#### Scenario: A connection reset after the request went out
+
+- **WHEN** the upstream resets the connection after the door sent a request without `stream`, before any answer
+- **THEN** the client gets 502, and the usage file counts the model's `contextTokens` as input and the request's
+  `max_tokens` as output
+
+#### Scenario: Failures that cost nothing
+
+- **WHEN** the upstream refuses the connection, answers 529, or sends an SSE `error` before `message_start`
+- **THEN** the usage file counts no cost for that request
+
+### Requirement: The door keeps to the budget
+
+The door SHALL take at most 8 requests at once, SHALL refuse a request that takes its place once the cost reaches the
+budget, and SHALL not cut an answer under way for the budget.
+
+#### Scenario: The budget is spent
+
+- **WHEN** a response brings the cost to the budget
+- **THEN** the next request answers 403 without reaching the upstream, and the usage file says `budgetExceeded`
+
+#### Scenario: A request that waited for a place
+
+- **WHEN** 8 requests are under way, a 9th waits for a place, and the budget is spent before it gets one
+- **THEN** the 9th answers 403 without reaching the upstream
+
+#### Scenario: A response under way at the budget
+
+- **WHEN** a response under way would bring the cost past the budget
+- **THEN** it ends whole, the cost passes the budget by its output, the next request answers 403, and only then
+  does the usage file say `budgetExceeded`
+
+### Requirement: The door writes its usage
+
+The door SHALL write `/out/usage.json` before it is ready, after each counted answer and refusal, and at SIGTERM.
+
+#### Scenario: An output folder that cannot be written
+
+- **WHEN** `/out` cannot be written
+- **THEN** the door exits 2 before `GET /ready` answers
+
+#### Scenario: SIGTERM
+
+- **WHEN** the door gets SIGTERM with one response under way
+- **THEN** it stops accepting, waits up to 5 seconds, writes the usage file and exits 0

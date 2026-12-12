@@ -46,7 +46,7 @@ run token is meant to work only on the run's network (ADR 0097), so this change 
 
 ## Order
 
-After `sandbox-door`. Before `sandbox-door-egress`.
+After `sandbox-door-budget`. Before `sandbox-door-egress`.
 
 ## Impact
 

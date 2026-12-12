@@ -18,7 +18,7 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 ### Requirement: The door lets through only what the run may use
 
 The door SHALL refuse, on both endpoints, a path other than messages and token counting, a model without a price, a
-top-level field, a message key, a beta or a content block type outside its lists, a tool of a server type its config does not allow,
+top-level field, a message key, a beta, a content block type or a block key outside its lists, a tool of a server type its config does not allow,
 a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and
 SHALL forward the body it checked.
 
@@ -68,6 +68,11 @@ SHALL forward the body it checked.
 - **WHEN** a message holds a key other than `role` and `content`
 - **THEN** the door answers 403 naming the key, and sends nothing upstream
 
+#### Scenario: A block key outside its type's list
+
+- **WHEN** a `text` block holds a key its type does not allow
+- **THEN** the door answers 403 naming the key, and sends nothing upstream
+
 #### Scenario: A schema with a field named source
 
 - **WHEN** a tool's `input_schema` has a property `source` of type `object`
@@ -83,59 +88,25 @@ SHALL forward the body it checked.
 - **WHEN** a request goes to `/v1/files`
 - **THEN** the door answers 404
 
-### Requirement: The door streams, counts and keeps to the budget
+### Requirement: The door passes the answer through
 
-The door SHALL pass a response through as it streams, count its usage and cost, refuse a request once the cost of
-the finished responses and the input of those under way reach the budget, never cut a response under way, and write
-its usage to `/out/usage.json`.
+The door SHALL pass an answer through as it streams, and SHALL answer 502 with an `api_error` body when the upstream
+cannot be reached or fails before its answer's headers.
 
 #### Scenario: A streamed response
 
-- **WHEN** the upstream streams a message in ten pieces with 100 input and 50 output tokens
-- **THEN** the client gets the pieces as they come, and the usage file counts 100 input and 50 output tokens
-
-#### Scenario: A client that goes away
-
-- **WHEN** the client drops a stream before its last `message_delta`
-- **THEN** the door reads the upstream to its end and the usage file counts its real usage
-
-#### Scenario: The budget is spent
-
-- **WHEN** a response brings the cost to the budget
-- **THEN** the next request answers 403 without reaching the upstream, and the usage file says `budgetExceeded`
-
-#### Scenario: A cut stream
-
-- **WHEN** the upstream sends `message_start` with 1,000 input tokens, then an SSE `error` event or ends without
-  `message_stop`
-- **THEN** the usage file counts 1,000 input tokens and the request's `max_tokens` as output
-
-#### Scenario: A connection reset after the request went out
-
-- **WHEN** the upstream resets the connection after the door sent a request without `stream`, before any answer
-- **THEN** the client gets 502, and the usage file counts the model's `contextTokens` as input and the request's
-  `max_tokens` as output
+- **WHEN** the upstream streams a message in ten pieces
+- **THEN** the client gets the pieces as they come
 
 #### Scenario: An upstream that cannot be reached
 
 - **WHEN** the upstream refuses the connection
-- **THEN** the client gets 502 with an `api_error` body, and the usage file counts no cost
-
-#### Scenario: A request that waited for a place
-
-- **WHEN** 8 requests are under way, a 9th waits for a place, and the budget is spent before it gets one
-- **THEN** the 9th answers 403 without reaching the upstream
-
-#### Scenario: A response under way at the budget
-
-- **WHEN** a response under way would bring the cost past the budget
-- **THEN** it ends whole, the cost passes the budget by its output, the next request answers 403, and only then
-  does the usage file say `budgetExceeded`
+- **THEN** the client gets 502 with an `api_error` body
 
 ### Requirement: The door starts and stops cleanly
 
-The door SHALL answer `GET /ready` only once its config, key and `/out` are usable, SHALL exit 2 before listening on bad
-input, and SHALL write its usage file and exit 0 on SIGTERM.
+The door SHALL answer `GET /ready` only once it listens with its config and key read, SHALL exit 2 before listening on
+bad input, and SHALL exit 0 on SIGTERM after the requests under way.
 
 #### Scenario: Ready
 
@@ -144,15 +115,11 @@ input, and SHALL write its usage file and exit 0 on SIGTERM.
 
 #### Scenario: A bad config
 
-- **WHEN** `door.json` has an unknown field, no price at all, or a price without `contextTokens`
+- **WHEN** `door.json` has an unknown field, no model in `prices`, a price without `contextTokens`, or an empty
+  token
 - **THEN** the door exits 2 with the cause on stderr and never listens
-
-#### Scenario: An output folder that cannot be written
-
-- **WHEN** `/out` cannot be written
-- **THEN** the door exits 2 before `GET /ready` answers
 
 #### Scenario: SIGTERM
 
 - **WHEN** the door gets SIGTERM with one response under way
-- **THEN** it stops accepting, waits up to 5 seconds, writes the usage file and exits 0
+- **THEN** it stops accepting, waits up to 5 seconds and exits 0
