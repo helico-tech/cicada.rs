@@ -9,8 +9,46 @@ moves: a correction is a new version.
 
 ## 0.37.0 — unreleased
 
-The agent image gains the door's own target, and `cicada-sandbox door --listen` takes a host name, so the door
+Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
+having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. Nothing else is on
+it yet, so the agent still reaches no host. A container job can now own networks: the container actor ensures them
+before it creates the container and removes them after it, the last container of a shared network removing it, through
+the new required `ContainerRuntime::remove_network`.
+
+The agent image also gains the door's own target, and `cicada-sandbox door --listen` takes a host name, so the door
 listens on the run's network only.
+
+**BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
+need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
+Docker's message. Each running run holds one bridge network, so Docker's default address pools, about 30 networks,
+bound the runs one daemon runs at once unless the operator widens them. The agent run and container types' version
+rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
+(`CICADA_UPDATE_CONTRACTS=true`).
+
+### Changed
+
+- **BREAKING** `cicada-containers`: `ContainerRuntime` gains the required `remove_network(name)`, which removes the
+  network named exactly `name` and answers `NetworkRemoval::Removed`, `Absent` when there is none, or `InUse`, keeping
+  it, while a running container is attached; a created or exited container keeps no network, as on Docker. The Docker
+  backend inspects the name and deletes the id it found, so an id or a prefix of one removes nothing; Docker's 403 and
+  409 for active endpoints are `InUse`. `FakeRuntime` implements it, with `Method::RemoveNetwork` and
+  `Call::RemoveNetwork`. A host's own runtime adds it; no default, as one that removes nothing would leave a network
+  behind for each container of a job that has one. Covered by the fake's `remove_network_…` tests and the step
+  `remove_network_keeps_one_in_use_and_never_takes_an_id_prefix` of `ContainerDockerTest`.
+- `cicada-containers`: Docker's answer to `ensure_network` when its address pools are used up (400 `all predefined
+  address pools have been fully subnetted` on Docker 25 and later, checked on Docker 29; 404 `could not find an
+  available, non-overlapping IPv4 address pool` before) is `Conflict`, so a container job ends at once instead of
+  retrying. Covered by `used_up_address_pools_are_a_conflict`.
+- **BREAKING** `cicada-agents`: an agent container joins its run's own network, `<container name>-net`, `internal` and
+  `isolated`, with the alias `agent` and the label `cicada.agent-run` (`RUN_LABEL`) set to the run's address, instead
+  of having no network; the network is removed with the container, at the run's end and on cancel. `ContainerRequest`
+  gains `network: Option<RunNetwork>` (`name`, `run`), written only when set: a container request saved before 0.37.0
+  has none and keeps no network, and no network is ensured or removed for it. `AGENTS_VERSION` is 3, so both agent
+  types' versions rise. A network left behind is the operator's to prune: `docker network prune --filter
+  label=cicada.agent-run`. Covered in `tests/run.rs` by `the_container_is_a_hardened_child_with_the_runs_inputs`,
+  `the_runs_network_is_internal_isolated_labelled_and_ensured_before_the_create` and
+  `a_request_saved_without_a_network_keeps_none`, and by the step `a_run_has_no_way_out_and_its_network_goes_with_it`
+  of `AgentRunDockerTest`, whose TCP connect to a public address fails.
 
 ### Added
 
@@ -23,6 +61,18 @@ listens on the run's network only.
   upstream and the `/bin/sh`, `dd` and `chmod` secret files need, the static `cicada-sandbox`, user 10001 and an `/out`
   it owns; its entry point is `cicada-sandbox door --in /in --out /out --listen door:8080`, so the door answers only on
   the network where the name `door` is its alias. No run starts it yet.
+- `cicada-containers`: `ContainerJob::networks(&request) -> Vec<NetworkSpec>`, none by default: the networks the
+  container actor owns for a container. It ensures each in its create step, after the spec and inputs are built and
+  before the create, again when the step runs again; an `Unsupported`, `InvalidSpec` or `Conflict` ends the container
+  `failed` as `notStarted` at once with the runtime's message, and any other error counts and backs off. After `Remove`
+  removed the container it removes each: `InUse` and `Absent` are no errors, so the last container of a shared network
+  removes it. The container's removal keeps trying as before; once it is gone a network's removal counts its errors
+  from 0 and, at `max_errors`, logs a warning naming the network and ends `Removed`. The actor's messages and state do
+  not change, so `CONTAINER_VERSION` stays 0; a host that gives networks raises its own `VERSION` with its request.
+  Covered by the network tests of `tests/actor.rs` and `a_network_removal_that_keeps_failing_logs_one_warning_naming_it`
+  of `tests/warnings.rs`.
+- `e2e`: the suite's teardown and the agent class's hooks remove the networks named `cicada-rs-e2e-agent-*` too
+  (`remove_agent_leftovers`, `agent_networks`).
 
 ## 0.36.3 — 2026-12-12
 

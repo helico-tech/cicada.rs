@@ -29,7 +29,7 @@ Normal lane. Version: 0.37.0, as this change is **BREAKING**: start a `## 0.37.0
   `AgentRunDockerTest`: during a command run its container is attached to its run's network and no other, a TCP
   connect to a public address with a short time-out fails, and after the run the network is gone. Verify:
   `CICADA_E2E=1 cargo test -p cicada-e2e agent_run -- --nocapture` (or the class's filter) on this Mac's Docker.
-- [ ] 5. **Changelog, handoff and finishing checks.** The 0.37.0 section as above. `docs-handoff.md` as the Breakage
+- [x] 5. **Changelog, handoff and finishing checks.** The 0.37.0 section as above. `docs-handoff.md` as the Breakage
   section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p
   cicada-containers --all-targets --all-features -- -D warnings`; `cargo test --workspace`; `bash
   scripts/ci/feature-builds.sh`; `openspec validate sandbox-network --strict`; the E2E class `AgentRunDockerTest`.
