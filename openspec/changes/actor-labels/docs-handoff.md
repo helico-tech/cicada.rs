@@ -144,5 +144,9 @@ the changed structs.
 
 ## Status
 
-Checks run on this branch are listed in the builder's report. All prose above is proposed text; no protected file was
-edited.
+Passed on this branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets` (with and without
+`--all-features`, `-D warnings`); `cargo test --workspace` with `CICADA_PG_URL` (4438 passed, 0 failed);
+`cargo test -p cicada-examples --doc`, `--test docs` and `--test skill`; `cargo test -p cicada --test fixtures`;
+`cargo test -p cicada-conformance --test app_worker`; the E2E classes `ClusterApiTest` (11 passed) and
+`SampleExecutorTest` (7 passed); `openspec validate actor-labels --strict`. Generated and committed:
+`docs/openapi.json`, `docs/reference/cli.md`. All prose above is proposed text; no protected file was edited.
