@@ -13,7 +13,7 @@ resync of the actor feed, without `id` or replay. A stream SHALL end when the pr
 
 #### Scenario: A deleted source
 
-- **WHEN** a source actor is deleted
+- **WHEN** a source actor is deleted, whether or not the runner's own version is the one reads serve
 - **THEN** the stream sends `changed` with its address, and a read after it holds none of its rows
 
 #### Scenario: A version that builds beside the served one
@@ -35,6 +35,18 @@ resync of the actor feed, without `id` or replay. A stream SHALL end when the pr
 
 - **WHEN** another node completes the version this node's runner builds
 - **THEN** the stream sends `resync` after this node's next scan, within 60 seconds
+
+#### Scenario: Another version becomes the served one
+
+- **WHEN** no version was complete, and another node completes a lower version during this node's first build
+- **THEN** the stream sends `resync` after this node's next scan, and sends no `changed` for this node's writes after
+  it
+
+#### Scenario: A name the node does not declare
+
+- **WHEN** a client asks for the changes of a projection the node does not declare
+- **THEN** the answer is 404 with the problem type `no-such-projection` before any stream, and the client answers
+  `None`
 
 #### Scenario: A store error
 

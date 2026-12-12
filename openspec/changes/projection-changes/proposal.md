@@ -35,4 +35,4 @@ After `projection-api`. Before `projection-remove`.
 
 Crates: cicada, cicada-axum, cicada-client.
 
-An additive route in `docs/openapi.json` and ADR 0102's HTTP part. The HTTP guide through the handoff.
+An additive route in `docs/openapi.json`; ADR 0102 names the stream already. The HTTP guide through the handoff.

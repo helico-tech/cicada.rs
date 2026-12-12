@@ -26,6 +26,27 @@ projections the serving node declares, and 404 for any other name.
 - **WHEN** a client asks for the next page with a cursor after a new version completed
 - **THEN** the answer is 409 with the problem type `projection-version-changed`
 
+#### Scenario: A filter without a value
+
+- **WHEN** a client asks with `filter=repo`
+- **THEN** the answer is 400
+
+#### Scenario: The client and a missing projection
+
+- **WHEN** the client reads the rows of a projection that the server does not declare, and then of one on a server
+  without the projection routes
+- **THEN** the first answers `None` and the second fails with the server's `not-found`
+
+#### Scenario: Paging through a new version
+
+- **WHEN** `cicada get rows NAME --all` meets a `409` on its second page
+- **THEN** the command fails, saying the projection changed versions and to run it again
+
+#### Scenario: The served version in the list
+
+- **WHEN** a node builds version 2 while version 1 is complete
+- **THEN** `GET /projections` says `version` 2, `servedVersion` 1 and `state` `building`
+
 #### Scenario: A name the node does not declare
 
 - **WHEN** a client asks for a projection the serving node does not declare
