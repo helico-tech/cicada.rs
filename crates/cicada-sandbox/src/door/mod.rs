@@ -53,7 +53,7 @@ mod server;
 mod usage;
 
 #[cfg(feature = "door")]
-pub use server::{Door, ServeError, serve};
+pub use server::{Door, ServeError, serve, serve_all};
 pub use usage::{DoorUsage, ModelUsage, USAGE_FILE};
 
 /// The name of the door's config in its input folder.

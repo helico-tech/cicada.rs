@@ -265,6 +265,16 @@ pub async fn serve(
     output: PathBuf,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<DoorUsage, ServeError> {
+    serve_all(door, vec![listener], output, shutdown).await
+}
+
+/// [`serve`] on every listener of `listeners` at once, as the binary does on each address its `--listen` name gives.
+pub async fn serve_all(
+    door: Door,
+    listeners: Vec<TcpListener>,
+    output: PathBuf,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<DoorUsage, ServeError> {
     let usage = DoorUsage::new();
     write_usage(&output, &usage)
         .await
@@ -278,7 +288,7 @@ pub async fn serve(
     let writer = tokio::spawn(write_changes(changes, writes_end, output.clone()));
     let router = Router::new().fallback(handle).with_state(run.clone());
     let (graceful, stopped) = oneshot::channel::<()>();
-    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+    let server = axum::serve(Listeners { listeners, next: 0 }, router).with_graceful_shutdown(async move {
         let _ = stopped.await;
     });
     let mut server = std::pin::pin!(server.into_future());
@@ -313,6 +323,54 @@ pub async fn serve(
     match served {
         Some(Err(error)) => Err(ServeError::Server(error)),
         _ => Ok(usage),
+    }
+}
+
+/// Several listeners as one: the next connection of any of them, each asked first in turn.
+struct Listeners {
+    listeners: Vec<TcpListener>,
+    next: usize,
+}
+
+impl axum::serve::Listener for Listeners {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let accepted = std::future::poll_fn(|context| {
+                let count = self.listeners.len();
+                for offset in 0..count {
+                    let index = (self.next + offset) % count;
+                    if let Poll::Ready(accepted) = self.listeners[index].poll_accept(context) {
+                        self.next = (index + 1) % count;
+                        return Poll::Ready(accepted);
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+            match accepted {
+                Ok(accepted) => return accepted,
+                // As axum's own listener: a connection that failed is skipped; another error, as too many open files,
+                // waits a second.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                    ) => {}
+                Err(error) => {
+                    eprintln!("cicada-sandbox door: cannot accept a connection: {error}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.listeners.first().ok_or_else(|| io::Error::other("no listener"))?.local_addr()
     }
 }
 

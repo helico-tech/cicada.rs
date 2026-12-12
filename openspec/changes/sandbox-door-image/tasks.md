@@ -4,7 +4,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 `sandbox-network` landed; add to its section). Follow `design.md`; the specs are `specs/sandbox-door` and
 `specs/agent-image`.
 
-- [ ] 1. **`--listen` takes a name.** Decision 2: resolve the host name once at start, bind every address it gives,
+- [x] 1. **`--listen` takes a name.** Decision 2: resolve the host name once at start, bind every address it gives,
   exit 2 before `/ready` when it does not resolve or an address cannot be bound. Verify: the scenarios "A name of its
   own" and "A name it cannot use" in `crates/cicada-sandbox/tests/door.rs`, as the design's Tests say.
 - [ ] 2. **The image target `door`.** Decision 1, in `images/agent/Dockerfile`, with the alpine base pinned by digest.

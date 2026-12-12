@@ -1516,6 +1516,46 @@ fn a_port_in_use_exits_2() {
     assert!(stderr.contains("cannot listen"), "{stderr}");
 }
 
+/// A port free on every address `localhost` gives, and those addresses.
+fn free_localhost_port() -> (u16, Vec<SocketAddr>) {
+    use std::net::ToSocketAddrs;
+    loop {
+        let port = free_address().port();
+        let mut addresses: Vec<SocketAddr> = ("localhost", port).to_socket_addrs().unwrap().collect();
+        addresses.sort();
+        addresses.dedup();
+        if addresses.iter().all(|address| std::net::TcpListener::bind(address).is_ok()) {
+            return (port, addresses);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_binds_every_address_it_gives() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    let (port, addresses) = free_localhost_port();
+    let child = start_door(input.path(), &format!("localhost:{port}"));
+    for address in &addresses {
+        wait_ready(*address).await;
+    }
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{addresses:?}: {stderr}");
+}
+
+#[test]
+fn a_name_it_cannot_use_exits_2() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    // `.invalid` never resolves (RFC 6761); 192.0.2.1 (TEST-NET-1) is no address of this host.
+    for listen in ["door.invalid:8080", "192.0.2.1:8080"] {
+        let (code, stderr) = wait_end(start_door(input.path(), listen), Duration::from_secs(30));
+        assert_eq!(code, Some(2), "{listen}: {stderr}");
+        assert!(stderr.contains(&format!("cannot listen on {listen}: ")), "{listen}: {stderr}");
+    }
+}
+
 fn sigterm(child: &Child) {
     let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();

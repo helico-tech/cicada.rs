@@ -44,9 +44,9 @@ enum Commands {
         work: PathBuf,
     },
     /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile, within
-    /// its budget, and keeps what it spent in <out>/usage.json. Exits 2 before it is ready on bad input, a port it
-    /// cannot bind or an <out> it cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be written, 6 when
-    /// it cannot start otherwise.
+    /// its budget, and keeps what it spent in <out>/usage.json. Exits 2 before it is ready on bad input, a --listen it
+    /// cannot resolve or bind, or an <out> it cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be
+    /// written, 6 when it cannot start otherwise.
     #[cfg(feature = "door")]
     Door {
         /// The door's inputs: door.json and its key file.
@@ -55,7 +55,8 @@ enum Commands {
         /// Where the door's results go.
         #[arg(long, value_name = "DIR", default_value = "/out")]
         out: PathBuf,
-        /// The address it listens on.
+        /// The address it listens on, or a host name with its port: resolved once at start, every address it gives is
+        /// bound.
         #[arg(long, value_name = "ADDRESS", default_value = "0.0.0.0:8080")]
         listen: String,
     },
@@ -100,8 +101,8 @@ fn run(folders: cicada_sandbox::runner::Folders) -> ExitCode {
     ExitCode::from(u8::try_from(end.outcome.exit_code()).unwrap_or(6))
 }
 
-/// Reads the door's config and key, binds its port and writes its empty usage, each failure exit 2 before it is
-/// ready; then serves until SIGTERM, and exits 0, or 1 when its last usage cannot be written.
+/// Reads the door's config and key, binds every address of its `--listen` and writes its empty usage, each failure
+/// exit 2 before it is ready; then serves until SIGTERM, and exits 0, or 1 when its last usage cannot be written.
 #[cfg(feature = "door")]
 fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCode {
     let door = match cicada_sandbox::door::Door::open(input) {
@@ -119,10 +120,10 @@ fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCod
         }
     };
     runtime.block_on(async {
-        let listener = match tokio::net::TcpListener::bind(listen).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                eprintln!("cicada-sandbox: cannot listen on {listen}: {error}");
+        let listeners = match bind(listen).await {
+            Ok(listeners) => listeners,
+            Err(why) => {
+                eprintln!("cicada-sandbox: cannot listen on {listen}: {why}");
                 return ExitCode::from(2);
             }
         };
@@ -133,7 +134,7 @@ fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCod
                 return ExitCode::from(6);
             }
         };
-        match cicada_sandbox::door::serve(door, listener, out.to_path_buf(), stop).await {
+        match cicada_sandbox::door::serve_all(door, listeners, out.to_path_buf(), stop).await {
             Ok(_) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("cicada-sandbox: {error}");
@@ -145,6 +146,28 @@ fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCod
             }
         }
     })
+}
+
+/// Resolves `listen`, an address or a host name with its port, once, and binds every address it gives: on a network
+/// with IPv6 a name can give two. A name that gives none, or an address that cannot be bound, is the error.
+#[cfg(feature = "door")]
+async fn bind(listen: &str) -> Result<Vec<tokio::net::TcpListener>, String> {
+    let mut addresses: Vec<std::net::SocketAddr> = Vec::new();
+    for address in tokio::net::lookup_host(listen).await.map_err(|error| error.to_string())? {
+        // A name may give the same address twice, as a hosts file with two lines for it.
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.is_empty() {
+        return Err("the name gives no address".to_owned());
+    }
+    let mut listeners = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let listener = tokio::net::TcpListener::bind(address).await.map_err(|error| format!("{address}: {error}"))?;
+        listeners.push(listener);
+    }
+    Ok(listeners)
 }
 
 /// A future that resolves on SIGTERM (Ctrl-C off Unix).
