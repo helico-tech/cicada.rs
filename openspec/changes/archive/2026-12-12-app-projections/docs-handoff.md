@@ -15,7 +15,8 @@ guarantee or HTTP route changes (the HTTP side is `projection-api`).
 - `ActorSystemBuilder::project(p)` and `cicada_app::App::project(p)` declare one; `ActorSystem::rows::<P>()` reads;
   `ActorSystem::projections()` gives the status.
 - A started node runs one runner per declared projection, also when it hosts none of the source types (`serve --types
-  none`, a node built without `host`): scans at start, after every `Resync` and every 60 s; the change hints in
+  none`, a node built without `host`): scans at start, after every `Resync`, every 60 s and when a retry fixed the
+  last failing actor (so a version completes within seconds of that fix); the change hints in
   between, each address once; one actor at a time; `rows` in a task of its own for at most 60 s. A worker over HTTP
   runs none.
 - `TestActors::run_until_idle` (and so `advance_time_by`) runs a scan of each declared projection once the turns are
@@ -74,7 +75,8 @@ Then the rules, in this order:
   a string is its value, a missing field or `null` gives none, any other type is an error of that actor. A read
   filters by equality only; a name not declared, or given twice, is `RowsError::Invalid`.
 - **When rows change.** Soon after the commit, not in it: a read right after a send may still see the old rows. A
-  scan at start, after every `Resync` and every 60 s finds every actor whose rows were not made from its current
+  scan at start, after every `Resync`, every 60 s and after the fix of the last failing actor finds every actor whose
+  rows were not made from its current
   snapshot, so a restart, a missed hint and a new version are the same case. A busy actor's rows may lag by one call.
   An actor's delete removes its rows in its transaction.
 - **The read.** `system.rows::<P>()` with `.filter`, `.descending()`, `.after(cursor)`, `.limit(n)` (1–1,000, default
@@ -137,8 +139,8 @@ projections.
 item 2 already says "The architecture's description of projections themselves waits for `app-projections`").
 **Text.** A projection (ADR 0102) is a named, versioned function from one actor of its source types to rows; it never
 takes part in a turn. Each node with a store that declares it runs one runner per projection: scans
-(`projection_lag` pages of 100, then `get`, `rows`, `replace_rows` per actor) at start, after every `Resync` and every
-60 s, the change hints between pages and while idle, one actor at a time. The store writes only a result of the
+(`projection_lag` pages of 100, then `get`, `rows`, `replace_rows` per actor) at start, after every `Resync`, every
+60 s and when a retry fixed the last failing actor, the change hints between pages and while idle, one actor at a time. The store writes only a result of the
 actor's current life not older than the last written, and none below a complete version, so any node may write and
 there is no lease. A scan that went through all its pages with no actor failing completes the version, which removes
 the older ones; a node whose version is below a complete one stops. Reads pick the highest complete version.

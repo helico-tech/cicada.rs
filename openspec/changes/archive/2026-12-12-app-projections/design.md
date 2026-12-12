@@ -25,7 +25,8 @@ version; nothing breaks.
 
 2. **One runner per projection and node**, a background task of `ActorSystem::start`, on a node with a store (a worker
    over HTTP runs none). It works on its own `VERSION` only:
-   - at start and after every `Resync` hint, and every 60 seconds, a **scan**: `projection_versions` first (its
+   - at start and after every `Resync` hint, every 60 seconds, and when a retry fixed the last failing actor (code
+     review 1, note 2), a **scan**: `projection_versions` first (its
      version complete or not, a higher one complete; never kept from an earlier scan, as an operator may remove the
      projection: `projection-remove`), then `projection_lag` page by page (100),
      and for each actor `get_actor`, `rows`, `replace_rows`. `Stale` and `Gone` are dropped: the next hint or scan

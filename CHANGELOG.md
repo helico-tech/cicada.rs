@@ -93,8 +93,8 @@ deletes an actor without its projection data.
   async function from a `SourceActor` (address, state, version, creation time, parent and labels) to `Rows` (`row(key,
   ord, row)`). `ActorSystemBuilder::project` declares it; `initialize` refuses a name or filter the store's bounds
   refuse, `VERSION` 0, a source that is no type name and a name declared twice. A started node runs one runner per
-  declared projection, also when it hosts none of the source types: a scan at start, after every `Resync` and every 60
-  seconds replaces, one actor at a time, the rows of every source actor whose rows were not made from its current
+  declared projection, also when it hosts none of the source types: a scan at start, after every `Resync`, every 60
+  seconds and when a retry fixed the last failing actor replaces, one actor at a time, the rows of every source actor whose rows were not made from its current
   snapshot, and completes the version once a scan went through all its pages with no actor failing, which removes the
   older versions; between pages and while idle it does the change hints already received, each address once. `rows`
   runs in a task of its own for at most 60 seconds; an error, a panic, a time-out, rows the store refuses or an actor

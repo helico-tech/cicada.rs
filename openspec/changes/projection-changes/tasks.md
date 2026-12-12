@@ -9,7 +9,9 @@ the store's own removal if `projection-remove` is not on `main` yet.
   `ProjectionChanges` of `#[non_exhaustive]` `ProjectionChange`, `changed` after a `Replaced` of the served version, a
   deleted source whatever the version, a failing actor dropped by a full scan; `resync` first, when a scan finds the
   served version or its completeness changed, after the feed's `Resync` and after a store error, to a reader that
-  lags. Verify: "A change after the write", "A deleted source", "A version that builds beside the served one", "A
+  lags. The module rustdoc of
+  `crates/cicada/src/projection/runner.rs` names the fourth time a scan runs, after a retry fixed the last failing
+  actor (`app-projections`' code review 2). Verify: "A change after the write", "A deleted source", "A version that builds beside the served one", "A
   stale result", "A first build", "Another node completes the version", "Another version becomes the served one",
   "Another node writes a failing actor", "An operator removes the projection", "A store error".
 - [ ] 2. **Streams that end, and tests.** Decision 3: a runner stopped by a newer version sends `resync` and ends its
