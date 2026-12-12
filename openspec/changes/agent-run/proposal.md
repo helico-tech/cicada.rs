@@ -18,12 +18,10 @@ the image from `agent-image`.
   agent can write it. Cancelling removes the container. No retries.
 - Tests on virtual time with `TestActors` and `FakeRuntime`.
 
-## To decide
+## Decided
 
-- The flow's steps and their journal, so later changes add the network and the door without a new contract, or with
-  `type-versions`.
-- The labels and child keys the run gives its children (`actor-labels`, `actor-child-key`).
-- How `cicada-agents` gets `RunFile` and `RunnerEnd`: a dependency on `cicada-sandbox`'s library.
+In the change loop on 2026-12-12, under the owner's standing yes; `design.md` holds the decisions (steps, names,
+no labels, the child keyed by the run's key, `cicada-sandbox` as a dependency).
 
 ## Findings to take
 
