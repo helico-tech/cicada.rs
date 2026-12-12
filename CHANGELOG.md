@@ -15,7 +15,9 @@ stored without `delta` events. A run on a Git checkout can give back its changes
 Projections (ADR 0102): an app declares a function from one actor to rows, every node with a store that declares it
 keeps the rows current soon after each commit, and the app reads them in pages, as do clients over HTTP and operators
 on the command line; both SQL stores gain the additive migration 14 for them. **Every node runs 0.36.3 before any
-node declares a projection**: a node of an earlier version deletes an actor without its projection data.
+node declares a projection**: a node of an earlier version deletes an actor without its projection data. The agent
+sandbox's binary gains `cicada-sandbox door`, the LLM half of a run's door: behind the run token it swaps in the real
+key, lets through only what the run may use, and streams the answer back; no run starts it yet.
 
 ### Added
 
@@ -145,13 +147,15 @@ node declares a projection**: a node of an earlier version deletes an actor with
   0. It serves `POST /v1/messages` and `POST /v1/messages/count_tokens` (no query, or `beta=true`) behind the run
   token (`x-api-key` or `Authorization: Bearer`), sends on only `accept`, `anthropic-version` (`2023-06-01` only),
   the checked betas as one `anthropic-beta`, `user-agent` and `x-app`, with `content-type: application/json` and the
-  real key as `x-api-key`, follows no redirect, uses no proxy of the environment, and passes the answer through as it streams with `content-type`, `request-id`,
-  `retry-after` and `x-should-retry`; an upstream it cannot reach is 502 `api_error`. It answers 401 without the token,
-  404 on another endpoint, 413 over 32 MiB, 400 for a body that is not a JSON object, and 403 `permission_error`,
-  naming the rule, for a model without a price, an unlisted beta, a top-level field, message key, role, content block
-  type or block key outside its lists (walked at every depth), a tool of a server type the config does not name, a
-  server tool's blocks, a `url` or `file` source and a `file_id` in a block or its source; the body it forwards is the
-  one it checked, encoded again. The server is behind the new default feature `door` (`axum`, `reqwest` on rustls with
+  real key as `x-api-key`, follows no redirect, uses no proxy of the environment, and passes the answer through as it
+  streams with `content-type`, `request-id`, `retry-after` and `x-should-retry`; an upstream it cannot reach is 502
+  `api_error`. It answers 401 without the token, 404 on another endpoint, 413 over 32 MiB, 400 for a body that is not
+  a JSON object, and 403 `permission_error`, naming the rule, for a missing or another `anthropic-version`, a model
+  without a price, an unlisted beta, a top-level field, message key, role, content block type or block key outside its
+  lists (walked at every depth), a tool of a server type the config does not name, a server tool's blocks, a `url` or
+  `file` source and a `file_id` in a block or its source; the body it forwards is the one it checked, encoded again.
+  One line per request on stderr gives the method, path, model and status; a model without a price is escaped and cut
+  to 64 characters. The server is behind the new default feature `door` (`axum`, `reqwest` on rustls with
   `aws-lc-rs`); `cicada-agents` keeps the default features off. Covered by `tests/door.rs`.
 
 ### Changed

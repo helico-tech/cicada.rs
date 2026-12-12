@@ -95,10 +95,20 @@ None.
 
 ## Status
 
-Proposed text only; no protected file changed, no prose written yet. Checks run, all passing: `cargo fmt --all
---check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox --all-targets
---all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features` (door 33, runner 41, the rest 72);
-`cargo test -p cicada-agents`; `cargo test --workspace` (5,180 passed, PostgreSQL tests skipped);
-`scripts/ci/feature-builds.sh`; `scripts/ci/dependency-trees.sh`; `cargo test -p cicada-examples --test docs`;
-`openspec validate sandbox-door --strict`; `docker build --target sandbox -f images/agent/Dockerfile .` (aws-lc-sys
-builds on musl with the Dockerfile unchanged; the image's binary has `door`).
+Proposed text only; no protected file changed, no prose written yet. Checks run, all passing, by round:
+
+- Build (head 7435e4ad, on main c4e4c235, before code review 1): `cargo fmt --all --check`; `cargo clippy
+  --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox --all-targets --all-features -- -D
+  warnings`; `cargo test -p cicada-sandbox --all-features` (door 31, runner 41, the rest 72); `cargo test -p
+  cicada-agents`; `cargo test --workspace` (5,180 passed, PostgreSQL tests skipped); `scripts/ci/feature-builds.sh`;
+  `scripts/ci/dependency-trees.sh`; `cargo test -p cicada-examples --test docs`; `openspec validate sandbox-door
+  --strict`; `docker build --target sandbox -f images/agent/Dockerfile .` (aws-lc-sys builds on musl with the
+  Dockerfile unchanged; the image's binary has `door`).
+- Code review 1's fixes (head dcaa4c2b, on main e14c5bb8): `cargo fmt --all --check`; `cargo clippy -p
+  cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox --all-features` (door
+  33, runner 41, the rest 72); `cargo test -p cicada-examples --test docs` (11).
+- Code review 2's notes, rebased on main 1fd77ea9 (the head that holds this text): `cargo fmt --all --check`; `cargo
+  clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test -p cicada-sandbox
+  --all-features` (door 33, runner 41, the rest 72); `cargo test -p cicada-examples --test docs` (11); `openspec
+  validate sandbox-door --strict`. The workspace run and the docker build were not repeated: the code of
+  `cicada-sandbox` is unchanged since code review 1, and main moved only in other crates and `openspec/`.

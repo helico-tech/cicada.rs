@@ -23,12 +23,13 @@ costs (the usage, the budget, the places, `usage.json`) is `sandbox-door-budget`
    it. On SIGTERM it stops accepting, waits up to 5 seconds for the requests under way and exits 0.
 
 3. **The token, the key and the headers.** A request carries the run token as `x-api-key` or `Authorization: Bearer`,
-   compared in constant time; else 401. The door forwards only `content-type`, `accept`, `anthropic-version` (which
-   must be `2023-06-01`, the recording's), `anthropic-beta`, `user-agent` and `x-app` (the client's honest names), and
-   sets `x-api-key` to the real key. It reads every `anthropic-beta` line, refuses a name not in `betas` (a beta can
-   open a new shape of the body), and sends one header of the names it checked; the catalog of `sandbox-door-llm`
-   lists the ten the pinned Claude Code sends. Its client follows no redirect, so the key goes to the upstream's host
-   only; the key is never logged nor in an answer the door makes.
+   compared in constant time; else 401. The door forwards only `accept`, `anthropic-version` (which must be
+   `2023-06-01`, the recording's), `anthropic-beta`, `user-agent` and `x-app` (the client's honest names), sets
+   `content-type: application/json` itself, for the body it encoded (code review 1, note 3), and sets `x-api-key` to
+   the real key. It reads every `anthropic-beta` line, refuses a name not in `betas` (a beta can open a new shape of
+   the body), and sends one header of the names it checked; the catalog of `sandbox-door-llm` lists the ten the pinned
+   Claude Code sends. Its client follows no redirect and uses no proxy of the environment (code review 1, note 1), so
+   the key goes to the upstream's host only; the key is never logged nor in an answer the door makes.
 
 4. **What passes**, the same for both endpoints. The checks run in this order (round 9, note 3): the token (401 on
    any path but `/ready`), the path (404), the body (413 `request_too_large` over 32 MiB, as the API answers; 400
