@@ -1,11 +1,11 @@
-//! What a run's door counted, [`LlmUsage`]: read from the door's `/out/usage.json` in the output store after the door's
-//! end, into [`RunEnd::llm`](crate::RunEnd::llm).
+//! What a run's door counted, [`LlmUsage`] and [`RunEgress`]: read from the door's `/out/usage.json` in the output
+//! store after the door's end, into [`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress).
 
 use std::collections::BTreeMap;
 
 use cicada::prelude::JsonSchema;
 use cicada_containers::{OutputError, OutputStore};
-use cicada_sandbox::door::{DoorUsage, ModelUsage};
+use cicada_sandbox::door::{DoorUsage, EgressUsage, ModelUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,12 +86,38 @@ impl From<&DoorUsage> for LlmUsage {
     }
 }
 
+/// What a run's door's proxy did (ADR 0097, part 7): the tunnels it opened to the hosts of the run's egress profile,
+/// and the names it refused, which show an author the hosts the run asked for and its profile lacks. Its refusals by
+/// rule, `egressHost` and `egressPrivate` among them, are in [`LlmUsage::refusals`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunEgress {
+    /// The tunnels the door opened.
+    pub tunnels: u64,
+    /// How often each name, lowercase, or IP address was refused: at most
+    /// [`REFUSED_HOSTS`](cicada_sandbox::door::REFUSED_HOSTS) of them, as the door counts them.
+    pub refused_hosts: BTreeMap<String, u64>,
+}
+
+impl From<&EgressUsage> for RunEgress {
+    fn from(egress: &EgressUsage) -> Self {
+        let refused_hosts = egress.refused_hosts.iter().map(|(host, n)| (clean(host), *n)).collect();
+        RunEgress { tunnels: egress.tunnels, refused_hosts }
+    }
+}
+
 /// The saved result of the `doorRead` step: the door's usage, or why it could not be read.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum DoorRead {
-    /// The usage, as the file holds it.
-    Read { usage: LlmUsage },
+    /// The usage, as the file holds it, and what its proxy did; none when the door wrote no `egress`, or the step was
+    /// saved before 0.37.0.
+    Read {
+        usage: LlmUsage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        egress: Option<RunEgress>,
+    },
     /// Why there is none: no file, one too large, not a door's usage, or the store's last error.
     Unread { why: String },
 }
@@ -124,7 +150,10 @@ fn decide(stored: Stored) -> DoorRead {
         Stored::Missing => format!("{USAGE_FILE} is missing from the door's outputs"),
         Stored::TooLarge(size) => format!("{USAGE_FILE} is {size} bytes, over {MAX_USAGE_BYTES}"),
         Stored::Read(bytes) => match parse(&bytes) {
-            Ok(usage) => return DoorRead::Read { usage: LlmUsage::from(&usage) },
+            Ok(usage) => {
+                let egress = usage.egress.as_ref().map(RunEgress::from);
+                return DoorRead::Read { usage: LlmUsage::from(&usage), egress };
+            }
             Err(why) => why,
         },
     };
@@ -154,12 +183,13 @@ mod tests {
         json!({"format": 1, "requests": {"/v1/messages": 2}, "refusals": {"budget": 1, "token": 1},
             "models": {"claude-opus-5-5": {"inputTokens": 10, "outputTokens": 20, "cacheWrite5mTokens": 1,
                 "cacheWrite1hTokens": 2, "cacheReadTokens": 3, "serverToolRequests": 4, "costNanoUsd": 500}},
-            "costNanoUsd": 500, "budgetExceeded": true, "egress": {"api.github.com": 3}})
+            "costNanoUsd": 500, "budgetExceeded": true,
+            "egress": {"tunnels": 1, "refusedHosts": {"evil.example.com": 2}}})
     }
 
     #[test]
-    fn a_door_usage_is_read_whole_and_unknown_fields_pass() {
-        let DoorRead::Read { usage } = decide(Stored::Read(usage().to_string().into_bytes())) else { panic!() };
+    fn a_door_usage_is_read_whole() {
+        let DoorRead::Read { usage, egress } = decide(Stored::Read(usage().to_string().into_bytes())) else { panic!() };
         assert_eq!(usage.requests["/v1/messages"], 2);
         assert_eq!((usage.refusals["budget"], usage.refusals["token"]), (1, 1));
         let opus = usage.models["claude-opus-5-5"];
@@ -169,6 +199,22 @@ mod tests {
         );
         assert_eq!((opus.cache_read_tokens, opus.server_tool_requests, opus.cost_nano_usd), (3, 4, 500));
         assert_eq!((usage.cost_nano_usd, usage.budget_exceeded), (500, true));
+        let egress = egress.unwrap();
+        assert_eq!((egress.tunnels, egress.refused_hosts["evil.example.com"]), (1, 2));
+    }
+
+    /// Scenario: An old journal without `egress`. A `doorRead` saved before 0.37.0 reads as no egress; a usage without
+    /// `egress` reads so too.
+    #[test]
+    fn a_read_without_egress_has_none() {
+        let saved = json!({"kind": "read", "usage": {"requests": {}, "refusals": {}, "models": {}, "costNanoUsd": 0,
+            "budgetExceeded": false}});
+        let DoorRead::Read { egress, .. } = serde_json::from_value(saved).unwrap() else { panic!() };
+        assert_eq!(egress, None);
+        let mut without = usage();
+        without.as_object_mut().unwrap().remove("egress");
+        let DoorRead::Read { egress, .. } = decide(Stored::Read(without.to_string().into_bytes())) else { panic!() };
+        assert_eq!(egress, None);
     }
 
     #[test]
@@ -188,7 +234,7 @@ mod tests {
         for (stored, why) in cases {
             match decide(stored) {
                 DoorRead::Unread { why: said } => assert!(said.contains(why), "{said:?} has {why:?}"),
-                DoorRead::Read { usage } => panic!("{why}: read {usage:?}"),
+                DoorRead::Read { usage, .. } => panic!("{why}: read {usage:?}"),
             }
         }
     }

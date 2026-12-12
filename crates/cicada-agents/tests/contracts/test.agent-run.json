@@ -739,7 +739,7 @@
         ]
       },
       "Refusal": {
-        "description": "A spec's refusal: the rule it breaks, a short dotted name a host can match, and a message that names the item.\n\nThe ready-made rules, stable, in the order the checks run. The spec's own check ([`RunSpec::check`]):\n\n| Rule | Refuses |\n| --- | --- |\n| `spec.size` | a spec whose JSON is over 256 KiB, all of it |\n| `spec.text` | a NUL character in any string or key |\n| `spec.depth` | more than 32 arrays and objects inside each other |\n| `input.name` | an input name that is not 1 to 100 letters, digits, `.`, `_` or `-`, starting with a letter or digit |\n| `input.reserved` | an input named `run.json`, `instructions` or `skills`, the runner's own in `/in` |\n| `instruction.name` | an instruction name that is not such a name, or does not end in `.md` |\n| `skill.name` | a skill name that is not such a name |\n| `skill.path` | a skill file whose path is not 1 to 4 such names joined by `/`, a file that is a folder of another (`a` and `a/b`), or a skill without `SKILL.md` |\n| `harness.argv` | a command with an empty `argv` |\n| `checkout.commit` | a commit that is not 7 to 64 hex digits |\n| `checkout.mount` | a checkout on a mount the spec does not list |\n| `egress.name` | an egress profile name that is not such a name |\n| `changes.checkout` | a spec that asks for changes without a checkout |\n| `schema.invalid` | an output schema that does not compile (draft 2020-12) |\n\nThen the [`Catalog`](crate::Catalog)'s:\n\n| Rule | Refuses |\n| --- | --- |\n| `image.unknown` | an image the catalog does not list |\n| `mount.unknown` | a mount the catalog does not list |\n| `egress.unknown` | an egress profile the catalog does not list |\n| `limits.time` | a time over the author's maximum, or zero |\n| `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |\n| `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |\n| `limits.output` | `outputBytes` over the author's maximum, or zero |\n| `trifecta` | a spec whose mounts and egress profile bring private data, untrusted content and a way out together, for every author and harness ([`Marks::check`](crate::Marks::check)) |\n| `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |\n| `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |\n\nThen the run's own, in its `check` step, whatever the policy:\n\n| Rule | Refuses |\n| --- | --- |\n| `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |\n| `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |",
+        "description": "A spec's refusal: the rule it breaks, a short dotted name a host can match, and a message that names the item.\n\nThe ready-made rules, stable, in the order the checks run. The spec's own check ([`RunSpec::check`]):\n\n| Rule | Refuses |\n| --- | --- |\n| `spec.size` | a spec whose JSON is over 256 KiB, all of it |\n| `spec.text` | a NUL character in any string or key |\n| `spec.depth` | more than 32 arrays and objects inside each other |\n| `input.name` | an input name that is not 1 to 100 letters, digits, `.`, `_` or `-`, starting with a letter or digit |\n| `input.reserved` | an input named `run.json`, `instructions` or `skills`, the runner's own in `/in` |\n| `instruction.name` | an instruction name that is not such a name, or does not end in `.md` |\n| `skill.name` | a skill name that is not such a name |\n| `skill.path` | a skill file whose path is not 1 to 4 such names joined by `/`, a file that is a folder of another (`a` and `a/b`), or a skill without `SKILL.md` |\n| `harness.argv` | a command with an empty `argv` |\n| `checkout.commit` | a commit that is not 7 to 64 hex digits |\n| `checkout.mount` | a checkout on a mount the spec does not list |\n| `egress.name` | an egress profile name that is not such a name |\n| `egress.harness` | a `command` spec with an egress profile: only a `claudeCode` run has a door |\n| `changes.checkout` | a spec that asks for changes without a checkout |\n| `schema.invalid` | an output schema that does not compile (draft 2020-12) |\n\nThen the [`Catalog`](crate::Catalog)'s:\n\n| Rule | Refuses |\n| --- | --- |\n| `image.unknown` | an image the catalog does not list |\n| `mount.unknown` | a mount the catalog does not list |\n| `egress.unknown` | an egress profile the catalog does not list |\n| `limits.time` | a time over the author's maximum, or zero |\n| `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |\n| `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |\n| `limits.output` | `outputBytes` over the author's maximum, or zero |\n| `trifecta` | a spec whose mounts and egress profile bring private data, untrusted content and a way out together, for every author and harness ([`Marks::check`](crate::Marks::check)) |\n| `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |\n| `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |\n\nThen the run's own, in its `check` step, whatever the policy:\n\n| Rule | Refuses |\n| --- | --- |\n| `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |\n| `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |\n| `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |",
         "properties": {
           "message": {
             "description": "What breaks it, naming the item.",
@@ -823,8 +823,33 @@
         ],
         "type": "object"
       },
+      "RunEgress": {
+        "description": "What a run's door's proxy did (ADR 0097, part 7): the tunnels it opened to the hosts of the run's egress profile,\nand the names it refused, which show an author the hosts the run asked for and its profile lacks. Its refusals by\nrule, `egressHost` and `egressPrivate` among them, are in [`LlmUsage::refusals`].",
+        "properties": {
+          "refusedHosts": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "How often each name, lowercase, or IP address was refused: at most\n[`REFUSED_HOSTS`](cicada_sandbox::door::REFUSED_HOSTS) of them, as the door counts them.",
+            "type": "object"
+          },
+          "tunnels": {
+            "description": "The tunnels the door opened.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tunnels",
+          "refusedHosts"
+        ],
+        "type": "object"
+      },
       "RunEnd": {
-        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
+        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, and `egress`, what its\n  proxy did, when it wrote that.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
         "properties": {
           "changes": {
             "anyOf": [
@@ -844,6 +869,17 @@
               "integer",
               "null"
             ]
+          },
+          "egress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunEgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the run's door's proxy did, from its `/out/usage.json`: the tunnels and the refused names; none for a run\nwithout a door, whose door's usage could not be read, or whose door had no egress host and was asked for no\ntunnel."
           },
           "kind": {
             "anyOf": [

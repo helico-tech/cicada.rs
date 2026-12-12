@@ -14,10 +14,10 @@ use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
 use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, FolderSecrets, PatchState, RunEnd, RunOutcome, RunRequest,
-    RunSpec, Runs, Transcript,
+    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, DoorContainer, FolderSecrets, PatchState, RunEnd, RunOutcome,
+    RunRequest, RunSpec, Runs, Transcript,
 };
-use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
+use cicada_containers::{Container, ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{AGENT_IMAGES, FAKE_CLAUDE_IMAGE, docker_blocking};
 use cicada_e2e::{
@@ -45,6 +45,7 @@ pub fn class() -> Class {
                 step!(a_runs_transcript_is_read_while_it_runs_and_after),
                 step!(a_run_gives_back_its_changes_as_a_patch),
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
+                step!(a_runs_egress_passes_a_listed_host_only),
             ],
         )
     }
@@ -93,6 +94,11 @@ impl Node {
     /// A node whose catalog has `mounts` and the LLM section `llm`, with the image `fake-claude` and a secret folder
     /// that holds the door's key.
     async fn with_catalog(mounts: Value, llm: Option<Value>) -> Node {
+        Node::with_egress(mounts, llm, json!({})).await
+    }
+
+    /// A node as [`Node::with_catalog`] gives, whose catalog has the egress profiles `egress` too.
+    async fn with_egress(mounts: Value, llm: Option<Value>, egress: Value) -> Node {
         let dir = tempfile::tempdir().unwrap();
         let mut images: serde_json::Map<String, Value> = AGENT_IMAGES
             .iter()
@@ -100,7 +106,8 @@ impl Node {
             .collect();
         images.insert("fake-claude".into(), json!({"reference": FAKE_CLAUDE_IMAGE, "pull": "never"}));
         let limits = json!({"time": "PT2M", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 10u64 << 20});
-        let mut config = json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}});
+        let mut config = json!({"images": images, "mounts": mounts, "egress": egress,
+            "limits": {"default": limits, "max": limits}});
         if let Some(llm) = llm {
             config["llm"] = llm;
         }
@@ -155,6 +162,23 @@ impl Node {
             Ok((!matches!(state.status, FlowStatus::Running | FlowStatus::Cancelling)).then_some(state))
         })
         .await
+    }
+
+    /// The state of the door actor of `run`, for a failure's message: its phase, errors, end and pending end, as a
+    /// `doorEnd` that ran out its 2 minutes leaves no other trace.
+    async fn door_state(&self, run: &Run) -> String {
+        let Some(Ok(setup)) = self.state(run).await.ok().and_then(|state| state.result::<Value>("setup")) else {
+            return "the run saved no setup".to_owned();
+        };
+        let door = Container::<DoorContainer<E2eRuns>>::named(setup["container"].as_str().unwrap_or_default());
+        match self.system.get_actor(&door.address().unwrap()).await {
+            Ok(Some(snapshot)) => {
+                let state = &snapshot.state;
+                let (phase, errors) = (&state["phase"], &state["errors"]);
+                format!("the door's phase {phase}, errors {errors}, end {}, pending {}", state["end"], state["pending"])
+            }
+            other => format!("no door actor: {other:?}"),
+        }
     }
 
     /// The end of `run`, which must be done.
@@ -398,6 +422,16 @@ async fn a_run_gives_back_its_changes_as_a_patch() {
 /// removes it too.
 const EGRESS: &str = "cicada-rs-e2e-egress";
 
+/// Makes the egress network anew, with the suite's label, after removing the egress test's server, which a failed run
+/// of it may have left on it.
+fn create_egress_network() {
+    let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
+    docker_blocking(&["rm", "-f", EGRESS_TARGET]);
+    docker_blocking(&["network", "rm", EGRESS]);
+    let created = docker_blocking(&["network", "create", "--label", &label, EGRESS]);
+    assert!(created.ok(), "{}", created.text);
+}
+
 /// The catalog's LLM section of the door test: the suite's door image, one model, and the key in `anthropic-key`.
 fn llm_section() -> Value {
     let price = json!({"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
@@ -423,9 +457,7 @@ fn llm_section() -> Value {
 /// hold no part of the test's key.
 async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
-    docker_blocking(&["network", "rm", EGRESS]);
-    let created = docker_blocking(&["network", "create", "--label", &label, EGRESS]);
-    assert!(created.ok(), "{}", created.text);
+    create_egress_network();
     let node = Node::with_catalog(json!({}), Some(llm_section())).await;
     let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "prompt": "Ask the door"});
     let run = FlowRun::named("door");
@@ -500,7 +532,8 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     // Scenario: The door's usage in the end, read from the door's `/out` in the real output store: the fake's two
     // asks are refused, the path and the other key, and nothing went upstream.
     let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
-    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {end:?}"));
+    let door_state = node.door_state(&run).await;
+    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {door_state}; {end:?}"));
     let refused: Vec<(&str, u64)> = llm.refusals.iter().map(|(rule, n)| (rule.as_str(), *n)).collect();
     assert_eq!(refused, [("path", 1), ("token", 1)], "{llm:?}");
     assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
@@ -509,6 +542,95 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     let usage: Value = serde_json::from_slice(&usage.contents).unwrap();
     assert_eq!(usage["format"], 1, "kept under the door's name: {usage}");
     no_container_left().await;
+    let removed = docker_blocking(&["network", "rm", EGRESS]);
+    assert!(removed.ok(), "{}", removed.text);
+    node.stop().await;
+}
+
+/// The HTTP server of the egress test on the egress network, under the names [`PRIVATE_OK`] and [`PUBLIC_ONLY`]; with
+/// the suite's label, and not the agents' prefix, so no run waits for its removal.
+const EGRESS_TARGET: &str = "cicada-rs-e2e-egress-target";
+
+/// The server's name that the test profile lists with `private`: its private address may be used.
+const PRIVATE_OK: &str = "private-ok.e2e.test";
+
+/// The server's name that the test profile lists without `private`: it has only a private address, so it is refused.
+const PUBLIC_ONLY: &str = "public-only.e2e.test";
+
+/// A name the test profile does not list.
+const UNLISTED: &str = "unlisted.e2e.test";
+
+/// Scenario: The end reports egress, on Docker. A server on the egress network answers under two names; the catalog's
+/// profile lists one with `private` and the other without, marked `exit` alone, so the trifecta rule lets it through.
+/// The fake `claude` asks for both and a third name through the proxy the runner gives it: the first passes, the second
+/// is refused `egressPrivate`, the third `egressHost`, and the run's end counts one tunnel and the two refused names.
+async fn a_runs_egress_passes_a_listed_host_only() {
+    let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
+    create_egress_network();
+    let serve = "require('http').createServer((request, response) => response.end('ok')).listen(8080)";
+    let image = AGENT_IMAGES.iter().find(|(target, _)| *target == "claude-code").unwrap().1;
+    let started = docker_blocking(&[
+        "run",
+        "-d",
+        "--name",
+        EGRESS_TARGET,
+        "--label",
+        &label,
+        "--network",
+        EGRESS,
+        "--network-alias",
+        PRIVATE_OK,
+        "--network-alias",
+        PUBLIC_ONLY,
+        "--entrypoint",
+        "node",
+        image,
+        "-e",
+        serve,
+    ]);
+    assert!(started.ok(), "{}", started.text);
+    let profile = json!({"e2e": {"marks": ["exit"], "hosts": [
+        {"host": PRIVATE_OK, "port": 8080, "private": true}, {"host": PUBLIC_ONLY, "port": 8080}
+    ]}});
+    let node = Node::with_egress(json!({}), Some(llm_section()), profile).await;
+    let urls = [PRIVATE_OK, PUBLIC_ONLY, UNLISTED].map(|name| format!("http://{name}:8080/"));
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "egress": "e2e",
+        "prompt": format!("Fetch {}", urls.join(" "))});
+    let run = FlowRun::named("egress");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
+    let token = secret["token"].as_str().unwrap();
+    let env = read("/out/env.txt").await;
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        let line = format!("{name}=http://run:{token}@door:8080");
+        assert!(env.lines().any(|seen| seen == line), "{line} in {env}");
+    }
+    assert!(
+        env.lines().any(|line| line == "NO_PROXY=door") && env.lines().any(|line| line == "no_proxy=door"),
+        "{env}"
+    );
+    let asked = read("/out/egress.txt").await;
+    let expected = format!("{} 200 200\n{} 403 000\n{} 403 000\n", urls[0], urls[1], urls[2]);
+    assert_eq!(asked, expected, "the listed private name passes, the others are refused; {end:?}");
+
+    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
+    let door_state = node.door_state(&run).await;
+    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {door_state}; {end:?}"));
+    assert_eq!((llm.refusals.get("egressPrivate"), llm.refusals.get("egressHost")), (Some(&1), Some(&1)), "{llm:?}");
+    let egress = end.egress.as_ref().unwrap_or_else(|| panic!("the door's egress: {door_read:?}; {door_state}"));
+    let refused: Vec<(&str, u64)> = egress.refused_hosts.iter().map(|(host, n)| (host.as_str(), *n)).collect();
+    assert_eq!((egress.tunnels, refused), (1, vec![(PUBLIC_ONLY, 1), (UNLISTED, 1)]));
+    no_container_left().await;
+    let removed = docker_blocking(&["rm", "-f", EGRESS_TARGET]);
+    assert!(removed.ok(), "{}", removed.text);
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
     node.stop().await;

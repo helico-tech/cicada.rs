@@ -1622,6 +1622,34 @@ async fn the_ends_llm_is_what_the_door_counted() {
     assert_eq!(serde_json::to_value(end.usage.unwrap()).unwrap()["outputTokens"], 20, "Claude Code's own stays");
 }
 
+/// Scenario: The end reports egress. A door that opened a tunnel and refused two names gives the end its `egress`, and
+/// its refusals by rule stay in `llm`; a usage without `egress` gives none.
+#[tokio::test(start_paused = true)]
+async fn the_ends_egress_is_what_the_doors_proxy_did() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"egress": "web"}))).await;
+    let mut usage = usage_file(false);
+    usage["refusals"] = json!({"egressHost": 1, "egressPrivate": 2});
+    usage["egress"] = json!({"tunnels": 1, "refusedHosts": {"elsewhere.example.com": 1, "src.example.com": 2}});
+    door_writes(&test, &fake, "r1", usage.to_string()).await;
+    finish(&test, &fake, &name(&test, "r1").await, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    let egress = serde_json::to_value(end.egress.unwrap()).unwrap();
+    assert_eq!(egress, json!({"tunnels": 1, "refusedHosts": {"elsewhere.example.com": 1, "src.example.com": 2}}));
+    let llm = end.llm.unwrap();
+    assert_eq!((llm.refusals["egressHost"], llm.refusals["egressPrivate"]), (1, 2));
+    assert_eq!(door_read(&test, "r1").await["egress"]["tunnels"], 1, "saved with the step");
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    door_writes(&test, &fake, "r2", usage_file(false).to_string()).await;
+    finish(&test, &fake, &name(&test, "r2").await, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r2").await;
+    assert!(end.llm.is_some() && end.egress.is_none(), "{end:?}");
+    assert!(!serde_json::to_value(&end).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
+}
+
 /// Scenario: No usage file. A missing, too large, bad or other-format `usage.json` leaves the end as it would be,
 /// without `llm`, and the step saves why.
 #[tokio::test(start_paused = true)]

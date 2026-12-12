@@ -3,8 +3,11 @@
 # it in ANTHROPIC_BASE_URL (`http://<host>:<port>`), over bash's /dev/tcp. It asks `GET /ready`, again each second for
 # up to 30 s, and writes the answer's status line to /out/door-ready.txt; asks `GET /v1/models` with the key it got in
 # ANTHROPIC_API_KEY and with another, and writes the two status lines to /out/door-models.txt; writes that key to
-# /out/door-key.txt, its environment to /out/env.txt and a copy of /in/run.json to /out/run.json; and sleeps 10 s while
-# the test inspects the containers. It prints no event, so the runner ends the run without a result.
+# /out/door-key.txt, its environment to /out/env.txt and a copy of /in/run.json to /out/run.json; asks each `http://`
+# URL of its prompt through the proxy the runner gives it, as a tunnel (`curl -p`), and writes per URL a line
+# `<url> <CONNECT status> <HTTP status>` to /out/egress.txt; and sleeps 10 s while the test inspects the containers. It
+# prints no event, so the runner ends the run without a result.
+prompt=$(cat)
 authority=${ANTHROPIC_BASE_URL#http://}
 host=${authority%:*}
 port=${authority##*:}
@@ -30,4 +33,12 @@ done
 printf '%s\n' "$ANTHROPIC_API_KEY" > /out/door-key.txt
 env > /out/env.txt
 cp /in/run.json /out/run.json
+for word in $prompt; do
+  case $word in
+    http://*)
+      statuses=$(curl -s -p -o /dev/null --max-time 20 -w '%{http_connect} %{http_code}' "$word")
+      printf '%s %s\n' "$word" "$statuses" >> /out/egress.txt
+      ;;
+  esac
+done
 sleep 10

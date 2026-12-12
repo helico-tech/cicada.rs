@@ -3,8 +3,12 @@
 #   docker build -t cicada-rs-e2e-agent:fake-claude e2e/images/fake-claude
 FROM cicada-rs-e2e-agent:claude-code
 USER root
-# npm's `claude` is a link to Claude Code's script: replace the link, not what it points at.
-RUN rm -f /usr/local/bin/claude
+# curl, to ask the door's proxy for a tunnel as a program of the agent would. npm's `claude` is a link to Claude Code's
+# script: replace the link, not what it points at.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /usr/local/bin/claude
 COPY --chmod=755 claude /usr/local/bin/claude
 # A key baked into the image, which the runner must replace with the run token.
 ENV ANTHROPIC_API_KEY=image-key

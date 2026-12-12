@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::policy::Refusal;
 use crate::spec::{MAX_SPEC_DEPTH, compile, depth_without_nul, one_line};
-use crate::usage::LlmUsage;
+use crate::usage::{LlmUsage, RunEgress};
 
 /// The most bytes of a run's `/out/result.json`: 64 KiB.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
@@ -49,7 +49,8 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
 ///   `changes`, from the runner's `end.json` once it matched the container's exit;
 /// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
-/// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted.
+/// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, and `egress`, what its
+///   proxy did, when it wrote that.
 ///
 /// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -101,6 +102,11 @@ pub struct RunEnd {
     /// usage could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmUsage>,
+    /// What the run's door's proxy did, from its `/out/usage.json`: the tunnels and the refused names; none for a run
+    /// without a door, whose door's usage could not be read, or whose door had no egress host and was asked for no
+    /// tunnel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<RunEgress>,
 }
 
 /// The changes a run gave back (ADR 0105): one patch of `/work` against `base`, in the outputs as
@@ -239,6 +245,7 @@ impl RunEnd {
             last_seq: None,
             changes: None,
             llm: None,
+            egress: None,
         }
     }
 
@@ -298,6 +305,11 @@ impl RunEnd {
             };
         let end = RunEnd { llm: Some(usage), ..self };
         if spent { RunEnd { outcome: RunOutcome::BudgetExceeded, reason: None, ..end } } else { end }
+    }
+
+    /// This end with what the door's proxy did, when the run read it.
+    pub(crate) fn with_egress(self, egress: Option<RunEgress>) -> Self {
+        RunEnd { egress, ..self }
     }
 
     /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.
