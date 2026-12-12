@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.36.3 — unreleased
+## 0.36.3 — 2026-12-12
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
 after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
