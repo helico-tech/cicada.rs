@@ -7,7 +7,8 @@ the batch's unreleased version; nothing breaks.
 ## Decisions
 
 1. **Hints from the node's own runner.** Every node with a store runs every projection it declares and so sees every
-   change: a hint needs no store table and no `NOTIFY`. `system.projection(name).changes()` gives
+   change: a hint needs no store table and no `NOTIFY`. `system.projection(name).changes()` gives a
+   `ProjectionChanges` stream of `#[non_exhaustive]`
    `ProjectionChange::Changed { source }` and `Resync`, first `Resync`. Not taken: a `NOTIFY` per write (a store
    change, while every node writes the same rows anyway); the actor feed alone (its hint can come before the rows).
 
@@ -15,14 +16,19 @@ the batch's unreleased version; nothing breaks.
    or the node's own while none is complete (`app-projections` decision 5). So a runner sends `changed` after a
    `replace_rows` that answered `Replaced` only while its own version is the one reads serve, a first build included
    (round 1, B1). A source actor's change hint that finds the actor gone sends `changed` whatever version the runner
-   builds, as the delete took that actor's rows from every version, the served one too (round 2, B1). Not promised: a
+   builds, as the delete took that actor's rows from every version, the served one too (round 2, B1). And when a full
+   scan drops a failing actor from the failing set because it is no longer behind (`app-projections` decision 4:
+   another node wrote its current rows), the runner sends `changed` for it while its version is the served one, as
+   this node never wrote those rows itself (round 3, B1). Not promised: a
    hint when one commit deletes an actor and creates it again at the same address while the runner builds beside an
    older complete version; the served version loses the old life's rows without a `changed` until the next `resync`.
 
    **Resync.** Each scan notes the version reads serve and whether it is complete; when either differs from the last
    scan's, the runner sends `resync` (round 2, B2). That one rule covers its own version completing (sent at once,
    without waiting for the scan), another node completing this or another version, a lower version completed by an
-   older node during a first build, and an operator's removal (`projection-remove`), each within a scan's 60 seconds.
+   older node during a first build, and an operator's removal (`projection-remove`), each at the start of the next
+   scan: within 60 seconds while scans are short, later while a long scan runs, as nothing restarts one (round 3,
+   note 2).
    It also sends `resync` after the scan that follows a `Resync` of the actor feed or a store error that ended a scan
    or a hint's handling (another node may have written meanwhile; round 1, B3), and to a reader that lags. While its
    version builds beside a complete older one, its writes send nothing: they are not what a read returns. `Stale`
@@ -57,7 +63,9 @@ the batch's unreleased version; nothing breaks.
   debounced, as one commit can send several; open a closed stream again after a delay, a `404` included, which a
   rolling deploy that adds a projection can answer), the rolling upgrade's quiet time; a host that is not started or
   whose runner stopped answers empty streams for as long as it runs, and a browser connects again every few seconds
-  (round 2, note 5); the case of a delete and create in one commit.
+  (round 2, note 5); the case of a delete and create in one commit; the "Streams and proxies" section of
+  `docs/operations.md`, as stopping a node ends this stream, unlike `GET /changes`, and the HTTP contract in
+  `docs/architecture.md` (round 3, note 4).
 
 ## Design review
 
@@ -70,3 +78,8 @@ Round 2 (`projection-changes.design.2`, not yet): B1 a deleted source sends `cha
 and create in one commit not promised; B2 one rule: a scan that finds another served version or completeness sends
 `resync`. Notes taken: no delete hints under `TestActors`, the client's own type and its `None`, the 404's scenario,
 the router's rustdoc, empty streams in the handoff.
+
+Round 3 (`projection-changes.design.3`, not yet): B1 `changed` for a failing actor that another node wrote, when a
+full scan drops it. Notes taken: the requirement states the one rule and whose completion, "at the start of the next
+scan" instead of 60 seconds, the core stream's type and `#[non_exhaustive]`, two more places in the handoff, a
+scenario for an operator's removal. The fix was one rule with its scenario, so no round 4.

@@ -3,8 +3,8 @@
 ### Requirement: Hints after the served rows changed
 
 `GET /projections/{name}/changes` SHALL stream `resync` first, then `changed` with a source's address only after that
-source's rows in the version reads serve were replaced or removed with it, and `resync` after a completion or a
-resync of the actor feed, without `id` or replay. A stream SHALL end when the projection's runner or the node stops.
+source's rows in the version reads serve changed, and `resync` when a scan finds that the version reads serve or its
+completeness changed, without `id` or replay. A stream SHALL end when the projection's runner or the node stops.
 
 #### Scenario: A change after the write
 
@@ -34,13 +34,24 @@ resync of the actor feed, without `id` or replay. A stream SHALL end when the pr
 #### Scenario: Another node completes the version
 
 - **WHEN** another node completes the version this node's runner builds
-- **THEN** the stream sends `resync` after this node's next scan, within 60 seconds
+- **THEN** the stream sends `resync` at the start of this node's next scan
 
 #### Scenario: Another version becomes the served one
 
 - **WHEN** no version was complete, and another node completes a lower version during this node's first build
 - **THEN** the stream sends `resync` after this node's next scan, and sends no `changed` for this node's writes after
   it
+
+#### Scenario: Another node writes a failing actor
+
+- **WHEN** this node's `rows` fails for actor X while another node writes X's current rows into the served version,
+  and this node's next full scan no longer finds X behind
+- **THEN** the stream sends `changed` with X's address
+
+#### Scenario: An operator removes the projection
+
+- **WHEN** an operator removes the projection while a client follows the stream
+- **THEN** the stream sends `resync` at the start of this node's next scan
 
 #### Scenario: A name the node does not declare
 
