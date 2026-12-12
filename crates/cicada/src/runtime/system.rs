@@ -1598,8 +1598,9 @@ impl ActorSystem {
         }
     }
 
-    /// Runs one scan of each declared projection that is not stopped, in the caller's task and without hints, as
-    /// `TestActors` drives them; true when one wrote rows or completed its version.
+    /// Runs one scan of each declared projection that is not stopped, in the caller's task and without the actor change
+    /// feed, as `TestActors` drives them (the scans still send the projection's own hints); true when one wrote rows or
+    /// completed its version.
     #[cfg(feature = "testing")]
     pub(crate) async fn scan_projections(&self) -> Result<bool, OpError> {
         let init = self.initialized().await?.clone();

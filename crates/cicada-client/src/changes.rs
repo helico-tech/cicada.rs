@@ -151,17 +151,26 @@ impl ActorClient {
     /// without the route answers a plain `404`, an error.
     ///
     /// ```no_run
+    /// use std::time::Duration;
+    ///
     /// use cicada_client::{ActorClient, ProjectionChange, RowsQuery};
-    /// use futures::StreamExt;
+    /// use futures::{FutureExt, StreamExt};
     ///
     /// # async fn follow(client: &ActorClient) -> Result<(), Box<dyn std::error::Error>> {
     /// let Some(mut changes) = client.projection_changes("code-findings").await? else { return Ok(()) };
     /// while let Some(change) = changes.next().await {
     ///     match change? {
-    ///         ProjectionChange::Changed { source, .. } => { /* Read the rows again, or only those of `source`. */ }
-    ///         _ => { /* A resync: read the rows again. */ }
+    ///         ProjectionChange::Changed { source, .. } => println!("the rows of {source} changed"),
+    ///         _ => println!("read every row again"),
     ///     }
-    ///     let page = client.rows("code-findings", &RowsQuery::new()).await?;
+    ///     // Debounce: one commit can send several hints, so take those that came within 200 ms with this one.
+    ///     tokio::time::sleep(Duration::from_millis(200)).await;
+    ///     while let Some(Some(more)) = changes.next().now_or_never() {
+    ///         more?;
+    ///     }
+    ///     if let Some(page) = client.rows("code-findings", &RowsQuery::new()).await? {
+    ///         println!("{} rows of version {}", page.items.len(), page.version);
+    ///     }
     /// }
     /// # Ok(())
     /// # }

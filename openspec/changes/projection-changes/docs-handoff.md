@@ -70,7 +70,9 @@ data: {"source":"sigrid.repo/monorepo"}
 `changed` names the source actor whose rows changed in the version reads serve (a deleted one too); `resync` asks for a
 full read, and is always the first event. The serving node's own runner sends them, only after the rows a read returns
 changed, so a read after an event sees the change (unlike `GET /changes`, whose hint can come before the rows). Read
-again after a short pause (debounce): one commit can send several events. When the stream closes, open it again after a
+again after a short pause (debounce): one commit can send several events, and right after a node starts a reader may
+get up to three `resync` events in a row (the stream's first, the first scan's, and the one after the end of the scan
+that follows the actor feed's first `Resync`), which a debounce absorbs. When the stream closes, open it again after a
 few seconds, also after a `404`, which a rolling deploy that adds the projection can answer for a while. From Rust,
 `ActorClient::projection_changes(name)` gives the same stream (`None` for the `404`); the example in its rustdoc shows
 the loop.
