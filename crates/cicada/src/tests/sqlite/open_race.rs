@@ -81,7 +81,7 @@ async fn a_busy_try_runs_again_and_none_starts_after_the_timeout() {
     let tries = Mutex::new(Vec::new());
     let began = Instant::now();
     let result: StoreResult<()> = while_busy(timeout, || async {
-        tries.lock().unwrap().push(began.elapsed());
+        tries.lock().unwrap().push(Instant::now());
         let mut c = impatient(&db).await;
         let result = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut c).await.map(drop).map_err(db_error);
         c.close().await.expect("closed");
@@ -91,9 +91,13 @@ async fn a_busy_try_runs_again_and_none_starts_after_the_timeout() {
     let error = result.expect_err("the file stays locked");
     assert!(error.is_unavailable(), "{error:?}");
     assert!(error.to_string().contains("database is locked"), "{error}");
+    // Measured from the first try, not from `began`: `while_busy` starts its clock after `began` and before the first
+    // try, so a correct try is under the timeout from the first try too, while a late one is over it but for the
+    // moment between `while_busy`'s clock and the first try.
     let tries = tries.into_inner().unwrap();
-    assert!(tries.len() >= 3, "a busy try runs again: {tries:?}");
-    assert!(tries.iter().all(|at| *at < timeout), "no try starts after the timeout: {tries:?}");
+    let since_first: Vec<_> = tries.iter().map(|at| at.duration_since(tries[0])).collect();
+    assert!(since_first.len() >= 3, "a busy try runs again: {since_first:?}");
+    assert!(since_first.iter().all(|at| *at < timeout), "no try starts after the timeout: {since_first:?}");
     assert!(began.elapsed() >= timeout, "it tries until the timeout");
 }
 

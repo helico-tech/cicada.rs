@@ -145,7 +145,8 @@ fn is_busy_error(e: &StoreError) -> bool {
 
 /// Runs `attempt` until it succeeds, fails with an error that is not busy, or `timeout` has passed since the first try
 /// began, by real time. Between tries it pauses 10 to 50 ms at random, so that two opens do not keep meeting. No try
-/// starts after `timeout`: the last busy error is returned.
+/// starts after `timeout`: the last busy error is returned. On paused tokio time (a test) the pauses take no real time,
+/// so a busy open tries again without pausing until `timeout` has passed in real time; it stays bounded.
 pub(crate) async fn while_busy<T, F>(timeout: Duration, mut attempt: impl FnMut() -> F) -> StoreResult<T>
 where
     F: Future<Output = StoreResult<T>>,
