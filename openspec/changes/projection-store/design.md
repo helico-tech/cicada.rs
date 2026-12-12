@@ -42,7 +42,11 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
       (`complete_projection` takes it exclusive), then the source's stripe exclusive (an actor's delete takes it too).
       A stripe is one of 256 keys, the source's hash modulo 256 (code review 1, B1). So writers of one source go one
       at a time, and a delete waits for a write in progress or the write sees the delete; two sources of one stripe
-      also wait for each other, for one short write. The
+      also wait for each other, for one short write. A large removal holds every stripe it took until it commits, so
+      the projection writes of those stripes wait for it (about 8 seconds for a tree of 40,000 actors). 256 is above
+      PostgreSQL's default `max_locks_per_transaction` of 64, which sizes a shared table of 64 per connection, so a
+      removal fits beside the others; fewer stripes would make unrelated writes wait more (code review 2, notes 2
+      and 3). The
       actor's row is not locked: every write of an actor takes it `FOR UPDATE` and claims skip locked rows, so a lock
       there would hold up the actor;
    2. `Superseded`, writing nothing, when a higher version of `name` is complete;
@@ -119,4 +123,6 @@ architecture's migration paragraph.
 
 Code review 1 (`projection-store.code.1`, fix needed): B1 one advisory lock per removed actor; the source locks are
 now 256 stripes, a removal taking the distinct ones in order. Notes taken: a doc comment, long comments, the filters
-counted in the 16 MiB, the plan of `read_rows`' cursor checked.
+counted in the 16 MiB, the plan of `read_rows`' cursor checked. Code review 2
+(`projection-store.code.2`, pass): notes taken: the test counts the delete's advisory locks, a large removal's wait
+and the stripe count stated, the handoff's checks, two comments merged.
