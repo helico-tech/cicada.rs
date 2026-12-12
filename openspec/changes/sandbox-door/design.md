@@ -8,7 +8,8 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
 
 1. **Its files.** `cicada-sandbox door [--in /in] [--out /out] [--listen 0.0.0.0:8080]` reads `/in/door.json`
    (`DoorFile`, `format: 1`, unknown fields refused): the run `token`; the `upstream` URL (`https`, or `http` only to a
-   loopback address, for tests) and the `keyFile` under `/in`; the `serverTools` (type
+   loopback address, for tests; a path in it is kept, and the request's path is appended to it without a doubled `/`)
+   and the `keyFile` under `/in` (its trailing whitespace trimmed; round 5, note 5); the `serverTools` (type
    prefixes such as `web_search`) it allows, none by default; the `budget` in USD and the `prices` per model (USD per
    million input, output, 5-minute cache-write, 1-hour cache-write and cache-read tokens, and per server-tool request,
    and its `contextTokens`), whose keys are the models it lets through, as a model needs a price (round 4: no
@@ -56,8 +57,9 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
      config lists is an exit already (round 3, note 1; round 4, B2; in the recording WebSearch is a side request of its
      own, so these blocks rarely come back). Any other type (`tool_addition`, `container_upload`, a
      `compaction` block and any new one) is refused. An `image` or `document` has a `source` of type `base64`, `text`
-     or `content`, and no block has a `file_id`: a URL or a file makes the API fetch from outside or read the
-     organisation's files.
+     or `content`, and no block and no block's `source` has a key `file_id`: a URL or a file makes the API fetch
+     from outside or read the organisation's files. A `tool_use`'s `input` is not a block, so a `file_id` in it passes
+     (round 5, note 2).
 
    The door forwards the body it checked, encoded again from what it parsed, not the bytes it got, so a key that
    occurs twice cannot pass the checks with one value and reach the upstream with another (review B5).
@@ -70,7 +72,13 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    the 1-hour rate. Counted per model: input, output, 5-minute and 1-hour cache-write (`cache_creation`), cache-read
    tokens and server-tool requests; the cost in whole nano-dollars by `prices`. The cost is an estimate for the
    budget: the catalog gives the highest price tier of a model (long context included), so it is not lower than the
-   bill. Token counting, an error answer and an upstream the door cannot reach cost nothing.
+   bill. Only two failures cost nothing: an upstream the door could not connect to (nothing was sent), and an answer
+   with a status that is not 2xx (round 5, B1). Token counting costs nothing either. Every other failure counts as a
+   response that does not complete, below: a reset or a time-out after the request went out, before or after the
+   answer's headers, as an answer that is not streamed sends its headers only after the whole billed answer, and an
+   SSE `error` event before `message_start`. Not taken: refusing `/v1/messages` without `stream: true`, which drops
+   the JSON path, as Claude Code may fall back to a request that is not streamed (Q1 of round 5, decided in the
+   loop).
 
    When the client goes away, the door keeps reading the upstream response to its end, so its usage is known (round 2
    B2). A response that does not complete (the upstream cuts it, sends an SSE `error` event after `message_start`, or
@@ -100,7 +108,9 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    bounds the overshoot, while Claude Code's own requests rarely overlap more and only wait); the upstream's connect timeout 10 seconds and none on a
    response, as a stream may be long (the run's time limit ends it); a log line per request on stderr: method, path,
    model, status, tokens, never a body. An upstream the door cannot reach or that fails before its answer's headers
-   (connect, TLS, a reset) gives 502 with an `api_error` body, which Claude Code retries (round 3, B3).
+   (connect, TLS, a reset) gives 502 with an `api_error` body, which Claude Code retries (round 3, B3); what it costs
+   is decision 5's. The upstream client keeps TCP keep-alive on (30 seconds), so an idle connection under a long
+   answer that is not streamed is not dropped on the way out (round 5, B1).
 
 ## Tests
 
@@ -113,7 +123,9 @@ token, model, tool type, top-level field (`thread`, `fallbacks`, `mcp_servers`),
 duplicate `model` key forwarded as checked; the key swapped,
 the token never sent on, a redirect not followed; a stream passed through in pieces with its usage counted, input
 grown in its last `message_delta`, `iterations` summed, both cache-write prices; a stream cut before its end counted
-at `max_tokens` and its `message_start`'s input; an SSE `error` event counted as a cut; a response under way counted
+at `max_tokens` and its `message_start`'s input; an SSE `error` event counted as a cut, before `message_start` too; a reset after the request went out counted as a
+cut, with and without `stream`; a 529 answer counted at nothing; a `file_id` in a `tool_use`'s `input` passing, one in
+a block's `source` refused; a response under way counted
 at its input; the budget spent and the next request refused, while one under way ends whole; `budgetExceeded` only
 after a refusal; an upstream that refuses connections answering 502 at no cost; the usage file; `GET /ready`; a config
 with an unknown field, an `/out` that cannot be written and a port in use exiting 2 before listening; SIGTERM
@@ -127,10 +139,18 @@ default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
   and `scripts/ci/dependency-trees.sh` gains a check that `cicada-agents`' tree holds no `axum`, `hyper` or `reqwest`
   through `cicada-sandbox` (round 4, note 3).
 - Handoff: the door's rules (what passes, the budget's overshoot and its worst case of decision 6, a cut response
-  counted at `max_tokens`, each mid-stream `overloaded_error` a cut that Claude Code may retry, the usage file) for the
-  agents guide; the `cicada-sandbox` row of `docs/architecture.md`, which says there is no door yet.
+  counted at `max_tokens`, each mid-stream `overloaded_error` a cut that Claude Code may retry, the usage file; with
+  server tools, one response can bill several context windows through `usage.iterations` while `message_start` shows
+  the first, so the worst case of decision 6 is larger; round 5, note 1) for the agents guide; the `cicada-sandbox`
+  row of `docs/architecture.md`, which says there is no door yet, and of the `AGENTS.md` map, which gains the module
+  `door` (round 5, note 4).
 
 ## Design review
+
+Round 5 (`sandbox-door.design.5`, not yet): B1 only a failed connect and a non-2xx answer are free, every other
+failure a cut, TCP keep-alive; B2 the spec's bad config. Notes taken: server tools in the worst case, `file_id` as a
+key of a block or its source, `sandbox-door-mcp`'s line, the `AGENTS.md` row, the upstream's path and the key's
+trailing whitespace. Q1 decided in the loop: the cut rule, not a refusal of requests that are not streamed.
 
 Round 4 (`sandbox-door.design.4`, not yet): B1 the budget checked when a request takes its place, 8 places (Q1,
 decided in the loop), the worst case stated; B2 server-tool blocks passed whole. Notes taken: `/out` and the port

@@ -94,6 +94,12 @@ its usage to `/out/usage.json`.
   `message_stop`
 - **THEN** the usage file counts 1,000 input tokens and the request's `max_tokens` as output
 
+#### Scenario: A connection reset after the request went out
+
+- **WHEN** the upstream resets the connection after the door sent a request without `stream`, before any answer
+- **THEN** the client gets 502, and the usage file counts the model's `contextTokens` as input and the request's
+  `max_tokens` as output
+
 #### Scenario: An upstream that cannot be reached
 
 - **WHEN** the upstream refuses the connection
@@ -117,7 +123,7 @@ its usage to `/out/usage.json`.
 
 #### Scenario: A bad config
 
-- **WHEN** `door.json` has an unknown field, or names a model without a price
+- **WHEN** `door.json` has an unknown field, no price at all, or a price without `contextTokens`
 - **THEN** the door exits 2 with the cause on stderr and never listens
 
 #### Scenario: An output folder that cannot be written
