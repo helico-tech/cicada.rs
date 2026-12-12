@@ -11,7 +11,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
   Verify: `docker build --target door -t cicada-door:test -f images/agent/Dockerfile .` from the repository root, then
   run it with a `door.json` and a key in a mounted `/in` and `--listen 0.0.0.0:8080` published, and `GET /ready`
   answers 204; `id -u` in it is 10001.
-- [ ] 3. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
+- [x] 3. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test
   -p cicada-sandbox --all-features`; `bash scripts/ci/feature-builds.sh`; `cargo test -p cicada-examples --test docs`;
   `openspec validate sandbox-door-image --strict`. Commit.

@@ -7,6 +7,23 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.37.0 — unreleased
+
+The agent image gains the door's own target, and `cicada-sandbox door --listen` takes a host name, so the door
+listens on the run's network only.
+
+### Added
+
+- `cicada-sandbox`: `cicada-sandbox door --listen` takes a host name with its port as well as an address. The door
+  resolves it once at start and binds every address it gives, so a name with an IPv4 and an IPv6 address answers on
+  both; a name that does not resolve, or an address the host does not have, exits 2 with the cause before the door is
+  ready. `door::serve_all` serves on several listeners at once; `door::serve` stays, on one. Covered by
+  `a_name_binds_every_address_it_gives` and `a_name_it_cannot_use_exits_2` in `crates/cicada-sandbox/tests/door.rs`.
+- `images/agent/Dockerfile`: the target `door` (ADR 0097, part 7), Alpine pinned by digest with CA certificates for the
+  upstream and the `/bin/sh`, `dd` and `chmod` secret files need, the static `cicada-sandbox`, user 10001 and an `/out`
+  it owns; its entry point is `cicada-sandbox door --in /in --out /out --listen door:8080`, so the door answers only on
+  the network where the name `door` is its alias. No run starts it yet.
+
 ## 0.36.3 — 2026-12-12
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
