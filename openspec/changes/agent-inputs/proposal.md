@@ -23,6 +23,9 @@ step (`design.md`). Waits for `sandbox-door-egress`'s marks.
 
 ## Findings to take
 
+From the build of `sandbox-changes` (2026-12-12): it raised `AGENTS_VERSION` from 1 to 2 for 0.36.3; if this change
+lands in the same unreleased version, it does not raise it again.
+
 From the code review of `agent-transcript-route` (2026-12-12): its `failed` event carries the raw `TranscriptError`
 text, which can hold the actors' store's error text, and `cicada-agents` logs it nowhere; `cicada-axum` logs store
 errors and sends a generic detail (`crates/cicada-axum/src/problem.rs`). Send a generic message and log the real one.
