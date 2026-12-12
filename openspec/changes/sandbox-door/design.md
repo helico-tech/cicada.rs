@@ -38,7 +38,9 @@ costs (the usage, the budget, the places, `usage.json`) is `sandbox-door-budget`
    - a JSON body of at most 32 MiB (axum's own limit raised to it) whose `model` has a price;
    - the top-level fields `model`, `messages`, `system`, `max_tokens`, `metadata`, `stop_sequences`, `stream`,
      `temperature`, `top_k`, `top_p`, `tools`, `tool_choice`, `thinking`, `context_management` and `output_config`
-     only (`thread`, `fallbacks`, `mcp_servers` and any other refused by name);
+     only (`thread`, `fallbacks`, `mcp_servers` and any other refused by name); an edit in `context_management` has a
+     type starting with `clear_` (the recording's `clear_thinking_20251015`), so a compaction edit, which bills
+     through `usage.iterations` past what `sandbox-door-budget` can count for a cut, is refused (its round 2);
    - a message holds only `role` (`user`, `assistant` or `system`) and `content`, as a beta the door lets through can
      add a per-message field that brings a tool or a source;
    - a tool with no `type` or `type: "custom"`, or a type starting with a prefix in `serverTools`; the API runs such a
@@ -75,7 +77,7 @@ shaped as `recording.md` describes passes whole. Refused, on both endpoints: a p
 top-level field (`thread`, `fallbacks`, `mcp_servers`), a message key and a role, a block type and a block key, `url`
 and `file` sources, a `file_id` in a block or its `source`, a `container_upload`, an image with a `url` inside a
 `document` source's and a `search_result`'s `content`, a `server_tool_use` and a `web_fetch_tool_result` with
-`web_fetch` listed, an unlisted beta on a second header line, another `anthropic-version`; a body over 32 MiB (413)
+`web_fetch` listed, a compaction edit in `context_management`, an unlisted beta on a second header line, another `anthropic-version`; a body over 32 MiB (413)
 and one that is not JSON (400); `/v1/files` without a token (401) and with one (404). A JSON answer keeps its
 `content-type`, `retry-after` and `x-should-retry`, and loses another header; `?beta=true` reaches the upstream. Passing: a 3 MiB body, a `file_id` in a `tool_use`'s `input`, a schema property `source`. A
 duplicate `model` forwarded as checked; the key swapped and the token never sent on; a redirect not followed; a stream

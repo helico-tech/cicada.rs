@@ -68,6 +68,11 @@ SHALL forward the body it checked.
 - **WHEN** a message holds a key other than `role` and `content`
 - **THEN** the door answers 403 naming the key, and sends nothing upstream
 
+#### Scenario: A compaction edit
+
+- **WHEN** `context_management.edits` holds an edit whose type does not start with `clear_`
+- **THEN** the door answers 403 naming the edit's type, and sends nothing upstream
+
 #### Scenario: A block key outside its type's list
 
 - **WHEN** a `text` block holds a key its type does not allow
@@ -112,7 +117,7 @@ cannot be reached or fails before its answer's headers.
 ### Requirement: The door starts and stops cleanly
 
 The door SHALL answer `GET /ready` only once it listens with its config and key read, SHALL exit 2 before listening on
-bad input, and SHALL exit 0 on SIGTERM after the requests under way.
+bad input, and SHALL stop on SIGTERM after the requests under way.
 
 #### Scenario: Ready
 
