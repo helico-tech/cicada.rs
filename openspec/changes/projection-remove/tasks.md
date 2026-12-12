@@ -16,7 +16,7 @@ projection routes are theirs).
   `RemoveProjectionResult` (`Removed { versions }`, `Absent`, `Declared` while this node declares the name, a bad name
   `Absent` before the store). Verify: "A projection the node declares" and "Removed while another node declares it"
   on `TestActors`.
-- [ ] 3. **The route and the client.** Decision 3: `DELETE /projections/{name}` on the full router only, scope
+- [x] 3. **The route and the client.** Decision 3: `DELETE /projections/{name}` on the full router only, scope
   `operator`: `200 {"versions": n}`, `404` `no-such-projection`, `409` `projection-declared`, `503` for a time-out;
   `no-such-projection`'s rustdoc with both meanings; the route in the table of `crates/cicada-axum/src/lib.rs`;
   `docs/openapi.json` (`CICADA_UPDATE_OPENAPI=true`); `ActorClient::remove_projection(name)`, telling the problem

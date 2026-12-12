@@ -1,8 +1,12 @@
-//! The reads of projections (ADR 0102): [`ActorClient::projections`], [`ActorClient::rows`] and
-//! [`ActorClient::projection_schema`].
+//! Projections (ADR 0102): the reads [`ActorClient::projections`], [`ActorClient::rows`] and
+//! [`ActorClient::projection_schema`], and the removal [`ActorClient::remove_projection`].
 
 use cicada::address::percent;
-use cicada::api::{ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, problem_types};
+use cicada::api::{
+    ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, RemoveProjectionResponse,
+    problem_types,
+};
+use cicada::projection::RemoveProjectionResult;
 use reqwest::{Method, StatusCode};
 
 use crate::{ActorClient, Answer, ClientResult, check_segment};
@@ -96,6 +100,28 @@ impl ActorClient {
     pub async fn projection_schema(&self, name: &str) -> ClientResult<Option<ProjectionSchemaView>> {
         let url = self.url(&format!("{}/schema", projection_path(name)?), &[])?;
         declared(self.call(Method::GET, url, None).await?)
+    }
+
+    /// Removes every stored version of the projection `name`, with its rows (`DELETE /projections/{name}`):
+    /// [`RemoveProjectionResult::Removed`] with the count of versions (`200`), [`RemoveProjectionResult::Absent`] when
+    /// none is stored (`404 no-such-projection`), or [`RemoveProjectionResult::Declared`] while the server declares it
+    /// (`409 projection-declared`). A server without the route answers a plain `404`, an error. Another node that still
+    /// declares the projection builds it again at its next scan.
+    pub async fn remove_projection(&self, name: &str) -> ClientResult<RemoveProjectionResult> {
+        let answer = self.call(Method::DELETE, self.url(&projection_path(name)?, &[])?, None).await?;
+        match answer.status {
+            StatusCode::OK => {
+                let removed: RemoveProjectionResponse = answer.decode()?;
+                Ok(RemoveProjectionResult::Removed { versions: removed.versions })
+            }
+            StatusCode::NOT_FOUND => {
+                answer.absent::<()>(problem_types::NO_SUCH_PROJECTION).map(|_| RemoveProjectionResult::Absent)
+            }
+            StatusCode::CONFLICT if answer.problem().problem_type == problem_types::PROJECTION_DECLARED => {
+                Ok(RemoveProjectionResult::Declared)
+            }
+            _ => Err(answer.failure()),
+        }
     }
 }
 

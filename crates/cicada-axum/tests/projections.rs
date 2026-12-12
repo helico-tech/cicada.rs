@@ -218,3 +218,39 @@ async fn the_list_has_each_declared_projection_with_its_status_on_both_routers()
         assert_eq!(get(&app, "/projections/code-findings/schema").await.status, 200);
     }
 }
+
+/// Scenario: A projection no longer declared. A node that does not declare it removes every version, with its rows;
+/// only the full router has the route.
+#[tokio::test(start_paused = true)]
+async fn a_projection_the_node_does_not_declare_is_removed_with_the_count_of_versions() {
+    let test = v1().await;
+    let other = ActorSystem::builder(test.store().clone()).build();
+    let read = actor_api_read(other.clone());
+    assert_eq!(delete(&read, "/projections/code-findings").await.status, 405, "the read-only router has no delete");
+
+    let reply = delete(&actor_api(other), "/projections/code-findings").await;
+    assert_eq!((reply.status.as_u16(), reply.json()), (200, json!({"versions": 1})));
+    let page = rows(&actor_api(test.system().clone()), "").await.json();
+    assert_eq!((page["complete"].as_bool(), items(&page).len()), (Some(false), 0), "{page}");
+}
+
+/// Scenario: A projection the node declares. The answer is 409 `projection-declared`, and nothing is removed.
+#[tokio::test(start_paused = true)]
+async fn a_projection_the_node_declares_is_409_and_kept() {
+    let test = v1().await;
+    let app = actor_api(test.system().clone());
+    assert_problem(&delete(&app, "/projections/code-findings").await, 409, pt::PROJECTION_DECLARED);
+    assert_eq!(totals(&rows(&app, "").await.json()), [1, 2, 3, 4, 5, 6]);
+}
+
+/// Scenario: An unknown or malformed name. Both are 404 `no-such-projection`; a closed store is 503.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_or_malformed_name_is_404_no_such_projection() {
+    let test = v1().await;
+    let app = actor_api(ActorSystem::builder(test.store().clone()).build());
+    for path in ["/projections/nosuch", "/projections/Not%20A%20Name", "/projections/a%2Fb", "/projections/-x"] {
+        assert_problem(&delete(&app, path).await, 404, pt::NO_SUCH_PROJECTION);
+    }
+    test.store().close().await;
+    assert_problem(&delete(&app, "/projections/code-findings").await, 503, pt::STORE_UNAVAILABLE);
+}

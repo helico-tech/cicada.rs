@@ -26,8 +26,9 @@ use cicada::api::leases::{
 use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, ProjectionListView,
-    ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest,
-    SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, problem_types,
+    ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest, RemoveProjectionResponse,
+    RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView,
+    WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -329,7 +330,30 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .input::<Query<WatchesQuery>>()
         .response::<200, Json<PageView<WatchView>>>()
     });
+    let mut projection = get_with(handlers::projection_rows, |op| {
+        described(
+            op,
+            "listProjectionRows",
+            "One page of the rows of a projection the serving node declares, filtered on its declared fields, from the \
+             version reads serve: the highest complete one, any node's, or this node's while none is complete. 404 \
+             no-such-projection for a name it does not declare. 409 projection-version-changed for a cursor of a \
+             version no longer read: read again from the first page.",
+        )
+        .input::<(Path<ProjectionPath>, Query<ProjectionRowsQuery>)>()
+        .response::<200, Json<ProjectionRowsView>>()
+    });
     if full {
+        projection = projection.delete_with(handlers::remove_projection, |op| {
+            described(
+                op,
+                "removeProjection",
+                "Removes every stored version of a projection, with its rows, in one transaction (ADR 0102). 404 \
+                 no-such-projection when no version is stored. 409 projection-declared while the serving node \
+                 declares it. Another node that still declares it builds it again at its next scan.",
+            )
+            .input::<Path<ProjectionPath>>()
+            .response::<200, Json<RemoveProjectionResponse>>()
+        });
         watches = watches
             .put_with(handlers::put_watch, |op| {
                 described(
@@ -537,22 +561,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 .response::<200, Json<ProjectionListView>>()
             }),
         )
-        .api_route(
-            "/projections/{name}",
-            get_with(handlers::projection_rows, |op| {
-                described(
-                    op,
-                    "listProjectionRows",
-                    "One page of the rows of a projection the serving node declares, filtered on its declared fields, \
-                     from the version reads serve: the highest complete one, any node's, or this node's while none is \
-                     complete. 404 no-such-projection for a name it does not declare. 409 \
-                     projection-version-changed for a cursor of a version no longer read: read again from the first \
-                     page.",
-                )
-                .input::<(Path<ProjectionPath>, Query<ProjectionRowsQuery>)>()
-                .response::<200, Json<ProjectionRowsView>>()
-            }),
-        )
+        .api_route("/projections/{name}", projection)
         .api_route(
             "/projections/{name}/schema",
             get_with(handlers::projection_schema, |op| {

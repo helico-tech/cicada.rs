@@ -38,6 +38,7 @@
 //! | `GET /projections` (the projections this node declares, with their status; ADR 0102) | 200 | |
 //! | `GET /projections/{name}?filter=&order=&cursor=&limit=` (rows of the version reads serve) | 200 `{version, complete, items, next}` | 400 a field that is no declared filter, a `filter` without `=`, a field given twice, an `order` other than `asc` or `desc`, a bad cursor, 404 `no-such-projection`, 409 `projection-version-changed` |
 //! | `GET /projections/{name}/schema` | 200 `{version, schema}` | 404 `no-such-projection` |
+//! | `DELETE /projections/{name}` (every stored version, with its rows) | 200 `{versions}` | 404 `no-such-projection` when no version is stored, 409 `projection-declared` while this node declares it |
 //! | `POST /leases` body `{owner, types: {name: hash}, limit}` (lease turns for a trusted worker, ADR 0040) | 200 `{result: "leased", leases}` or `{result: "contractMismatch", type, registered, requested}` | 400, 413, 503 stopping |
 //! | `POST /leases/renew` body `{actor, epoch}` | 200 `{result: "renewed", leaseUntil, ttl, cancelRequested}` or `{result: "leaseLost"}` | 400, 413 |
 //! | `POST /leases/release` body `{actor, epoch}` | 204, also when nothing was held | 400, 413 |

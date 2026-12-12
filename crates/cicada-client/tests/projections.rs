@@ -1,4 +1,4 @@
-//! The reads of projections through the client (`projection-api`, ADR 0102).
+//! The reads of projections through the client (`projection-api`, ADR 0102), and their removal (`projection-remove`).
 
 mod common;
 
@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use cicada::api::problem_types as pt;
 use cicada::prelude::*;
-use cicada::projection::{Projection, Rows, SourceActor};
+use cicada::projection::{Projection, RemoveProjectionResult, Rows, SourceActor};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, RowsQuery};
 use common::*;
@@ -90,4 +90,33 @@ async fn a_missing_projection_is_none_and_a_server_without_the_routes_an_error()
         assert_eq!((error.status(), error.problem().unwrap().problem_type.as_str()), (Some(404), pt::NOT_FOUND));
     }
     system.stop().await;
+}
+
+/// Removes a projection through a server that does not declare it, and tells the 404 and the 409 of the route apart
+/// from a server without it.
+#[tokio::test]
+async fn the_client_removes_a_projection_and_tells_its_refusals_apart() {
+    let store = cicada::Store::memory();
+    let config =
+        cicada::runtime::NodeConfig { poll_interval: std::time::Duration::from_millis(50), ..Default::default() };
+    let declaring = ActorSystem::builder(store.clone()).config(config).host(AccountActor).project(Balances).build();
+    declaring.start().await.expect("the node starts");
+    declaring.create(&account("acme", 1), &AccountState { balance: 5, owner: String::new() }).await.unwrap();
+    let here = ActorClient::new(serve(actor_api(declaring.clone())).await);
+    eventually(async || here.projections().await.unwrap()[0].state == "complete").await;
+    assert_eq!(here.remove_projection("balances").await.unwrap(), RemoveProjectionResult::Declared);
+
+    let elsewhere = ActorClient::new(serve(actor_api(ActorSystem::builder(store).build())).await);
+    let removed = elsewhere.remove_projection("balances").await.unwrap();
+    assert_eq!(removed, RemoveProjectionResult::Removed { versions: 1 });
+    assert_eq!(elsewhere.remove_projection("nosuch").await.unwrap(), RemoveProjectionResult::Absent);
+
+    let not_found = || async {
+        let problem = json!({"type": pt::NOT_FOUND, "title": "Not found", "status": 404, "detail": "No route"});
+        (StatusCode::NOT_FOUND, Json(problem)).into_response()
+    };
+    let older = ActorClient::new(serve(Router::new().fallback(not_found)).await);
+    let error = older.remove_projection("balances").await.unwrap_err();
+    assert_eq!((error.status(), error.problem().unwrap().problem_type.as_str()), (Some(404), pt::NOT_FOUND));
+    declaring.stop().await;
 }

@@ -15,12 +15,12 @@ use cicada::api::leases::{
 use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, ProjectionListView,
-    ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest, RunningTurnView,
-    SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
-    problem_types,
+    ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest,
+    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView,
+    WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
-use cicada::projection::{DeclaredProjection, RowsError};
+use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
 use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnReport, WatchResult};
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
 use cicada::{ActorAddress, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
@@ -681,6 +681,33 @@ pub(crate) async fn projection_schema(State(api): Shared, Path(name): Path<Strin
     run(instance, async move {
         let projection = declared(&api, &name)?;
         Ok(json(StatusCode::OK, &ProjectionSchemaView { version: projection.version(), schema: projection.schema() }))
+    })
+    .await
+}
+
+/// `DELETE /projections/{name}`: every stored version of a projection this node does not declare.
+pub(crate) async fn remove_projection(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        match api.system.remove_projection(&name).await? {
+            RemoveProjectionResult::Removed { versions } => {
+                Ok(json(StatusCode::OK, &RemoveProjectionResponse { versions }))
+            }
+            RemoveProjectionResult::Absent => Err(ApiProblem::new(
+                StatusCode::NOT_FOUND,
+                problem_types::NO_SUCH_PROJECTION,
+                "No such projection",
+                format!("No version of projection {name} is stored"),
+            )
+            .into()),
+            RemoveProjectionResult::Declared => Err(ApiProblem::new(
+                StatusCode::CONFLICT,
+                problem_types::PROJECTION_DECLARED,
+                "Projection is declared",
+                format!("This node declares projection {name}; remove it from the app on every node first"),
+            )
+            .into()),
+        }
     })
     .await
 }

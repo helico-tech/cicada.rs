@@ -722,6 +722,13 @@ pub struct ProjectionSchemaView {
     pub schema: Value,
 }
 
+/// Response of `DELETE /projections/{name}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveProjectionResponse {
+    /// The number of versions removed, with their rows.
+    pub versions: u64,
+}
+
 /// An RFC 9457 problem detail, the body of every error response (`application/problem+json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
@@ -783,7 +790,8 @@ pub mod problem_types {
         NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
         /// 404: the watch is not stored.
         NO_SUCH_WATCH = "urn:cicada:problem:no-such-watch";
-        /// 404: the serving node declares no projection of this name (ADR 0102).
+        /// 404: for a read, the serving node declares no projection of this name; for a delete, no version of it is
+        /// stored (ADR 0102).
         NO_SUCH_PROJECTION = "urn:cicada:problem:no-such-projection";
         /// 404: route or resource not found.
         NOT_FOUND = "urn:cicada:problem:not-found";
@@ -799,6 +807,8 @@ pub mod problem_types {
         MESSAGE_NOT_RETRYABLE = "urn:cicada:problem:message-not-retryable";
         /// 409: actors of the type exist, so its registration cannot be removed.
         TYPE_IN_USE = "urn:cicada:problem:type-in-use";
+        /// 409: the serving node declares the projection, so it does not remove it (ADR 0102).
+        PROJECTION_DECLARED = "urn:cicada:problem:projection-declared";
         /// 409: the type is registered with a different contract hash and the version rule (ADR 0100) refused to
         /// replace it: the version or the base version is lower than the registered one, or both are the same. The
         /// detail names the rule that refused it, the type and both hashes.
