@@ -129,8 +129,20 @@ fn full_report() -> TurnReport {
                 WatchChange { target: WatchTarget::parse("*").unwrap(), set: false, existing: false },
             ],
             creates: vec![
-                ActorCreate { address: addr("child/c"), state: json!({}), child: true, pinned_to: None },
-                ActorCreate { address: addr("free/f"), state: json!([1]), child: false, pinned_to: None },
+                ActorCreate {
+                    address: addr("child/c"),
+                    state: json!({}),
+                    child: true,
+                    pinned_to: None,
+                    labels: Default::default(),
+                },
+                ActorCreate {
+                    address: addr("free/f"),
+                    state: json!([1]),
+                    child: false,
+                    pinned_to: None,
+                    labels: Default::default(),
+                },
             ],
             sends: vec![send, at_send, now_send],
             cancels: vec![id("p1"), id("p2")],
@@ -442,7 +454,13 @@ fn the_schema_requires_exactly_the_fields_the_decoder_requires() {
             state: StateReport::Set(Value::Null),
             effects: TurnEffects {
                 sends: vec![send],
-                creates: vec![ActorCreate { address: addr("c/d"), state: json!({}), child: false, pinned_to: None }],
+                creates: vec![ActorCreate {
+                    address: addr("c/d"),
+                    state: json!({}),
+                    child: false,
+                    pinned_to: None,
+                    labels: Default::default(),
+                }],
                 cancels: vec![id("p")],
                 watches: vec![WatchChange { target: WatchTarget::parse("*").unwrap(), set: true, existing: false }],
                 controls: vec![Control { effect: ControlEffect::Pause, actor: addr("e/f") }],
@@ -694,7 +712,13 @@ fn contradictory_deliveries_and_causes_fail_conversion() {
 #[test]
 fn a_returned_create_carries_its_pin_and_a_bad_pin_fails_conversion() {
     let pin = NodeId::new("host-a").unwrap();
-    let pinned = ActorCreate { address: addr("c/d"), state: json!({}), child: true, pinned_to: Some(pin.clone()) };
+    let pinned = ActorCreate {
+        address: addr("c/d"),
+        state: json!({}),
+        child: true,
+        pinned_to: Some(pin.clone()),
+        labels: Default::default(),
+    };
     let unpinned = ActorCreate { pinned_to: None, ..pinned.clone() };
     let view =
         TurnEffectsView::from(TurnEffects { creates: vec![pinned.clone(), unpinned.clone()], ..Default::default() });
@@ -717,6 +741,7 @@ fn a_returned_create_carries_its_pin_and_a_bad_pin_fails_conversion() {
             state: json!({}),
             child: false,
             pinned_to: Some(NodeId::new(bad).unwrap()),
+            labels: Default::default(),
         };
         let effects = TurnEffectsView { creates: vec![view], ..Default::default() };
         assert!(TurnEffects::try_from(effects).unwrap_err().to_string().contains("pinnedTo"));
@@ -726,6 +751,7 @@ fn a_returned_create_carries_its_pin_and_a_bad_pin_fails_conversion() {
         state: json!({}),
         child: false,
         pinned_to: Some(NodeId::new("é".repeat(200)).unwrap()),
+        labels: Default::default(),
     };
     assert!(ActorCreate::try_from(longest).is_ok(), "200 characters, not bytes");
 }

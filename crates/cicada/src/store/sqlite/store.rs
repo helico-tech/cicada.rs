@@ -1,6 +1,6 @@
 //! [`SqliteStore`]: the [`Backend`] on one SQLite file.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -161,7 +161,7 @@ macro_rules! visible {
 /// The columns of an actor snapshot, which [`rows::actor_record`] decodes.
 macro_rules! actor_columns {
     () => {
-        "address, type, state, version, created_at, paused, parent, pinned_to, last_turn_at"
+        "address, type, state, version, created_at, paused, parent, pinned_to, labels, last_turn_at"
     };
 }
 
@@ -521,6 +521,7 @@ impl SqliteStore {
 
     // ---- state store ----
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_in(
         c: &mut SqliteConnection,
         changes: &mut ChangeCollector,
@@ -528,6 +529,7 @@ impl SqliteStore {
         state: &Value,
         parent: Option<&ActorAddress>,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
         now: Timestamp,
     ) -> StoreResult<CreateResult> {
         if !Self::type_registered(c, address.type_name()).await? {
@@ -536,7 +538,7 @@ impl SqliteStore {
         let inserted = execute(
             c,
             sqlx::query(
-                "INSERT INTO actors (address, type, state, parent, pinned_to, created_at) VALUES (?, ?, ?, ?, ?, ?)
+                "INSERT INTO actors (address, type, state, parent, pinned_to, labels, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (address) DO NOTHING",
             )
             .bind(address.as_str())
@@ -544,6 +546,7 @@ impl SqliteStore {
             .bind(json(state))
             .bind(parent.map(ActorAddress::as_str))
             .bind(pinned_to.map(NodeId::as_str))
+            .bind(rows::labels_json(labels))
             .bind(micros(now)),
         )
         .await?;
@@ -599,6 +602,16 @@ impl SqliteStore {
 
     async fn actor_exists(c: &mut SqliteConnection, addr: &str) -> StoreResult<bool> {
         Ok(fetch_optional(c, sqlx::query("SELECT 1 FROM actors WHERE address = ?").bind(addr)).await?.is_some())
+    }
+
+    /// The labels of the instance at `address`, none when it is absent.
+    async fn labels_of(c: &mut SqliteConnection, address: &ActorAddress) -> StoreResult<BTreeMap<String, String>> {
+        match fetch_optional(c, sqlx::query("SELECT labels FROM actors WHERE address = ?").bind(address.as_str()))
+            .await?
+        {
+            Some(row) => rows::labels(&col::<String>(&row, "labels")?),
+            None => Ok(BTreeMap::new()),
+        }
     }
 
     /// The parent of the instance at `addr`: `None` when it is absent, `Some(None)` when it is independent.
@@ -1202,6 +1215,13 @@ impl SqliteStore {
             }
             deleted.extend(tree);
         }
+        // The labels of each create, a child's merged with this instance's (ADR 0098), whether it exists or not.
+        let own = if creates.iter().any(|c| c.child) { Self::labels_of(c, &address).await? } else { BTreeMap::new() };
+        let labels: Vec<BTreeMap<String, String>> =
+            match creates.iter().map(|c| support::create_labels(c, &own)).collect() {
+                Ok(labels) => labels,
+                Err(reason) => return Ok(CommitResult::Rejected(reason)),
+            };
         for create in creates.iter().filter(|c| c.child && !deleted.contains(&c.address)) {
             if let Some(parent) = Self::parent_of(c, create.address.as_str()).await?
                 && parent.as_deref() != Some(address.as_str())
@@ -1294,9 +1314,10 @@ impl SqliteStore {
         // 3. deletes, 4. creates, 5. purges, 6. pauses and resumes, 7. sends
         let deleted: Vec<ActorAddress> = deleted.into_iter().collect();
         self.remove_all(c, changes, &deleted, now).await?;
-        for create in &creates {
+        for (create, labels) in creates.iter().zip(&labels) {
             let parent = create.child.then_some(&address);
-            Self::create_in(c, changes, &create.address, &create.state, parent, create.pinned_to.as_ref(), now).await?;
+            let pin = create.pinned_to.as_ref();
+            Self::create_in(c, changes, &create.address, &create.state, parent, pin, labels, now).await?;
         }
         for target in support::purges(&controls) {
             self.purge_in(c, target, (*target == address).then_some(&message_id), now).await?;
@@ -1452,19 +1473,21 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
         if let Some(pin) = pinned_to {
             support::check_pin(pin)?;
         }
+        support::check_labels(labels)?;
         let mut tx = self.write().await?;
         let now = tx.now;
         let (c, changes) = tx.parts();
-        let result = Self::create_in(c, changes, address, &state, None, pinned_to, now).await;
+        let result = Self::create_in(c, changes, address, &state, None, pinned_to, labels, now).await;
         tx.end(result).await
     }
 

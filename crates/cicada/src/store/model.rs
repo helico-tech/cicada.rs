@@ -499,6 +499,9 @@ pub struct ActorRecord {
     /// The only claim owner (node or worker id) that may run this actor's turns, or `None` when any owner of a host of
     /// its type may (ADR 0052). Chosen at creation, it never changes for this life of the actor.
     pub pinned_to: Option<NodeId>,
+    /// Its labels, name to value (ADR 0098): those of its create and, for a child, its parent's, set at creation and
+    /// never changed for this life of the actor. Empty for none, and for an actor made before labels existed.
+    pub labels: BTreeMap<String, String>,
     /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
     /// runs no handler; it equals the `finished_at` of the outcome that commit wrote. `None` before the first, and for
     /// a new life of the address.
@@ -602,6 +605,9 @@ pub struct ActorCreate {
     /// The claim owner the new instance is pinned to, or `None` for none ([`CreateOptions`](crate::CreateOptions)).
     /// An instance that exists already keeps its own.
     pub pinned_to: Option<NodeId>,
+    /// Its own labels (ADR 0098); a child also gets the committing instance's, its own value winning, at the commit.
+    /// An instance that exists already keeps its own.
+    pub labels: BTreeMap<String, String>,
 }
 
 /// What a control effect does to its target (ADR 0024): what the same call from outside a turn does.

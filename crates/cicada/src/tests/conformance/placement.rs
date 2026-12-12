@@ -24,7 +24,7 @@ async fn pin_of(store: &dyn Backend, a: &ActorAddress) -> Option<NodeId> {
 }
 
 fn create(address: &ActorAddress, state: Value, child: bool, pin: Option<&NodeId>) -> ActorCreate {
-    ActorCreate { address: address.clone(), state, child, pinned_to: pin.cloned() }
+    ActorCreate { address: address.clone(), state, child, pinned_to: pin.cloned(), labels: Default::default() }
 }
 
 /// placement - a create records the pin without a node row, a repeat keeps the first pin, and a pin beyond the bounds

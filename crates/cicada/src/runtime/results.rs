@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -113,6 +114,9 @@ pub struct ActorSnapshot {
     pub parent: Option<ActorAddress>,
     /// The only claim owner that may run its turns ([`CreateOptions`](crate::CreateOptions)); `None` for any.
     pub pinned_to: Option<NodeId>,
+    /// Its labels, name to value (ADR 0098): those of its create and, for a child, its parent's, fixed for its life.
+    /// Empty for none.
+    pub labels: BTreeMap<String, String>,
     /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
     /// runs no handler: when that turn ended. `None` before the first, and for a new life of the address.
     pub last_turn_at: Option<Timestamp>,

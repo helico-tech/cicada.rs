@@ -97,7 +97,13 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     let other_claim = claims.iter().find(|c| c.actor == other).expect("the other is claimed");
     let mut commit = CommitRequest::new(actor.clone(), claim.epoch, first.id.clone(), TurnOutcome::Done);
     commit.state = StateChange::NewState(json!({"n": 1}));
-    commit.creates = vec![ActorCreate { address: child.clone(), state: json!({}), child: true, pinned_to: None }];
+    commit.creates = vec![ActorCreate {
+        address: child.clone(),
+        state: json!({}),
+        child: true,
+        pinned_to: None,
+        labels: Default::default(),
+    }];
     let caused_by_first = |message: OutgoingMessage| OutgoingMessage { caused_by: Some(first.id.clone()), ..message };
     commit.sends = vec![caused_by_first(send(&watcher, 8)), caused_by_first(send(&child, 9))];
     commit.cancels = vec![cancelled_in_commit.id.clone()];

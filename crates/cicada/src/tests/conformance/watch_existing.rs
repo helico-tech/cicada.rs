@@ -184,7 +184,13 @@ pub async fn watch_existing_of_an_actor_created_in_the_same_turn_writes_a_stoppe
         let p = c.actor.clone();
         let x = ActorAddress::of(&TYPE, "x").unwrap();
         t.register_type(&TYPE).await;
-        let create = ActorCreate { address: x.clone(), state: json!({}), child: false, pinned_to: None };
+        let create = ActorCreate {
+            address: x.clone(),
+            state: json!({}),
+            child: false,
+            pinned_to: None,
+            labels: Default::default(),
+        };
         let request =
             CommitRequest { event: event("e1"), watches: vec![existing(&x)], creates: vec![create], ..done(&c) };
         t.commit_ok(request).await;

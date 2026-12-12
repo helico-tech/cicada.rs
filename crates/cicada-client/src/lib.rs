@@ -254,16 +254,17 @@ impl ActorClient {
         self.create_actor_with(address, state, CreateOptions::default()).await
     }
 
-    /// [`Self::create_actor`] with `options`, such as a pin (ADR 0052), sent as `pinnedTo`. A pin beyond its bounds is
-    /// a `400`. An instance that exists already keeps its own pin and the response does not show it: read it with
-    /// [`Self::get_actor`].
+    /// [`Self::create_actor`] with `options`, such as a pin (ADR 0052), sent as `pinnedTo`, or labels (ADR 0098), sent as
+    /// `labels`. A pin or labels beyond their bounds are a `400`; a server older than 0.34.0 answers labels with a `400`
+    /// too. An instance that exists already keeps its own pin and labels and the response does not show them: read them
+    /// with [`Self::get_actor`].
     pub async fn create_actor_with(
         &self,
         address: &ActorAddress,
         state: Value,
         options: CreateOptions,
     ) -> ClientResult<CreateActorResponse> {
-        let body = encode(&CreateActorRequest { state, pinned_to: options.pinned_to })?;
+        let body = encode(&CreateActorRequest { state, pinned_to: options.pinned_to, labels: options.labels })?;
         let answer = self.call(Method::PUT, self.url(&http_path(address)?, &[])?, Some(body)).await?;
         match answer.status {
             StatusCode::CREATED | StatusCode::OK => answer.decode(),

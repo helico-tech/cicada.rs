@@ -14,7 +14,7 @@ mod results;
 pub(crate) mod sqlite;
 pub(crate) mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -141,17 +141,30 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     // ---- state store ----
 
-    /// Creates the instance with initial `state`, version 0, no lease, no parent, pinned to `pinned_to` (ADR 0052) and
-    /// with an empty mailbox. Idempotent: an existing instance is left untouched, its pin included. The type is the
-    /// address's own and must be registered, checked atomically with the create: otherwise [`CreateResult::NoSuchType`]
-    /// and nothing is created. A pin beyond the bounds of a claim owner is [`StoreError::Invalid`], before the store is
-    /// read ([`support::check_pin`]).
+    /// Creates the instance with initial `state`, version 0, no lease, no parent, pinned to `pinned_to` (ADR 0052), with
+    /// `labels` (ADR 0098) and with an empty mailbox. Idempotent: an existing instance is left untouched, its pin and
+    /// labels included. The type is the address's own and must be registered, checked atomically with the create:
+    /// otherwise [`CreateResult::NoSuchType`] and nothing is created. A pin beyond the bounds of a claim owner, or labels
+    /// beyond theirs, is [`StoreError::Invalid`], before the store is read ([`support::check_pin`],
+    /// [`support::check_labels`]).
+    async fn create_with(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
+    ) -> StoreResult<CreateResult>;
+
+    /// [`Self::create_with`] without labels.
+    #[cfg(test)]
     async fn create(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
-    ) -> StoreResult<CreateResult>;
+    ) -> StoreResult<CreateResult> {
+        self.create_with(address, state, pinned_to, &BTreeMap::new()).await
+    }
 
     /// Snapshot of the instance, or `None` when it is absent.
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>>;

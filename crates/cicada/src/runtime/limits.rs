@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use crate::address::TypeName;
 use crate::store::{MessageId, NodeId};
 
 /// Longest message id.
@@ -30,6 +31,10 @@ pub const MAX_DEPTH: usize = 64;
 /// accepts, counted as [`MAX_DEPTH`] counts a value. The stored contract and a type view add at most two levels and the
 /// type list four, so every JSON parser that allows 128 reads them. Not a limit on values, nor on local hosting.
 pub const MAX_SCHEMA_DEPTH: usize = 120;
+/// Most labels on one actor, its parent's included (ADR 0098).
+pub const MAX_LABELS: usize = 16;
+/// Longest label value. A label name follows the rule of a [`TypeName`], at most [`TypeName::MAX_LENGTH`] characters.
+pub const MAX_LABEL_VALUE_LENGTH: usize = 100;
 
 /// Checks the fields of one send, naming the first field that is out of bounds. Lengths count characters.
 pub(crate) fn check(
@@ -240,6 +245,34 @@ pub(crate) fn check_pin(pin: &NodeId) -> Result<(), String> {
     field("pinnedTo", pin.as_str(), MAX_ID_LENGTH)
 }
 
+/// Checks the labels of a create (ADR 0098), naming the first problem: at most [`MAX_LABELS`], each name matching
+/// `[a-z][a-z0-9._-]*` and at most [`TypeName::MAX_LENGTH`] characters, each value 1 to [`MAX_LABEL_VALUE_LENGTH`]
+/// characters with no control character.
+pub(crate) fn check_labels(labels: &BTreeMap<String, String>) -> Result<(), String> {
+    if labels.len() > MAX_LABELS {
+        return Err(format!("At most {MAX_LABELS} labels are allowed, got {}", labels.len()));
+    }
+    for (name, value) in labels {
+        if TypeName::parse(name).is_err() {
+            return Err(format!(
+                "Invalid label name '{}': use [a-z][a-z0-9._-]*, at most {} characters",
+                name.escape_debug(),
+                TypeName::MAX_LENGTH
+            ));
+        }
+        let length = value.chars().count();
+        if length == 0 || length > MAX_LABEL_VALUE_LENGTH {
+            return Err(format!(
+                "The value of label '{name}' has {length} characters; it needs 1 to {MAX_LABEL_VALUE_LENGTH}"
+            ));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(format!("The value of label '{name}' contains a control character"));
+        }
+    }
+    Ok(())
+}
+
 fn field(what: &str, value: &str, max: usize) -> Result<(), String> {
     let length = value.chars().count();
     if length > max {
@@ -268,6 +301,28 @@ mod tests {
         assert!(check_json("payload", Some(&json!({"a": ["x\u{0}"]}))).is_err());
         assert!(check_json("payload", Some(&json!({"a\u{0}": 1}))).is_err());
         assert!(check_json("payload", Some(&json!({"a": 1}))).is_ok());
+    }
+
+    /// Scenario: Reject labels beyond the bounds. The name rule, the value's length and control characters, and the
+    /// count, each at its limit and one past it.
+    #[test]
+    fn labels_are_checked_against_their_bounds() {
+        let one = |name: &str, value: &str| check_labels(&BTreeMap::from([(name.to_owned(), value.to_owned())]));
+        assert_eq!(one("repo", "monorepo"), Ok(()));
+        assert_eq!(one("a.b_c-9", &"v".repeat(100)), Ok(()));
+        assert_eq!(one(&"n".repeat(100), "é"), Ok(()));
+        for bad in ["", "Repo", "9repo", "re po", "repo/x", "rëpo", &"n".repeat(101)] {
+            assert!(one(bad, "v").unwrap_err().starts_with("Invalid label name"), "{bad:?}");
+        }
+        assert!(one("repo", "").unwrap_err().contains("0 characters"));
+        assert!(one("repo", &"v".repeat(101)).unwrap_err().contains("101 characters"));
+        for bad in ["a\0b", "a\nb", "a\tb", "\u{7f}", "\u{85}"] {
+            assert!(one("repo", bad).unwrap_err().contains("control character"), "{bad:?}");
+        }
+        let many = |n: usize| (0..n).map(|i| (format!("l{i}"), "v".to_owned())).collect::<BTreeMap<_, _>>();
+        assert_eq!(check_labels(&many(16)), Ok(()));
+        assert_eq!(check_labels(&many(17)).unwrap_err(), "At most 16 labels are allowed, got 17");
+        assert_eq!(check_labels(&BTreeMap::new()), Ok(()));
     }
 
     /// A value `levels` deep: `wrap` puts one more level around the innermost value `leaf`, without recursion.

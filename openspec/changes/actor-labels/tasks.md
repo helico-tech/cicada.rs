@@ -4,7 +4,7 @@ Normal lane. Version: 0.34.0 (**BREAKING**: `CreateOptions` becomes `#[non_exhau
 a field; nothing is unreleased, so this opens the section). Follow `design.md`; the spec is `specs/actor-labels`;
 ADR 0098 is written. The owner agreed the picks on 2026-12-12 (S, L1–L9).
 
-- [ ] 1. **Options, checks and the turn.** Decisions 1, 3 and 5: `CreateOptions` gains `labels: BTreeMap<String,
+- [x] 1. **Options, checks and the turn.** Decisions 1, 3 and 5: `CreateOptions` gains `labels: BTreeMap<String,
   String>` and `label(name, value)` and becomes `#[non_exhaustive]`; one check of the bounds in
   `runtime/limits.rs` (name as the type-name rule, at most 100 characters; value 1 to 100 characters, no control
   character; at most 16), called by `CreateOptions::check` and by `support::check_creates` (`StoreError::Invalid` for
@@ -16,7 +16,7 @@ ADR 0098 is written. The owner agreed the picks on 2026-12-12 (S, L1–L9).
   `crates/cicada/src/tests/runtime/labels.rs` for the bounds and the conflict in a turn; a flow test in
   `crates/cicada-actors/tests/flow.rs` that `Target::child(..).label(..)` creates a labelled child and `existing`
   with a label fails. Run `cargo test -p cicada --all-features` and `cargo test -p cicada-actors`.
-- [ ] 2. **The store and migration 11.** Decisions 4 and 7, and decision 8's module docs: `labels` on `ActorRecord`.
+- [x] 2. **The store and migration 11.** Decisions 4 and 7, and decision 8's module docs: `labels` on `ActorRecord`.
   Both SQL stores append migration 11 (`actors.labels`: `jsonb NOT NULL DEFAULT '{}'` on PostgreSQL, `TEXT NOT NULL
   DEFAULT '{}'` on SQLite; no index); the module docs of both `schema.rs` files name it additive and say that a
   version-10 node creates actors without labels and that its in-place restart on PostgreSQL keeps the old life's

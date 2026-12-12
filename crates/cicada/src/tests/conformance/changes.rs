@@ -38,11 +38,11 @@ fn control(effect: ControlEffect, actor: &ActorAddress) -> Control {
 }
 
 fn child(address: &ActorAddress) -> ActorCreate {
-    ActorCreate { address: address.clone(), state: json!({}), child: true, pinned_to: None }
+    ActorCreate { address: address.clone(), state: json!({}), child: true, pinned_to: None, labels: Default::default() }
 }
 
 fn independent(address: &ActorAddress, state: serde_json::Value) -> ActorCreate {
-    ActorCreate { address: address.clone(), state, child: false, pinned_to: None }
+    ActorCreate { address: address.clone(), state, child: false, pinned_to: None, labels: Default::default() }
 }
 
 fn to(address: &ActorAddress) -> OutgoingMessage {

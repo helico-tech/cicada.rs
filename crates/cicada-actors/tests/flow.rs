@@ -235,6 +235,9 @@ enum Op {
         state: Option<Shape>,
         #[serde(default)]
         pin: Option<String>,
+        /// The labels of the create.
+        #[serde(default)]
+        labels: BTreeMap<String, String>,
     },
     /// A send to `ghost/_`, a type no node registers.
     SendGhost { id: String },
@@ -808,16 +811,18 @@ impl ScriptFlow {
                     return Err(HandlerError::msg("the flow glitched"));
                 }
             }
-            Op::Send { id, to, message, create, state, pin } => {
+            Op::Send { id, to, message, create, state, pin, labels } => {
                 let target = worker(&to);
                 let state = state.map(Shape::make);
                 match (create, &state) {
-                    (None, _) => step.send(&id, pinned(Target::existing(&target), pin), message).await?,
+                    (None, _) => {
+                        step.send(&id, labelled(pinned(Target::existing(&target), pin), labels), message).await?
+                    }
                     (Some(CreateKind::Independent), Some(s)) => {
-                        step.send(&id, pinned(Target::create(&target, s), pin), message).await?
+                        step.send(&id, labelled(pinned(Target::create(&target, s), pin), labels), message).await?
                     }
                     (Some(CreateKind::Child), Some(s)) => {
-                        step.send(&id, pinned(Target::child(&target, s), pin), message).await?
+                        step.send(&id, labelled(pinned(Target::child(&target, s), pin), labels), message).await?
                     }
                     (Some(_), None) => unreachable!("a create has a state"),
                 }
@@ -2028,18 +2033,33 @@ async fn an_invalid_new_sleep_fails_for_good_and_keeps_earlier_progress() {
 
 /// A send of `message` to `worker/<to>`, with no create.
 fn send_op(id: &str, to: &str, message: WorkerMsg) -> Op {
-    Op::Send { id: id.into(), to: to.into(), message, create: None, state: None, pin: None }
+    Op::Send { id: id.into(), to: to.into(), message, create: None, state: None, pin: None, labels: BTreeMap::new() }
 }
 
 /// A send of `message` to `worker/<to>` that creates it first, of `kind`, with the initial state `shape`.
 fn create_op(id: &str, to: &str, kind: CreateKind, shape: Shape, message: WorkerMsg) -> Op {
-    Op::Send { id: id.into(), to: to.into(), message, create: Some(kind), state: Some(shape), pin: None }
+    Op::Send {
+        id: id.into(),
+        to: to.into(),
+        message,
+        create: Some(kind),
+        state: Some(shape),
+        pin: None,
+        labels: BTreeMap::new(),
+    }
 }
 
 /// The send `send`, pinned to `node`.
 fn pin_op(send: Op, node: &str) -> Op {
-    let Op::Send { id, to, message, create, state, .. } = send else { panic!("not a send: {send:?}") };
-    Op::Send { id, to, message, create, state, pin: Some(node.into()) }
+    let Op::Send { id, to, message, create, state, labels, .. } = send else { panic!("not a send: {send:?}") };
+    Op::Send { id, to, message, create, state, pin: Some(node.into()), labels }
+}
+
+/// The send `send`, with the label `name` set to `value`.
+fn label_op(send: Op, name: &str, value: &str) -> Op {
+    let Op::Send { id, to, message, create, state, pin, mut labels } = send else { panic!("not a send: {send:?}") };
+    labels.insert(name.into(), value.into());
+    Op::Send { id, to, message, create, state, pin, labels }
 }
 
 /// `target`, pinned to `pin` when given; `<NUL>` in a pin stands for the NUL character that the input cannot hold.
@@ -2048,6 +2068,11 @@ fn pinned<'a, R, S: ?Sized>(target: Target<'a, R, S>, pin: Option<String>) -> Ta
         Some(node) => target.pinned_to(NodeId::new(node.replace("<NUL>", "\0")).unwrap()),
         None => target,
     }
+}
+
+/// `target` with `labels`.
+fn labelled<'a, R, S: ?Sized>(target: Target<'a, R, S>, labels: BTreeMap<String, String>) -> Target<'a, R, S> {
+    labels.into_iter().fold(target, |t, (name, value)| t.label(name, value))
 }
 
 fn initial(n: u32) -> Shape {
@@ -2269,6 +2294,57 @@ async fn a_pinned_create_of_an_existing_actor_keeps_its_pin() {
     assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
     assert_eq!(snapshot(&test, "kept").await.unwrap().pinned_to, None, "still unpinned");
     assert_eq!(worker_state(&test, "kept").await.n, 1, "its own state, then the message, here");
+}
+
+/// Labels (ADR 0098): `Target::child(..).label(..)` creates a child with its own labels and the run's, an independent
+/// create has only its own, the labels are not in the journal entry, and a label on a target the send does not create,
+/// or one beyond the bounds, fails the turn for good without effects.
+#[tokio::test(start_paused = true)]
+async fn a_labelled_send_creates_its_target_with_labels_and_a_label_without_a_create_fails() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let ops = vec![
+        label_op(create_op("child", "w1", CreateKind::Child, initial(1), WorkerMsg::Work), "finding", "f1"),
+        label_op(create_op("free", "w2", CreateKind::Independent, initial(1), WorkerMsg::Work), "kind", "free"),
+        create_op("plain", "w3", CreateKind::Child, initial(1), WorkerMsg::Work),
+    ];
+    let run_labels = CreateOptions::new().label("repo", "monorepo").label("finding", "run");
+    let created = test.system().create_with(&run("k"), &FlowState::<_>::new(script(ops)), run_labels).await;
+    assert_eq!(created.unwrap(), cicada::runtime::CreateActorResult::Created);
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    let labels = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
+    };
+    let child = snapshot(&test, "w1").await.unwrap();
+    assert_eq!(child.labels, labels(&[("repo", "monorepo"), ("finding", "f1")]), "the run's and its own, own wins");
+    assert_eq!(snapshot(&test, "w2").await.unwrap().labels, labels(&[("kind", "free")]), "independent: its own");
+    assert_eq!(snapshot(&test, "w3").await.unwrap().labels, labels(&[("repo", "monorepo"), ("finding", "run")]));
+    let entries = serde_json::to_value(state(&test, "k").await.journal).unwrap();
+    let keys = |i: usize| entries[i].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!((keys(0), keys(1)), (keys(2), keys(2)), "no labels in the entry: {entries}");
+
+    test.create(&worker("e"), &WorkerState::default()).await;
+    let x = || op(|id| Op::Step { id }, "x");
+    let cases = [
+        ("existing", label_op(send_op("go", "e", WorkerMsg::Work), "kind", "x"), "send `go` labels a target"),
+        (
+            "empty",
+            label_op(create_op("go", "e", CreateKind::Independent, initial(3), WorkerMsg::Work), "kind", ""),
+            "The value of label 'kind' has 0 characters",
+        ),
+    ];
+    for (key, send, why) in cases {
+        let before = vec![saved("x", json!("r-x"))];
+        start_with(&test, key, restored(script(vec![x(), send]), before.clone())).await;
+        test.run_until_idle().await;
+        refused(&test, key, why).await;
+        let after = state(&test, key).await;
+        assert_eq!((after.status, after.journal), (FlowStatus::Running, before), "{key}: no new progress");
+    }
+    assert_eq!(worker_state(&test, "e").await, WorkerState::default(), "untouched");
+    assert!(snapshot(&test, "e").await.unwrap().labels.is_empty());
 }
 
 /// Scenarios: A pin without a create; and A pin out of bounds, at the commit, also when the target exists. Each fails

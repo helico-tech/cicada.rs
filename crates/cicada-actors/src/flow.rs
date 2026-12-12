@@ -1250,17 +1250,17 @@ fn check_id(id: &str) -> Result<(), String> {
 ///
 /// A plain `&ref` converts into a target that exists already; [`Target::create`] and [`Target::child`] create it in the
 /// same commit, before the message, by the rules of [`Turn::create_raw`] and [`Turn::create_child_raw`], pinned to a
-/// node with [`Target::pinned_to`].
+/// node with [`Target::pinned_to`] and labelled with [`Target::label`].
 pub struct Target<'a, R, S: ?Sized = ()> {
     actor: &'a R,
     create: Option<(&'a S, CreateKind)>,
-    pin: Option<NodeId>,
+    options: CreateOptions,
 }
 
 impl<'a, R> Target<'a, R> {
     /// The actor `actor`, which must exist when the send commits; the same as `&actor`.
     pub fn existing(actor: &'a R) -> Self {
-        Self { actor, create: None, pin: None }
+        Self { actor, create: None, options: CreateOptions::new() }
     }
 }
 
@@ -1268,14 +1268,14 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// The actor `actor`, created as an independent actor with `state` in the same commit; an actor that exists already
     /// keeps its state. The state is still checked for `null`, a NUL character and its depth.
     pub fn create(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Independent)), pin: None }
+        Self { actor, create: Some((state, CreateKind::Independent)), options: CreateOptions::new() }
     }
 
     /// The actor `actor`, created as a child of the run with `state` in the same commit: deleting the run removes it. A
     /// child of the run that exists already keeps its state; an actor that exists with another parent, or with none,
     /// rejects the commit.
     pub fn child(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Child)), pin: None }
+        Self { actor, create: Some((state, CreateKind::Child)), options: CreateOptions::new() }
     }
 
     /// This target, created pinned to the claim owner `node` (ADR 0052): chain it after [`Target::create`] or
@@ -1331,7 +1331,21 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// }
     /// ```
     pub fn pinned_to(mut self, node: NodeId) -> Self {
-        self.pin = Some(node);
+        self.options = self.options.pinned_to(node);
+        self
+    }
+
+    /// This target, created with the label `name` set to `value` (ADR 0098): chain it after [`Target::create`] or
+    /// [`Target::child`], as `Target::child(&run, &initial).label("finding", id)`, once per label, like
+    /// [`CreateOptions::label`]. A child of the run also has the run's labels, its own value winning.
+    ///
+    /// Labels are fixed at the create: an actor that exists already keeps its own, and a target the send does not
+    /// create, such as [`Target::existing`], fails the turn permanently. Labels beyond their bounds (a name outside
+    /// `[a-z][a-z0-9._-]*` or over 100 characters, a value empty, over 100 characters or with a control character, more
+    /// than 16) fail the turn permanently at the commit, also when the target exists. They are not saved in the journal,
+    /// as the pin is not: replay creates nothing and does not check them.
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.options = self.options.label(name, value);
         self
     }
 }
@@ -1346,7 +1360,7 @@ impl<R, S: ?Sized> fmt::Debug for Target<'_, R, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Target")
             .field("create", &self.create.map(|(_, kind)| kind))
-            .field("pin", &self.pin)
+            .field("options", &self.options)
             .finish_non_exhaustive()
     }
 }
@@ -1532,8 +1546,8 @@ struct Outbox {
     payload: Value,
     /// The initial state of a create; the entry says which kind.
     state: Option<Value>,
-    /// The pin of a create; not saved, as the state is not.
-    pin: Option<NodeId>,
+    /// The options of a create, its pin and labels; not saved, as the state is not.
+    options: CreateOptions,
 }
 
 /// What the first new entry, the first sleep not yet due, the first open wait, or the first misuse, of an execution
@@ -2670,8 +2684,13 @@ impl Step {
         if address == self.address {
             return Err(format!("{kind} `{id}` names the run itself, {address}; a flow sends nothing to itself"));
         }
-        if target.pin.is_some() && target.create.is_none() {
-            return Err(format!("{kind} `{id}` pins a target it does not create"));
+        if target.create.is_none() {
+            if target.options.pinned_to.is_some() {
+                return Err(format!("{kind} `{id}` pins a target it does not create"));
+            }
+            if !target.options.labels.is_empty() {
+                return Err(format!("{kind} `{id}` labels a target it does not create"));
+            }
         }
         let message = MessageId::random();
         let encoded = cicada::message::encode(&make(&message))
@@ -2691,8 +2710,8 @@ impl Step {
             reply: kind == "request",
             at: None,
         };
-        let pin = target.pin;
-        Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state, pin }))
+        let options = target.options;
+        Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state, options }))
     }
 
     /// Checks that the journal has room for the new entry `id`.
@@ -2791,7 +2810,12 @@ impl Step {
             reply: false,
             at: None,
         };
-        let outbox = Outbox { message_type: encoded.message_type, payload: encoded.payload, state: None, pin: None };
+        let outbox = Outbox {
+            message_type: encoded.message_type,
+            payload: encoded.payload,
+            state: None,
+            options: CreateOptions::new(),
+        };
         self.latch = Some(Latch::New(entry, Some(Box::new(outbox))));
         Err(HandlerError::new(Suspend))
     }
@@ -3710,7 +3734,7 @@ async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, out
         TurnError::Store(_) => HandlerError::new(SendFailed { kind, id: id.clone(), to: to.clone(), source: e }),
         e => HandlerError::permanent(format!("{kind} `{id}` to {to} is refused: {e}")),
     };
-    let options = outbox.pin.map_or_else(CreateOptions::new, |node| CreateOptions::new().pinned_to(node));
+    let options = outbox.options;
     match (create, outbox.state) {
         (Some(CreateKind::Independent), Some(state)) => {
             turn.create_raw_with(to, state, options).await.map_err(failed)?
@@ -4642,7 +4666,7 @@ mod send_tests {
         let Some(Latch::New(JournalEntry::Send { create, .. }, Some(outbox))) = &step.latch else {
             panic!("{}", latched(&step));
         };
-        assert_eq!((*create, outbox.pin.as_ref()), (Some(CreateKind::Child), Some(&node)));
+        assert_eq!((*create, outbox.options.pinned_to.as_ref()), (Some(CreateKind::Child), Some(&node)));
 
         let counters = Arc::new(Counters::default());
         let target = job(&counters);

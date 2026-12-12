@@ -55,6 +55,19 @@ pub struct CreateActorRequest {
     #[schemars(length(max = 200))]
     #[serde(rename = "pinnedTo", default, skip_serializing_if = "Option::is_none")]
     pub pinned_to: Option<NodeId>,
+    /// Optional labels of the new instance, name to value (ADR 0098): at most 16, a name matching `[a-z][a-z0-9._-]*`
+    /// of at most 100 characters, a value of 1 to 100 characters without a control character; `400` otherwise. Absent,
+    /// null or `{}` for none, and left out when none. An instance that exists already keeps its own labels.
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_as_empty")]
+    pub labels: BTreeMap<String, String>,
+}
+
+/// A map that may be absent or `null`, both read as empty.
+pub(crate) fn null_as_empty<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    Ok(Option::<BTreeMap<String, String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Response of `PUT /actors/{type}/{key}`: `201` when [`Self::created`], `200` when the instance already existed (unchanged).
@@ -95,6 +108,10 @@ pub struct ActorView {
     #[schemars(length(max = 200))]
     #[serde(default)]
     pub pinned_to: Option<NodeId>,
+    /// Its labels, name to value (ADR 0098): those of its create and, for a child, its parent's, fixed for its life.
+    /// Always written, `{}` for none; a view from an older server, which does not write it, reads as none.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     /// The store time of the latest commit of a turn of this actor (ADR 0094), a claim-limit failure included, which
     /// runs no handler: when that turn ended. Null before the first, and for a new life of the address. Always written;
     /// a view from an older server, which does not write it, reads as none.

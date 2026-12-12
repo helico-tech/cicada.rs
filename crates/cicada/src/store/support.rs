@@ -40,16 +40,24 @@ pub fn register_again(existing: TypeDef, def: &TypeDef) -> RegisterResult {
 
 // ---- creates ----
 
-/// Checks that the creates of one commit agree, per address, on being a child and on their pin, and that each pin is
-/// within its bounds: [`StoreError::Invalid`] otherwise. A commit runs it first, before it reads the store, so the
-/// answer does not depend on the lease.
+/// Checks that the creates of one commit agree, per address, on being a child, on their pin and on their labels, and
+/// that each pin and each create's own labels are within their bounds: [`StoreError::Invalid`] otherwise. A commit
+/// runs it first, before it reads the store, so the answer does not depend on the lease.
 pub fn check_creates(creates: &[ActorCreate]) -> StoreResult<()> {
     let mut first = HashMap::new();
     for create in creates {
         if let Some(pin) = &create.pinned_to {
             check_pin(pin)?;
         }
-        let (child, pin) = *first.entry(&create.address).or_insert((create.child, &create.pinned_to));
+        check_labels(&create.labels)?;
+        let (child, pin, labels) =
+            *first.entry(&create.address).or_insert((create.child, &create.pinned_to, &create.labels));
+        if labels != &create.labels {
+            return Err(StoreError::Invalid(format!(
+                "The creates of {} in one commit disagree on their labels",
+                create.address
+            )));
+        }
         if child != create.child {
             return Err(StoreError::Invalid(format!(
                 "The creates of {} in one commit disagree on being a child",
@@ -69,6 +77,39 @@ pub fn check_creates(creates: &[ActorCreate]) -> StoreResult<()> {
 /// Checks the bounds of a pin (ADR 0052): [`StoreError::Invalid`] for more than 200 characters or a NUL.
 pub fn check_pin(pin: &NodeId) -> StoreResult<()> {
     crate::runtime::limits::check_pin(pin).map_err(StoreError::Invalid)
+}
+
+/// Checks the bounds of a create's own labels (ADR 0098): [`StoreError::Invalid`] for a bad name or value, or more
+/// than 16.
+pub fn check_labels(labels: &BTreeMap<String, String>) -> StoreResult<()> {
+    crate::runtime::limits::check_labels(labels).map_err(StoreError::Invalid)
+}
+
+/// The labels of a child created by an instance with `parent` labels: the parent's and its `own`, its own value
+/// winning (ADR 0098). Errs with the reason of the rejected commit when they are more than 16 together.
+pub fn child_labels(
+    child: &ActorAddress,
+    parent: &BTreeMap<String, String>,
+    own: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut labels = parent.clone();
+    labels.extend(own.iter().map(|(name, value)| (name.clone(), value.clone())));
+    if labels.len() > crate::runtime::limits::MAX_LABELS {
+        return Err(format!(
+            "Create of {child}: {} labels with its parent's, at most {}",
+            labels.len(),
+            crate::runtime::limits::MAX_LABELS
+        ));
+    }
+    Ok(labels)
+}
+
+/// The labels of `create` by the instance with `parent` labels: [`child_labels`] for a child, its own otherwise.
+pub fn create_labels(
+    create: &ActorCreate,
+    parent: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    if create.child { child_labels(&create.address, parent, &create.labels) } else { Ok(create.labels.clone()) }
 }
 
 /// True when an instance pinned to `pinned_to` may be claimed by `owner`: it is not pinned, or pinned to `owner`. The
@@ -659,6 +700,7 @@ mod tests {
             state: json!({}),
             child,
             pinned_to: None,
+            labels: Default::default(),
         };
         assert!(check_creates(&[]).is_ok());
         assert!(check_creates(&[create("x", true), create("x", true), create("y", false)]).is_ok());

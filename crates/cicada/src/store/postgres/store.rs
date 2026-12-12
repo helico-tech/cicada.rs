@@ -1,7 +1,7 @@
 //! [`PostgresStore`]: the multi-node store on PostgreSQL.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -674,7 +674,7 @@ fn outcome(row: &PgRow) -> Result<OutcomeRecord, TxError> {
 /// The columns of an actor snapshot, which [`actor_record`] decodes.
 macro_rules! actor_columns {
     () => {
-        "address, type, state, version, created_at, paused, parent, pinned_to, last_turn_at"
+        "address, type, state, version, created_at, paused, parent, pinned_to, labels, last_turn_at"
     };
 }
 
@@ -687,8 +687,19 @@ fn actor_record(row: &PgRow) -> Result<ActorRecord, TxError> {
         paused: row.try_get("paused")?,
         parent: row.try_get::<Option<String>, _>("parent")?.map(address).transpose()?,
         pinned_to: row.try_get::<Option<String>, _>("pinned_to")?.map(node_id).transpose()?,
+        labels: labels(row.try_get("labels")?)?,
         last_turn_at: row.try_get("last_turn_at")?,
     })
+}
+
+/// The stored labels of an actor (ADR 0098), an object of name to value.
+fn labels(value: Value) -> Result<BTreeMap<String, String>, TxError> {
+    serde_json::from_value(value).map_err(|e| corrupt(format!("labels are not an object of strings: {e}")))
+}
+
+/// `labels` as the `labels` column holds them.
+fn labels_json(labels: &BTreeMap<String, String>) -> Value {
+    serde_json::to_value(labels).expect("a map of strings is JSON")
 }
 
 fn node_id(text: String) -> Result<NodeId, TxError> {
@@ -797,6 +808,7 @@ async fn create_in(
     address: &ActorAddress,
     state: &Value,
     pinned_to: Option<&NodeId>,
+    labels: &BTreeMap<String, String>,
 ) -> Result<CreateResult, TxError> {
     // Holds the type's registration in place until this transaction ends, so that `remove_type` either sees the new
     // instance or runs before this create (then the registration is gone and this create is refused).
@@ -810,13 +822,14 @@ async fn create_in(
     loop {
         let now = tx.now().await?;
         let inserted = sqlx::query(
-            "INSERT INTO actors (address, type, state, pinned_to, created_at) VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO actors (address, type, state, pinned_to, labels, created_at) VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (address) DO NOTHING",
         )
         .bind(address.as_str())
         .bind(address.type_name().as_str())
         .bind(state)
         .bind(pinned_to.map(NodeId::as_str))
+        .bind(labels_json(labels))
         .bind(now)
         .execute(&mut *tx.c)
         .await?;
@@ -832,24 +845,26 @@ async fn create_in(
     }
 }
 
-/// Creates `create`'s instance with `parent` unless it exists (idempotent) and locks its row; returns its type, its
-/// parent, and whether the row is this transaction's own. Runs before the transaction reads its clock, so `created_at`
-/// is taken from `clock_timestamp()` directly.
+/// Creates `create`'s instance with `parent` and `labels` unless it exists (idempotent) and locks its row; returns its
+/// type, its parent, and whether the row is this transaction's own. Runs before the transaction reads its clock, so
+/// `created_at` is taken from `clock_timestamp()` directly.
 async fn create_and_lock(
     tx: &mut Tx,
     create: &ActorCreate,
     parent: Option<&str>,
+    labels: &BTreeMap<String, String>,
 ) -> Result<(String, Option<String>, bool), TxError> {
     loop {
         let inserted = sqlx::query(
-            "INSERT INTO actors (address, type, state, parent, pinned_to, created_at) \
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp()) ON CONFLICT (address) DO NOTHING",
+            "INSERT INTO actors (address, type, state, parent, pinned_to, labels, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) ON CONFLICT (address) DO NOTHING",
         )
         .bind(create.address.as_str())
         .bind(create.address.type_name().as_str())
         .bind(&create.state)
         .bind(parent)
         .bind(create.pinned_to.as_ref().map(NodeId::as_str))
+        .bind(labels_json(labels))
         .execute(&mut *tx.c)
         .await?
         .rows_affected()
@@ -1340,16 +1355,20 @@ impl Backend for PostgresStore {
         })
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
         if let Some(pin) = pinned_to {
             support::check_pin(pin)?;
         }
-        transaction!(self, false, |tx| -> CreateResult { commit(create_in(tx, address, &state, pinned_to).await?) })
+        support::check_labels(labels)?;
+        transaction!(self, false, |tx| -> CreateResult {
+            commit(create_in(tx, address, &state, pinned_to, labels).await?)
+        })
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
@@ -2285,6 +2304,24 @@ impl Backend for PostgresStore {
                     return Ok(Done::Rollback(CommitResult::Rejected(reason)));
                 }
             }
+            // The labels of each create, a child's merged with this instance's locked row (ADR 0098), whether it exists
+            // or not. The creates of one address agree on them.
+            let own = if r.creates.iter().any(|c| c.child) {
+                let stored: Value = sqlx::query_scalar("SELECT labels FROM actors WHERE address = $1")
+                    .bind(r.address.as_str())
+                    .fetch_one(&mut *tx.c)
+                    .await?;
+                labels(stored)?
+            } else {
+                BTreeMap::new()
+            };
+            let mut create_labels: HashMap<&str, BTreeMap<String, String>> = HashMap::new();
+            for create in &r.creates {
+                match support::create_labels(create, &own) {
+                    Ok(labels) => create_labels.insert(create.address.as_str(), labels),
+                    Err(reason) => return Ok(Done::Rollback(CommitResult::Rejected(reason))),
+                };
+            }
 
             // 3. deletes: the tree of each actor a delete names that is there, locked level by level after the rows
             // above, before the clock is read.
@@ -2305,7 +2342,7 @@ impl Backend for PostgresStore {
                 let at = create.address.as_str();
                 if !types.contains_key(at) {
                     let parent = create.child.then_some(r.address.as_str());
-                    let (t, parent, inserted) = create_and_lock(tx, create, parent).await?;
+                    let (t, parent, inserted) = create_and_lock(tx, create, parent, &create_labels[at]).await?;
                     locked.insert(at.to_owned());
                     types.insert(at.to_owned(), t);
                     parents.insert(at.to_owned(), parent);
@@ -2462,7 +2499,7 @@ impl Backend for PostgresStore {
                 sqlx::query(
                     "UPDATE actors SET state = $2, version = 0, epoch = 0, lease_owner = NULL, lease_until = NULL,
                          lease_message = NULL, cancel_epoch = NULL, paused = false, next_due_at = NULL, parent = $3,
-                         created_at = $4, pinned_to = $5, last_turn_at = NULL
+                         created_at = $4, pinned_to = $5, labels = $6, last_turn_at = NULL
                      WHERE address = $1",
                 )
                 .bind(at)
@@ -2470,6 +2507,7 @@ impl Backend for PostgresStore {
                 .bind(create.child.then_some(r.address.as_str()))
                 .bind(now)
                 .bind(create.pinned_to.as_ref().map(NodeId::as_str))
+                .bind(labels_json(&create_labels[at]))
                 .execute(&mut *tx.c)
                 .await?;
             }

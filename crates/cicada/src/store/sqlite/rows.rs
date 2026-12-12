@@ -1,5 +1,7 @@
 //! Mapping between rows and the store model: instants as INTEGER microseconds, JSON as TEXT.
 
+use std::collections::BTreeMap;
+
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
@@ -35,6 +37,16 @@ pub(crate) fn parse_json(text: &str, what: &str) -> StoreResult<Value> {
     serde_json::from_str(text).map_err(|e| StoreError::Corrupt(format!("{what} is not JSON: {e}")))
 }
 
+/// The stored labels of an actor (ADR 0098), a JSON object of name to value.
+pub(crate) fn labels(text: &str) -> StoreResult<BTreeMap<String, String>> {
+    serde_json::from_str(text).map_err(|e| StoreError::Corrupt(format!("labels are not an object of strings: {e}")))
+}
+
+/// The JSON text of `labels`, as the `labels` column holds them.
+pub(crate) fn labels_json(labels: &BTreeMap<String, String>) -> String {
+    serde_json::to_string(labels).expect("a map of strings is JSON")
+}
+
 pub(crate) fn address(text: &str) -> StoreResult<ActorAddress> {
     ActorAddress::parse(text).map_err(|e| StoreError::Corrupt(format!("stored address '{text}': {e}")))
 }
@@ -68,6 +80,7 @@ pub(crate) fn actor_record(row: &SqliteRow) -> StoreResult<ActorRecord> {
         paused: col::<i64>(row, "paused")? != 0,
         parent: col::<Option<String>>(row, "parent")?.map(|p| address(&p)).transpose()?,
         pinned_to: col::<Option<String>>(row, "pinned_to")?.map(node_id).transpose()?,
+        labels: labels(&col::<String>(row, "labels")?)?,
         last_turn_at: col::<Option<i64>>(row, "last_turn_at")?.map(instant),
     })
 }

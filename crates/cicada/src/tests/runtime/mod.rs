@@ -9,6 +9,7 @@ mod changes;
 mod claim_limit;
 mod dispatch_loop;
 mod failure_cause;
+mod labels;
 mod lease;
 mod lease_robustness;
 mod message_retry;

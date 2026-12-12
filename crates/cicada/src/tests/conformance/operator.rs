@@ -52,7 +52,13 @@ pub async fn registry_a_commit_creating_an_unregistered_type_is_rejected_applies
         let result = t
             .commit(CommitRequest {
                 state: crate::store::StateChange::NewState(json!({"n": 2})),
-                creates: vec![ActorCreate { address: ghost.clone(), state: json!({}), child: false, pinned_to: None }],
+                creates: vec![ActorCreate {
+                    address: ghost.clone(),
+                    state: json!({}),
+                    child: false,
+                    pinned_to: None,
+                    labels: Default::default(),
+                }],
                 ..done(&c)
             })
             .await;
@@ -94,6 +100,7 @@ pub async fn registry_removing_a_type_racing_a_commit_that_creates_an_instance_o
                                     state: json!({}),
                                     child: false,
                                     pinned_to: None,
+                                    labels: Default::default(),
                                 }],
                                 ..done(&c)
                             })

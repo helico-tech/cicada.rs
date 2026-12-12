@@ -210,8 +210,20 @@ async fn a_returned_report_commits_its_state_and_every_effect_together_and_retur
     let effects = TurnEffects {
         watches: vec![WatchChange { target: WatchTarget::from(address("c2")), set: true, existing: false }],
         creates: vec![
-            ActorCreate { address: address("c5"), state: json!({"total": 10}), child: false, pinned_to: None },
-            ActorCreate { address: address("c6"), state: json!({"total": 0}), child: true, pinned_to: None },
+            ActorCreate {
+                address: address("c5"),
+                state: json!({"total": 10}),
+                child: false,
+                pinned_to: None,
+                labels: Default::default(),
+            },
+            ActorCreate {
+                address: address("c6"),
+                state: json!({"total": 0}),
+                child: true,
+                pinned_to: None,
+                labels: Default::default(),
+            },
         ],
         sends: vec![to_c2.clone(), to_new.clone()],
         cancels: vec![later.id.clone()],
@@ -468,8 +480,13 @@ async fn a_commit_the_store_turns_down_is_rejected_and_a_turned_down_failure_is_
     let ok = || returned(StateReport::Set(json!({"total": 9})), sends(vec![]));
     let with = |effects: TurnEffects| returned(StateReport::Unchanged, effects);
     let control = |effect, id: &str| Control { effect, actor: address(id) };
-    let create =
-        |id: &str, child| ActorCreate { address: address(id), state: json!({"total": 0}), child, pinned_to: None };
+    let create = |id: &str, child| ActorCreate {
+        address: address(id),
+        state: json!({"total": 0}),
+        child,
+        pinned_to: None,
+        labels: Default::default(),
+    };
 
     // A wrong message id: refused, and so is the failure that follows with the same id.
     let next = rejected(server.complete_turn(&held.actor, held.epoch, &wrong, ok()).await.unwrap());
@@ -528,6 +545,7 @@ async fn a_report_that_deletes_an_ancestor_is_rejected() {
             state: json!({"total": 0}),
             child: true,
             pinned_to: None,
+            labels: Default::default(),
         }],
         ..TurnEffects::default()
     };
@@ -560,7 +578,13 @@ async fn effects_beyond_the_storage_limits_fail_the_message_with_cause_commit_an
     let mut header = add("c2", 1);
     header.headers.insert("h".into(), "v".repeat(4_001));
     let create = |state: Value| TurnEffects {
-        creates: vec![ActorCreate { address: address("c9"), state, child: false, pinned_to: None }],
+        creates: vec![ActorCreate {
+            address: address("c9"),
+            state,
+            child: false,
+            pinned_to: None,
+            labels: Default::default(),
+        }],
         sends: vec![add("c2", 1)],
         ..TurnEffects::default()
     };
@@ -619,6 +643,7 @@ async fn the_types_a_server_hosts_do_not_change_what_it_completes() {
             state: json!({"total": "many"}),
             child: false,
             pinned_to: None,
+            labels: Default::default(),
         }],
         ..TurnEffects::default()
     };
@@ -746,6 +771,7 @@ async fn a_returned_create_applies_its_pin_and_bad_or_disagreeing_pins_are_refus
         state: json!({"total": 0}),
         child: false,
         pinned_to: Some(NodeId::new(pin).unwrap()),
+        labels: Default::default(),
     };
     let with =
         |creates: Vec<ActorCreate>| returned(StateReport::Unchanged, TurnEffects { creates, ..TurnEffects::default() });

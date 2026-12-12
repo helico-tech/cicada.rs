@@ -90,6 +90,7 @@ async fn spawn_children(store: &PostgresStore, parent: &ActorAddress, count: usi
                 state: json!({}),
                 child: true,
                 pinned_to: None,
+                labels: Default::default(),
             })
             .collect();
         assert!(matches!(store.commit(commit).await.unwrap(), CommitResult::Committed { .. }));
@@ -112,7 +113,13 @@ async fn a_commit_on_one_store_reaches_the_feeds_of_every_store_on_the_schema_an
     writer.set_paused(&addr("a"), false).await.unwrap();
     let claim = writer.claim_due(&BTreeSet::from([kind()]), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
     let mut commit = CommitRequest::new(addr("a"), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
-    commit.creates = vec![ActorCreate { address: addr("never"), state: json!({}), child: false, pinned_to: None }];
+    commit.creates = vec![ActorCreate {
+        address: addr("never"),
+        state: json!({}),
+        child: false,
+        pinned_to: None,
+        labels: Default::default(),
+    }];
     commit.sends = vec![OutgoingMessage::new(addr("absent"), "T", json!({}))];
     commit.state = StateChange::NewState(json!({"n": 1}));
     assert!(matches!(writer.commit(commit).await.unwrap(), CommitResult::Rejected(_)));

@@ -666,13 +666,14 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.list_types(&self.inner).await
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &std::collections::BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
-        self.inner.create(address, state, pinned_to).await
+        self.inner.create_with(address, state, pinned_to, labels).await
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {

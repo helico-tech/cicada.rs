@@ -666,13 +666,14 @@ impl Backend for FaultStore {
         self.gate(Method::RemoveType, || self.inner.remove_type(name)).await
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
-        self.gate(Method::Create, || self.inner.create(address, state, pinned_to)).await
+        self.gate(Method::Create, || self.inner.create_with(address, state, pinned_to, labels)).await
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {

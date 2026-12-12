@@ -59,6 +59,7 @@ mod children;
 mod control;
 mod env;
 mod fixture;
+mod labels;
 mod last_turn;
 mod lost_claims;
 mod operator;
@@ -80,6 +81,7 @@ pub mod cases {
     pub use super::changes::*;
     pub use super::children::*;
     pub use super::control::*;
+    pub use super::labels::*;
     pub use super::last_turn::*;
     pub use super::lost_claims::*;
     pub use super::operator::*;
@@ -308,6 +310,12 @@ macro_rules! for_each_case {
             lost_claims_a_commit_after_the_lease_ran_out_succeeds_and_counts_nothing,
             lost_claims_the_message_of_a_lost_claim_is_cancelled_or_purged_and_the_next_one_has_none,
             lost_claims_the_message_in_an_outcome_keeps_its_count,
+            // labels.rs
+            labels_a_create_records_its_labels_and_a_repeat_keeps_the_first_ones,
+            labels_commit_creates_carry_their_labels_and_disagreeing_ones_are_invalid,
+            labels_a_child_inherits_and_overrides_and_an_independent_actor_inherits_nothing,
+            labels_more_than_16_after_the_merge_reject_the_commit_whether_the_child_exists_or_not,
+            labels_a_new_life_has_the_labels_of_its_new_create,
             // last_turn.rs
             last_turn_a_new_actor_has_none_and_a_done_commit_sets_it_to_the_time_of_its_outcome,
             last_turn_a_reschedule_a_failure_a_cancelled_turn_and_a_turn_that_pauses_itself_set_it,
@@ -382,6 +390,7 @@ fn every_case_is_generated() {
         include_str!("changes.rs"),
         include_str!("children.rs"),
         include_str!("control.rs"),
+        include_str!("labels.rs"),
         include_str!("last_turn.rs"),
         include_str!("lost_claims.rs"),
         include_str!("s1_to_s10.rs"),

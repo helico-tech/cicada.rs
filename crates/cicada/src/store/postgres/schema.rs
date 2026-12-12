@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 10.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 11.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -29,8 +29,11 @@
 //! (ADR 0084), which a node of version 8 never reads or writes. Migration 10 is additive: it adds the nullable time of
 //! an actor's last turn (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without
 //! setting it, so its turns leave the time as it was, and it cannot open the migrated database. Its restart of an actor
-//! in one commit resets the row in place without this column, so that new life keeps the old life's time. Start the
-//! new nodes before stopping the old ones.
+//! in one commit resets the row in place without this column, so that new life keeps the old life's time. Migration 11
+//! is additive: it adds the labels of an actor (ADR 0098); a node of version 10 that keeps running inserts actors without
+//! labels, so a child it creates inherits none, and it cannot open the migrated database. Its restart of an actor in one
+//! commit resets the row in place without this column, so that new life keeps the old life's labels. Start the new
+//! nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -198,6 +201,9 @@ const MIGRATIONS: &[&[&str]] = &[
     // turn of the instance, null before the first; nothing is filled in, so every existing actor has none until its
     // next turn. No index: nothing queries by it. Additive (see the module docs).
     &["ALTER TABLE {s}.actors ADD COLUMN last_turn_at timestamptz"],
+    // 11: labels (ADR 0098). `actors.labels` is an object of label name to value, set at the create and never changed;
+    // every existing actor has none. No index: nothing filters by it yet. Additive (see the module docs).
+    &["ALTER TABLE {s}.actors ADD COLUMN labels jsonb NOT NULL DEFAULT '{}'"],
 ];
 
 /// The schema version this code writes.
@@ -333,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_10() {
-        assert_eq!(VERSION, 10);
+    fn the_schema_is_at_version_11() {
+        assert_eq!(VERSION, 11);
     }
 }

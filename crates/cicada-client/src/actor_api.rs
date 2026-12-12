@@ -144,8 +144,8 @@ impl ActorApi for HttpActorApi {
         options: CreateOptions,
     ) -> Result<bool, ActorApiError> {
         let what = format!("Creating {address}");
-        let body =
-            encode(&CreateActorRequest { state, pinned_to: options.pinned_to }).map_err(|e| client_error(&what, e))?;
+        let request = CreateActorRequest { state, pinned_to: options.pinned_to, labels: options.labels };
+        let body = encode(&request).map_err(|e| client_error(&what, e))?;
         let url = http_path(address).and_then(|p| self.client.url(&p, &[])).map_err(|e| client_error(&what, e))?;
         let answer = self.client.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
         match answer.status {

@@ -350,6 +350,7 @@ pub async fn instances_list_records_pages_like_list_with_the_snapshot_get_return
                 state: json!({}),
                 child: true,
                 pinned_to: None,
+                labels: Default::default(),
             }],
             ..done(&c)
         })
@@ -520,6 +521,7 @@ pub async fn s2_commit_applies_state_creates_sends_and_outcome_together<B: Fixtu
                     state: json!({"child": 1}),
                     child: false,
                     pinned_to: None,
+                    labels: Default::default(),
                 }],
                 sends: vec![
                     OutgoingMessage {
@@ -578,7 +580,13 @@ pub async fn s2_a_send_to_an_absent_instance_rejects_the_whole_commit_and_keeps_
         let result = t
             .commit(CommitRequest {
                 state: StateChange::NewState(json!({"n": 1})),
-                creates: vec![ActorCreate { address: child.clone(), state: json!({}), child: false, pinned_to: None }],
+                creates: vec![ActorCreate {
+                    address: child.clone(),
+                    state: json!({}),
+                    child: false,
+                    pinned_to: None,
+                    labels: Default::default(),
+                }],
                 sends: vec![
                     OutgoingMessage::new(child.clone(), "T", json!(1)),
                     OutgoingMessage::new(absent, "T", json!(2)),
@@ -619,8 +627,20 @@ pub async fn s2_creates_are_applied_before_sends_in_one_commit<B: FixtureFactory
         let committed = t
             .commit_ok(CommitRequest {
                 creates: vec![
-                    ActorCreate { address: child.clone(), state: json!({"k": 1}), child: false, pinned_to: None },
-                    ActorCreate { address: existing.clone(), state: json!({"keep": 2}), child: false, pinned_to: None },
+                    ActorCreate {
+                        address: child.clone(),
+                        state: json!({"k": 1}),
+                        child: false,
+                        pinned_to: None,
+                        labels: Default::default(),
+                    },
+                    ActorCreate {
+                        address: existing.clone(),
+                        state: json!({"keep": 2}),
+                        child: false,
+                        pinned_to: None,
+                        labels: Default::default(),
+                    },
                 ],
                 sends: vec![OutgoingMessage::new(child.clone(), "Start", json!(0))],
                 ..done(&c)
@@ -857,6 +877,7 @@ pub async fn s3_a_page_of_records_sees_each_commit_whole_with_its_state_version_
                                     state: json!({"round": round}),
                                     child: true,
                                     pinned_to: None,
+                                    labels: Default::default(),
                                 }],
                                 ..done(&c)
                             };
@@ -1076,7 +1097,13 @@ pub async fn s5_a_stale_epoch_cannot_commit_after_a_re_claim<B: FixtureFactory>(
         let result = t
             .commit(CommitRequest {
                 state: StateChange::NewState(json!({"n": 666})),
-                creates: vec![ActorCreate { address: ghost.clone(), state: json!({}), child: false, pinned_to: None }],
+                creates: vec![ActorCreate {
+                    address: ghost.clone(),
+                    state: json!({}),
+                    child: false,
+                    pinned_to: None,
+                    labels: Default::default(),
+                }],
                 sends: vec![OutgoingMessage::new(target.clone(), "T", json!(1))],
                 ..done(&stale)
             })

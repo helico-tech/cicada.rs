@@ -391,6 +391,7 @@ mod tests {
             paused: false,
             parent: Some(ActorAddress::parse("tenant/acme").unwrap()),
             pinned_to: Some(cicada::store::NodeId::new("host-a").unwrap()),
+            labels: [("repo".to_owned(), "monorepo".to_owned())].into(),
             last_turn_at: None,
         };
         assert_eq!(actor.cells(false, now()), ["account/acme:7", "2", "false", "3m"]);

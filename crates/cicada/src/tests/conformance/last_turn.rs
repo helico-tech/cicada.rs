@@ -192,7 +192,13 @@ pub async fn last_turn_a_new_life_of_an_address_starts_with_none<B: FixtureFacto
         let c = t.claim_one_types(&[&OTHER]).await;
         let restart = CommitRequest {
             controls: vec![control(ControlEffect::Delete, &a)],
-            creates: vec![ActorCreate { address: a.clone(), state: json!({}), child: false, pinned_to: None }],
+            creates: vec![ActorCreate {
+                address: a.clone(),
+                state: json!({}),
+                child: false,
+                pinned_to: None,
+                labels: Default::default(),
+            }],
             ..done(&c)
         };
         t.commit_ok(restart).await;

@@ -314,6 +314,7 @@ pub async fn commit_repeating_a_commit_that_already_applied_changes_nothing<B: F
                 state: json!({"c": 1}),
                 child: false,
                 pinned_to: None,
+                labels: Default::default(),
             }],
             sends: vec![
                 OutgoingMessage::new(b.clone(), "T", json!(1)),
@@ -534,6 +535,7 @@ pub async fn s3_a_commit_that_creates_and_sends_to_a_child_is_serialised_with_co
                                 state: json!({}),
                                 child: false,
                                 pinned_to: None,
+                                labels: Default::default(),
                             }],
                             sends: vec![OutgoingMessage::new(child, "FromCommit", json!(0))],
                             ..done(&c)

@@ -890,6 +890,7 @@ impl Side {
             "paused": r.paused,
             "parent": r.parent.as_ref().map(|p| p.as_str().to_owned()),
             "pinnedTo": r.pinned_to.as_ref().map(|p| p.as_str().to_owned()),
+            "labels": r.labels,
             "lastTurnAt": r.last_turn_at.map(instant),
         })
     }
@@ -1255,6 +1256,7 @@ impl Side {
                     state: STATES[*state](),
                     child: *child,
                     pinned_to: pin.map(node_at),
+                    labels: Default::default(),
                 })
                 .collect(),
             sends,

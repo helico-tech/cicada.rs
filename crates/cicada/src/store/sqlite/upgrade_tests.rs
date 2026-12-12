@@ -710,6 +710,57 @@ async fn a_database_of_schema_version_9_is_opened_and_its_actors_have_no_last_tu
     store.close().await;
 }
 
+/// Scenario: Upgrade an existing store to labels (ADR 0098): an actor made before has none, keeps its state, version
+/// and mailbox, and a child its next turn creates has only its own labels.
+#[tokio::test]
+async fn a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels() {
+    let db = Db::at_version(10).await;
+    db.exec(REGISTER, &["notes", &contract_of::<NotesActor>().unwrap().to_json().to_string(), "sha256:notes"])
+        .await
+        .unwrap();
+    db.exec(
+        "INSERT INTO actors (address, type, state, version, epoch, next_due_at, created_at)
+            VALUES ('notes/a', 'notes', '{\"texts\":[\"kept\"]}', 3, 9, 0, 0)",
+        &[],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO messages (id, actor_address, seq, type, payload, headers, deliver_at)
+            VALUES ('m1', 'notes/a', 1, 'Note', '{\"text\":\"x\"}', '{}', 0)",
+        &[],
+    )
+    .await
+    .unwrap();
+    db.exec("UPDATE sequences SET value = 1 WHERE name = 'seq'", &[]).await.unwrap();
+    db.exec("UPDATE sequences SET value = 9 WHERE name = 'epoch'", &[]).await.unwrap();
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let a = address("notes/a");
+    let record = store.get(&a).await.unwrap().expect("kept");
+    assert_eq!((record.state, record.version), (json!({"texts": ["kept"]}), 3));
+    assert!(record.labels.is_empty(), "an actor made before has none");
+    assert!(store.list_records("notes/", None, 10).await.unwrap().items[0].labels.is_empty());
+    let types = std::collections::BTreeSet::from([a.type_name().clone()]);
+    let node = crate::store::NodeId::new("n").unwrap();
+    let claim = store.claim_due(&types, &node, std::time::Duration::from_secs(30), 10).await.unwrap().remove(0);
+    assert_eq!(claim.message.id.as_str(), "m1", "the mailbox is kept");
+    let own = std::collections::BTreeMap::from([("kind".to_owned(), "child".to_owned())]);
+    let child = address("notes/c");
+    let mut done = CommitRequest::new(a.clone(), claim.epoch, claim.message.id.clone(), TurnOutcome::Done);
+    done.creates = vec![crate::store::ActorCreate {
+        address: child.clone(),
+        state: json!({}),
+        child: true,
+        pinned_to: None,
+        labels: own.clone(),
+    }];
+    assert!(matches!(store.commit(done).await.unwrap(), CommitResult::Committed { .. }));
+    assert_eq!(store.get(&child).await.unwrap().expect("created").labels, own, "only its own");
+    store.close().await;
+}
+
 fn expect_finished(status: Option<MessageStatus>) -> crate::store::OutcomeRecord {
     match status {
         Some(MessageStatus::Finished(outcome)) => outcome,

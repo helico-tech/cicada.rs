@@ -160,6 +160,7 @@ fn snapshot(record: ActorRecord) -> ActorSnapshot {
         paused: record.paused,
         parent: record.parent,
         pinned_to: record.pinned_to,
+        labels: record.labels,
         last_turn_at: record.last_turn_at,
     }
 }
@@ -1212,9 +1213,10 @@ impl ActorSystem {
         self.create_actor_checked_with(address, state, CreateOptions::default(), &|_, _| true).await
     }
 
-    /// [`Self::create_actor`] with `options`, such as a pin (ADR 0052). A pin beyond its bounds is
-    /// [`OpError::Invalid`], before anything else. An instance that exists already is left untouched, its pin included:
-    /// [`CreateActorResult::Exists`] holds its snapshot, with the pin it has.
+    /// [`Self::create_actor`] with `options`, such as a pin (ADR 0052) or labels (ADR 0098). A pin or labels beyond
+    /// their bounds are [`OpError::Invalid`], before anything else. An instance that exists already is left untouched,
+    /// its pin and labels included: [`CreateActorResult::Exists`] holds its snapshot, with the pin and labels it has. An
+    /// actor created here has no parent, so it inherits no labels.
     pub async fn create_actor_with(
         &self,
         address: &ActorAddress,
@@ -1268,7 +1270,7 @@ impl ActorSystem {
         if let Some(Err(e)) = hosted.map(|h| h.actor.check_state(&state)) {
             return Ok(CreateActorResult::InvalidState(refusal(format!("State cannot be decoded: {e}"))));
         }
-        Ok(match self.inner.store.create(address, state, options.pinned_to.as_ref()).await? {
+        Ok(match self.inner.store.create_with(address, state, options.pinned_to.as_ref(), &options.labels).await? {
             CreateResult::Created => CreateActorResult::Created,
             CreateResult::Exists(existing) => CreateActorResult::Exists(existing),
             // The type was removed between the lookup and the insert; the store refused atomically.

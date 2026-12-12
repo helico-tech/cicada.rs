@@ -260,15 +260,16 @@ impl SendOptions {
     }
 }
 
-/// Options of a create (ADR 0052): where the new actor may run.
+/// Options of a create: where the new actor may run (ADR 0052) and its labels (ADR 0098).
 ///
 /// ```
 /// use cicada::CreateOptions;
 /// use cicada::store::NodeId;
 ///
-/// let options = CreateOptions::new().pinned_to(NodeId::new("host-a").unwrap());
+/// let options = CreateOptions::new().pinned_to(NodeId::new("host-a").unwrap()).label("repo", "monorepo");
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CreateOptions {
     /// The only claim owner, a node's [`NodeConfig::node_id`](crate::runtime::NodeConfig::node_id) or a worker's
     /// [`WorkerConfig::worker_id`](crate::runtime::WorkerConfig::worker_id), that may run the new actor's turns; any
@@ -276,10 +277,16 @@ pub struct CreateOptions {
     /// node: the actor's messages wait until an owner with that id polls its type. It is not inherited by children, and
     /// an actor that exists already keeps its own.
     pub pinned_to: Option<NodeId>,
+    /// The new actor's own labels, name to value, fixed for its life (ADR 0098); none by default. A name matches
+    /// `[a-z][a-z0-9._-]*` and is at most 100 characters, a value is 1 to 100 characters with no control character, and
+    /// at most 16 are allowed. A child also has its parent's labels, its own value winning, and at most 16 in all, or
+    /// the commit is rejected. An actor that exists already keeps its own. Names starting with `cicada.` are for
+    /// Cicada's own actors.
+    pub labels: BTreeMap<String, String>,
 }
 
 impl CreateOptions {
-    /// Default options: not pinned.
+    /// Default options: not pinned, no labels.
     pub fn new() -> Self {
         Self::default()
     }
@@ -290,9 +297,16 @@ impl CreateOptions {
         self
     }
 
-    /// Checks the bounds of the pin, naming the problem.
+    /// Sets the label `name` of the new actor to `value`, replacing an earlier value of `name`. The create checks it.
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(name.into(), value.into());
+        self
+    }
+
+    /// Checks the bounds of the pin and the labels, naming the problem.
     pub(crate) fn check(&self) -> Result<(), String> {
-        self.pinned_to.as_ref().map_or(Ok(()), limits::check_pin)
+        self.pinned_to.as_ref().map_or(Ok(()), limits::check_pin)?;
+        limits::check_labels(&self.labels)
     }
 }
 
@@ -592,7 +606,7 @@ impl<A: Actor> Turn<A> {
                 )));
             }
         }
-        self.push_create(address.clone(), state, child, options.pinned_to)
+        self.push_create(address.clone(), state, child, options)
     }
 
     fn buffer_create<R: ActorRef, S: Serialize + ?Sized>(
@@ -608,18 +622,19 @@ impl<A: Actor> Turn<A> {
         message::check_not_null("initial state", &state).map_err(TurnError::Invalid)?;
         limits::check_json("initial state", Some(&state)).map_err(TurnError::Invalid)?;
         let address = r.address().map_err(|e| TurnError::Invalid(e.to_string()))?;
-        self.push_create(address, state, child, options.pinned_to)
+        self.push_create(address, state, child, options)
     }
 
-    /// Buffers a create whose state and pin were checked; fails when this turn creates `address` the other way, or
-    /// with another pin, already.
+    /// Buffers a create whose state and options were checked; fails when this turn creates `address` the other way, or
+    /// with another pin or other labels, already.
     fn push_create(
         &mut self,
         address: ActorAddress,
         state: Value,
         child: bool,
-        pinned_to: Option<NodeId>,
+        options: CreateOptions,
     ) -> Result<(), TurnError> {
+        let CreateOptions { pinned_to, labels } = options;
         if self.effects.creates.iter().any(|c| c.address == address && c.child != child) {
             let (first, second) = if child { ("create", "create_child") } else { ("create_child", "create") };
             return Err(TurnError::Invalid(format!(
@@ -631,7 +646,12 @@ impl<A: Actor> Turn<A> {
                 "{address} is created with another pin in this turn already; the creates of one actor must agree"
             )));
         }
-        self.effects.creates.push(ActorCreate { address, state, child, pinned_to });
+        if self.effects.creates.iter().any(|c| c.address == address && c.labels != labels) {
+            return Err(TurnError::Invalid(format!(
+                "{address} is created with other labels in this turn already; the creates of one actor must agree"
+            )));
+        }
+        self.effects.creates.push(ActorCreate { address, state, child, pinned_to, labels });
         Ok(())
     }
 

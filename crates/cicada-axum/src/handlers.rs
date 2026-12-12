@@ -121,7 +121,9 @@ pub(crate) async fn put_actor(State(api): Shared, req: Request) -> Response {
         let response = |created| CreateActorResponse { address: address.clone(), created };
         let what = format!("the state of {}", address.type_name());
         let check = |schema: &Value, state: &Value| schema_check::check(schema, state, &what);
-        let options = CreateOptions { pinned_to: body.pinned_to };
+        let mut options = CreateOptions::new();
+        options.pinned_to = body.pinned_to;
+        options.labels = body.labels;
         match api.system.create_actor_checked_with(&address, body.state, options, &check).await? {
             CreateActorResult::Created => Ok(json(StatusCode::CREATED, &response(true))),
             CreateActorResult::Exists(_) => Ok(json(StatusCode::OK, &response(false))),

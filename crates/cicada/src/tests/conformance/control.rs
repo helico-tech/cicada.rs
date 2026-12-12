@@ -52,11 +52,11 @@ fn delete(actor: &ActorAddress) -> Control {
 }
 
 fn independent(address: &ActorAddress, state: Value) -> ActorCreate {
-    ActorCreate { address: address.clone(), state, child: false, pinned_to: None }
+    ActorCreate { address: address.clone(), state, child: false, pinned_to: None, labels: Default::default() }
 }
 
 fn child(address: &ActorAddress, state: Value) -> ActorCreate {
-    ActorCreate { address: address.clone(), state, child: true, pinned_to: None }
+    ActorCreate { address: address.clone(), state, child: true, pinned_to: None, labels: Default::default() }
 }
 
 fn to(address: &ActorAddress) -> OutgoingMessage {
@@ -664,10 +664,14 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         let store = t.store();
         let p = t.new_actor_named(&TYPE, "p", json!({})).await;
         let q = t.new_actor_named(&TYPE, "q", json!({})).await;
-        let x = t.new_actor_named(&OTHER, "x", json!({"n": 1})).await;
+        t.register_type(&OTHER).await;
+        let x = other("x");
+        let old_labels: std::collections::BTreeMap<String, String> =
+            [("life", "old"), ("old", "yes")].map(|(n, v)| (n.to_owned(), v.to_owned())).into();
+        assert_eq!(store.create_with(&x, json!({"n": 1}), None, &old_labels).await.unwrap(), CreateResult::Created);
         let w = watcher(t, "a").await;
         let far = watcher(t, "far").await;
-        // The old life: version 1, a child, a watch it holds, a watch on it, a running turn with a cancel request, a
+        // The old life: labels, version 1, a child, a watch it holds, a watch on it, a running turn with a cancel request, a
         // pending message, paused.
         let y = other("y");
         let c = turn_of(t, &x).await;
@@ -689,14 +693,16 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         let before = store.get(&x).await.unwrap().unwrap();
         assert_eq!((before.version, before.paused, before.parent.clone()), (1, true, None));
         assert!(before.last_turn_at.is_some(), "the old life committed a turn");
+        assert_eq!(before.labels, old_labels);
         t.advance_ticks(1).await; // the new life is created later than the old one
 
-        // p restarts x as its child, with a send: a root becomes a child.
+        // p restarts x as its child, with a send and other labels: a root becomes a child.
         let c = turn_of(t, &p).await;
+        let new_labels: std::collections::BTreeMap<String, String> = [("life".to_owned(), "new".to_owned())].into();
         let restart = CommitRequest {
             event: event("e1"),
             controls: vec![delete(&x)],
-            creates: vec![child(&x, json!({"n": 2}))],
+            creates: vec![ActorCreate { labels: new_labels.clone(), ..child(&x, json!({"n": 2})) }],
             sends: vec![to(&x)],
             ..done(&c)
         };
@@ -706,6 +712,7 @@ pub async fn control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_ev
         assert_eq!(after.version, 0, "version");
         assert!(!after.paused, "paused");
         assert_eq!(after.last_turn_at, None, "last_turn_at: the new life has run no turn");
+        assert_eq!(after.labels, new_labels, "labels: the new create's, none of the old life's");
         assert_eq!(after.parent, Some(p.clone()), "parent: a root becomes a child of the committing actor");
         let committed_at = outcome_record(&*store, &c.message.id).await.expect("done").finished_at;
         assert!(after.created_at > before.created_at, "created_at: {:?}, {:?}", before.created_at, after.created_at);

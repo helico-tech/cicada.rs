@@ -335,6 +335,12 @@ pub struct ActorCreateView via ActorCreateViewWire = "ActorCreateView" {
     #[schemars(length(max = 200))]
     #[serde(rename = "pinnedTo", default, skip_serializing_if = "Option::is_none")]
     pub pinned_to: Option<NodeId>,
+    /// Optional own labels of the new actor, name to value (ADR 0098): at most 16, a name matching
+    /// `[a-z][a-z0-9._-]*` of at most 100 characters, a value of 1 to 100 characters without a control character. A
+    /// child also gets the leased actor's labels at the commit. Absent, null or `{}` for none, and left out when none.
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "crate::api::null_as_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 }
 
@@ -891,12 +897,13 @@ impl TryFrom<TurnSendView> for TurnSend {
 impl TryFrom<ActorCreateView> for ActorCreate {
     type Error = RequestError;
 
-    /// Fails when the pin is beyond its bounds: more than 200 characters, or a NUL.
+    /// Fails when the pin is beyond its bounds (more than 200 characters, or a NUL), or the labels are beyond theirs.
     fn try_from(c: ActorCreateView) -> Result<Self, RequestError> {
         if let Some(pin) = &c.pinned_to {
             crate::runtime::limits::check_pin(pin).map_err(RequestError)?;
         }
-        Ok(Self { address: c.address, state: c.state, child: c.child, pinned_to: c.pinned_to })
+        crate::runtime::limits::check_labels(&c.labels).map_err(RequestError)?;
+        Ok(Self { address: c.address, state: c.state, child: c.child, pinned_to: c.pinned_to, labels: c.labels })
     }
 }
 
@@ -920,7 +927,13 @@ impl From<TurnEffects> for TurnEffectsView {
             creates: e
                 .creates
                 .into_iter()
-                .map(|c| ActorCreateView { address: c.address, state: c.state, child: c.child, pinned_to: c.pinned_to })
+                .map(|c| ActorCreateView {
+                    address: c.address,
+                    state: c.state,
+                    child: c.child,
+                    pinned_to: c.pinned_to,
+                    labels: c.labels,
+                })
                 .collect(),
             cancels: e.cancels,
             watches: e

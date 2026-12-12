@@ -195,7 +195,8 @@ fn problems_and_create_requests() {
         r#"{"type":"urn:cicada:problem:bad-request","title":"Bad request","status":400,"detail":null,"instance":"/actors"}"#
     );
     assert_eq!(
-        serde_json::to_string(&CreateActorRequest { state: json!({}), pinned_to: None }).unwrap(),
+        serde_json::to_string(&CreateActorRequest { state: json!({}), pinned_to: None, labels: Default::default() })
+            .unwrap(),
         r#"{"state":{}}"#
     );
     assert!(serde_json::from_str::<CreateActorRequest>(r#"{"stat": 1}"#).is_err());
@@ -205,7 +206,11 @@ fn problems_and_create_requests() {
     // Null decodes, so that the node can refuse it as an invalid state (422) rather than a malformed body.
     assert_eq!(serde_json::from_str::<CreateActorRequest>(r#"{"state": null}"#).unwrap().state, Value::Null);
     // A pin (ADR 0052): written when set, absent or null for none, never blank.
-    let pinned = CreateActorRequest { state: json!({}), pinned_to: Some(NodeId::new("host-a").unwrap()) };
+    let pinned = CreateActorRequest {
+        state: json!({}),
+        pinned_to: Some(NodeId::new("host-a").unwrap()),
+        labels: Default::default(),
+    };
     assert_eq!(serde_json::to_string(&pinned).unwrap(), r#"{"state":{},"pinnedTo":"host-a"}"#);
     let read = |text: &str| serde_json::from_str::<CreateActorRequest>(text).map(|r| r.pinned_to);
     assert_eq!(read(r#"{"state":{},"pinnedTo":"host-a"}"#).unwrap(), pinned.pinned_to);

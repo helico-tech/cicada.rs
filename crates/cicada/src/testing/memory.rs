@@ -35,6 +35,8 @@ struct ActorRow {
     parent: Option<ActorAddress>,
     /// The only claim owner that may claim it (ADR 0052).
     pinned_to: Option<NodeId>,
+    /// Its labels, the parent's merged in (ADR 0098).
+    labels: BTreeMap<String, String>,
     /// The store time of the latest commit of a turn of it (ADR 0094).
     last_turn_at: Option<Timestamp>,
     /// Pending messages ordered by `(deliver_at, seq)`.
@@ -61,6 +63,7 @@ impl ActorRow {
             paused: self.paused,
             parent: self.parent.clone(),
             pinned_to: self.pinned_to.clone(),
+            labels: self.labels.clone(),
             last_turn_at: self.last_turn_at,
         }
     }
@@ -436,6 +439,7 @@ impl InMemoryStore {
         state: Value,
         parent: Option<&ActorAddress>,
         pinned_to: Option<&NodeId>,
+        labels: BTreeMap<String, String>,
         now: Timestamp,
     ) -> CreateResult {
         if !s.types.contains_key(address.type_name().as_str()) {
@@ -459,6 +463,7 @@ impl InMemoryStore {
                 paused: false,
                 parent: parent.cloned(),
                 pinned_to: pinned_to.cloned(),
+                labels,
                 last_turn_at: None,
                 mailbox: BTreeSet::new(),
             },
@@ -505,16 +510,18 @@ impl Backend for InMemoryStore {
         })
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
         if let Some(pin) = pinned_to {
             support::check_pin(pin)?;
         }
-        self.locked(|s, now| Ok(Self::create_locked(s, address, state, None, pinned_to, now)))
+        support::check_labels(labels)?;
+        self.locked(|s, now| Ok(Self::create_locked(s, address, state, None, pinned_to, labels.clone(), now)))
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
@@ -1002,6 +1009,13 @@ impl Backend for InMemoryStore {
                 }
                 deleted.extend(tree);
             }
+            // The labels of each create, a child's merged with this instance's (ADR 0098), whether it exists or not.
+            let own = &s.actors[commit.address.as_str()].labels;
+            let labels: Vec<BTreeMap<String, String>> =
+                match commit.creates.iter().map(|c| support::create_labels(c, own)).collect() {
+                    Ok(labels) => labels,
+                    Err(reason) => return Ok(CommitResult::Rejected(reason)),
+                };
             let remains =
                 |address: &ActorAddress| s.actors.contains_key(address.as_str()) && !deleted.contains(address);
             let foreign =
@@ -1090,9 +1104,9 @@ impl Backend for InMemoryStore {
             }
             // 3. deletes, 4. creates, 5. purges, 6. pauses and resumes, 7. sends
             self.remove_all(s, &deleted, now);
-            for c in &commit.creates {
+            for (c, labels) in commit.creates.iter().zip(labels) {
                 let parent = c.child.then_some(&commit.address);
-                Self::create_locked(s, &c.address, c.state.clone(), parent, c.pinned_to.as_ref(), now);
+                Self::create_locked(s, &c.address, c.state.clone(), parent, c.pinned_to.as_ref(), labels, now);
             }
             for target in support::purges(&commit.controls) {
                 let own = (*target == commit.address).then_some(&commit.message_id);

@@ -1,6 +1,6 @@
 //! [`Store`]: the one public store type, a handle on one backend.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::Path;
@@ -191,13 +191,14 @@ impl Backend for Store {
         self.backend.remove_type(name).await
     }
 
-    async fn create(
+    async fn create_with(
         &self,
         address: &ActorAddress,
         state: Value,
         pinned_to: Option<&NodeId>,
+        labels: &BTreeMap<String, String>,
     ) -> StoreResult<CreateResult> {
-        self.backend.create(address, state, pinned_to).await
+        self.backend.create_with(address, state, pinned_to, labels).await
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
