@@ -32,8 +32,8 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
    until the new life's next commit: with a frozen store clock, under `TestActors`' paused virtual time, or after a
    SQLite clock that stepped back.
 
-3. **`replace_rows(name, version, source, created_at, source_version, rows)`** writes only the result of the actor's
-   current snapshot, in one transaction, in this order (review B1):
+3. **`replace_rows(name, version, source, created_at, source_version, rows)`** writes only a result of the actor's
+   current life that is not older than the last it wrote, in one transaction, in this order (review B1):
    1. PostgreSQL: transaction advisory locks, keyed by a hash of the schema, the kind (`name` or `source`) and the
       value, so a name and a source never share a key, always in this order: `name` shared
       (`complete_projection` takes it exclusive), then `source` exclusive (an actor's delete takes it too). So writers
@@ -41,14 +41,18 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
       actor's row is not locked: every write of an actor takes it `FOR UPDATE` and claims skip locked rows, so a lock
       there would hold up the actor;
    2. `Superseded`, writing nothing, when a higher version of `name` is complete;
-   3. the actor, read after the locks: `Gone` when absent, `Stale` when its `created_at` or version is not the one
-      given. A commit just after the read is harmless: its hint or the next scan redoes the actor;
+   3. the actor, read after the locks: `Gone` when absent; `Stale` when its `created_at` is not the one given, when
+      the version given is above the actor's, or when it is below the version the source row recorded for that
+      life. A result of an older snapshot of the current life is written (`app-projections` round 2, B1): an actor
+      that commits faster than its `rows` runs would otherwise never get fresh rows. Its rows then lag by one call,
+      and `projection_lag` lists it until a call catches its current version. A commit just after the read is
+      harmless: its hint or the next scan redoes the actor;
    4. otherwise `(name, version)` into `projections` when absent, the source row upserted, the source's rows deleted
       and the new ones inserted (PostgreSQL: one `INSERT … SELECT FROM unnest(…)` with arrays, as 10,000 rows pass
       the 65,535 parameters of a statement), `Replaced`.
 
    So any node may write (ADR 0102: no lease); two nodes with the same snapshot write the same rows one after the
-   other; an older result never lands after a newer one. SQLite (`BEGIN IMMEDIATE`) and the in-memory store (one lock)
+   other; a result older than one already written never lands after it. SQLite (`BEGIN IMMEDIATE`) and the in-memory store (one lock)
    run writes one at a time.
 
 4. **`projection_lag(name, version, types, cursor, limit)`**, one read, in address order: each actor of `types` whose
@@ -92,6 +96,8 @@ calls them yet; `app-projections` does. Version: the batch's unreleased version;
 
 ## Design review
 
+After `app-projections` round 2 (B1, reopened while in build): a result of an older snapshot of the current life is
+written unless older than the last written (decision 3).
 Round 3 (`projection-store.design.3`, not yet): B1 older nodes delete without the projection data: every node runs
 schema 14 before any declares a projection (Breakage, option (a); (b) would bring back the gone case); B2 duplicate
 keys are `Invalid` (decision 7). Notes taken: the deadlock left to the re-run, the locks' key spaces, no NUL, the

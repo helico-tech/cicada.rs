@@ -3,8 +3,8 @@
 ### Requirement: An actor's rows are replaced, never by an older result
 
 The store SHALL replace a source actor's rows of a projection version in one transaction only when they were made
-from the actor's current creation time and version, and SHALL refuse them when a higher version of the projection is
-complete.
+from the actor's current life, from a version not above the actor's and not below the one last written for that life,
+and SHALL refuse them when a higher version of the projection is complete.
 
 #### Scenario: A current result replaces
 
@@ -13,7 +13,17 @@ complete.
 
 #### Scenario: An older result is refused
 
-- **WHEN** the actor is at version 4 and rows made from version 3 arrive
+- **WHEN** rows made from version 4 of an actor were written and rows made from its version 3 arrive
+- **THEN** the answer is `Stale` and nothing is written
+
+#### Scenario: A busy actor
+
+- **WHEN** rows made from version 2 were written, the actor is at version 5, and rows made from its version 4 arrive
+- **THEN** they replace the rows, the answer is `Replaced`, and the actor is still listed as behind
+
+#### Scenario: Another life
+
+- **WHEN** rows made from an actor's earlier life arrive after it was deleted and created again
 - **THEN** the answer is `Stale` and nothing is written
 
 #### Scenario: Rows of a deleted actor

@@ -17,8 +17,8 @@ version; nothing breaks.
    unique within its actor. Each declared filter is a top-level field of the row's JSON: a string is its value, a
    missing field or `null` gives none, any other type is an error of that actor (decision 4).
    `ActorSystemBuilder::project(p)` and `App::project(p)` declare it. `initialize` (and so `start`) refuses with a
-   `StartError` a name, a filter name or a filter count the store's bounds refuse, the filter names `limit`, `cursor`
-   and `order` (`projection-api`'s query), and a name declared twice; the core checks no source type, as a node may
+   `StartError` a name, a filter name or a filter count the store's bounds refuse, `VERSION` 0, a source that is no
+   valid type name, and a name declared twice; the core checks no source against the hosted types, as a node may
    host none of them (`serve --types none` with workers over HTTP). `App` refuses, before it opens the store, a
    source that no `App::host` names (review B2).
 
@@ -28,11 +28,14 @@ version; nothing breaks.
      version complete or not, a higher one complete; never kept from an earlier scan, as an operator may remove the
      projection: `projection-remove`), then `projection_lag` page by page (100),
      and for each actor `get_actor`, `rows`, `replace_rows`. `Stale` and `Gone` are dropped: the next hint or scan
-     sees the newer state. A scan that went through all its pages with every actor it found `Replaced` or `Gone`, none
-     `Stale` and none failing, calls `complete_projection` when its version is not complete yet, so steady commits
-     elsewhere do not hold a rebuild back (review B3). An actor created behind the scan's cursor is done by its hint;
+     sees the newer state. The store takes a result of an older snapshot of the actor's current life
+     (`projection-store` decision 3, changed for round 2's B1), so a busy actor's rows lag by one call instead of
+     never landing. A scan that went through all its pages with no actor failing calls `complete_projection` when its
+     version is not complete yet: `Stale` then means a newer result of that life is written already, so steady
+     commits do not hold a rebuild back (round 1, B3; round 2, B2). An actor created behind the scan's cursor is done
+     by its hint;
    - between pages and while idle, the **hints**: `ActorSystem::changes("")`, filtered by the source types; a
-     `Changed` actor is done at once, as in the scan;
+     `Changed` actor is done at once, as in the scan, a failing one too, as its state may be new (round 2, note 1);
    - one actor at a time (decision 3); each `rows` call has 60 seconds, past them it is an error.
 
    When `projection_versions` or an answer shows a complete version above its own (`Superseded`), the runner stops
@@ -60,13 +63,15 @@ version; nothing breaks.
    B1). A `Superseded` answer picks the version again, at most 3 times, then fails with `StoreError::Unavailable`
    ("the projection changed versions; read again"). A cursor carries its version: one whose version is no longer
    the one read fails with `OpError::Invalid`, and the app reads from the start. A row that does not decode as
-   `P::Row` fails the page with `OpError::Invalid` naming its version and key: a row changed so that the older version
-   cannot be read needs `#[serde(default)]` or fails reads until the new version completes (the rustdoc says so).
+   `P::Row` fails the page with `OpError::Invalid` naming its version and key: an older version's row after a change
+   of `Row`, until the new version completes, and during a rolling deploy a newer complete version's row on an older
+   node (round 2, note 4). A `Row` that changes keeps old rows readable with `#[serde(default)]` (the rustdoc says so).
    Reading needs no declared projection.
 
    **`VERSION` only rises.** Code rolled back to a lower `VERSION` stops (decision 2) while the higher version's rows
    are served and no longer updated: roll back by raising `VERSION` again (Q1, decided in the loop; the rustdoc says
-   so). A node's `pool_warning` adds one connection per declared projection.
+   so). A node's `pool_warning` adds one connection per declared projection, and warns also on a node that hosts no
+   type but declares projections (round 2, note 2).
 
 6. **The status** (to decide 2): `system.projections()` gives one `ProjectionStatus` per declared projection: name,
    its version, `state` (`building`, `current` or `stopped` with the complete version), `behind` (the actors found
@@ -77,6 +82,9 @@ version; nothing breaks.
    turns are idle, in the test's task, until a scan finds nothing to do, then go on with any turns it caused; no
    runner task, no hints. A failing actor's back-off runs on virtual time. Its count of turns does not count rows.
    Declared through `TestActorsBuilder::with(|node| node.project(p))`.
+
+No E2E step: the sample service declares no projection; `serve` starts the runners, so the batch gate's class for it
+is `ClusterApiTest`.
 
 ## Breakage
 
@@ -92,3 +100,8 @@ Round 1 (`app-projections.design.1`, not yet): B1 an empty page before the first
 is its own error (duplicate keys are `Invalid` since `projection-store` round 3); B5 `SourceActor` without the fields
 the store does not track. Notes taken: `rows` is `Send`, the pool warning, a cursor's version, the proposal's key
 wording; the `ROWS` column was dropped in `projection-api`. Q1 decided in the loop: `VERSION` only rises, documented.
+Round 2 (`app-projections.design.2`, not yet): B1 a busy actor's rows: `projection-store` reopened, its store takes a
+result of an older snapshot of the current life; B2 one completion rule in the design and the spec; B3 scenarios for
+the error paths. Notes taken: a hint retries a failing actor, `VERSION` 0 and bad source names refused, the pool
+warning without hosted types, a newer version's rows on an older node, the E2E class. Q1 decided in the loop:
+`projection-store` is reopened before it lands.

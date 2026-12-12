@@ -4,8 +4,8 @@
 
 A node with a store SHALL run each projection it declares: after a hint of a change to a source actor, and in a scan
 at start, after every resync and every 60 seconds, it SHALL replace the rows of every source actor whose rows were not
-made from its current snapshot, one actor at a time, and SHALL complete its version when a scan finds nothing behind
-and no actor failing.
+made from its current snapshot, one actor at a time, and SHALL complete its version after a scan that went through
+all its pages with no actor failing.
 
 #### Scenario: A change reaches the rows
 
@@ -20,8 +20,8 @@ and no actor failing.
 #### Scenario: A new version is built beside the old
 
 - **WHEN** a node declares version 2 while version 1 is complete
-- **THEN** reads serve version 1 until a scan of version 2 finds nothing behind, which completes it and removes
-  version 1
+- **THEN** reads serve version 1 until a scan of version 2 goes through all its pages with no actor failing, which
+  completes it and removes version 1
 
 #### Scenario: Steady commits do not hold a rebuild back
 
@@ -32,6 +32,17 @@ and no actor failing.
 
 - **WHEN** a node declares version 1 while version 2 is complete
 - **THEN** its runner stops, writes nothing, and its status says `stopped` with version 2
+
+#### Scenario: A busy actor
+
+- **WHEN** a source actor commits every second and its `rows` takes three seconds
+- **THEN** its rows are replaced after each call, from the snapshot that call read, and the version completes
+
+#### Scenario: Start refusals
+
+- **WHEN** a node declares a projection with `VERSION` 0, a filter name with a capital, or a name another declared
+  projection has, or an `App` declares one whose source no `App::host` names
+- **THEN** the node does not start, with an error that names the projection
 
 ### Requirement: A failing actor keeps its old rows
 
@@ -47,6 +58,12 @@ second to 5 minutes, SHALL NOT hold up other actors, and SHALL keep its version 
 
 - **WHEN** `rows` gives two rows with the same key for one actor
 - **THEN** that actor counts as failing and keeps its old rows, and the scan goes on with the next actor
+
+#### Scenario: A time-out and an outage
+
+- **WHEN** `rows` takes more than 60 seconds for one actor, and later the store is unavailable during a scan
+- **THEN** the first counts as that actor's failure, and the second ends the scan, which starts again after the
+  back-off
 
 #### Scenario: A failing actor holds back completion
 
@@ -72,6 +89,12 @@ built when none is complete, filtered on declared fields by equality, in its ord
 
 - **WHEN** an app reads a projection that no node has written yet
 - **THEN** the page is empty and says `complete: false`
+
+#### Scenario: Read errors
+
+- **WHEN** a read uses a cursor of a version no longer read, finds a row that does not decode as the projection's row,
+  or gets `Superseded` three times in a row
+- **THEN** the first two fail with `OpError::Invalid`, and the third with the store's `Unavailable`
 
 #### Scenario: Nothing complete yet
 

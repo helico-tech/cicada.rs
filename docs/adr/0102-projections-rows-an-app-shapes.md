@@ -21,7 +21,8 @@ and Cicada stores them (P2), soon after the commit (T2), and that a removed acto
   for that actor, an `i64` order and string filter fields. It has a version; raising it rebuilds.
 - Cicada runs it outside the turn, after a commit changed a source actor, on every node with a store that declares it,
   and replaces that actor's rows in one transaction. The store writes only a result made from the actor's current
-  creation time and version, and none for a version below a complete one: no lease.
+  life and not older than the last it wrote for it, and none for a version below a complete one: no lease. A busy
+  actor's rows may lag by one call.
 - Nothing is missed without a log: per projection version and source actor the store keeps the creation time and the
   actor version last handled, and a scan finds every actor that differs. A change hint only makes it sooner; a
   restart, a missed hint and a new version are the same case. An actor's delete removes its rows in its transaction.
