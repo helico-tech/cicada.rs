@@ -35,7 +35,7 @@ for its timeout: find the `id` another way or close the call; (4) `submit_schema
 
 ## Order
 
-After `agent-image`. Before `projection-store`.
+After `sqlite-open-race`. Before `projection-store`.
 
 ## Impact
 

@@ -12,8 +12,8 @@ a fresh file can see one fail.
 
 ## What Changes
 
-- Find which step of the open fails without the busy wait, and make the open wait or retry that step within the busy
-  timeout, so two opens of a new file both succeed.
+- Find which step of the open fails without the busy wait, and retry the whole open within the busy timeout, so two
+  opens of a new file both succeed.
 - A test of many concurrent opens of a new file.
 
 ## Decided
@@ -23,7 +23,7 @@ In the change loop on 2026-12-12, under the owner's standing yes: retry the whol
 
 ## Order
 
-After `quiet-timers`.
+After `agent-image`. Before `sandbox-changes`.
 
 ## Impact
 
