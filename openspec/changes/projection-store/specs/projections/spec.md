@@ -2,19 +2,29 @@
 
 ### Requirement: An actor's rows are replaced, never by an older result
 
-The store SHALL replace a source actor's rows of a projection version in one transaction, and SHALL refuse a
-replacement whose source version is not newer than the one stored for the same actor and creation time, or whose
-projection version is lower than a complete one.
+The store SHALL replace a source actor's rows of a projection version in one transaction only when they were made
+from the actor's current creation time and version, and SHALL refuse them when a higher version of the projection is
+complete.
 
-#### Scenario: A newer result replaces
+#### Scenario: A current result replaces
 
-- **WHEN** rows for an actor at version 3 are stored and rows for version 4 arrive
+- **WHEN** rows for an actor at version 3 are stored, the actor commits version 4, and rows for version 4 arrive
 - **THEN** only the version 4 rows remain, and the answer is `Replaced`
 
 #### Scenario: An older result is refused
 
-- **WHEN** rows for an actor at version 4 are stored and rows for version 3 arrive
-- **THEN** the answer is `Stale` and the version 4 rows remain
+- **WHEN** the actor is at version 4 and rows made from version 3 arrive
+- **THEN** the answer is `Stale` and nothing is written
+
+#### Scenario: Rows of a deleted actor
+
+- **WHEN** rows made from an actor arrive after it was deleted
+- **THEN** the answer is `Gone` and nothing is written
+
+#### Scenario: Two writers of one snapshot
+
+- **WHEN** two connections write the rows of the same snapshot at once on PostgreSQL
+- **THEN** both answer `Replaced`, and one set of rows remains
 
 #### Scenario: A superseded projection version
 
@@ -24,26 +34,37 @@ projection version is lower than a complete one.
 ### Requirement: The store names what a projection version is behind on
 
 The store SHALL list, for a projection version and source types, every actor whose handled version or creation time
-differs from its own, and every handled actor that is gone.
+differs from its own, and SHALL remove an actor's projection data in the transaction that deletes the actor.
 
-#### Scenario: New, changed and gone actors
+#### Scenario: New, changed and unchanged actors
 
-- **WHEN** one actor was never handled, one committed since it was handled, one is unchanged and one was deleted
-- **THEN** the listing holds the first two as behind and the deleted one as gone, and not the unchanged one
+- **WHEN** one actor was never handled, one committed since it was handled and one is unchanged
+- **THEN** the listing holds the first two and not the third
 
-#### Scenario: A gone actor's rows are dropped
+#### Scenario: A deleted and recreated actor
 
-- **WHEN** the rows of a deleted actor are dropped
-- **THEN** its rows and its handled version are gone, while a recreated actor of the same address keeps its rows
+- **WHEN** a handled actor is deleted and created again at the same address and the same store time
+- **THEN** its old rows are gone, and the listing holds the new actor
 
 ### Requirement: A complete version replaces older ones
 
-Marking a projection version complete SHALL remove the rows and handled versions of every lower version.
+Marking a projection version complete SHALL remove the rows and handled versions of every lower version, and SHALL
+be refused for a version below a complete one.
 
 #### Scenario: Completing a rebuild
 
 - **WHEN** version 2 is marked complete while version 1 has rows
 - **THEN** version 1's rows are gone and the versions list shows only version 2, complete
+
+#### Scenario: A lower completion
+
+- **WHEN** version 2 is complete and version 1 is marked complete
+- **THEN** the answer is `Superseded` and nothing changes
+
+#### Scenario: A projection over no actors
+
+- **WHEN** a version with no rows is marked complete
+- **THEN** the versions list shows it complete
 
 ### Requirement: Rows are read by filters, an order and pages
 
@@ -54,6 +75,11 @@ descending, holding every given filter value, in pages that continue from a curs
 
 - **WHEN** 5 rows of 2 actors are stored, 3 with `state` `open`, and they are read with `state` `open` and a limit of 2
 - **THEN** the first page holds the 2 lowest-ordered open rows and a cursor, and the second the third and no cursor
+
+#### Scenario: A removed version
+
+- **WHEN** a reader holds a cursor of version 1 and version 2 completes
+- **THEN** the next page answers `Superseded`
 
 #### Scenario: Bounds
 

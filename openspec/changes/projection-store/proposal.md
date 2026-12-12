@@ -12,8 +12,8 @@ the tables and the store's operations on them, with the conformance tests of eve
 - An appended migration adds three tables: a projection's versions, the source actors each version has handled, and
   its rows.
 - The private store trait gains the operations the runner needs: replace one actor's rows, conditionally; find the
-  actors a version is behind on, or that are gone; mark a version complete and remove older ones; read rows with
-  filters, an order and pages.
+  actors a version is behind on; mark a version complete and remove older ones; list the versions; read rows with
+  filters, an order and pages. An actor's delete removes its projection data.
 - ADR 0102: what a projection promises and what it does not.
 
 ## Order

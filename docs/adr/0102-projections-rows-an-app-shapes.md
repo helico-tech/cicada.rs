@@ -20,11 +20,11 @@ and Cicada stores them (P2), soon after the commit (T2), and that a removed acto
 - A projection is a named function from one actor of its source types to any number of rows, each with a key unique
   for that actor, an `i64` order and string filter fields. It has a version; raising it rebuilds.
 - Cicada runs it outside the turn, after a commit changed a source actor, on every node with a store that declares it,
-  and replaces that actor's rows in one transaction. A write is refused when the store holds a result of the same actor
-  at a version at least as new, or a newer complete projection version: no lease.
+  and replaces that actor's rows in one transaction. The store writes only a result made from the actor's current
+  creation time and version, and none for a version below a complete one: no lease.
 - Nothing is missed without a log: per projection version and source actor the store keeps the creation time and the
-  actor version last handled, and a scan finds every actor that differs and every handled actor that is gone. A change
-  hint only makes it sooner; a restart, a missed hint and a new version are the same case.
+  actor version last handled, and a scan finds every actor that differs. A change hint only makes it sooner; a
+  restart, a missed hint and a new version are the same case. An actor's delete removes its rows in its transaction.
 - A new version builds beside the old one; readers take the newest complete version; completing it removes the older.
 - An error for one actor keeps its old rows and is tried again later.
 
@@ -35,5 +35,5 @@ actor is gone, rows made from several actors, sums and counts.
 
 - Migration 14 adds `projections`, `projection_sources` and `projection_rows`; additive.
 - Each node that declares a projection does its work; many nodes repeat it. A lease can come later.
-- A deleted actor's rows stay until the next scan, not its delete's transaction.
+- Every delete of an actor also deletes its projection data.
 - A projection an app no longer declares keeps its rows until an operator removes them (`projection-api`).
