@@ -621,6 +621,14 @@ pub struct Problem {
     pub instance: Option<String>,
 }
 
+/// The response header with which `GET /actors` and `GET /actors/states` say that they applied the `label` filter of the
+/// request, with the value [`LABEL_FILTER_APPLIED`]. A server before 0.34.0 ignores `label` and lists every actor under
+/// the prefix without it, so a client that sent labels treats an answer without it as an error.
+pub const LABEL_FILTER_HEADER: &str = "Cicada-Label-Filter";
+
+/// The value of [`LABEL_FILTER_HEADER`].
+pub const LABEL_FILTER_APPLIED: &str = "applied";
+
 /// The problem `type` URIs the HTTP API uses.
 pub mod problem_types {
     /// Defines each constant with its doc comment, and [`ALL`] from the same list, so no constant is missing from it.

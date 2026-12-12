@@ -2,9 +2,10 @@
 
 use axum::extract::{OriginalUri, Query, Request};
 use axum::http::{Uri, header};
+use cicada::runtime::limits::MAX_LABELS;
 use cicada::store::{MessageId, NodeId, OutcomeStatus, Page, PageCursor};
 use cicada::time::{MAX_INSTANT, Timestamp, format_instant, parse_instant};
-use cicada::{ActorAddress, WatchTarget};
+use cicada::{ActorAddress, ActorFilter, WatchTarget};
 use futures::StreamExt;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -75,6 +76,27 @@ impl Params {
     /// The `prefix` of the addresses to list; empty for all.
     pub fn prefix(&self) -> String {
         self.get("prefix").unwrap_or_default().to_owned()
+    }
+
+    /// The `prefix` and every `label` of an actor listing, and whether the request had a `label`. Each `label` is
+    /// `name=value`, split at the first `=`; one without `=`, a name given twice or more than
+    /// [`MAX_LABELS`](cicada::runtime::limits::MAX_LABELS) of them is `400`. The system checks the bounds of each.
+    pub fn actor_filter(&self) -> Result<(ActorFilter, bool), ApiProblem> {
+        let mut filter = ActorFilter::prefix(self.prefix());
+        let raw: Vec<&str> = self.0.iter().filter(|(k, _)| k == "label").map(|(_, v)| v.as_str()).collect();
+        if raw.len() > MAX_LABELS {
+            return Err(ApiProblem::bad_request(format!("At most {MAX_LABELS} labels are allowed, got {}", raw.len())));
+        }
+        for label in &raw {
+            let Some((name, value)) = label.split_once('=') else {
+                return Err(ApiProblem::bad_request(format!("A label is name=value: '{label}'")));
+            };
+            if filter.labels.contains_key(name) {
+                return Err(ApiProblem::bad_request(format!("The label '{name}' is given twice")));
+            }
+            filter = filter.label(name, value);
+        }
+        Ok((filter, !raw.is_empty()))
     }
 
     pub fn cursor(&self) -> Option<PageCursor> {

@@ -1,6 +1,6 @@
 //! Labels on the runtime (ADR 0098), on virtual time: creates with labels from outside and inside a turn (typed, raw,
 //! child), the bounds checked at the call, creates of one actor in one turn that disagree on their labels, and children
-//! that inherit their parent's labels.
+//! that inherit their parent's labels; the label filter of both listings.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use crate::prelude::*;
 use crate::runtime::{CreateActorResult, OpError};
 use crate::store::OutcomeStatus;
 use crate::turn::TurnError;
-use crate::{ActorSystem, CreateOptions};
+use crate::{ActorFilter, ActorSystem, CreateOptions};
 
 /// type `tag`, key `{id}`: keeps nothing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,4 +182,58 @@ async fn creates_from_outside_check_the_labels_first_and_keep_existing_ones() {
     let new = labelled(&[("repo", "next")]);
     assert_eq!(a.create_actor_with(&address, json!({}), new).await.unwrap(), CreateActorResult::Created);
     assert_eq!(labels_of(&a, "s").await, labels(&[("repo", "next")]), "a new life, new labels");
+}
+
+/// Scenarios: Filter across types; Every label must match. Both listings of the system take a filter, and a prefix as
+/// they took before; a child is listed by the labels it inherited.
+#[tokio::test(start_paused = true)]
+async fn both_listings_filter_by_labels_and_still_take_a_prefix() {
+    let a = node(virtual_store(), "node-a").host(TagActor).build();
+    a.initialize().await.unwrap();
+    let root = labelled(&[("repo", "monorepo"), ("finding", "f1")]);
+    a.create_with(&tag("run"), &TagState::default(), root).await.unwrap();
+    a.create_with(&tag("other"), &TagState::default(), labelled(&[("repo", "monorepo")])).await.unwrap();
+    a.create(&tag("plain"), &TagState::default()).await.unwrap();
+    accepted(a.send(&tag("run"), TagMsg::Children { key: "fetch".into(), own: BTreeMap::new() }).await.unwrap());
+    a.run_due_turns(10).await.unwrap();
+
+    let filter = ActorFilter::new().label("repo", "monorepo").label("finding", "f1");
+    let addresses = a.list_actors(filter.clone(), None, 100).await.unwrap().items;
+    let expected: Vec<ActorAddress> = ["fetch", "fetch-raw", "run"].map(|id| tag(id).address().unwrap()).into();
+    assert_eq!(addresses, expected, "the parent and the children that inherited its labels");
+    let snapshots = a.list_actors_with_state(filter, None, 2).await.unwrap();
+    assert_eq!(snapshots.items.iter().map(|s| s.address.clone()).collect::<Vec<_>>(), expected[..2]);
+    assert!(snapshots.items.iter().all(|s| s.labels["finding"] == "f1"));
+    assert!(snapshots.next.is_some(), "a page of two of three");
+
+    let repo = ActorFilter::prefix("tag/o").label("repo", "monorepo");
+    assert_eq!(a.list_actors(repo, None, 100).await.unwrap().items, [tag("other").address().unwrap()]);
+    assert_eq!(a.list_actors("tag/", None, 100).await.unwrap().items.len(), 5, "a prefix alone lists as before");
+    let prefix = String::from("tag/p");
+    assert_eq!(a.list_actors(&prefix, None, 100).await.unwrap().items, [tag("plain").address().unwrap()]);
+    assert_eq!(a.list_actors_with_state(prefix, None, 100).await.unwrap().items.len(), 1);
+}
+
+/// Scenario: Refuse a malformed filter. A label beyond the bounds of a label, or more than 16, is invalid on both
+/// listings.
+#[tokio::test(start_paused = true)]
+async fn a_listing_refuses_a_filter_beyond_the_bounds_of_a_label() {
+    let a = node(virtual_store(), "node-a").host(TagActor).build();
+    a.initialize().await.unwrap();
+    let too_many = (0..17).fold(ActorFilter::new(), |f, i| f.label(format!("l{i}"), "v"));
+    let bad = [
+        ActorFilter::new().label("Repo", "x"),
+        ActorFilter::new().label("repo", ""),
+        ActorFilter::new().label("repo", "a\nb"),
+        ActorFilter::new().label("repo", "x".repeat(101)),
+        too_many,
+    ];
+    for filter in bad {
+        let listed = a.list_actors(filter.clone(), None, 10).await;
+        assert!(matches!(listed, Err(OpError::Invalid(_))), "{filter:?}: {listed:?}");
+        let listed = a.list_actors_with_state(filter.clone(), None, 10).await;
+        assert!(matches!(listed, Err(OpError::Invalid(_))), "{filter:?}: {listed:?}");
+    }
+    let sixteen = (0..16).fold(ActorFilter::new(), |f, i| f.label(format!("l{i}"), "v"));
+    assert!(a.list_actors(sixteen, None, 10).await.unwrap().items.is_empty(), "16 labels are allowed");
 }

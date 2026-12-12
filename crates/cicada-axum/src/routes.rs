@@ -8,7 +8,10 @@ use std::sync::Arc;
 use aide::axum::ApiRouter;
 use aide::axum::routing::{get_with, post_with};
 use aide::generate::GenContext;
-use aide::openapi::{Info, MediaType, OpenApi, Operation, Response, SchemaObject};
+use aide::openapi::{
+    Header, HeaderStyle, Info, MediaType, OpenApi, Operation, ParameterSchemaOrContent, ReferenceOr, Response,
+    SchemaObject,
+};
 use aide::operation::OperationOutput;
 use aide::transform::TransformOperation;
 use axum::Json;
@@ -149,6 +152,51 @@ struct PageQuery {
     cursor: Option<String>,
     /// Items per page, 1 to 1000; 100 by default.
     limit: Option<u32>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct ActorListQuery {
+    /// A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.
+    prefix: Option<String>,
+    /// A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:
+    /// the actor must have all of them. At most 16, each name once; the answer then has the header
+    /// `Cicada-Label-Filter: applied`.
+    label: Option<Vec<String>>,
+    /// The `next` of the previous page.
+    cursor: Option<String>,
+    /// Items per page, 1 to 1000; 100 by default.
+    limit: Option<u32>,
+}
+
+/// The `Cicada-Label-Filter` header of an actor listing that had a `label`.
+fn label_filter_header() -> ReferenceOr<Header> {
+    ReferenceOr::Item(Header {
+        description: Some(
+            "`applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 \
+             ignores `label` and answers without this header; treat that answer as unfiltered."
+                .to_owned(),
+        ),
+        style: HeaderStyle::Simple,
+        required: false,
+        deprecated: None,
+        format: ParameterSchemaOrContent::Schema(SchemaObject {
+            json_schema: schemars::json_schema!({"type": "string", "const": "applied"}),
+            external_docs: None,
+            example: None,
+        }),
+        example: None,
+        examples: Default::default(),
+        extensions: Default::default(),
+    })
+}
+
+/// The `200` of an actor listing with `R` as its body and the `Cicada-Label-Filter` header.
+fn listed<'a, R: OperationOutput>(op: TransformOperation<'a>) -> TransformOperation<'a> {
+    op.response_with::<200, R, _>(|mut r| {
+        r.inner().headers.insert(cicada::api::LABEL_FILTER_HEADER.to_owned(), label_filter_header());
+        r
+    })
 }
 
 #[allow(dead_code)]
@@ -334,23 +382,21 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/actors",
             get_with(handlers::list_actors, |op| {
-                described(op, "listActors", "Actor addresses, by prefix.")
-                    .input::<Query<ListQuery>>()
-                    .response::<200, Json<PageView<cicada::ActorAddress>>>()
+                let op = described(op, "listActors", "Actor addresses, by prefix and labels.");
+                listed::<Json<PageView<cicada::ActorAddress>>>(op.input::<Query<ActorListQuery>>())
             }),
         )
         .api_route(
             "/actors/states",
             get_with(handlers::list_actor_states, |op| {
-                described(
+                let op = described(
                     op,
                     "listActorStates",
-                    "Actors with their state, by prefix: the view of each actor GET /actors/{type}/{key} returns, \
-                     with the order and paging of listActors. A page is one read of the store; there is no snapshot \
-                     across pages. Large states make large pages: pick a smaller limit for them.",
-                )
-                .input::<Query<ListQuery>>()
-                .response::<200, Json<PageView<ActorView>>>()
+                    "Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} \
+                     returns, with the order, filter and paging of listActors. A page is one read of the store; there \
+                     is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
+                );
+                listed::<Json<PageView<ActorView>>>(op.input::<Query<ActorListQuery>>())
             }),
         )
         .api_route("/actors/{type}/{key}", actor)

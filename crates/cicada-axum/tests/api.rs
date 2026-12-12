@@ -515,6 +515,54 @@ async fn put_takes_labels_get_shows_them_and_a_child_created_over_http_inherits(
     );
 }
 
+/// The header a listing writes when it applied a label filter.
+fn label_filter(reply: &common::Reply) -> Option<&str> {
+    reply.headers.get(cicada::api::LABEL_FILTER_HEADER).map(|v| v.to_str().unwrap())
+}
+
+/// Scenarios: Filter across types; Every label must match; Pages with a filter; Refuse a malformed filter; A value may
+/// hold an equals sign; An older server ignores the filter (the header). Both listings, with and without a prefix.
+#[tokio::test(start_paused = true)]
+async fn both_listings_filter_by_labels_refuse_a_malformed_filter_and_say_they_applied_it() {
+    let app = app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}, "labels": {"finding": "f1", "repo": "monorepo"}}"#).await;
+    put(&app, "/actors/ping/a", r#"{"state": {}, "labels": {"finding": "f1"}}"#).await;
+    put(&app, "/actors/counter/b", r#"{"state": {}, "labels": {"finding": "f2"}}"#).await;
+    put(&app, "/actors/counter/e", r#"{"state": {}, "labels": {"expr": "a=b"}}"#).await;
+    put(&app, "/actors/counter/plain", r#"{"state": {}}"#).await;
+
+    for listing in ["/actors", "/actors/states"] {
+        let addresses = |page: &Value| -> Vec<String> {
+            items(page).iter().map(|i| i.as_str().or(i["address"].as_str()).unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let across = get(&app, &format!("{listing}?label=finding=f1")).await;
+        assert_eq!(across.status, StatusCode::OK, "{}", across.text);
+        assert_eq!(addresses(&across.json()), ["counter/a", "ping/a"], "{listing}: across types, in address order");
+        assert_eq!(label_filter(&across), Some("applied"));
+        let narrowed = get_json(&app, &format!("{listing}?prefix=counter/&label=finding=f1")).await;
+        assert_eq!(addresses(&narrowed), ["counter/a"]);
+        let both = get_json(&app, &format!("{listing}?label=finding=f1&label=repo=monorepo")).await;
+        assert_eq!(addresses(&both), ["counter/a"], "every label must match");
+        let first = get_json(&app, &format!("{listing}?label=finding=f1&limit=1")).await;
+        assert_eq!((addresses(&first), &first["next"]), (vec!["counter/a".to_owned()], &json!("counter/a")));
+        let next = get_json(&app, &format!("{listing}?label=finding=f1&limit=1&cursor=counter%2Fa")).await;
+        assert_eq!((addresses(&next), &next["next"]), (vec!["ping/a".to_owned()], &Value::Null));
+        assert_eq!(addresses(&get_json(&app, &format!("{listing}?label=expr=a%3Db")).await), ["counter/e"]);
+        assert_eq!(addresses(&get_json(&app, &format!("{listing}?label=expr=a=b")).await), ["counter/e"]);
+
+        let plain = get(&app, &format!("{listing}?prefix=counter/")).await;
+        assert_eq!(addresses(&plain.json()).len(), 4, "no label lists as before");
+        assert_eq!(label_filter(&plain), None, "no header without a label");
+
+        let many: String = (0..17).map(|i| format!("&label=l{i}=v")).collect();
+        for bad in ["label=repo", "label=Repo=x", "label=repo=", "label=repo=a&label=repo=b", "label=", &many[1..]] {
+            let reply = get(&app, &format!("{listing}?{bad}")).await;
+            assert_problem(&reply, 400, pt::BAD_REQUEST);
+            assert_eq!(label_filter(&reply), None, "{bad}");
+        }
+    }
+}
+
 // ---- POST /actors/{path}/messages ----
 
 #[tokio::test(start_paused = true)]

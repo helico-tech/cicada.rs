@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cicada::address::TypeName;
 use cicada::api::leases::{
@@ -324,8 +324,9 @@ pub(crate) async fn list_actors(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let page = api.system.list_actors(&params.prefix(), params.cursor().as_ref(), params.limit()?).await?;
-        Ok(json(StatusCode::OK, &PageView::of(page, |a| a)))
+        let (filter, labelled) = params.actor_filter()?;
+        let page = api.system.list_actors(filter, params.cursor().as_ref(), params.limit()?).await?;
+        Ok(label_filter_applied(json(StatusCode::OK, &PageView::of(page, |a| a)), labelled))
     })
     .await
 }
@@ -334,12 +335,26 @@ pub(crate) async fn list_actor_states(State(api): Shared, req: Request) -> Respo
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let page =
-            api.system.list_actors_with_state(&params.prefix(), params.cursor().as_ref(), params.limit()?).await?;
-        Ok(json(StatusCode::OK, &PageView::of(page, ActorView::from)))
+        let (filter, labelled) = params.actor_filter()?;
+        let page = api.system.list_actors_with_state(filter, params.cursor().as_ref(), params.limit()?).await?;
+        Ok(label_filter_applied(json(StatusCode::OK, &PageView::of(page, ActorView::from)), labelled))
     })
     .await
 }
+
+/// `response` with `Cicada-Label-Filter: applied` when the request had a `label`, so that a client can tell this
+/// server from an older one that ignores the parameter.
+fn label_filter_applied(mut response: Response, labelled: bool) -> Response {
+    if labelled {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static(LABEL_FILTER), HeaderValue::from_static(cicada::api::LABEL_FILTER_APPLIED));
+    }
+    response
+}
+
+/// [`cicada::api::LABEL_FILTER_HEADER`] in lower case, as a static header name must be.
+const LABEL_FILTER: &str = "cicada-label-filter";
 
 /// `GET /changes?prefix=`: the change hints under the first `prefix` as Server-Sent Events, subscribed before the `200`
 /// with no store query, so a closed store gives an empty body and an unready one keep-alive comments.
@@ -763,5 +778,13 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(problem.problem_type, problem_types::INTERNAL_ERROR);
         assert_eq!(problem.instance.as_deref(), Some("/actors/counter/x"));
+    }
+
+    #[test]
+    fn the_label_filter_header_is_the_one_of_the_wire_model() {
+        assert_eq!(
+            HeaderName::from_static(LABEL_FILTER),
+            HeaderName::try_from(cicada::api::LABEL_FILTER_HEADER).unwrap()
+        );
     }
 }

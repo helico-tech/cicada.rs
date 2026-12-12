@@ -7,7 +7,7 @@
   "paths": {
     "/actors": {
       "get": {
-        "summary": "Actor addresses, by prefix.",
+        "summary": "Actor addresses, by prefix and labels.",
         "operationId": "listActors",
         "parameters": [
           {
@@ -17,6 +17,19 @@
             "schema": {
               "description": "A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.",
               "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "description": "A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe actor must have all of them. At most 16, each name once; the answer then has the header\n`Cicada-Label-Filter: applied`.",
+            "schema": {
+              "description": "A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe actor must have all of them. At most 16, each name once; the answer then has the header\n`Cicada-Label-Filter: applied`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "style": "form"
           },
@@ -56,6 +69,16 @@
           },
           "200": {
             "description": "One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,\n`GET /messages`, `GET /outcomes`, `GET /turns`, `GET /watches`).\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter to get the following page; it is null on the last\npage. The page size is the `limit` query parameter (1..1000, default 100).",
+            "headers": {
+              "Cicada-Label-Filter": {
+                "description": "`applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered.",
+                "style": "simple",
+                "schema": {
+                  "type": "string",
+                  "const": "applied"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -96,7 +119,7 @@
     },
     "/actors/states": {
       "get": {
-        "summary": "Actors with their state, by prefix: the view of each actor GET /actors/{type}/{key} returns, with the order and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
+        "summary": "Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
         "operationId": "listActorStates",
         "parameters": [
           {
@@ -106,6 +129,19 @@
             "schema": {
               "description": "A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.",
               "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "description": "A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe actor must have all of them. At most 16, each name once; the answer then has the header\n`Cicada-Label-Filter: applied`.",
+            "schema": {
+              "description": "A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe actor must have all of them. At most 16, each name once; the answer then has the header\n`Cicada-Label-Filter: applied`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "style": "form"
           },
@@ -145,6 +181,16 @@
           },
           "200": {
             "description": "One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,\n`GET /messages`, `GET /outcomes`, `GET /turns`, `GET /watches`).\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter to get the following page; it is null on the last\npage. The page size is the `limit` query parameter (1..1000, default 100).",
+            "headers": {
+              "Cicada-Label-Filter": {
+                "description": "`applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered.",
+                "style": "simple",
+                "schema": {
+                  "type": "string",
+                  "const": "applied"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3914,7 +3960,7 @@
           "created"
         ]
       },
-      "ListQuery": {
+      "ActorListQuery": {
         "type": "object",
         "properties": {
           "prefix": {
@@ -3923,6 +3969,16 @@
               "string",
               "null"
             ]
+          },
+          "label": {
+            "description": "A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe actor must have all of them. At most 16, each name once; the answer then has the header\n`Cicada-Label-Filter: applied`.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "cursor": {
             "description": "The `next` of the previous page.",
@@ -4011,6 +4067,34 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ListQuery": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "description": "A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "description": "The `next` of the previous page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Items per page, 1 to 1000; 100 by default.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
           }
         }
       },

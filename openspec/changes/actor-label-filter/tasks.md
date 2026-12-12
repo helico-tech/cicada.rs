@@ -18,7 +18,7 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
   name with dots, no labels lists as before); upgrade tests that a schema-11 database opens at 12 for SQLite and
   PostgreSQL. Run `cargo test -p cicada --all-features` with
   `CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada`.
-- [ ] 2. **`ActorSystem` and HTTP.** Decisions 2, 4 and 5: `ActorSystem::list_actors` and `list_actors_with_state`
+- [x] 2. **`ActorSystem` and HTTP.** Decisions 2, 4 and 5: `ActorSystem::list_actors` and `list_actors_with_state`
   take `filter: impl Into<ActorFilter>` and refuse a bad one with `OpError::Invalid`. `GET /actors` and
   `GET /actors/states` read `label` repeated, split at the first `=`, refuse a malformed one, a name twice or more than
   16 with 400, and write `Cicada-Label-Filter: applied` when the request had a `label`. The rustdoc of

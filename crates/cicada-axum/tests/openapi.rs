@@ -172,7 +172,7 @@ async fn both_routers_describe_the_state_listing_and_leave_the_address_listing_a
         assert_eq!(states["operationId"], "listActorStates");
         let parameters: Vec<&str> =
             states["parameters"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
-        assert_eq!(parameters, ["prefix", "cursor", "limit"]);
+        assert_eq!(parameters, ["prefix", "label", "cursor", "limit"]);
         let ok = &states["responses"]["200"]["content"]["application/json"]["schema"]["$ref"];
         assert_eq!(ok, "#/components/schemas/ActorViewPage");
         let page = &document["components"]["schemas"]["ActorViewPage"]["properties"];
@@ -182,6 +182,29 @@ async fn both_routers_describe_the_state_listing_and_leave_the_address_listing_a
         assert_eq!(actors["operationId"], "listActors");
         let ok = &actors["responses"]["200"]["content"]["application/json"]["schema"]["$ref"];
         assert_eq!(ok, "#/components/schemas/ActorAddressPage", "no union with the state listing");
+    }
+}
+
+/// actor-labels, Requirement: A client knows that the server applied the filter. Both listings of either router's
+/// document take `label`, repeated, and name the `Cicada-Label-Filter` header of their `200`.
+#[tokio::test(start_paused = true)]
+async fn both_routers_describe_the_label_filter_and_its_header_on_both_listings() {
+    let system = node_with(memory_store(), |b| b.host(CounterActor)).await;
+    for app in [actor_api(system.clone()), actor_api_read(system.clone())] {
+        let document = get_json(&app, "/openapi.json").await;
+        for path in ["/actors", "/actors/states"] {
+            let get = &document["paths"][path]["get"];
+            let parameters = get["parameters"].as_array().unwrap();
+            let label = parameters.iter().find(|p| p["name"] == "label").expect("a label parameter");
+            assert_eq!(label["in"], "query");
+            assert_eq!(
+                (&label["schema"]["type"], &label["schema"]["items"]["type"]),
+                (&json!("array"), &json!("string"))
+            );
+            assert_eq!(label["style"], "form", "repeated: form style explodes an array");
+            let header = &get["responses"]["200"]["headers"]["Cicada-Label-Filter"];
+            assert_eq!(header["schema"]["const"], "applied", "{path}: {header}");
+        }
     }
 }
 
