@@ -27,18 +27,16 @@ this on 2026-12-12.
 - `FlowMsg` gains the message the run sends itself for this, so the contract of every flow changes: with
   `type-versions` a raised version, not a stop.
 
-## To decide
+## Decided
 
-- Runs that ended before the flow had a `keep`: removed after a `Continue` from the host (my proposal), or never.
-- One time for every end, or a longer one for a failed run (my proposal: one).
-- A child whose container is not removed yet. My proposal: the run's own code removes it before it ends, as the guide
-  says now, and the orphan watch reports one that was left.
-- What the ADR says about the key: once a run is gone, a create with its key starts a new run. A caller that may ask
-  twice after such a time has to remember what it asked.
+In `design.md`: one keep for every end; a run a flow requested never removes itself; runs that ended before are
+deleted by the host; a container left behind is reported by the orphan watch; a removed run's key may start a new
+run (ADR 0101).
 
 ## Out of scope
 
-- Files in an output store: they have a retention of their own.
+- Files in an output store: a container actor removed with its run before its output retention leaves them, so a
+  host keeps runs at least that long (the handoff says so).
 - Keeping the rows of a removed run in a projection (H2 of `app-projections`): they go with the run.
 - Plain actors; they can stop themselves with a timer.
 - Keeping the newest N runs.
