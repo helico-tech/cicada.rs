@@ -78,6 +78,7 @@ impl From<Refusal> for PolicyError {
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
 /// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
+/// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
 ///
 /// Then the run's own, in its `check` step, whatever the policy:
 ///

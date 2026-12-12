@@ -58,7 +58,10 @@ fn the_designs_spec_reads_back_and_passes_its_check() {
     assert!(read.check().is_ok());
     let claude =
         spec(json!({"harness": {"kind": "claudeCode", "model": "opus", "maxTurns": 20}, "image": "i", "prompt": "p"}));
-    assert_eq!(claude.harness, HarnessSpec::ClaudeCode { model: Some("opus".into()), max_turns: Some(20) });
+    assert_eq!(
+        claude.harness,
+        HarnessSpec::ClaudeCode { model: Some("opus".into()), max_turns: Some(20), budget: None }
+    );
 }
 
 #[test]

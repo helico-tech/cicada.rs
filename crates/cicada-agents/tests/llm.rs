@@ -2,8 +2,8 @@
 //! and its exact amounts.
 
 use cicada_agents::{
-    Author, Catalog, CatalogConfig, DoorLimits, ImageConfig, LlmBudget, LlmConfig, ModelPrices, Pull, Resolved,
-    ResolvedImage, ResolvedLlm, RunSpec,
+    Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, LlmBudget, LlmConfig, ModelPrices, Pull,
+    Resolved, ResolvedImage, ResolvedLlm, RunSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -183,9 +183,83 @@ fn a_toml_amount_that_is_not_a_number_or_is_negative_fails_by_name() {
 #[test]
 fn a_resolved_llm_refuses_a_model_without_a_price() {
     let config: LlmConfig = serde_json::from_value(section()).unwrap();
-    let error = ResolvedLlm::new(&config, "claude-sonnet-5-5").unwrap_err();
+    let error = ResolvedLlm::new(&config, "claude-sonnet-5-5", None).unwrap_err();
     assert!(error.message.contains(r#"model "claude-sonnet-5-5": not one of the priced models"#), "{error}");
-    assert!(ResolvedLlm::new(&config, "claude-haiku-5-5").is_ok());
+    assert!(ResolvedLlm::new(&config, "claude-haiku-5-5", None).is_ok());
+}
+
+/// A Claude Code spec that asks the budget `budget`.
+fn with_budget(budget: Value) -> RunSpec {
+    spec(json!({"kind": "claudeCode", "budget": budget}))
+}
+
+/// Scenario: A budget within the maximum. The run's door gets the spec's budget; a spec without one gets the default.
+#[test]
+fn a_budget_within_the_maximum_is_the_runs() {
+    let catalog = catalog(with("budget", json!({"default": 5, "max": 10}))).unwrap();
+    let resolved = catalog.resolve(&with_budget(json!(2.5)), &author()).unwrap();
+    assert_eq!(resolved.llm.unwrap().budget, 2_500_000);
+    for budget in [json!(10), json!(0.000_001)] {
+        assert!(catalog.resolve(&with_budget(budget.clone()), &author()).is_ok(), "{budget}");
+    }
+    let resolved = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap();
+    assert_eq!(resolved.llm.unwrap().budget, 5_000_000, "the default");
+    let spec = with_budget(json!(2.5));
+    assert_eq!(serde_json::to_value(&spec).unwrap()["harness"], json!({"kind": "claudeCode", "budget": 2.5}));
+    let HarnessSpec::ClaudeCode { budget, .. } = spec.harness else { panic!("{:?}", spec.harness) };
+    assert_eq!(budget, Some(2_500_000));
+}
+
+/// Scenarios: A budget above the maximum, and A budget of 0. Above `max`, above `default` without a `max`, and 0 are
+/// refused with `llm.budget`, naming the budget.
+#[test]
+fn a_budget_of_0_or_above_the_maximum_is_refused() {
+    let capped = catalog(with("budget", json!({"default": 5, "max": 10}))).unwrap();
+    let uncapped = catalog(section()).unwrap();
+    let cases = [
+        (&capped, json!(10.000_001), "budget 10.000001: over the LLM budget's max, 10"),
+        (&uncapped, json!(20.5), "budget 20.5: over the LLM budget's default, as it has no max, 20"),
+        (&capped, json!(0), "budget 0: a run's budget is above 0"),
+        (&uncapped, json!(0), "budget 0: a run's budget is above 0"),
+    ];
+    for (catalog, budget, message) in cases {
+        let refusal = catalog.resolve(&with_budget(budget), &author()).unwrap_err();
+        assert_eq!((refusal.rule.as_str(), refusal.message.as_str()), ("llm.budget", message));
+    }
+    assert!(uncapped.resolve(&with_budget(json!(20)), &author()).is_ok(), "the default without a max");
+}
+
+/// A spec's budget of more than 6 places, or negative, fails to parse, as the catalog's amounts do.
+#[test]
+fn a_budget_of_7_places_fails_to_parse() {
+    let harness =
+        |budget: Value| json!({"harness": {"kind": "claudeCode", "budget": budget}, "image": "i", "prompt": "p"});
+    for (budget, cause) in [(json!(2.000_000_1), "has more than 6 decimal places"), (json!(-1), "is negative")] {
+        let error = serde_json::from_value::<RunSpec>(harness(budget)).unwrap_err().to_string();
+        assert!(error.contains(cause), "{error}");
+    }
+}
+
+/// Scenario: A maximum below the default. The catalog fails to load, with the cause.
+#[test]
+fn a_maximum_below_the_default_fails_the_catalog() {
+    let error = catalog(with("budget", json!({"default": 20, "max": 19.99}))).unwrap_err();
+    assert_eq!(error, "catalog entry llm.budget: max 19.99: under its default, 20");
+    assert!(catalog(with("budget", json!({"default": 20, "max": 20}))).is_ok());
+}
+
+/// A host's own policy gives the spec's budget through `ResolvedLlm::new`, under the same rule as the catalog's.
+#[test]
+fn a_hosts_budget_through_resolved_llm_new_has_the_same_rule() {
+    let mut config: LlmConfig = serde_json::from_value(with("budget", json!({"default": 5, "max": 10}))).unwrap();
+    assert_eq!(ResolvedLlm::new(&config, "claude-opus-5-5", Some(7_000_000)).unwrap().budget, 7_000_000);
+    assert_eq!(ResolvedLlm::new(&config, "claude-opus-5-5", None).unwrap().budget, 5_000_000);
+    for asked in [0, 10_000_001] {
+        let error = ResolvedLlm::new(&config, "claude-opus-5-5", Some(asked)).unwrap_err();
+        assert!(error.message.starts_with(&format!("budget {}", asked as f64 / 1e6)), "{error}");
+    }
+    config.budget = LlmBudget::new(5_000_000);
+    assert!(ResolvedLlm::new(&config, "claude-opus-5-5", Some(5_000_001)).is_err(), "over the default, no max");
 }
 
 #[test]
@@ -202,7 +276,7 @@ fn a_host_builds_a_section_in_rust() {
         "claude-opus-5-5".into(),
         ModelPrices::new(5_000_000, 25_000_000, 6_250_000, 10_000_000, 500_000, 10_000, 1_000_000),
     );
-    let llm = ResolvedLlm::new(&config, "claude-opus-5-5").unwrap();
+    let llm = ResolvedLlm::new(&config, "claude-opus-5-5", None).unwrap();
     assert_eq!(
         serde_json::to_value(&llm).unwrap(),
         json!({

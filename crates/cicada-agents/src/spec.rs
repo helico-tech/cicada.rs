@@ -87,6 +87,11 @@ pub enum HarnessSpec {
         /// The most turns, or no limit of its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_turns: Option<u32>,
+        /// What the run may spend on the LLM, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust;
+        /// above 0 and at most the policy's maximum. Without it, the policy's default.
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::llm::usd::option")]
+        #[schemars(with = "Option<f64>")]
+        budget: Option<u64>,
     },
     /// A plain command.
     Command {

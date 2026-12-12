@@ -316,6 +316,14 @@
             "additionalProperties": false,
             "description": "Claude Code.",
             "properties": {
+              "budget": {
+                "description": "What the run may spend on the LLM, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust;\nabove 0 and at most the policy's maximum. Without it, the policy's default.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "claudeCode",
                 "type": "string"

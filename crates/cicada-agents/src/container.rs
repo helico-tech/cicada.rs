@@ -213,7 +213,7 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     fn inputs(&self, _name: &str, request: &ContainerRequest) -> Result<Inputs, String> {
         let spec = &request.spec;
         let harness = match &spec.harness {
-            HarnessSpec::ClaudeCode { model, max_turns } => {
+            HarnessSpec::ClaudeCode { model, max_turns, .. } => {
                 // The model the door prices; the spec's only for a request checked before the LLM section.
                 let model = match &request.resolved.llm {
                     Some(llm) => Some(llm.model.clone()),

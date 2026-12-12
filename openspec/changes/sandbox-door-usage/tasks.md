@@ -5,7 +5,7 @@ if 0.37.0 was released before this starts, raise the minor and `AGENTS_VERSION`)
 `specs/agent-spec` and `specs/agent-run`. Builds on `sandbox-door-container` and `sandbox-door-llm` (landed before this
 starts): the door's steps, `DoorContainer`, and the E2E's fake `claude` that asks the door.
 
-- [ ] 1. **The budget.** Decision 1: `budget` in `HarnessSpec::ClaudeCode`; `LlmBudget.max` (refused below `default`);
+- [x] 1. **The budget.** Decision 1: `budget` in `HarnessSpec::ClaudeCode`; `LlmBudget.max` (refused below `default`);
   the catalog's `llm.budget` refusals; `ResolvedLlm::new`'s budget argument with the same rule. Verify: "A budget
   within the maximum", "A budget above the maximum", "A budget of 0", "A maximum below the default", 7 places refused,
   a host's budget through `ResolvedLlm::new`.

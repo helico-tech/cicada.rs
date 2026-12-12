@@ -206,20 +206,43 @@ impl ModelPrices {
     }
 }
 
-/// What a run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust.
+/// What a run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust. A `claudeCode` spec
+/// may ask a [`budget`](crate::HarnessSpec::ClaudeCode::budget) of its own, above 0 and at most `max`, or at most
+/// `default` when there is no `max`; a spec that asks none gets `default`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct LlmBudget {
-    /// What each run may spend; above 0.
+    /// What each run that asks no budget of its own may spend; above 0.
     #[serde(with = "usd")]
     pub default: u64,
+    /// The most a spec may ask; not below `default`, or the catalog fails to load. Without it a spec may ask at most
+    /// `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "usd::option")]
+    pub max: Option<u64>,
 }
 
 impl LlmBudget {
-    /// The budget of `default` micro-dollars a run.
+    /// The budget of `default` micro-dollars a run, with no `max`.
     pub fn new(default: u64) -> Self {
-        LlmBudget { default }
+        LlmBudget { default, max: None }
+    }
+
+    /// The budget of a run whose spec asks `asked` micro-dollars, or none: `asked`, or `default`; else why not: it
+    /// asks 0, more than `max`, or more than `default` without a `max`.
+    pub(crate) fn of(&self, asked: Option<u64>) -> Result<u64, String> {
+        let Some(asked) = asked else { return Ok(self.default) };
+        if asked == 0 {
+            return Err("budget 0: a run's budget is above 0".to_owned());
+        }
+        let (cap, named) = match self.max {
+            Some(max) => (max, "max"),
+            None => (self.default, "default, as it has no max"),
+        };
+        if asked > cap {
+            return Err(format!("budget {}: over the LLM budget's {named}, {}", dollars(asked), dollars(cap)));
+        }
+        Ok(asked)
     }
 }
 
@@ -284,10 +307,14 @@ pub struct ResolvedLlm {
 }
 
 impl ResolvedLlm {
-    /// What a run of `model` gets of `config`: its image, its budget's default and every model's prices, checked as
-    /// [`check`](Self::check) does. A host's own [`RunPolicy`](crate::RunPolicy) builds one with it for a
-    /// `claudeCode` spec, as the catalog does.
-    pub fn new(config: &LlmConfig, model: &str) -> Result<ResolvedLlm, LlmError> {
+    /// What a run of `model` gets of `config`: its image, its budget and every model's prices, checked as
+    /// [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or the section's
+    /// `default` without one; a `budget` of 0, over the section's `max`, or over its `default` when it has no `max`, is
+    /// refused, as the catalog refuses it (`llm.budget`). A host's own [`RunPolicy`](crate::RunPolicy) builds one with
+    /// it for a `claudeCode` spec, as the catalog does, from the spec's
+    /// [`budget`](crate::HarnessSpec::ClaudeCode::budget).
+    pub fn new(config: &LlmConfig, model: &str, budget: Option<u64>) -> Result<ResolvedLlm, LlmError> {
+        let budget = config.budget.of(budget).map_err(LlmError::new)?;
         let mut image = ResolvedImage::new(&config.image.reference, config.image.pull);
         image.runtime.clone_from(&config.image.runtime);
         let llm = ResolvedLlm {
@@ -297,7 +324,7 @@ impl ResolvedLlm {
             egress_network: config.egress_network.clone(),
             models: config.models.clone(),
             betas: config.betas.clone(),
-            budget: config.budget.default,
+            budget,
             door_limits: config.door_limits,
             model: model.to_owned(),
         };
@@ -389,12 +416,12 @@ fn check_network_name(name: &str) -> Result<(), String> {
 }
 
 /// `micros` in USD: divided by 1e6, never multiplied by 1e-6, which gives extra places that the door refuses.
-fn dollars(micros: u64) -> f64 {
+pub(crate) fn dollars(micros: u64) -> f64 {
     micros as f64 / 1e6
 }
 
 /// An amount in micro-dollars, as a USD number of at most 6 decimal places, read by the door's own rule.
-mod usd {
+pub(crate) mod usd {
     use serde::de::Error as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -407,5 +434,24 @@ mod usd {
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
         let usd = f64::deserialize(deserializer)?;
         decimal(usd, PRICE_PLACES).map_err(|why| D::Error::custom(format!("the amount {usd} {why}")))
+    }
+
+    /// An optional amount: none is left out, or `null`.
+    pub(crate) mod option {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        pub(crate) fn serialize<S: Serializer>(micros: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+            match micros {
+                Some(micros) => super::serialize(micros, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+            /// One amount, read as the plain field is.
+            #[derive(Deserialize)]
+            struct Amount(#[serde(deserialize_with = "super::deserialize")] u64);
+            Ok(Option::<Amount>::deserialize(deserializer)?.map(|amount| amount.0))
+        }
     }
 }

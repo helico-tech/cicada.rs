@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
-use crate::llm::{LlmConfig, ResolvedLlm};
+use crate::llm::{LlmConfig, ResolvedLlm, dollars};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
@@ -173,8 +173,8 @@ impl std::error::Error for CatalogError {}
 
 /// The ready-made [`RunPolicy`]: images and mounts by name, open to every author, and limits per group of authors.
 ///
-/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, the limits and
-/// `llm.model`. A limit the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no
+/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, the limits, `llm.model`
+/// and `llm.budget`. A limit the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no
 /// limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
 /// `limits.memory`, `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else
 /// the catalog's; a limit the spec does not set takes the lower of the default and that maximum. So a group with a
@@ -182,8 +182,11 @@ impl std::error::Error for CatalogError {}
 /// image or a mount for some authors wraps the catalog in its own policy.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
-/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`). Without a
-/// section it answers a `claudeCode` spec without one, and the run refuses it (`llm.missing`).
+/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`). The run's
+/// budget is the spec's, or the section's `default` when it asks none; a budget of 0, over the section's `max`, or
+/// over its `default` when it has no `max`, is refused (`llm.budget`). One cap for every author: a host that wants one
+/// per group wraps the catalog in its own policy. Without a section it answers a `claudeCode` spec without one, and
+/// the run refuses it (`llm.missing`).
 #[derive(Clone, Debug)]
 pub struct Catalog {
     config: CatalogConfig,
@@ -193,8 +196,9 @@ impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
-    /// mount's target, and an LLM section with a `defaultModel` it does not price or that [`ResolvedLlm::check`]
-    /// refuses for its `defaultModel`, so a catalog that loads gives doors that start.
+    /// mount's target, and an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
+    /// (`llm.budget`), or that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives
+    /// doors that start.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
@@ -235,7 +239,13 @@ impl Catalog {
                 let message = format!("defaultModel {}: not one of its models", quoted(&llm.default_model));
                 return Err(CatalogError { entry: "llm.defaultModel".into(), message });
             }
-            ResolvedLlm::new(llm, &llm.default_model)
+            if let Some(max) = llm.budget.max
+                && max < llm.budget.default
+            {
+                let message = format!("max {}: under its default, {}", dollars(max), dollars(llm.budget.default));
+                return Err(CatalogError { entry: "llm.budget".into(), message });
+            }
+            ResolvedLlm::new(llm, &llm.default_model, None)
                 .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
         }
         Ok(Catalog { config })
@@ -270,13 +280,15 @@ impl Catalog {
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
         resolved_image.runtime.clone_from(&image.runtime);
         let llm = match (&spec.harness, &self.config.llm) {
-            (HarnessSpec::ClaudeCode { model, .. }, Some(config)) => {
+            (HarnessSpec::ClaudeCode { model, budget, .. }, Some(config)) => {
                 let model = model.as_deref().unwrap_or(&config.default_model);
                 if !config.models.contains_key(model) {
                     let message = format!("model {}: not one of the catalog's models", quoted(model));
                     return Err(Refusal::new("llm.model", message));
                 }
-                Some(ResolvedLlm::new(config, model).map_err(|error| Refusal::new("llm.invalid", error.message))?)
+                config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
+                let llm = ResolvedLlm::new(config, model, *budget);
+                Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }
             _ => None,
         };
