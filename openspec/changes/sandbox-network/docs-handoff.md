@@ -133,5 +133,8 @@ clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-contai
 -D warnings`; `cargo test --workspace` with PostgreSQL (5032 passed, 0 failed; it includes the docs, skill and
 doctest checks of `cicada-examples`); `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-network
 --strict`; and on this Mac's Docker 29.4 the E2E class `AgentRunDockerTest` (7 passed) and the step
-`ContainerDockerTest::remove_network_keeps_one_in_use_and_never_takes_an_id_prefix` (1 passed). All text above is
-proposed; none of it is written in the protected docs yet.
+`ContainerDockerTest::remove_network_keeps_one_in_use_and_never_takes_an_id_prefix` (1 passed). Rebased on `main`
+`bd7e1df8` after `sandbox-door-image` landed, with the two 0.37.0 changelog sections merged into one; then again fmt,
+workspace clippy, `cargo test -p cicada-containers -p cicada-agents --all-features` (553 passed), `cicada-examples`
+`--test docs` (11) and `--test skill` (18), and `openspec validate --strict`, all passing. All text above is proposed;
+none of it is written in the protected docs yet.
