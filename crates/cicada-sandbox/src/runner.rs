@@ -7,8 +7,10 @@
 //! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
 //! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
 //! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key
-//! of the image's is used; with a door, whatever the harness, waits for its `GET /ready` to answer `204`, asking every
-//! 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness
+//! of the image's is used; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and
+//! their lowercase names at the door's proxy with the run token and adds the door's host to `NO_PROXY` and `no_proxy`
+//! after the image's own value, and waits for its `GET /ready` to answer `204`, asking every 500 ms with each try at
+//! most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness
 //! with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
 //! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
 //! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
@@ -324,7 +326,12 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
         let base = check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
         changes = file.changes.map(|asked| Asked { mirror: checkout.from.clone(), base, max_bytes: asked.max_bytes });
     }
-    let ctx = RunContext::new(&folders.work, file.prompt.as_str());
+    let mut ctx = RunContext::new(&folders.work, file.prompt.as_str());
+    if let Some((authority, door)) = &door {
+        for (name, value) in proxy_env(authority, &door.token, |name| std::env::var(name).ok()) {
+            ctx = ctx.env(name, value);
+        }
+    }
     let setup = match &file.harness {
         HarnessSpec::Command { argv } => {
             Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
@@ -361,6 +368,30 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
         return Err(door_not_ready(ready_limit, &mut io::stderr()));
     }
     Ok(setup)
+}
+
+/// The proxy variables of the agent's program in a run whose door is at `authority` (`<host>:<port>`) with the run
+/// token `token`: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` set to the door's proxy with the token as
+/// the password, and the door's host added to `NO_PROXY` and `no_proxy` after the image's own value of each, which
+/// `image` gives, so that calls to the door itself, Claude Code's to `ANTHROPIC_BASE_URL`, go to it straight in origin
+/// form and never through a proxy, which the door refuses.
+fn proxy_env(authority: &str, token: &str, image: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let mut url = url::Url::parse(&format!("http://{authority}")).expect("a checked authority parses");
+    // Percent-encoded where it must be; `run` is any user name, which the door does not read.
+    let _ = url.set_username("run");
+    let _ = url.set_password(Some(token));
+    let proxy = url.as_str().strip_suffix('/').unwrap_or(url.as_str()).to_owned();
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let mut vars: Vec<(&'static str, String)> =
+        ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].map(|name| (name, proxy.clone())).into();
+    for name in ["NO_PROXY", "no_proxy"] {
+        let value = match image(name) {
+            Some(own) if !own.trim().is_empty() => format!("{own},{host}"),
+            _ => host.to_owned(),
+        };
+        vars.push((name, value));
+    }
+    vars
 }
 
 /// The runner's failure when its door did not answer `GET /ready` within `limit`, with the cause written to `stderr`.
@@ -442,7 +473,8 @@ async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink
     Ok(full)
 }
 
-/// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json`, `CLAUDE.md` from the
+/// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json` (nonessential traffic
+/// and WebFetch's preflight off, permissions bypassed), `CLAUDE.md` from the
 /// instructions with an import of the checkout's `CLAUDE.md` and, with a schema, a last line on `submit_result`;
 /// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`: this binary's `mcp` with the run's folders.
 fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) -> io::Result<tempfile::TempDir> {
@@ -450,6 +482,9 @@ fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) 
     let settings = json!({
         "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
         "permissions": {"defaultMode": "bypassPermissions"},
+        // WebFetch would first ask api.anthropic.com whether a page's domain may be fetched, which no egress profile
+        // may list, and refuse every page without an answer.
+        "skipWebFetchPreflight": true,
     });
     fs::write(config.path().join("settings.json"), serde_json::to_string_pretty(&settings)? + "\n")?;
     let mut parts: Vec<String> = instructions.iter().map(|text| text.trim_end().to_owned()).collect();

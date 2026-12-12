@@ -389,6 +389,7 @@ fn claude_code_gets_the_instructions_the_skills_and_settings_of_its_own() {
     let settings: Value = serde_json::from_str(&fs::read_to_string(work.join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
     assert_eq!(settings["permissions"]["defaultMode"], "bypassPermissions");
+    assert_eq!(settings["skipWebFetchPreflight"], true, "without a door too");
     assert_eq!(ended.end["session"], "s-1");
     assert_eq!(ended.end["model"], "claude-haiku-5-5");
     assert_eq!(ended.end["reason"], "success");
@@ -1118,6 +1119,89 @@ fn without_a_door_claude_code_keeps_the_runners_environment() {
     assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
     assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "early\n", "no door");
     assert_eq!(keys_seen(&run), RUNNER_KEYS);
+}
+
+// The door's proxy (sandbox-egress-run).
+
+/// The variables the runner sets for the door's proxy.
+const PROXY_VARS: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
+
+/// The lines of `env.txt` that set a proxy variable, sorted.
+fn proxies_seen(run: &Run) -> Vec<String> {
+    let env = fs::read_to_string(run.work().join("env.txt")).unwrap();
+    let proxy = |line: &&str| PROXY_VARS.iter().any(|name| line.starts_with(&format!("{name}=")));
+    let mut seen: Vec<String> = env.lines().filter(proxy).map(str::to_owned).collect();
+    seen.sort();
+    seen
+}
+
+/// Gives the runner the proxy variables of an image: a proxy of its own and `NO_PROXY`, but no `no_proxy`; and no
+/// `CLAUDE_CONFIG_DIR`, which only the runner sets, for Claude Code.
+fn with_image_proxies(command: &mut std::process::Command) {
+    for name in PROXY_VARS {
+        command.env_remove(name);
+    }
+    command.env("HTTPS_PROXY", "http://image-proxy:3128").env("http_proxy", "http://image-proxy:3128");
+    command.env("NO_PROXY", "localhost,.internal").env_remove("CLAUDE_CONFIG_DIR");
+}
+
+/// Scenario: A run with a door. Claude Code and a command each see the four proxy variables at the door with the
+/// token, over the image's own, and the door's host in `NO_PROXY` after the image's value and alone in `no_proxy`;
+/// Claude Code's `settings.json` turns WebFetch's preflight off.
+#[test]
+fn a_run_with_a_door_points_the_program_at_its_proxy() {
+    for harness in [json!({"kind": "claudeCode"}), json!({"kind": "command", "argv": ["sh", "-c", "claude"]})] {
+        let run = Run::new();
+        let (url, _) = fake_door(&run, |_| 204);
+        let script = format!(
+            r#"{}; if [ -n "$CLAUDE_CONFIG_DIR" ]; then cp "$CLAUDE_CONFIG_DIR/settings.json" .; fi"#,
+            prints_env(&run)
+        );
+        run.claude(&script).file(json!({"format": 1, "harness": harness, "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+        assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+        let (proxy, host) = (url.replacen("http://", "http://run:run-token@", 1), "127.0.0.1");
+        let mut expected = vec![
+            format!("HTTPS_PROXY={proxy}"),
+            format!("HTTP_PROXY={proxy}"),
+            format!("NO_PROXY=localhost,.internal,{host}"),
+            format!("http_proxy={proxy}"),
+            format!("https_proxy={proxy}"),
+            format!("no_proxy={host}"),
+        ];
+        expected.sort();
+        assert_eq!(proxies_seen(&run), expected, "{harness}");
+        if harness["kind"] == "claudeCode" {
+            let settings = fs::read_to_string(run.work().join("settings.json")).unwrap();
+            let settings: Value = serde_json::from_str(&settings).unwrap();
+            assert_eq!(settings["skipWebFetchPreflight"], true);
+        }
+    }
+}
+
+/// Scenario: A run without a door. The program sees the image's proxy variables as they are, and none of the
+/// runner's.
+#[test]
+fn a_run_without_a_door_sets_no_proxy_variable() {
+    let run = Run::new();
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    let image =
+        ["HTTPS_PROXY=http://image-proxy:3128", "NO_PROXY=localhost,.internal", "http_proxy=http://image-proxy:3128"];
+    assert_eq!(proxies_seen(&run), image);
+
+    let run = Run::new();
+    run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": ""}));
+    let clear = |command: &mut std::process::Command| {
+        for name in PROXY_VARS {
+            command.env_remove(name);
+        }
+    };
+    let ended = run.wait(run.start_with(clear), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert!(proxies_seen(&run).is_empty(), "{:?}", proxies_seen(&run));
 }
 
 /// Scenario: A stop while waiting. The door answers `503` until SIGTERM: the run ends `stopped`, and the program never

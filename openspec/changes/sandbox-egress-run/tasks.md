@@ -14,7 +14,7 @@ starts.
   `egress.name`; `egress.invalid` at the run's check step; `DoorRequest.egress` written into `/in/door.json`; the list
   of rules on `Refusal`. Verify: "A command run with a profile", "A host's policy gives a bad profile", "The door gets
   the hosts", a replay writes the same hosts.
-- [ ] 3. **The runner.** Decisions 3 and 4: the four proxy variables and `NO_PROXY` for every run with a door;
+- [x] 3. **The runner.** Decisions 3 and 4: the four proxy variables and `NO_PROXY` for every run with a door;
   `skipWebFetchPreflight` in every Claude Code run. Verify: "A run with a door", "A run without a door", "WebFetch's
   preflight".
 - [ ] 4. **The end and E2E.** Decision 5: `DoorRead::Read.egress` and `RunEnd.egress`. Verify: "The end reports egress",
