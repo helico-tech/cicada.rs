@@ -28,6 +28,10 @@ every flow state saved since 0.17.
 add `removes_at: None`, or `..`, and an arm for `FlowMsg::Remove`. Record the contract snapshots of flows again
 (`CICADA_UPDATE_CONTRACTS=true`): each shows base version 1.
 
+A new crate, `cicada-sandbox`, starts the agent sandbox (ADR 0097): one event model for what an agent program does,
+and a `Harness` trait for the program, so a host can switch the program and keep its transcript. It depends on no Cicada
+crate, as the sandbox's binary will run inside the agent's container. It breaks nothing.
+
 ### Changed
 
 - **BREAKING** `cicada-actors`: `FlowMsg` gains `Remove` (`{"type":"Remove"}`), and `FlowState` gains
@@ -70,6 +74,20 @@ add `removes_at: None`, or `..`, and an arm for `FlowMsg::Remove`. Record the co
   without their cleanup, only when `removes_at` is set and due; otherwise it writes nothing. The saved instant decides,
   also when the keep changes later, and a lost `Remove` (purged, or failed for good) leaves the run until it is deleted.
   Covered by `crates/cicada-actors/tests/flow_keep.rs`.
+- `cicada-sandbox`: `AgentEvent`, one JSON object per event with `seq`, `time` (RFC 3339 in UTC with milliseconds),
+  `item` and `parent` when set, and a `kind` with its fields (`EventBody`): `started`, `message`, `thought`,
+  `toolCall`, `toolResult`, `progress`, `usage` (the run's totals so far, `costUsd` only when the program reports a
+  cost), `delta` (live only: `EventBody::is_stored` is false for it) and `ended`. A kind it does not know decodes as
+  `EventBody::Unknown` and encodes back as it came. A harness emits `Draft`s to an `EventSink`; `Sequence` stamps them
+  with `seq` from 1 and the time, and `Recorder` keeps them in memory for tests.
+- `cicada-sandbox`: the `Harness` trait (`name`, `run(&RunContext, &mut dyn EventSink) -> Result<HarnessEnd,
+  HarnessError>`): `started` once the program runs and `ended` last, the prompt on stdin, the program killed on a
+  failed emit or when the run is dropped. `Command` runs an argv and reports its output lines as `progress` and its
+  exit code in `ended`. `ClaudeCode` runs `claude -p --output-format stream-json --verbose --include-partial-messages`
+  (with `--model` and `--max-turns` when set) and maps its stream with `ClaudeCodeParser`: assistant blocks to
+  `message`, `thought` and `toolCall`, tool results to `toolResult`, text and thinking deltas to `delta`, the result to
+  `usage`, and the session, model and result subtype into `ended`. Covered by the crate's unit tests and by
+  `tests/claude_code.rs`, which plays streams recorded with Claude Code 2.1.346.
 
 ## 0.34.0 — 2026-12-12
 

@@ -18,7 +18,7 @@ Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `s
   `--strict-mcp-config`, an empty MCP config, the prompt on stdin), cut and rewrite them, and write the note. Check
   that no path, user name, email or local MCP server, plugin or hook name of this machine is left (`grep` the files).
   If Claude Code is missing or the recording fails, stop and report.
-- [ ] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
+- [x] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
   Added; `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the design's Breakage section.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`; `cargo test -p cicada-sandbox`;
   `cargo test -p cicada-examples --test docs`; `bash scripts/ci/dependency-trees.sh` if it runs alone;
