@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1
+# The agent image (ADR 0097): `cicada-sandbox` as a static Linux binary, and two images that run it as process 1.
+# Build from the repository root, whose .dockerignore keeps target/, .git/ and .claude/ out of the context:
+#   docker build --target sandbox -f images/agent/Dockerfile -t cicada-sandbox .       # the binary alone, FROM scratch
+#   docker build --target command -f images/agent/Dockerfile -t agent-command .        # Debian, git, any program
+#   docker build --target claude-code -f images/agent/Dockerfile -t agent-claude .     # Node and Claude Code
+# No image is published: build the one you need from a release tag, such as
+#   docker build --target sandbox -t cicada-sandbox:0.36.0 -f images/agent/Dockerfile \
+#     https://github.com/helico-tech/cicada.rs.git#v0.36.0
+# and take the binary into an image of your own, with the user, folders and entry point of the `command` target:
+#   COPY --from=cicada-sandbox:0.36.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
+# musl links the binary statically, so it runs in any Linux image of its machine type, also without a musl loader.
+# Every stage has multi-platform base images, so amd64 and arm64 build natively.
+
+# ---- build: a static binary on musl ----
+FROM rust:1.94-alpine AS build
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+
+COPY . .
+# The registry and the target folder are build caches, as in sample-service/Dockerfile; the binary is copied out of
+# the cached target folder, which is not part of the image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p cicada-sandbox --bin cicada-sandbox \
+ && cp target/release/cicada-sandbox /usr/local/bin/
+
+# ---- sandbox: the binary alone, to copy into another image ----
+FROM scratch AS sandbox
+COPY --from=build /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
+
+# ---- command: a program of the run's argv, on Debian with git ----
+FROM debian:bookworm-slim AS command
+# git checks out the run's commit; CA certificates for a program that reaches a network the run is given.
+# The user `agent` (uid 10001) is not root and has a home folder, as git and Claude Code write under $HOME; it owns
+# /work, where the program runs, and /out, where the runner writes the transcript, the result and end.json.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --user-group --create-home --home-dir /home/agent agent \
+ && mkdir -p /work /out && chown agent:agent /work /out
+COPY --from=sandbox /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
+USER agent
+WORKDIR /work
+# The runner is process 1 (the agent container has no init process): it stops the program on SIGTERM and reaps what
+# the program leaves.
+ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "run"]
+
+# ---- claude-code: Claude Code, pinned, on Node with git ----
+FROM node:24-bookworm-slim AS claude-code
+# The version the Claude Code harness is tested on (crates/cicada-sandbox/tests/recordings); raising it is a change of
+# its own, with new recordings.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g @anthropic-ai/claude-code@2.1.346 \
+ && npm cache clean --force \
+ && useradd --uid 10001 --user-group --create-home --home-dir /home/agent agent \
+ && mkdir -p /work /out && chown agent:agent /work /out
+COPY --from=sandbox /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
+USER agent
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "run"]

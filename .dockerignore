@@ -1,4 +1,4 @@
-# Build context of sample-service/Dockerfile: the sources only.
+# Build context of sample-service/Dockerfile and images/agent/Dockerfile: the sources only.
 **/target/
 **/node_modules/
 .claude/

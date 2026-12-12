@@ -3,7 +3,7 @@
 Normal lane. Version: 0.36.0 (or the batch's unreleased version when it is built; add to its section). Follow
 `design.md`; the spec is `specs/agent-image`. Needs `agent-run` on main.
 
-- [ ] 1. **The Dockerfile.** Decisions 1 and 2: `images/agent/Dockerfile` with the `sandbox` (from `scratch`),
+- [x] 1. **The Dockerfile.** Decisions 1 and 2: `images/agent/Dockerfile` with the `sandbox` (from `scratch`),
   `command` and `claude-code` targets, its header with the build from the tag and a user's own image, and the root
   `.dockerignore`'s comment naming both builds. Verify: `docker build --target <t> -f images/agent/Dockerfile .` for
   each target on this machine, and `docker run --rm --entrypoint /usr/local/bin/cicada-sandbox
