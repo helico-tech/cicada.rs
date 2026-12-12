@@ -21,7 +21,8 @@ random key, as Kubernetes' `generateName`, would give a repeated turn a second c
   text form (as `ActorAddress` prints it),
   one `0x00` byte and the UTF-8 bytes of the name, written as 12 characters of lower-case base32
   (`abcdefghijklmnopqrstuvwxyz234567`), most significant bits first. An address holds no NUL, so the input is
-  unambiguous for any name.
+  unambiguous for any name. This equals standard base32 (RFC 4648) of the digest's first 8 bytes, lower-cased and
+  cut to 12 characters, so a port can use a stock encoder.
 - The rule never changes. A new rule would be a new function with a new name.
 - `fixtures/canonical.json` holds cases (`childKeys`: a case label `name`, `address`, `child`, `key`), so other
   implementations compute the same keys.

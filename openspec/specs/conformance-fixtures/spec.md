@@ -28,8 +28,8 @@ names. JSON inputs and bodies SHALL be strings that preserve numeric lexemes whe
 
 ### Requirement: Fixed fixtures are checked against the implementation
 
-The suite SHALL check canonical text and hashes, contract hashes, lease codecs and status mappings against reviewed
-fixed expectations. It SHALL check file membership, format, unique case names and normalization references. It
+The suite SHALL check canonical text and hashes, child keys, contract hashes, lease codecs and status mappings against
+reviewed fixed expectations. It SHALL check file membership, format, unique case names and normalization references. It
 SHALL NOT provide an update mode that silently replaces expected output after an implementation change.
 
 #### Scenario: Canonical text and contract hashes
@@ -38,6 +38,7 @@ SHALL NOT provide an update mode that silently replaces expected output after an
 - **THEN** every valid canonical case produces its exact text and prefixed hash and is idempotent on reparse
 - **AND** every contract case produces its expected hash, which also hashes its expected stripped canonical text
 - **AND** invalid canonical inputs are refused by the baseline parser
+- **AND** every `childKeys` case gives its `key` from its canonical `address` and its `child` name
 
 #### Scenario: Complete lease examples and normalization
 
