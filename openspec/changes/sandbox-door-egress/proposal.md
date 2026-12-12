@@ -11,6 +11,9 @@ pass them by name when the run's egress profile lists them, and nothing else.
   refuses private addresses unless the catalog names them, and resolves names itself.
 - The runner sets `HTTPS_PROXY` and `HTTP_PROXY` for the agent program.
 - The catalog's egress profiles: named lists of hosts, with their trifecta marks.
+- The trifecta rule (ADR 0097, part 2), the first change with an `exit`: the catalog marks mounts, input kinds and
+  egress profiles `private`, `untrusted` or `exit`, and refuses a run that has all three (moved from `agent-spec`,
+  2026-12-12, as no part before this one brings an `exit`).
 - Each refused connection becomes an event in the run's transcript.
 
 ## To decide
