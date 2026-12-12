@@ -1,27 +1,37 @@
 ## ADDED Requirements
 
-### Requirement: A run reads only its author's earlier outputs
+### Requirement: A run can read an earlier run's outputs
 
-A run SHALL record its author under its outputs' key before its container starts, and SHALL start with a stored input
-only when the referenced key records the same author, lists the file, and the stored inputs fit `inputBytes`; the file
-SHALL be copied to `/in/<name>` before the program starts.
+A run SHALL record itself under its outputs' key once its check resolves, and SHALL start with a stored input only when
+the referenced key has the runs' prefix and that record, lists the file, and the stored inputs fit `inputBytes`; the
+file SHALL be copied to `/in/<name>` before the program starts, and SHALL bring the marks of the run that made it.
 
 #### Scenario: One run feeds the next
 
-- **WHEN** a run of author A writes `/out/result.json` and a second run of A names it as the stored input `prev.json`
+- **WHEN** a run writes `/out/result.json` and a second run names it as the stored input `prev.json`
 - **THEN** the second run's program reads the file at `/in/prev.json`
 
-#### Scenario: Another author's outputs
+#### Scenario: Not an agent run's outputs
 
-- **WHEN** author B names the outputs of a run of author A
-- **THEN** the run is refused with `input.owner` and no container is made
+- **WHEN** a stored input names a key without the runs' prefix, or one without the run's record
+- **THEN** the run is refused with `input.outputs` and no container is made
+
+#### Scenario: A file that is not there
+
+- **WHEN** a stored input names a path the key's listing does not have
+- **THEN** the run is refused with `input.missing`
 
 #### Scenario: Too large
 
 - **WHEN** the stored inputs add up to more than the run's `inputBytes`
 - **THEN** the run is refused with `input.size`
 
+#### Scenario: Over the author's maximum
+
+- **WHEN** a spec asks for an `inputBytes` over the author's maximum in the catalog
+- **THEN** the run is refused with `limits.input`
+
 #### Scenario: The store cannot answer
 
-- **WHEN** the output store fails while the run checks its stored inputs
+- **WHEN** the output store fails while the run checks its stored inputs or writes its record
 - **THEN** the run ends `notStarted` with the reason `inputUnavailable`

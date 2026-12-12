@@ -11,38 +11,58 @@ batch's unreleased version; nothing breaks in Rust; the run's contract changes.
 1. **The reference.** `RunSpec::stored_inputs: BTreeMap<String, StoredInput>` (`storedInputs`, left out when empty),
    `StoredInput { outputs, path }`: `outputs` is an earlier run's `RunEnd.outputs`, `path` a file under its `/out`
    (1 to 8 names joined by `/`, as `result.json` or `data/a.csv`). The file lands at `/in/<name>`. The spec's own check
-   refuses a bad name (`input.name`, `input.reserved` as for `inputs`), a name also in `inputs` (`input.name`) and a
-   bad path (`input.path`). Not taken: one `inputs` map whose values are text or a reference, which breaks Rust code
-   that builds the map; an opaque reference resolved by a host trait (`InputStore`, as the proposal said), more API for
-   the one source there is. A document from elsewhere: the host puts it into the output store under a run's key first,
-   or sends it as text.
+   refuses more than 16 stored inputs (`input.count`), a bad name (`input.name`, `input.reserved` as for `inputs`), a
+   name also in `inputs` (`input.name`), an `outputs` outside `check_container_name` (`input.outputs`) and a bad path
+   (`input.path`). Not taken: one `inputs` map whose values are text or a reference, which breaks Rust code that builds
+   the map; an opaque reference resolved by a host trait (`InputStore`, as the proposal said), more API for the one
+   source there is.
 
-2. **Only the author's own outputs.** A run writes `/cicada/author.json` (`{"id": …}`, its author's id) under its
-   container's key in the output store, in a new step `owner` after `check` and before `start`. `copy_out` stores only
-   paths under `/out`, so an agent cannot write it. The `check` step, after the spec's own check and before the policy,
-   reads that file once per referenced key and lists the key's files once: a key without it, or with another id,
-   refuses `input.owner`; a path not listed refuses `input.missing`. Runs of earlier versions have no such file, so
-   their outputs cannot be referenced. The host's policy sees the references and may refuse more. A store that cannot
-   answer ends the run `notStarted` with the new reason `inputUnavailable`, without a retry, as `policyUnavailable`
-   does. Not taken: an unguessable key as the only guard, as operators and listings see container names.
+2. **No owner, but a record of the run** (review B3). ADR 0097 keeps runs without an owner (the owner's decision of
+   2026-12-12): any author the host lets in may use any run's outputs, and the host's policy may refuse more. A run
+   writes `/cicada/run.json` under its container's key once its check resolves, inside the `check` step (review B1: no
+   new step, so running runs replay unchanged); it holds the run's marks as `sandbox-door-egress` defines them. A store
+   error there ends the run `notStarted` with the new reason `inputUnavailable`, without a retry. `copy_out` stores
+   only paths under `/out`, so an agent cannot write it.
 
-3. **A cap.** `Limits::input_bytes` (`inputBytes`), the most bytes of stored inputs in all, in the catalog's `default`
+3. **The check, in order** (review B4, B5). (1) The spec's own check. (2) For each referenced key, once: it starts
+   with the runs' prefix and holds `/cicada/run.json` (else `input.outputs`: not the outputs of an agent run of this
+   version or later), and its listing has the file (`input.missing`). (3) The policy, which gives `inputBytes`. (4) The
+   stored inputs' sizes from the listings add up to at most `inputBytes` (`input.size`). (5) A stored input brings the
+   marks of the run that made it into this run's marks, and `sandbox-door-egress`'s rule judges them all (review B2).
+   The run, not the policy, builds the copies into its `ContainerRequest` (key, path, size, `/in/<name>`), so a host
+   policy cannot add files. A store that cannot answer ends the run `notStarted` (`inputUnavailable`).
+
+4. **A cap.** `Limits::input_bytes` (`inputBytes`), the most bytes of stored inputs in all, in the catalog's `default`
    and `max` per author as `outputBytes` is (16 MiB for both when the config leaves it out); a spec over the author's
-   maximum is refused `limits.input`, and stored inputs over the run's limit `input.size`, with the sizes the listing
-   gave. `Resolved::stored_inputs` keeps each input's key, path and size, so a replay copies the same files.
+   maximum is refused `limits.input`.
 
-4. **The copy.** `Inputs::stored: Vec<StoredCopy { outputs, path, to }>` in `cicada-containers`: in the create step the
-   container actor reads each with its store's `read_file` and writes it with the other files. A file gone since the
-   check (`output_retention`), and an actor without a store, end the container `notStarted` with the reason; a store
-   error that can be retried counts and backs off as a runtime error does. `AgentContainer::inputs` maps
-   `Resolved::stored_inputs` to `/in/<name>`.
+5. **The copy.** `Inputs::stored: Vec<StoredCopy { outputs, path, to, bytes }>` in `cicada-containers`: in the create
+   step the container actor reads each with its store's `read_file` before it creates anything, so a missing file
+   pulls and makes nothing; a file gone since the check (`output_retention`) or of another size, and an actor without a
+   store, end the container `notStarted` with the reason; a store error that can be retried counts and backs off as a
+   runtime error does. It writes them with mode 0o644, whatever mode the producing agent gave them.
 
-5. **Versions and tests.** `RunSpec`, `Resolved` and `EndReason` are in the run's state: `AGENTS_VERSION` rises by one
-   (to 2) and the snapshots are recorded again. E2E: a step of `AgentRunDockerTest` runs a command that writes
-   `/out/result.json`, then a second run that names it as a stored input and copies it into its own result.
+6. **Versions and tests.** `RunSpec`, `Limits`, the container's request and `EndReason` are in the run's state:
+   `AGENTS_VERSION` rises by one and the snapshots are recorded again. E2E: a step of `AgentRunDockerTest` runs a
+   command that writes `/out/result.json`, then a second run that names it as a stored input and copies it into its
+   own result.
+
+## Waits for
+
+`sandbox-door-egress`, which defines the marks that `/cicada/run.json` holds and the rule that judges them (decision 3,
+step 5). Round 2 of the design review and `tasks.md` come after that design.
 
 ## Breakage
 
-- Nothing breaks in Rust: `RunSpec`, `Limits`, `Resolved`, `Inputs` and `EndReason` are `non_exhaustive`.
-- Handoff: stored inputs, the owner rule and `inputBytes` in the agents guide (spec, catalog and refusals);
-  `Inputs::stored` in the containers guide; the upgrade note for `AGENTS_VERSION` 2.
+- Nothing breaks in Rust: `RunSpec`, `Limits`, `Inputs` and `EndReason` are `non_exhaustive`.
+- Handoff: stored inputs, `inputBytes` and the new refusals in the agents guide; `Inputs::stored` in the containers
+  guide; the upgrade note for `AGENTS_VERSION`.
+
+## Design review
+
+Round 1 (`agent-inputs.design.1`, not yet): B1 the record is written in the `check` step, no new step; B2 a stored
+input brings its producer's marks (Q1, the reviewer's pick, taken in the loop), so this waits for
+`sandbox-door-egress`; B3 the owner rule is dropped, as ADR 0097 keeps runs without an owner by the owner's decision;
+B4 the check's order, the run builds the copies; B5 the key's form and the runs' prefix. Notes taken: at most 16, mode
+0o644, read before create with the size compared, "rises by one", the missing scenarios. Q2: the record is not a
+format hosts write; an outside document comes as text, or later.
