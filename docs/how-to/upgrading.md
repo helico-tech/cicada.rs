@@ -281,6 +281,26 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.36.1
+
+Version 0.36.1 breaks no Rust code, and the store schema, the HTTP API and the guarantees do not change. It adds
+[`cicada get tree`](../guide/app.md#command-line-and-terminal-ui), an OCI runtime per container
+([`runtime`](../guide/containers.md#runtime-calls)) and per agent image
+([the catalog](../guide/agents.md#the-run-spec-and-its-catalog)), and fixes opens of a new SQLite file at once.
+
+**The agent run and container types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 0 to
+1, as the resolved image gains the optional `runtime`. The first 0.36.1 node to start replaces both types'
+registrations; the host raises no `VERSION`. From then on 0.36.0 nodes claim no more turns of these types
+([changing a contract](../operations.md#changing-a-contract)). A run saved by 0.36.0 reads unchanged, as the field is
+left out when there is none. Record the contract snapshots of the run and container types again with
+`CICADA_UPDATE_CONTRACTS=true`: they gain the field `runtime`, and their version rises by one. `ContainerSpec`,
+`ImageConfig` and `ResolvedImage` are `non_exhaustive`, so Rust code compiles unchanged.
+
+**The ready-made actors' own timers leave no outcome when they end `done`**: the scheduler's `Tick`, the placement
+pool's `Check` and each member's `Offer`, the node-down monitor's `Poll` and the container actor's `Poll`
+([timers without outcomes](../operations.md#timers-without-outcomes)). No contract or type version changes. A timer
+armed before the upgrade keeps its old retention until it fires.
+
 ## Upgrade to 0.36.0
 
 Version 0.36.0 runs agents in containers ([ADR 0097](../adr/0097-an-agent-sandbox.md)): the binary of

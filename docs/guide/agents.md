@@ -101,6 +101,20 @@ An author's maximum per limit is the largest of their groups' that set it, else 
 not set takes the lower of the default and that maximum. An image entry may also set `pull` (`ifMissing`, the default,
 `never` or `always`).
 
+From 0.36.1 an image entry may also set `runtime`: the OCI runtime its runs' containers run under, such as `runsc` for
+gVisor, so an agent with a shell does not share the machine's kernel. Only the host's catalog names it; a spec with a
+`runtime` field fails to parse. `Catalog::new` refuses a malformed name with a `CatalogError` for `images.<name>`. The
+Docker daemon must have the runtime, or the run's container fails to create and the run ends `notStarted`. Register
+`runsc` with `--overlay2=none` ([the `runtime` field](containers.md#runtime-calls)). Without it the container's writes
+stay inside gVisor, and a run ends `failed` (`noEndFile`) with a message that says the runtime may have kept them. No
+run under `runsc` is part of Cicada's tests.
+
+```toml
+[images.node-agent]
+reference = "registry.example.com/agents/node@sha256:4f2a9c1e"
+runtime = "runsc"
+```
+
 The rules, in the order they are checked, are listed on `Refusal` in the rustdoc. The spec's own check
 (`RunSpec::check`) comes first: `spec.size`, `spec.text`, `spec.depth`, `input.name`, `input.reserved`,
 `instruction.name`, `skill.name`, `skill.path`, `harness.argv`, `checkout.commit`, `checkout.mount` and
@@ -166,13 +180,14 @@ flow with [`Step::request_flow`](actors.md#waiting-for-another-run). A run does 
 
 A run never retries. The caller retries a run, as the [job graph](actors.md#job-graph) can.
 
-**The container.** It runs the image the policy resolved, with no network at all, each mount read-only, the CPU and
-memory limits, the time limit as its timeout, all capabilities dropped, `no_new_privileges`, at most 512 processes
-(`PIDS_LIMIT`) and no init process, as the runner is process 1. The image's entry point is `cicada-sandbox run`. Before
-the container starts, the run writes `/in/run.json` (the runner's `RunFile`), the instructions to `/in/instructions/`,
-the skills to `/in/skills/<skill>/` and the inputs to `/in/<name>`. At its end the container actor copies `/out` into
-the output store ([outputs at the end](containers.md#outputs-at-the-end)), at most 1000 entries and the limits'
-`outputBytes`.
+**The container.** It runs the image the policy resolved, under the image's `runtime` when it names one, with no network
+at all, each mount read-only, the CPU and memory limits, the time limit as its timeout, all capabilities dropped,
+`no_new_privileges`, at most 512 processes (`PIDS_LIMIT`) and no init process, as the runner is process 1. Its root file
+system stays writable, as `/in`, `/out`, `/work` and `/tmp` are on it. The image's entry point is `cicada-sandbox run`.
+Before the container starts, the run writes `/in/run.json` (the runner's `RunFile`), the instructions to
+`/in/instructions/`, the skills to `/in/skills/<skill>/` and the inputs to `/in/<name>`. At its end the container actor
+copies `/out` into the output store ([outputs at the end](containers.md#outputs-at-the-end)), at most 1000 entries and
+the limits' `outputBytes`.
 
 - The container's name is the prefix and the random id the run saved, never the run's key. So a key used again after a
   delete reads nothing of the old run.
@@ -186,11 +201,11 @@ the output store ([outputs at the end](containers.md#outputs-at-the-end)), at mo
 
 ### Versions
 
-Both types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part (0 in 0.36.0).
-Cicada raises `AGENTS_VERSION` when the spec, `RunEnd` or the container's request change, as it raises `FLOW_VERSION`
-for flows. A host raises its `VERSION` only for reasons of its own
-([the contract of a type](core.md#the-contract-of-a-type)). The flow's base version is `FLOW_VERSION`, and the
-container's `CONTAINER_VERSION`, as for every flow and container job.
+Both types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. `AGENTS_VERSION`
+is 1 since 0.36.1, which added the image's `runtime` to the resolved run (0 in 0.36.0). Cicada raises `AGENTS_VERSION`
+when the spec, `RunEnd` or the container's request change, as it raises `FLOW_VERSION` for flows. A host raises its
+`VERSION` only for reasons of its own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's base
+version is `FLOW_VERSION`, and the container's `CONTAINER_VERSION`, as for every flow and container job.
 
 ## How a run ends
 
@@ -263,15 +278,15 @@ docker build --target sandbox -f images/agent/Dockerfile -t cicada-sandbox .    
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.36.0 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.36.0
+docker build --target sandbox -t cicada-sandbox:0.36.1 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.36.1
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.36.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.36.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \

@@ -48,6 +48,15 @@ keep a request's headers: put the work id in the payload there.
 **Due time is a lower bound.** Pauses, queueing, outages and slow commits can make delivery late.
 Each turn rewrites the state it changes: keep stored values small or store references to external data.
 
+**Timers leave no outcome when done.** From 0.36.1 the actors' own timers are sent with `Retention::REMOVE_ON_DONE`:
+the `Tick` of the [scheduler](#scheduler), the `Check` of the [placement pool](#placement-pool) and each member's
+`Offer`, the `Poll` of the [node-down monitor](#node-down-alerts) and the `Poll` of the
+[container actor](containers.md#the-container-actor). One that ends `done` leaves no outcome; a failed one is listed as
+before. What a timer causes stays listed, such as a `Run` of the scheduler or an `Alert` or `Notify` of the pool, but
+`cicada get caused` cannot reach it from its timer. The message a scheduler delivers to its target has no retention of
+its own, so a host's poll sent by a scheduler is still listed
+([timers without outcomes](../operations.md#timers-without-outcomes)).
+
 ## Message processing
 
 Choose what should reach the target: accepted messages at reserved due times, the latest value after quiet, or a list.

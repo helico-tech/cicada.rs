@@ -184,6 +184,25 @@ fail only at start. The map is empty by default, so the container gets the daemo
 start with the runtime's error, such as `nofile` unlimited, which is always above the kernel's `fs.nr_open`, a hard
 limit above the daemon's own on rootless Docker, or a `nice` or `rtprio` value outside the small range Docker takes.
 
+`runtime` (from 0.36.1) names the OCI runtime the daemon runs the container under, such as gVisor's `runsc`
+(`spec.runtime = Some("runsc".into())`); `None`, the default, is the daemon's default runtime (`runc` on most machines).
+Which runtimes exist is the daemon admin's choice: install gVisor and register `runsc` in Docker's `daemon.json`
+([gVisor's install guide](https://gvisor.dev/docs/user_guide/install/)). The name is checked for its form only, by the
+public `check_runtime_name`: 1 to 64 characters, a letter or digit first, then letters, digits, `_` or `-`. Another
+name fails `create` with `InvalidSpec` before anything is made. A `.` is refused, as Docker would pass such a name to
+containerd and fail only at start. A well-formed name the daemon does not know fails `create` with Docker's message
+(`unknown or invalid runtime name: …`) as `InvalidSpec`, and leaves no container. The fake checks the form the same way
+and takes every well-formed name.
+
+gVisor by default keeps a container's writes to its own file system inside its sandbox, so `copy_out` from the host
+side finds nothing. Register `runsc` with `--overlay2=none`:
+
+```json
+{ "runtimes": { "runsc": { "path": "/usr/local/bin/runsc", "runtimeArgs": ["--overlay2=none"] } } }
+```
+
+No container runs under `runsc` in Cicada's tests; only an unknown runtime is tested against Docker.
+
 **Isolate a network from the host.** Set both `NetworkSpec::internal` and `NetworkSpec::isolated` (from 0.26.0) when
 containers must not reach the Docker host and its published ports through this bridge. Docker 28 or later (API 1.48)
 then leaves the bridge without a host address, with its IPv4 and IPv6 gateway modes set to `isolated`; the option is off
@@ -626,6 +645,11 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 
 The deadline is asked once, when the container starts, and saved; it never moves when settings or code change. Each
 running container costs one turn per `poll_interval`.
+
+From 0.36.1 the actor's `Poll` leaves no outcome when it ends `done`, so a running container adds nothing to the
+outcomes until it ends; the progress and the end it sends are listed as usual. A failed `Poll` is listed as before. A
+runtime error inside a poll shows in the actor's state (`errors`) and in the end it leads to, not as a failed `Poll`
+([timers without outcomes](../operations.md#timers-without-outcomes)).
 
 ### The end
 

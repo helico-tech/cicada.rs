@@ -483,7 +483,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 
 | Task | Command |
 | --- | --- |
-| Inspect | `get actors`, `get actor ADDR`, `get mailbox ADDR`, `get message ID` |
+| Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
@@ -513,6 +513,29 @@ every label, across types, and combines with `--prefix`, `--limit` and `--all`. 
 usage error (exit 2) for both commands. Against a server before 0.34.0, `get actors --label` fails (exit 1) rather
 than list every actor. `describe actor`, `get actor ADDR -o json` (or `-o yaml`) and the TUI's describe screen show
 `labels`; the tables and the facts on the TUI's actor screen leave them out.
+
+From 0.36.1, `get tree ADDR` prints an actor and everything under it, children in address order, with the labels each
+actor adds to its parent's:
+
+```text
+$ cicada get tree account/t
+account/t            repo=r team=x
+├─ account/t:a       kind=a
+│  └─ account/t:a:x  step=x
+└─ account/t:b       kind=b
+```
+
+The first line shows all the actor's labels. A child inherits its parent's labels, so each line under it shows only the
+labels whose value differs from its parent's. `--max` (500 by default) bounds the actors read in all, the first one
+included; it is not a page like `--limit`. A walk that stops there ends with `… stopped at 500 actors; raise --max` and
+still exits 0. `--root` first follows the actor's parents up (at most 64), starts the tree at the top and marks the
+actor with `◀`; its branch is read before its siblings, so the limit does not hide it. `-o json` and `-o yaml` give one
+nested object `{address, labels, children}` with every label of each actor; `jq '.. | .address?'` lists every address.
+An absent actor exits 1.
+
+The tree is read with one request per actor and a children page per actor, so it is a snapshot over many reads, not
+one consistent read: an actor created during the walk may be missing, and one deleted shows as `ADDR (gone)`. It uses
+only the existing actor and children routes, so the server needs no upgrade. The TUI does not show it.
 
 From 0.34.0, `get types` has a `VERSION` column after `NAME` (wide adds `HASH`): the type's
 [version](core.md#change-a-type), such as `2`, or `2+1` for a type with a base version.

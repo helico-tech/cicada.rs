@@ -178,7 +178,13 @@ and GitHub Release. Pushes and tags start no automatic Actions; Linux CI is avai
 ## On call
 
 Start with `health`, `get nodes`, `get turns`, `get outcomes --status failed`, and `stats --prefix TYPE/`.
-Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores.
+Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
+timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
+
+To see one piece of work at once, `cicada get tree ADDR --root` (from 0.36.1) prints the whole tree it belongs to, from
+the top actor down, with the given actor marked `◀`; add `-o json` to feed it to a script. The tree is read one actor at
+a time, so it is a snapshot over many reads: an actor created during the walk may be missing, and one deleted shows as
+`(gone)`.
 
 | Symptom | Check | Action |
 | --- | --- | --- |
@@ -203,6 +209,24 @@ Stats scans rows under the prefix: avoid frequent unfiltered polling on large st
 
 For failures beyond outcome retention, host [dead letters](guide/actors.md#dead-letters) and explicitly set a watch.
 Watch their mailbox too: notifications can queue up. A notification that fails does not notify another watcher.
+
+### Timers without outcomes
+
+From 0.36.1 the ready-made actors' own timers leave no outcome when they end `done`: the placement pool's `Check` and
+each member's `Offer`, the scheduler's `Tick`, the node-down monitor's `Poll` and the container actor's `Poll`. A failed
+one is listed as before, and a retried copy keeps the timer's retention. `get message ID` and `get caused ID` answer not
+found for a hidden timer, so a trace up from what it caused stops there: from a scheduled `Run`, a pool's `Alert` or
+grant `Notify`, a container's progress, end or flow reply, or a `NodeDown`. The caused message itself is listed.
+`Run`, a debouncer's or batcher's `Flush`, a heartbeat watch's `Expire` and a flow's `Continue` stay listed: each comes
+once per thing that happens, and is what you trace.
+
+A problem inside a timer's turn that ends `done` does not show as a failed timer. It shows in what the turn causes or in
+the actor's state: a container runtime error in the container actor's `errors` and its end, a node-down read problem in
+the monitor's `lastProblem`, a node marked silent in the pool's state and its `silent` alert.
+
+- Timers armed before the upgrade keep their old retention until they fire.
+- The store still keeps a minimal record of each hidden timer for its retention period (the dedup window); no command
+  shows it.
 
 ### Pinned actors that wait
 

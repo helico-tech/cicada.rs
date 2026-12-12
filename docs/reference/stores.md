@@ -34,7 +34,7 @@ SQLite (`SqliteOptions`, feature `sqlite`):
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `retention` | 7 days | As for PostgreSQL. |
-| `busy_timeout` | 5 s | How long a write waits for another process's lock before it fails as unavailable. |
+| `busy_timeout` | 5 s | How long a write waits for another process's lock before it fails as unavailable. Also how long opening the store keeps trying again when a step of the open is busy, as when several nodes or commands open the same new file at once (from 0.36.1). A try under way may still wait for a lock, so a failing open can take longer. |
 | `clock` | system clock | The store clock; a virtual one in tests. |
 
 The file runs in WAL mode with `synchronous = FULL`. Keep it on a local disk, not a network file system. Store time
