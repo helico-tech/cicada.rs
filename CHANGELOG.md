@@ -13,9 +13,9 @@ A host reads an agent run's transcript from a `seq`: live on the run's node, fro
 after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
 stored without `delta` events. A run on a Git checkout can give back its changes as one patch against the commit.
 Projections (ADR 0102): an app declares a function from one actor to rows, every node with a store that declares it
-keeps the rows current soon after each commit, and the app reads them in pages; both SQL stores gain the additive
-migration 14 for them. **Every node runs 0.36.3 before any node declares a projection**: a node of an earlier version
-deletes an actor without its projection data.
+keeps the rows current soon after each commit, and the app reads them in pages, as do clients over HTTP and operators
+on the command line; both SQL stores gain the additive migration 14 for them. **Every node runs 0.36.3 before any
+node declares a projection**: a node of an earlier version deletes an actor without its projection data.
 
 ### Added
 
@@ -115,6 +115,26 @@ deletes an actor without its projection data.
 - `cicada-app`: `App::project(p)` declares a projection on the node of `serve` and of a `worker` on the store, also
   under `--types none`; a worker over HTTP runs none. `serve` and `worker` refuse, before they open the store and with
   exit code 2, a projection whose source type no `App::host` names. Covered by `tests/projections.rs`.
+- `cicada`: `ActorSystem::projection(name)` gives a `DeclaredProjection` for a projection this node declares, or
+  `None`: its name, version, filters, sources, the JSON Schema of its row (`schema()`), its rows as JSON (`rows()`, a
+  `RowsQuery<serde_json::Value>`) and its status. A filter the projection does not declare now fails naming those it
+  declares. Covered by `tests/projections.rs`.
+- `cicada-axum`: both routers serve the projections the serving node declares (ADR 0102), with the `operator` scope:
+  `GET /projections` (each with its `version`, `servedVersion`, `filters`, `sources`, `state`, `behind`, `failing`
+  and `lastScanAt`), `GET /projections/{name}?filter=<field>=<value>&order=&cursor=&limit=` (`{version, complete,
+  items: [{source, key, ord, row}], next}`) and `GET /projections/{name}/schema` (`{version, schema}`). `400` for a
+  field that is no declared filter (naming those that are), a `filter` without `=`, a field twice, a bad `order`,
+  `limit` or cursor; `404 no-such-projection` for a name the node does not declare; `409
+  projection-version-changed` for a cursor of a version no longer read. The wire types are in `cicada::api`
+  (`ProjectionView`, `ProjectionRowsView`, `ProjectionSchemaView` and their parts) and `docs/openapi.json`. Covered by
+  `tests/projections.rs`.
+- `cicada-client`: `ActorClient::projections()`, `rows(name, &RowsQuery)` and `projection_schema(name)`, `None` for a
+  projection the server does not declare and an error for a server without the routes. Covered by
+  `tests/projections.rs`.
+- `cicada-app`: `cicada get projections` (`NAME VERSION STATE BEHIND FAILING`) and `cicada get rows NAME
+  [--filter FIELD=VALUE]… [--desc] [--limit N] [--all]` (`SOURCE KEY ORD ROW`, the row as one line of JSON). A page of
+  a version still being built adds a line on stderr; `--all` fails when a newer version completes between two pages.
+  Covered by `tests/cli.rs`.
 
 ### Changed
 
