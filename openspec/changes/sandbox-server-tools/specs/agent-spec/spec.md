@@ -20,3 +20,13 @@ trifecta rule, each server tool counting as an `exit` and, unless the catalog ma
 
 - **WHEN** a spec asks for `web_search` with its default marks and names a mount with its default marks
 - **THEN** it is refused with the rule `trifecta`, naming the mount and the server tool
+
+#### Scenario: A bad server tool in the catalog
+
+- **WHEN** the catalog's LLM section has a server tool key with an upper-case letter, or `web` beside `web_search`
+- **THEN** making the catalog fails with the cause
+
+#### Scenario: A host's policy gives a bad server tool
+
+- **WHEN** a host's own policy resolves a server tool name the key rule refuses
+- **THEN** the run is refused with the rule `llm.invalid` before its door starts
