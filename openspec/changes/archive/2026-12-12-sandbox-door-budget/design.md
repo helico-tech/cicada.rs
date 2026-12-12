@@ -9,7 +9,7 @@ unreleased version; nothing breaks.
 1. **The config.** `DoorFile` gains the `budget` in USD, required and above 0 (none, 0 or a negative one is bad
    input, exit 2: a run that may spend nothing is a mistake; round 1, B2); the
    `prices` of `sandbox-door` give each model's rates and `contextTokens`. No consumer writes `DoorFile` before
-   `sandbox-door-llm`, so the field joins `format: 1`.
+   `sandbox-door-container`, so the field joins `format: 1`.
 
 2. **The exchange is the door's, not the client's** (round 8, B1). A request first takes one of the 8 places of
    decision 5; only then does its upstream exchange start, in a task of its own, and the client's handler only relays
@@ -27,7 +27,7 @@ unreleased version; nothing breaks.
    `serverTools` is empty (`sandbox-door` refuses a compaction edit and `fallbacks`, the other sources of
    `iterations`; round 2). With server tools it is an estimate that can be low: a loop's `iterations` may run on
    another model, priced here at the request's, and a cut counts none of the loop's later context windows nor its
-   server-tool requests; the handoff and `sandbox-door-llm`'s catalog say so (round 1, B1). Sums saturate at the
+   server-tool requests; the handoff and `sandbox-door-catalog`'s catalog say so (round 1, B1). Sums saturate at the
    largest number rather than wrap (round 1, note 1). A price is read as an exact decimal of at most 6 places, in
    micro-dollars per million tokens, and each counter's cost is that times its tokens divided by 1,000, rounded up to
    whole nano-dollars; the budget is read as nano-dollars, at most 9 places (round 2, note 2).
@@ -55,7 +55,7 @@ unreleased version; nothing breaks.
    tools, whose `iterations` can bill several context windows. Not taken: reserving each request's `max_tokens`, as
    Claude Code asks for 128,000 on every request (`sandbox-door/recording.md`).
 
-6. **`/out/usage.json`** (`DoorUsage`, `format: 1`, always built, as `sandbox-door-llm` reads it): `requests`, the
+6. **`/out/usage.json`** (`DoorUsage`, `format: 1`, always built, as `sandbox-door-usage` reads it): `requests`, the
    requests sent upstream per endpoint; `refusals`, every answer the door made itself, per rule (the token, the path,
    the body, each rule of `sandbox-door`, the budget); per model the tokens and server-tool requests and their
    `costNanoUsd`; the total `costNanoUsd` (whole nano-dollars); and `budgetExceeded` (round 1, note 3); written empty
@@ -65,7 +65,7 @@ unreleased version; nothing breaks.
    their counts, so no two writes race (round 2, note 3). On SIGTERM no request starts any more: one that waits for a
    place, or comes, answers 503 `api_error` "the door is stopping" (round 2, B1). The door waits up to 5 seconds for
    the exchanges under way (decision 2's tasks), counts each still under way as a cut, writes the file and exits 0.
-   `sandbox-door-llm` gives the door more than that before it kills it.
+   `sandbox-door-container` gives the door more than that before it kills it.
 
 ## Tests
 
@@ -83,9 +83,9 @@ fails exiting 1; costs rounded up at a price of $0.0375 per million tokens.
 
 ## Breakage
 
-- Nothing breaks for a host: no consumer writes `DoorFile` before `sandbox-door-llm`. If `sandbox-door` is released
-  before this change, the changelog names the required `budget` as a break of `door.json` for anyone who wrote it by
-  hand (round 2, note 4).
+- Nothing breaks for a host: no consumer writes `DoorFile` before `sandbox-door-container`. If `sandbox-door` is
+  released before this change, the changelog names the required `budget` as a break of `door.json` for anyone who wrote
+  it by hand (round 2, note 4).
 - Handoff: the budget's rules for the agents guide (the upper bound and that server tools void it, a cut at
   `max_tokens`, each mid-stream `overloaded_error` a cut that Claude Code may retry, a reset before `message_start`
   counted as a whole context window, the overshoot and its worst case, the usage file); the `cicada-sandbox` row of
@@ -102,6 +102,6 @@ round 3: each fix is a line and a scenario.
 Round 1 (`sandbox-door-budget.design.1`, not yet): B1 the upper bound holds only without server tools; B2 a bad
 budget, SIGTERM's cuts and a failed final write get scenarios. Notes taken: `max_tokens` checked and capped, saturating
 sums; a place before the exchange starts, token counting in the places but not refused; `DoorUsage`'s fields; the
-handoff's architecture row and the door's stop in `sandbox-door-llm`. Q1 decided in the loop: a reset before
+handoff's architecture row and the door's stop in `sandbox-door-container`. Q1 decided in the loop: a reset before
 `message_start` counts a whole context window, named in the handoff. Note 5 (size): checked when the tasks are
 written.
