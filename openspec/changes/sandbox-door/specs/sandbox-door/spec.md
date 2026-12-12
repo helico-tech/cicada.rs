@@ -18,7 +18,7 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 ### Requirement: The door lets through only what the run may use
 
 The door SHALL refuse, on both endpoints, a path other than messages and token counting, a model without a price, a
-top-level field, a beta or a content block type outside its lists, a tool of a server type its config does not allow,
+top-level field, a message key, a beta or a content block type outside its lists, a tool of a server type its config does not allow,
 a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and
 SHALL forward the body it checked.
 
@@ -62,6 +62,11 @@ SHALL forward the body it checked.
 
 - **WHEN** a `document` whose source has type `content` holds an image whose source has type `url`
 - **THEN** the door answers 403 and sends nothing upstream
+
+#### Scenario: A message with another key
+
+- **WHEN** a message holds a key other than `role` and `content`
+- **THEN** the door answers 403 naming the key, and sends nothing upstream
 
 #### Scenario: A schema with a field named source
 

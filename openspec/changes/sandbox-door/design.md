@@ -28,7 +28,9 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    constant time; else 401. The door removes both and every request header but `content-type`, `accept`,
    `anthropic-version`, `anthropic-beta`, `user-agent` and `x-app` (the last two name the client honestly; the
    recording shows Claude Code sends them), and sets `x-api-key` to the real key. `anthropic-beta` keeps only the
-   names in the config's `betas` and refuses any other, as a beta can open a new shape of the body (round 2 B1). None
+   names in the config's `betas` and refuses any other, as a beta can open a new shape of the body (round 2 B1): the
+   door reads every `anthropic-beta` header line, and sends one header built from the names it checked.
+   `anthropic-version` must be `2023-06-01`, the one the recording shows (round 7, note 1). None
    by default: the catalog of `sandbox-door-llm` lists the ten the pinned Claude Code sends (`recording.md`), and
    refreshes them with each bump of the image. Its client follows no redirect
    (`Policy::none()`), so the key goes to the upstream's host only. The key is never logged nor in a response the door
@@ -42,6 +44,10 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
      `thread`, `fallbacks`, `speed`, `inference_geo`, `service_tier`, `container`, `mcp_servers` and any field the
      list does not name are refused. The builder checks the list against the API reference and what the pinned Claude
      Code sends (`agent-image`), and a later Claude Code that sends a new field fails with its name;
+   - a message holds only the keys `role` and `content`, and `role` is `user`, `assistant` or `system` (the
+     recording's); any other key is refused by name, as a top-level field is, since a beta the door lets through
+     (`per-turn-control-…`, `mid-conversation-tool-changes-…`) can add a per-message field that brings a tool or a
+     source (round 7, B2);
    - tools in `tools`: with no `type` or `type: "custom"`; another type only when it starts with a prefix in
      `serverTools`;
    - content blocks, deny by default (round 2 B1, B3): the door walks the block lists of `system`, of each message's
@@ -89,7 +95,7 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
    B2). A response that does not complete (the upstream cuts it, sends an SSE `error` event after `message_start`, or
    it is under way at SIGTERM) counts its `max_tokens` as output and the last input counters it saw, in
    `message_start` or a later `message_delta` (round 6, note 1), or the model's context window (`contextTokens` in
-   its price) as input when none came (round 3, B2; Q1 decided in the loop: an `error` event after `message_start` is
+   its price) priced at the 1-hour cache-write rate, the highest input rate, when none came (round 7, note 2) (round 3, B2; Q1 decided in the loop: an `error` event after `message_start` is
    a cut, as the tokens it billed are not known). A response is priced by the request's checked `model`, not the
    response's, which may be a dated id without a price (round 6, note 2).
 
@@ -109,7 +115,9 @@ owner's pick D1: B). Version: the batch's unreleased version; nothing breaks.
 
 7. **`/out/usage.json`** (`DoorUsage`, `format: 1`): the requests, the refusals per rule, the usage per model, the
    cost and `budgetExceeded`, written after each response and at the end (a temporary file, then a rename). On
-   SIGTERM the door stops accepting, waits up to 5 seconds for the requests under way, writes it and exits 0.
+   SIGTERM the door stops accepting, waits up to 5 seconds for the requests under way, writes it and exits 0. A write
+   that fails after start is logged on stderr and the door goes on serving, the next write trying again; a final write
+   that fails at SIGTERM exits 1 (round 7, note 3).
 
 8. **Bounds.** At most 8 requests at once (more wait for a place; Q1 of round 4, decided in the loop: a cap that
    bounds the overshoot, while Claude Code's own requests rarely overlap more and only wait); the upstream's connect timeout 10 seconds and none on a
@@ -126,7 +134,9 @@ shaped as `recording.md` describes (its headers, betas, fields, `role: "system"`
 passes whole. A refused path,
 token, model, tool type, top-level field (`thread`, `fallbacks`, `mcp_servers`), `url` and `file` sources, a
 `file_id` and a `container_upload`, on both endpoints; an image with a `url` source inside a `document` source's
-`content` and inside a `search_result`; a `server_tool_use` and its result passing only with their prefix listed; a
+`content` and inside a `search_result`; a `server_tool_use` and its result refused even with their prefix listed (round
+7, B1); a message with a key other than `role` and `content`, and two `anthropic-beta` lines, one of them unlisted; a
+body over 32 MiB and one that is not JSON; a
 duplicate `model` key forwarded as checked; the key swapped,
 the token never sent on, a redirect not followed; a stream passed through in pieces with its usage counted, input
 grown in its last `message_delta`, `iterations` summed, both cache-write prices; a stream cut before its end counted
@@ -143,7 +153,8 @@ default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
 
 ## Breakage
 
-- Nothing breaks. `cicada-sandbox` gains the default feature `door`; `cicada-agents` keeps `default-features = false`,
+- Nothing breaks. `cicada-sandbox` gains the default feature `door` (the upgrade guide, which says `cli` is its
+  default, gains `door` beside it with `axum`, `reqwest` and `aws-lc-sys`; round 7, note 5); `cicada-agents` keeps `default-features = false`,
   `scripts/ci/feature-builds.sh` builds `cicada-sandbox` with no features, with `cli` alone and with `door` alone
   (round 6, note 4), and `scripts/ci/dependency-trees.sh` gains a check that `cicada-agents`' tree holds no `axum`, `hyper` or `reqwest`
   through `cicada-sandbox` (round 4, note 3).
@@ -155,6 +166,11 @@ default feature brings `aws-lc-sys` into its musl build (round 3, note 3).
   `door` (round 5, note 4).
 
 ## Design review
+
+Round 7 (`sandbox-door.design.7`, not yet): B1 a test line left from round 4 now says server-tool blocks are refused
+even with their prefix listed; B2 a message's keys allowed by name. Notes taken: every `anthropic-beta` line and a
+pinned `anthropic-version`, the context window at the 1-hour cache-write rate, the bad bodies' tests, a failed write
+of `usage.json`, the upgrade guide's features. Note 4 (size): checked when the tasks are written.
 
 Round 6 (`sandbox-door.design.6`, not yet): B1 a server tool's result block passed whole could carry a `file_id`;
 server-tool blocks are now refused in a request. Notes taken: a cut's last input, the request's model prices it, the
