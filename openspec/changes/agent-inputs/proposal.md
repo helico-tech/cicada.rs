@@ -15,7 +15,7 @@ bytes out of actor state: the spec holds a reference, and the runner fetches it 
 
 In the change loop on 2026-12-12, under the owner's standing yes: a reference to an earlier run's outputs key and a
 path; no owner (ADR 0097); the producer's marks come along; a cap `inputBytes` per author; checked at the run's check
-step (`design.md`). Waits for `sandbox-door-egress`'s marks.
+step (`design.md`). Waits for `sandbox-egress-catalog`'s marks.
 
 ## Out of scope
 

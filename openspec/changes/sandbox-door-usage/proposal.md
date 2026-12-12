@@ -21,7 +21,7 @@ leaves the end as it is, without usage; the E2E checks the usage, not a spent bu
 
 ## Out of scope
 
-A spent budget in Docker (no upstream there; the door's own tests cover it); server tools (`sandbox-door-egress`).
+A spent budget in Docker (no upstream there; the door's own tests cover it); server tools (`sandbox-egress-catalog`).
 
 ## Order
 

@@ -1,0 +1,35 @@
+# Proposal
+
+## Why
+
+With the door's proxy (`sandbox-door-egress`) and the catalog's profiles (`sandbox-egress-catalog`), a run must use
+them: the node gives the door the profile's hosts, and the agent's programs send their traffic through it. Split from
+`sandbox-door-egress` on 2026-12-12.
+
+## What Changes
+
+- The node writes `Resolved.egress` into the door's config.
+- The runner sets `HTTPS_PROXY` and `HTTP_PROXY` to the door, with the run token, for the agent program, and
+  `NO_PROXY` to the door's host so that Claude Code's calls to `http://door:8080` do not go through the proxy.
+- The run's end reports the door's egress counts (tunnels, refused hosts).
+- E2E: a listed host passes, an unlisted host and a private address are refused.
+
+## To decide
+
+- Whether a `command` run with an egress profile gets a door (today only a Claude Code run has one).
+
+## Findings to take
+
+From `sandbox-door-llm`'s design review 1: with an `HTTP_PROXY` in the agent's environment (an image's, or this
+change's), Claude Code would send its calls to `http://door:8080` through that proxy: the runner sets `NO_PROXY` to
+the door's host whenever a proxy is set.
+
+## Order
+
+After `sandbox-egress-catalog`. Before `sandbox-door-mcp`.
+
+## Impact
+
+Crates: cicada-agents, cicada-sandbox, cicada-e2e.
+
+Docker tests: a listed host passes, an unlisted host and a private address are refused.

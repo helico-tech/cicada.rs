@@ -28,7 +28,7 @@ GitHub's. A tool that needs a credential or the outside world must never run in 
 
 ## Order
 
-After `sandbox-door-egress`. Before `agent-transcripts`.
+After `sandbox-egress-run`. Before `agent-transcripts`.
 
 ## Impact
 
