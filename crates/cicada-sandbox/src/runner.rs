@@ -1,13 +1,19 @@
 //! `cicada-sandbox run`: one run of an agent program inside its container (ADR 0097), on Unix.
 //!
 //! [`run`] reads `<in>/run.json` ([`RunFile`]); checks that `<out>` is a writable folder, creates `<work>`, compiles
-//! the output schema and checks out the commit (`badInput` when any of it fails, before the program starts); for
-//! Claude Code writes a config folder of the run's own; runs the harness with each event as one JSON line of at most
-//! 15 KiB on stdout and every stored event whole in `<out>/transcript.jsonl`; kills what the program left; keeps
-//! Claude Code's session in `<out>/session/`; checks `<out>/result.json` against the schema; and writes
-//! `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
+//! the output schema and checks out the commit, resolved to its full id, with git in a cleared environment that reads
+//! no config of the image's (`badInput` when any of it fails, or the file asks for changes without a checkout, before
+//! the program starts); for Claude Code writes a config folder of the run's own, with `mcp.json`, which registers this
+//! binary's `mcp` as the server `cicada` ([`crate::mcp`]: `submit_result`, `report_progress`, `add_artifact`); runs the
+//! harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
+//! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
+//! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
+//! `<out>/result.json` against the schema; and writes `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the
+//! program and ends as `stopped`.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -18,9 +24,10 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::changes::{self, Git, cut, safe_directory};
 use crate::{
-    AgentEvent, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec, Outcome,
-    RunContext, RunFile, RunnerEnd, Sequence, Stream,
+    AgentEvent, ChangesEnd, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec,
+    Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
 };
 
 /// The most bytes of one stdout line, its line end included: Docker splits a log line at 16 KiB.
@@ -49,6 +56,20 @@ pub struct Folders {
 /// other process SIGTERM and, 3 seconds later, SIGKILL. Otherwise a SIGTERM drops the program's run, which kills its
 /// group at once. A process that left the group (`setsid`) and holds the program's stdout or stderr keeps the run
 /// open, as process 1 too, until it closes them or the run is stopped, as the program itself could.
+///
+/// **The changes** (ADR 0105). When the run file asks for them and the program ended by itself, the runner builds one
+/// binary patch of `<work>` against the checked-out commit, untracked files included and ignored ones left out, in a
+/// bare clone of the checkout's mirror in a fresh folder, with an index of its own. It runs nothing the agent's
+/// repository configures and uses none of its index. Each git it runs has an empty `HOME`, the runner's `PATH`, no
+/// global or system config and no hooks, runs in a process group of its own, killed when that git ends, and the step
+/// has 60 seconds. As process 1 the runner then kills every other process again. It clears `<out>/changes/` without
+/// following a link and moves a patch that is neither empty nor over `maxBytes` in as `changes.patch`; the step's
+/// record is `end.json`'s `changes` ([`crate::ChangesEnd`]). A stopped run gives back none, and its `<out>/changes/`
+/// is removed.
+///
+/// **The MCP server.** For Claude Code, `mcp.json` registers [`std::env::current_exe`] with the argument `mcp` as the
+/// server `cicada`: a host that calls `run` from a binary of its own makes that binary the server, so it must answer
+/// `mcp` as `cicada-sandbox mcp` does ([`crate::mcp::Server`]).
 pub async fn run(folders: Folders) -> RunnerEnd {
     let output = folders.output.clone();
     let end = match tokio::spawn(execute(folders)).await {
@@ -90,6 +111,16 @@ struct Setup {
     schema: Option<Validator>,
     /// Claude Code's config folder, removed when the run ends.
     config: Option<tempfile::TempDir>,
+    /// The changes the run file asks for.
+    changes: Option<Asked>,
+}
+
+/// The changes a run asks for: a patch of at most `max_bytes` against `base`, the full id the checkout resolved,
+/// built from a clone of `mirror`.
+struct Asked {
+    mirror: PathBuf,
+    base: String,
+    max_bytes: u64,
 }
 
 async fn execute(folders: Folders) -> RunnerEnd {
@@ -119,7 +150,7 @@ async fn execute(folders: Folders) -> RunnerEnd {
     };
 
     let process_one = std::process::id() == 1;
-    let (result, stopped) = {
+    let (result, mut stopped) = {
         let mut running = pin!(setup.harness.run(&setup.ctx, &mut sink));
         tokio::select! {
             result = &mut running => (Some(result), false),
@@ -144,8 +175,33 @@ async fn execute(folders: Folders) -> RunnerEnd {
     if process_one {
         kill_and_reap_every_other_process().await;
     }
+    let mut record = None;
+    if let Some(asked) = &setup.changes {
+        let mut collected = None;
+        if !stopped {
+            let step = changes::collect(&asked.mirror, &asked.base, &folders.work, asked.max_bytes);
+            // A stop drops the step, which kills its git.
+            collected = tokio::select! {
+                collected = step => Some(collected),
+                _ = terms.recv() => None,
+            };
+            stopped = collected.is_none();
+            // Nothing that ran during the step outlives it.
+            if process_one {
+                kill_and_reap_every_other_process().await;
+            }
+        }
+        record = collected.map(|collected| give_back(collected, &asked.base, &folders.output));
+        // A stopped run gives back no changes, and nothing the agent left there looks like them.
+        if record.is_none()
+            && let Err(error) = changes::clear(&folders.output)
+        {
+            eprintln!("cicada-sandbox: cannot remove the changes folder: {error}");
+        }
+    }
 
     let mut end = RunnerEnd::new(Outcome::Completed);
+    end.changes = record;
     let mut failure = None;
     // A result `submit_result` did not finish is not the result.
     let left = crate::mcp::remove_partial_result(&folders.output);
@@ -207,6 +263,24 @@ async fn execute(folders: Folders) -> RunnerEnd {
     RunnerEnd { outcome, message, ..end }
 }
 
+/// Writes what the step found into `<out>/changes/`, after removing what is there without following a link, and gives
+/// its record: an `error` with no patch when the folder cannot be cleared or the patch cannot be moved in.
+fn give_back(collected: changes::Collected, base: &str, output: &Path) -> ChangesEnd {
+    if let Err(error) = changes::clear(output) {
+        return changes::failed(base, &format!("cannot remove the changes folder: {error}"));
+    }
+    let Some((_folder, patch)) = collected.patch else {
+        return collected.end;
+    };
+    match changes::move_in(&patch, output) {
+        Ok(()) => collected.end,
+        Err(error) => {
+            let _ = changes::clear(output);
+            changes::failed(base, &format!("cannot write the patch: {error}"))
+        }
+    }
+}
+
 /// Checks the output folder by creating `transcript.jsonl` in it, empty.
 fn open_transcript(output: &Path) -> io::Result<File> {
     if !fs::metadata(output)?.is_dir() {
@@ -236,13 +310,15 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
         None => None,
     };
     let instructions = read_instructions(&folders.input.join("instructions")).map_err(Failure::BadInput)?;
+    let mut changes = None;
     if let Some(checkout) = &file.checkout {
-        check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
+        let base = check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
+        changes = file.changes.map(|asked| Asked { mirror: checkout.from.clone(), base, max_bytes: asked.max_bytes });
     }
     let ctx = RunContext::new(&folders.work, file.prompt.as_str());
     match &file.harness {
         HarnessSpec::Command { argv } => {
-            Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None })
+            Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes })
         }
         HarnessSpec::ClaudeCode { model, max_turns } => {
             let config = claude_config(&instructions, folders, schema.is_some())
@@ -259,7 +335,7 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
             harness.model = model.clone();
             harness.max_turns = *max_turns;
             let ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
-            Ok(Setup { harness: Box::new(harness), ctx, schema, config: Some(config) })
+            Ok(Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes })
         }
     }
 }
@@ -283,57 +359,52 @@ fn read_instructions(folder: &Path) -> Result<Vec<String>, String> {
     paths.iter().map(|path| fs::read_to_string(path).map_err(cannot)).collect()
 }
 
-/// Clones the repository at `from` into `work` and checks out `commit`, detached; `from` is only read.
-async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink) -> Result<(), Failure> {
+/// Clones the repository at `from` into `work` and checks out `commit`, detached, and gives its full id; `from` is only
+/// read. Git runs as in the step of the changes, without the image's config, so no filter changes a file the step would
+/// then see as an edit.
+async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink) -> Result<String, Failure> {
     if commit.is_empty() || commit.starts_with('-') {
         return Err(Failure::BadInput(format!("the commit `{commit}` is not a commit")));
     }
     let text = format!("Checking out {commit} from {}", from.display());
     sink.emit(Draft::new(EventBody::Progress { text, stream: Stream::Out }))
         .map_err(|error| Failure::Runner(error.to_string()))?;
+    let git = Git::new().map_err(|error| Failure::Runner(format!("cannot create git's home: {error}")))?;
     // The mount may belong to another user: trust it for the clone only.
-    let trust = |path: &Path| format!("safe.directory={}", path.display());
-    let clone = [
-        "-c".into(),
-        trust(from),
-        "-c".into(),
-        trust(&from.join(".git")),
-        "clone".into(),
-        "--quiet".into(),
-        "--no-hardlinks".into(),
-        "--".into(),
-        from.display().to_string(),
-        work.display().to_string(),
+    let (trust, trust_git) = (safe_directory(from), safe_directory(&from.join(".git")));
+    let clone: [&OsStr; 10] = [
+        "-c".as_ref(),
+        trust.as_ref(),
+        "-c".as_ref(),
+        trust_git.as_ref(),
+        "clone".as_ref(),
+        "--quiet".as_ref(),
+        "--no-hardlinks".as_ref(),
+        "--".as_ref(),
+        from.as_os_str(),
+        work.as_os_str(),
     ];
-    git(&clone).await.map_err(|why| Failure::BadInput(format!("cannot clone {}: {why}", from.display())))?;
-    let checkout = [
-        "-C".into(),
-        work.display().to_string(),
-        "-c".into(),
-        "advice.detachedHead=false".into(),
-        "checkout".into(),
-        "--quiet".into(),
-        "--detach".into(),
-        commit.to_owned(),
+    let cannot_clone = |why: String| Failure::BadInput(format!("cannot clone {}: {}", from.display(), cut(&why)));
+    git.run(&clone).await.map_err(cannot_clone)?;
+    let cannot_check_out = |why: String| Failure::BadInput(format!("cannot check out {commit}: {}", cut(&why)));
+    // The full id, before the program: the step's clone of the mirror has its branches, so a short id or a branch with
+    // a hex name could name another commit there.
+    let commit_of = format!("{commit}^{{commit}}");
+    let resolve: [&OsStr; 5] =
+        ["-C".as_ref(), work.as_os_str(), "rev-parse".as_ref(), "--verify".as_ref(), commit_of.as_ref()];
+    let full = git.output(&resolve).await.map_err(cannot_check_out)?;
+    let checkout: [&OsStr; 8] = [
+        "-C".as_ref(),
+        work.as_os_str(),
+        "-c".as_ref(),
+        "advice.detachedHead=false".as_ref(),
+        "checkout".as_ref(),
+        "--quiet".as_ref(),
+        "--detach".as_ref(),
+        full.as_ref(),
     ];
-    git(&checkout).await.map_err(|why| Failure::BadInput(format!("cannot check out {commit}: {why}")))
-}
-
-/// Runs `git` with `args`; `Err` with its stderr when it fails.
-async fn git(args: &[String]) -> Result<(), String> {
-    let output = tokio::process::Command::new("git")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(stderr.split_whitespace().collect::<Vec<_>>().join(" "))
+    git.run(&checkout).await.map_err(cannot_check_out)?;
+    Ok(full)
 }
 
 /// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json`, `CLAUDE.md` from the

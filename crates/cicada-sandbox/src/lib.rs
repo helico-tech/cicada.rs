@@ -28,6 +28,8 @@
 //! assert!(line.contains(r#""kind":"message","role":"assistant","text":"Done.","item":"msg_1""#));
 //! ```
 
+#[cfg(unix)]
+mod changes;
 mod claude_code;
 mod command;
 mod error;

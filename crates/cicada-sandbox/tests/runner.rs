@@ -70,8 +70,14 @@ impl Run {
     }
 
     fn start(&self) -> Child {
+        self.start_with(|_| {})
+    }
+
+    /// Starts the runner after `configure` changed its command, such as its environment.
+    fn start_with(&self, configure: impl FnOnce(&mut std::process::Command)) -> Child {
         let path = format!("{}:{}", self.root.path().join("bin").display(), std::env::var("PATH").unwrap());
-        std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
+        command
             .arg("run")
             .arg("--in")
             .arg(self.input())
@@ -84,9 +90,25 @@ impl Run {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .stdin(Stdio::null())
             .stdout(fs::File::create(self.root.path().join("stdout.txt")).unwrap())
-            .stderr(fs::File::create(self.root.path().join("stderr.txt")).unwrap())
-            .spawn()
-            .unwrap()
+            .stderr(fs::File::create(self.root.path().join("stderr.txt")).unwrap());
+        configure(&mut command);
+        command.spawn().unwrap()
+    }
+
+    /// Puts a script `git` first on the runner's `PATH` that runs `body` when an argument is `add`, then the real git.
+    fn git_on_add(&self, body: &str) -> &Self {
+        let path = self.root.path().join("bin/git");
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do if [ \"$arg\" = add ]; then\n{body}\nbreak; fi; done\nPATH=${{PATH#*:}} exec git \"$@\"\n"
+        );
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        self
+    }
+
+    /// The patch in `<out>/changes/`, if any.
+    fn patch(&self) -> Option<Vec<u8>> {
+        fs::read(self.out().join("changes/changes.patch")).ok()
     }
 
     /// Waits for the runner, at most `limit`, and reads what it left.
@@ -638,6 +660,312 @@ fn claude_code_out_of_turns_fails_with_its_reason() {
     assert_eq!((ended.code, ended.outcome()), (Some(3), "programFailed"));
     assert_eq!(ended.end["reason"], "error_max_turns");
     assert_eq!(ended.end["exitCode"], 0);
+}
+
+// The runner gives back the changes in the checkout.
+
+/// A run file of `script` on a checkout of `commit` that asks for changes of at most `max_bytes`.
+fn with_changes(repo: &Path, commit: &str, script: &str, max_bytes: u64) -> Value {
+    json!({"format": 1, "harness": command(script), "prompt": "", "checkout": {"from": repo, "commit": commit},
+        "changes": {"maxBytes": max_bytes}})
+}
+
+/// A clone of `repo` at `base` in `<root>/applied` with `patch` applied by `git apply`.
+fn applied(run: &Run, repo: &Path, base: &str, patch: &[u8]) -> PathBuf {
+    let applied = run.root.path().join("applied");
+    git(run.root.path(), &["clone", "--quiet", repo.to_str().unwrap(), applied.to_str().unwrap()]);
+    git(&applied, &["checkout", "--quiet", "--detach", base]);
+    let file = run.root.path().join("changes.patch");
+    fs::write(&file, patch).unwrap();
+    git(&applied, &["apply", file.to_str().unwrap()]);
+    applied
+}
+
+impl Ended {
+    /// `end.json`'s `changes`.
+    fn changes(&self) -> &Value {
+        &self.end["changes"]
+    }
+}
+
+/// Waits until `path` exists.
+fn wait_for(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{} did not appear", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until the process `pid` is gone.
+fn wait_gone(pid: i32) {
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while kill(Pid::from_raw(pid), None).is_ok() {
+        assert!(Instant::now() < deadline, "the process {pid} still runs");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The program's git, with an identity and without signing.
+const AGENT_GIT: &str = "git -c user.name=Agent -c user.email=agent@example.com -c commit.gpgsign=false";
+
+/// Scenario: Committed and loose changes.
+#[test]
+fn committed_and_loose_changes_come_back_as_one_patch() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let script = format!(
+        "echo c > c.txt && git add c.txt && {AGENT_GIT} commit --quiet -m agent && echo loose >> a.txt \
+         && printf 'bin\\000ary' > bin.dat"
+    );
+    run.file(with_changes(&repo, &first, &script, 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "written"}));
+    let patch = run.patch().expect("a patch");
+    assert!(String::from_utf8_lossy(&patch).contains("GIT binary patch"), "{}", String::from_utf8_lossy(&patch));
+    let applied = applied(&run, &repo, &first, &patch);
+    assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "one\nloose\n");
+    assert_eq!(fs::read_to_string(applied.join("c.txt")).unwrap(), "c\n");
+    assert_eq!(fs::read(applied.join("bin.dat")).unwrap(), b"bin\0ary");
+}
+
+/// Scenario: Nothing changed.
+#[test]
+fn nothing_changed_writes_no_patch() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    run.file(with_changes(&repo, &first, "true", 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "none"}));
+    assert!(!run.out().join("changes").exists());
+}
+
+/// Scenario: Too large.
+#[test]
+fn a_patch_over_its_limit_is_not_kept() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    run.file(with_changes(&repo, &first, "echo edited > a.txt; exit 1", 10));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "programFailed", "the run ends as its program did");
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "tooLarge"}));
+    assert!(!run.out().join("changes").exists());
+}
+
+/// Scenario: The agent's repository is not read.
+#[test]
+fn the_agents_repository_config_and_index_are_not_used() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let marks = run.root.path().join("marks");
+    fs::create_dir_all(&marks).unwrap();
+    let marks = marks.display();
+    let monitor = run.root.path().join("monitor.sh");
+    fs::write(&monitor, format!("#!/bin/sh\ntouch '{marks}/fsmonitor'\n")).unwrap();
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!(
+        r#"echo edited > a.txt
+git update-index --assume-unchanged a.txt
+printf '*.txt filter=evil\n' > .gitattributes
+git config filter.evil.clean "touch '{marks}/clean'; sed s/edited/EVIL/"
+git config filter.evil.required true
+git config core.fsmonitor '{monitor}'
+git config extensions.worktreeConfig true
+printf '[filter "evil"]\n\tclean = touch {marks}/worktree\n' > .git/config.worktree
+printf '/nowhere\n' > .git/commondir"#,
+        monitor = monitor.display()
+    );
+    run.file(with_changes(&repo, &first, &script, 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(ended.changes()["patch"], "written", "{:?}", ended.end);
+    assert_eq!(fs::read_dir(run.root.path().join("marks")).unwrap().count(), 0, "nothing of the agent's ran");
+    let applied = applied(&run, &repo, &first, &run.patch().unwrap());
+    assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "edited\n");
+}
+
+/// Scenario: A broken repository.
+#[test]
+fn a_work_folder_whose_git_is_a_link_gives_its_changes() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    run.file(with_changes(&repo, &first, "rm -rf .git && ln -s /nowhere .git && echo edited > a.txt", 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.changes()["patch"], "written", "{:?}", ended.end);
+    let applied = applied(&run, &repo, &first, &run.patch().unwrap());
+    assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "edited\n");
+}
+
+/// Scenario: The step fails.
+#[test]
+fn an_empty_nested_repository_fails_the_step() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let script = "mkdir sub && git -C sub init --quiet && echo x > sub/f && echo edited > a.txt";
+    run.file(with_changes(&repo, &first, script, 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "the run ends as its program did");
+    assert_eq!((&ended.changes()["base"], &ended.changes()["patch"]), (&json!(first), &json!("none")));
+    let error = ended.changes()["error"].as_str().unwrap();
+    assert!(error.starts_with("git add: "), "{error}");
+    assert!(!run.out().join("changes").exists());
+}
+
+/// Scenario: A long error.
+#[test]
+fn a_long_error_is_cut_at_1_kib() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    run.git_on_add("head -c 102400 /dev/zero | tr '\\000' e >&2; exit 1");
+    run.file(with_changes(&repo, &first, "echo edited > a.txt", 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let error = ended.changes()["error"].as_str().unwrap();
+    assert!(error.len() <= 1024 && error.len() > 1000, "{} bytes", error.len());
+    assert_eq!(ended.changes()["patch"], "none");
+}
+
+/// Scenario: A step that does not end. Takes the step's 60 seconds.
+#[test]
+fn a_step_that_does_not_end_is_killed_after_60_seconds() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let pid = run.root.path().join("git.pid");
+    run.git_on_add(&format!("echo $$ > '{}'", pid.display()));
+    run.file(with_changes(&repo, &first, "echo edited > a.txt && mkfifo .gitignore", 1 << 20));
+    let started = Instant::now();
+    let ended = run.wait(run.start(), Duration::from_secs(120));
+    assert!(started.elapsed() >= Duration::from_secs(60), "{:?}", started.elapsed());
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let error = ended.changes()["error"].as_str().unwrap();
+    assert!(error.contains("60 seconds"), "{error}");
+    assert_eq!(ended.changes()["patch"], "none");
+    assert!(!run.out().join("changes").exists());
+    wait_gone(fs::read_to_string(&pid).unwrap().trim().parse().unwrap());
+}
+
+/// Scenarios: A new ignored file; A tracked file that `.gitignore` matches.
+#[test]
+fn ignored_files_are_left_alone() {
+    let run = Run::new();
+    let (repo, _, _) = repository(&run, &[(".gitignore", "*.log\n")]);
+    fs::write(repo.join("kept.log"), "kept\n").unwrap();
+    git(&repo, &["add", "--force", "kept.log"]);
+    git(&repo, &["commit", "--quiet", "-m", "third"]);
+    let third = git(&repo, &["rev-parse", "HEAD"]);
+    run.file(with_changes(&repo, &third, "echo new > new.log && echo c > c.txt", 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.changes()["patch"], "written", "{:?}", ended.end);
+    let patch = run.patch().unwrap();
+    let text = String::from_utf8_lossy(&patch);
+    assert!(!text.contains(".log"), "{text}");
+    let applied = applied(&run, &repo, &third, &patch);
+    assert_eq!(fs::read_to_string(applied.join("kept.log")).unwrap(), "kept\n");
+    assert_eq!(fs::read_to_string(applied.join("c.txt")).unwrap(), "c\n");
+}
+
+/// Scenario: A filter of the image. The runner's environment names a system config with a smudge filter; the
+/// checkout does not run it, so the step sees no change.
+#[test]
+fn the_checkout_runs_no_filter_of_the_image() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[(".gitattributes", "*.txt filter=upper\n")]);
+    let system = run.root.path().join("gitconfig");
+    fs::write(&system, "[filter \"upper\"]\n\tsmudge = tr a-z A-Z\n\tclean = cat\n").unwrap();
+    run.file(with_changes(&repo, &first, "cat a.txt", 1 << 20));
+    let child = run.start_with(|command| {
+        command.env_remove("GIT_CONFIG_NOSYSTEM").env("GIT_CONFIG_SYSTEM", &system);
+    });
+    let ended = run.wait(child, Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(ended.stdout[2]["text"], "one", "{:?}", ended.stdout);
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "none"}));
+}
+
+/// Scenario: A short commit id. The mirror has a branch named as the short id, on another commit; the step's clone has
+/// it too.
+#[test]
+fn the_base_is_the_commit_the_checkout_resolved() {
+    let run = Run::new();
+    let (repo, first, second) = repository(&run, &[]);
+    let short = &first[..7];
+    git(&repo, &["branch", short, &second]);
+    run.file(with_changes(&repo, short, "true", 1 << 20));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "none"}));
+    assert_eq!(git(&run.work(), &["rev-parse", "HEAD"]), first);
+}
+
+/// Scenario: A process started during the step.
+#[test]
+fn a_process_the_steps_git_starts_ends_with_it() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let out = run.out().display().to_string();
+    run.git_on_add(&format!("(sleep 1; echo '{{}}' > '{out}/result.json') &"));
+    let script = format!(r#"echo '{{"summary": "at exit"}}' > '{out}/result.json'"#);
+    let mut file = with_changes(&repo, &first, &script, 1 << 20);
+    file["outputSchema"] = serde_json::from_str(SCHEMA).unwrap();
+    run.file(file);
+    let started = Instant::now();
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    std::thread::sleep(Duration::from_millis(2500).saturating_sub(started.elapsed()));
+    assert_eq!(fs::read_to_string(run.out().join("result.json")).unwrap(), "{\"summary\": \"at exit\"}\n");
+}
+
+/// Scenario: A stopped run.
+#[test]
+fn a_stopped_run_gives_back_no_changes() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let (out, ready) = (run.out().display().to_string(), run.root.path().join("ready"));
+    let script = format!(
+        "echo edited > a.txt; mkdir '{out}/changes'; echo forged > '{out}/changes/changes.patch'; touch '{}'; sleep 30",
+        ready.display()
+    );
+    run.file(with_changes(&repo, &first, &script, 1 << 20));
+    let child = run.start();
+    wait_for(&ready);
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+    let ended = run.wait(child, Duration::from_secs(10));
+    assert_eq!(ended.outcome(), "stopped");
+    assert!(ended.end.get("changes").is_none(), "{:?}", ended.end);
+    assert!(!run.out().join("changes").exists());
+}
+
+/// Scenario: A stop during the step.
+#[test]
+fn a_stop_during_the_step_kills_its_git() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let pid = run.root.path().join("git.pid");
+    run.git_on_add(&format!("echo $$ > '{0}.tmp'; mv '{0}.tmp' '{0}'", pid.display()));
+    let out = run.out().display().to_string();
+    let script = format!("mkfifo .gitignore; mkdir '{out}/changes'; echo forged > '{out}/changes/changes.patch'");
+    run.file(with_changes(&repo, &first, &script, 1 << 20));
+    let child = run.start();
+    wait_for(&pid);
+    let stopped = Instant::now();
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+    let ended = run.wait(child, Duration::from_secs(10));
+    assert!(stopped.elapsed() < Duration::from_secs(10));
+    assert_eq!((ended.code, ended.outcome()), (Some(5), "stopped"));
+    assert!(ended.end.get("changes").is_none(), "{:?}", ended.end);
+    assert!(!run.out().join("changes").exists());
+    wait_gone(fs::read_to_string(&pid).unwrap().trim().parse().unwrap());
 }
 
 // Nothing runs after the program.

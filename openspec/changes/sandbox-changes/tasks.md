@@ -8,10 +8,10 @@ section). Follow `design.md`; the specs are `specs/agent-spec`, `specs/sandbox-r
   check's order; `RunFile.changes` with `maxBytes`; `AGENTS_VERSION` raised by one unless `agent-inputs` raised it in
   the same unreleased batch; the runner's `badInput` for `changes` without a checkout. Regenerate the contracts
   (`CICADA_UPDATE_CONTRACTS=true`). Verify: "Changes without a checkout" (both).
-- [ ] 2. **The checkout reads files as the step does.** Decision 3's second part: the checkout's git with the cleared
+- [x] 2. **The checkout reads files as the step does.** Decision 3's second part: the checkout's git with the cleared
   environment, its trust of the mirror on its command line; the commit resolved to its full id before the program.
   Verify: "A filter of the image", "A short commit id".
-- [ ] 3. **The step.** Decisions 2 to 5: when it runs, the bare clone, `read-tree`, `add -A`, `diff --cached
+- [x] 3. **The step.** Decisions 2 to 5: when it runs, the bare clone, `read-tree`, `add -A`, `diff --cached
   --binary`, each git in a process group of its own with the cleared environment, the 60 seconds, the patch capped
   while read and written outside `/out`, `error` cut at 1 KiB, the second kill as process 1, the move into
   `/out/changes/`, the record in `end.json`. Verify: "Committed and loose changes", "Nothing changed", "Too large",
