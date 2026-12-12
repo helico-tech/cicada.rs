@@ -44,6 +44,10 @@ tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 # The catalog of the design, read from TOML.
 toml.workspace = true
+# The exact amounts of the LLM section through JSON.
+proptest.workspace = true
+# The secret folder of `FolderSecrets`' tests.
+tempfile.workspace = true
 
 [lints]
 workspace = true

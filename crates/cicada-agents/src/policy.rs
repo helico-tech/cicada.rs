@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::llm::ResolvedLlm;
 use crate::spec::RunSpec;
 
 /// The host's policy for runs: checks a spec for its author and resolves its catalog names into what the run needs.
@@ -76,6 +77,14 @@ impl From<Refusal> for PolicyError {
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
+/// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
+///
+/// Then the run's own, in its `check` step, whatever the policy:
+///
+/// | Rule | Refuses |
+/// | --- | --- |
+/// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
+/// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -136,12 +145,17 @@ pub struct Resolved {
     pub checkout: Option<ResolvedCheckout>,
     /// The limits, every one set.
     pub limits: Limits,
+    /// The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without
+    /// (`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with
+    /// [`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<ResolvedLlm>,
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount and no checkout.
+    /// The resolved run of `image` with `limits`, no mount, no checkout and no LLM.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
-        Resolved { image, mounts: Vec::new(), checkout: None, limits }
+        Resolved { image, mounts: Vec::new(), checkout: None, limits, llm: None }
     }
 }
 

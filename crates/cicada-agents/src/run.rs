@@ -24,7 +24,7 @@ use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
-use crate::spec::RunSpec;
+use crate::spec::{HarnessSpec, RunSpec};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 
 /// The version of Cicada's part of the contracts of an agent run and its container (ADR 0100): the spec, [`RunEnd`] and
@@ -362,9 +362,12 @@ impl<R: Runs> AgentRuns<R> {
 /// a [`RunEnd`]. Host it with [`AgentRuns::flow`]; start a run with `FlowRun::<AgentRun<R>>::named(key).start(…)`.
 ///
 /// Its steps: `setup` saves the host's pools and a random container id of 32 hex digits, so a host that changes its
-/// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, and saves
-/// the answer: a refusal answers `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a
-/// retry, as the caller retries a run. With pools, `permit` and `place` take a permit and a place; one not granted
+/// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, then its
+/// own rules of the LLM section, and saves the answer: a `command` spec's section is dropped, unchecked, and a
+/// `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
+/// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`). A refusal answers `refused`, and a policy that
+/// cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run whose check
+/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model. With pools, `permit` and `place` take a permit and a place; one not granted
 /// answers `notStarted` (`pool`). `start` creates the container as the run's child, pinned to the place's node when
 /// there is one, on the run's own network, named after the container with `-net`; and `end` waits for its end, at
 /// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). `read` reads `/out/end.json` and
@@ -407,7 +410,7 @@ pub(crate) struct Setup {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Checked {
-    Resolved { resolved: Resolved },
+    Resolved { resolved: Box<Resolved> },
     Refused { refusal: Refusal },
     Unavailable { message: String },
 }
@@ -419,11 +422,30 @@ impl Checked {
             return Checked::Refused { refusal };
         }
         match policy.check(spec, author).await {
-            Ok(resolved) => Checked::Resolved { resolved },
+            Ok(resolved) => Checked::llm(spec, resolved),
             Err(PolicyError::Refused(refusal)) => {
                 Checked::Refused { refusal: Refusal::new(clean(&refusal.rule), clean(&refusal.message)) }
             }
             Err(PolicyError::Unavailable(why)) => Checked::Unavailable { message: clean(&why) },
+        }
+    }
+
+    /// The run's own rules of the policy's LLM section, whatever the policy: a `command` spec's is dropped, unchecked,
+    /// so its run gets no door; a `claudeCode` spec needs one (`llm.missing`) that passes its check (`llm.invalid`).
+    fn llm(spec: &RunSpec, mut resolved: Resolved) -> Checked {
+        match (&spec.harness, &resolved.llm) {
+            (HarnessSpec::Command { .. }, _) => {
+                resolved.llm = None;
+                Checked::Resolved { resolved: Box::new(resolved) }
+            }
+            (HarnessSpec::ClaudeCode { .. }, None) => {
+                let message = "a claudeCode spec needs an LLM section, and the policy answered none";
+                Checked::Refused { refusal: Refusal::new("llm.missing", message) }
+            }
+            (HarnessSpec::ClaudeCode { .. }, Some(llm)) => match llm.check() {
+                Ok(()) => Checked::Resolved { resolved: Box::new(resolved) },
+                Err(error) => Checked::Refused { refusal: Refusal::new("llm.invalid", clean(&error.message)) },
+            },
         }
     }
 }
@@ -480,7 +502,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let checked: Checked =
             step.run(CHECK, |_key| async move { Ok(Checked::of(&*policy, &spec, &author).await) }).await?;
         let resolved = match checked {
-            Checked::Resolved { resolved } => resolved,
+            Checked::Resolved { resolved } => *resolved,
             Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
             Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
         };

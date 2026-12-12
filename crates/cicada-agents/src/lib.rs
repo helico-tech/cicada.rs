@@ -7,8 +7,10 @@
 //!   the output schema. No secret, and no image reference, host, path or URL. [`RunSpec::check`] is its own check.
 //! - [`RunPolicy`]: the host's check of a spec for its [`Author`]; it answers [`Resolved`], what the run needs, or a
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
-//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, and limits per group of
-//!   authors.
+//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, limits per group of
+//!   authors, and the LLM of Claude Code runs ([`LlmConfig`]), which reaches the run checked as [`ResolvedLlm`].
+//! - [`SecretStore`]: where the host keeps secrets by name, such as the LLM's real key; [`FolderSecrets`] reads Docker's
+//!   and Kubernetes' secret folders.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
 //!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
 //!   ([`AgentContainer`]) as its child on its own internal, isolated network ([`RunNetwork`]), and answers once with a
@@ -38,19 +40,23 @@
 mod catalog;
 mod container;
 mod end;
+mod llm;
 mod policy;
 mod route;
 mod run;
+mod secret;
 mod spec;
 mod transcript;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
+pub use llm::{DoorLimits, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
 };
 pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
+pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
 pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};
 pub use transcript::{MAX_FOLLOWS, Transcript, TranscriptError, TranscriptLine};

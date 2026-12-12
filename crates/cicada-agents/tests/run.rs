@@ -48,8 +48,36 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// The catalog's LLM section: two models, the default `claude-opus-5-5`.
+fn llm_section() -> Value {
+    let price = json!({"input": 3, "output": 15, "cacheWrite5m": 3.75, "cacheWrite1h": 6, "cacheRead": 0.3,
+        "serverToolRequest": 0.01, "contextTokens": 1_000_000});
+    json!({
+        "image": {"reference": "registry.example.com/agents/door:1", "pull": "never"},
+        "upstream": "https://api.anthropic.com",
+        "keySecret": "anthropic-key",
+        "egressNetwork": "agents-egress",
+        "models": {"claude-opus-5-5": price, "claude-sonnet-5-5": price},
+        "defaultModel": "claude-opus-5-5",
+        "betas": ["claude-code-20250219"],
+        "budget": {"default": 20}
+    })
+}
+
+/// The test catalog, with its LLM section.
 fn catalog() -> Arc<Catalog> {
-    let config = json!({
+    let mut config = catalog_config();
+    config["llm"] = llm_section();
+    Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
+}
+
+/// The test catalog without its LLM section.
+fn catalog_without_llm() -> Arc<Catalog> {
+    Arc::new(Catalog::new(serde_json::from_value(catalog_config()).unwrap()).unwrap())
+}
+
+fn catalog_config() -> Value {
+    json!({
         "images": {
             "node-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never"},
             "gvisor-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never", "runtime": "runsc"}
@@ -62,8 +90,7 @@ fn catalog() -> Arc<Catalog> {
             "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
             "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
         }
-    });
-    Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
+    })
 }
 
 fn schema() -> Value {
@@ -520,6 +547,158 @@ async fn a_refused_spec_creates_no_container() {
     assert_eq!(output(&test, "r2").await.refusal.unwrap().rule, "input.reserved");
     assert_eq!(creates(&fake), 0);
     assert_eq!(journal(&test, "r1").await, ["setup", "check"]);
+}
+
+/// A host's own policy that answers the catalog's resolution with `llm` in place of its LLM section.
+struct WithLlm(Option<Value>);
+
+#[async_trait]
+impl RunPolicy for WithLlm {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog_without_llm().resolve(spec, author)?).unwrap();
+        if let Some(llm) = &self.0 {
+            resolved["llm"] = llm.clone();
+        }
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// The catalog's LLM section in the shape of `Resolved`'s, running `model`, with the door's `cpu_millis`.
+fn resolved_llm(model: &str, cpu_millis: u64) -> Value {
+    let mut llm = llm_section();
+    let section = llm.as_object_mut().unwrap();
+    section.remove("defaultModel");
+    section.insert("model".into(), json!(model));
+    section.insert("budget".into(), json!(20));
+    section.insert("doorLimits".into(), json!({"cpuMillis": cpu_millis, "memoryBytes": 256 * MIB}));
+    llm
+}
+
+/// A Claude Code run with `extra` fields.
+fn claude_code(extra: Value) -> RunSpec {
+    let mut fields = json!({"harness": {"kind": "claudeCode"}});
+    fields.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    spec(fields)
+}
+
+/// The run file of the first container created on `fake`.
+fn run_file(fake: &FakeRuntime) -> RunFile {
+    let calls = fake.calls();
+    let files = calls
+        .iter()
+        .find_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(files.clone()),
+            _ => None,
+        })
+        .expect("a copy into the container");
+    RunFile::parse(std::str::from_utf8(&files[0].contents).unwrap()).unwrap()
+}
+
+/// The saved answer of the check of the run `key`.
+async fn checked(test: &TestActors, key: &str) -> Value {
+    state(test, key).await.result("check").unwrap().unwrap()
+}
+
+/// Scenario: No LLM section. A Claude Code spec under a catalog without one is refused by the run's check.
+#[tokio::test(start_paused = true)]
+async fn a_claude_code_spec_without_an_llm_section_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: catalog_without_llm(), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "model": "claude-sonnet-5-5"}}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    assert_eq!(end.refusal.unwrap().rule, "llm.missing");
+    assert_eq!(creates(&fake), 0);
+    assert_eq!(journal(&test, "r1").await, ["setup", "check"]);
+}
+
+/// Scenario: A host policy's bad section. Its model has no price: the run's check refuses it, with the cause.
+#[tokio::test(start_paused = true)]
+async fn a_host_policys_bad_llm_section_is_refused_with_the_cause() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let bad = resolved_llm("claude-haiku-5-5", 500);
+    let test = Host { policy: Arc::new(WithLlm(Some(bad))), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "llm.invalid");
+    assert!(refusal.message.contains(r#"model "claude-haiku-5-5": not one of the priced models"#), "{refusal:?}");
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: An unlisted model. The catalog refuses it, and the run answers `refused`.
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_model_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "model": "opus"}}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.refusal.unwrap().rule, "llm.model");
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: No model in the spec. The saved answer and the run file name the catalog's default model.
+#[tokio::test(start_paused = true)]
+async fn a_spec_without_a_model_runs_the_default_model() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let checked = checked(&test, "r1").await;
+    assert_eq!(checked["resolved"]["llm"]["model"], "claude-opus-5-5");
+    let models: Vec<&String> = checked["resolved"]["llm"]["models"].as_object().unwrap().keys().collect();
+    assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"], "every model's prices");
+    let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    assert_eq!(job.request.resolved.llm.unwrap().model, "claude-opus-5-5");
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None };
+    assert_eq!(run_file(&fake).harness, expected);
+}
+
+/// Scenario: A command spec with a section. Good or bad, a host policy's section is dropped unchecked, and the
+/// catalog gives none to a command spec.
+#[tokio::test(start_paused = true)]
+async fn a_command_spec_gets_no_llm_section() {
+    for section in [resolved_llm("claude-haiku-5-5", 1), resolved_llm("claude-opus-5-5", 500)] {
+        let policy = Arc::new(WithLlm(Some(section)));
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", spec(json!({}))).await;
+        assert_eq!(checked(&test, "r1").await["kind"], "resolved");
+        assert_eq!(checked(&test, "r1").await["resolved"].get("llm"), None, "dropped before it is saved");
+        assert_eq!(creates(&fake), 1, "not refused");
+    }
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    assert_eq!(checked(&test, "r1").await["resolved"].get("llm"), None, "the catalog gives none");
+    assert_eq!(creates(&fake), 1);
+}
+
+/// Scenario: A run checked before the upgrade. Its saved check has no LLM section: it is not refused, and its run file
+/// names the spec's model.
+#[tokio::test(start_paused = true)]
+async fn a_run_checked_before_the_upgrade_keeps_its_check() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = claude_code(json!({"harness": {"kind": "claudeCode", "model": "claude-sonnet-5-5"}}));
+    let resolved = catalog_without_llm().resolve(&spec, &author()).unwrap();
+    let mut initial = FlowRun::<Run>::initial(RunRequest::new(spec, author()));
+    let container = "0123456789abcdef0123456789abcdef";
+    for (id, result) in [
+        ("setup", json!({"container": container})),
+        ("check", json!({"kind": "resolved", "resolved": serde_json::to_value(&resolved).unwrap()})),
+    ] {
+        initial.journal.push(serde_json::from_value(json!({"kind": "step", "id": id, "result": result})).unwrap());
+    }
+    test.create(&run("r1"), &initial).await;
+    test.send(&run("r1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "not refused");
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None };
+    assert_eq!(run_file(&fake).harness, expected);
+    let result = ("/out/result.json", json!({"summary": "done"}));
+    finish(&test, &fake, &format!("{PREFIX}{container}"), 0, &[end_file("completed", 0), result]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
 }
 
 /// A store that keeps the path of every file read, and whose reads of files fail when it is `down`.

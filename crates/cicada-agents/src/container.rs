@@ -98,7 +98,8 @@ impl RunNetwork {
 /// the runner is process 1. The image owns its command, `/work` and `/out`.
 ///
 /// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
-/// mount's target; `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its
+/// mount's target, and whose Claude Code runs the model of [`Resolved::llm`](crate::Resolved::llm) (the spec's for a
+/// request without one); `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its
 /// outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits' `outputBytes`
 /// bytes; for a run that asks for changes 1002 entries and `outputBytes` plus the patch's `maxBytes` (a quarter of
 /// `outputBytes`) plus 64 KiB, so the patch and `end.json` fit when the agent's own files keep within the first limits.
@@ -194,7 +195,12 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         let spec = &request.spec;
         let harness = match &spec.harness {
             HarnessSpec::ClaudeCode { model, max_turns } => {
-                SandboxHarness::ClaudeCode { model: model.clone(), max_turns: *max_turns }
+                // The model the door prices; the spec's only for a request checked before the LLM section.
+                let model = match &request.resolved.llm {
+                    Some(llm) => Some(llm.model.clone()),
+                    None => model.clone(),
+                };
+                SandboxHarness::ClaudeCode { model, max_turns: *max_turns }
             }
             HarnessSpec::Command { argv } => SandboxHarness::Command { argv: argv.clone() },
         };

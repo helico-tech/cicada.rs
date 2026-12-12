@@ -1,0 +1,206 @@
+//! The catalog's LLM section (`specs/agent-spec`, "The catalog gives the LLM"): its checks, what a run gets of it,
+//! and its exact amounts.
+
+use cicada_agents::{
+    Author, Catalog, CatalogConfig, DoorLimits, ImageConfig, LlmBudget, LlmConfig, ModelPrices, Pull, Resolved,
+    ResolvedImage, ResolvedLlm, RunSpec,
+};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+const MIB: u64 = 1024 * 1024;
+
+fn price() -> Value {
+    json!({"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
+        "serverToolRequest": 0.01, "contextTokens": 1_000_000})
+}
+
+fn section() -> Value {
+    json!({
+        "image": {"reference": "registry.example.com/agents/door@sha256:9b1d", "runtime": "runsc"},
+        "upstream": "https://api.anthropic.com",
+        "keySecret": "anthropic-key",
+        "egressNetwork": "agents-egress",
+        "models": {"claude-opus-5-5": price(), "claude-haiku-5-5": price()},
+        "defaultModel": "claude-opus-5-5",
+        "betas": ["claude-code-20250219", "interleaved-thinking-2025-05-14"],
+        "budget": {"default": 20}
+    })
+}
+
+fn config(llm: Value) -> Value {
+    json!({
+        "images": {"node-agent": {"reference": "registry.example.com/agents/node@sha256:abc"}},
+        "limits": {
+            "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
+            "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
+        },
+        "llm": llm
+    })
+}
+
+/// The catalog of `llm`, or its error's text.
+fn catalog(llm: Value) -> Result<Catalog, String> {
+    let config: CatalogConfig = serde_json::from_value(config(llm)).map_err(|error| error.to_string())?;
+    Catalog::new(config).map_err(|error| error.to_string())
+}
+
+/// The section with `path` (dotted) set to `value`.
+fn with(path: &str, value: Value) -> Value {
+    let mut section = section();
+    let mut at = &mut section;
+    let (parents, last) = path.rsplit_once('.').map_or(("", path), |(parents, last)| (parents, last));
+    for part in parents.split('.').filter(|part| !part.is_empty()) {
+        at = &mut at[part];
+    }
+    at[last] = value;
+    section
+}
+
+fn spec(harness: Value) -> RunSpec {
+    serde_json::from_value(json!({"harness": harness, "image": "node-agent", "prompt": "Fix it"})).unwrap()
+}
+
+fn author() -> Author {
+    Author::new("ann", ["writers"])
+}
+
+#[test]
+fn a_section_loads_into_what_a_claude_code_run_gets() {
+    let catalog = catalog(section()).unwrap();
+    let resolved = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap();
+    let llm = resolved.llm.expect("an LLM for a Claude Code spec");
+    let mut image = ResolvedImage::new("registry.example.com/agents/door@sha256:9b1d", Pull::IfMissing);
+    image.runtime = Some("runsc".into());
+    assert_eq!(llm.image, image);
+    assert_eq!((llm.upstream.as_str(), llm.key_secret.as_str()), ("https://api.anthropic.com", "anthropic-key"));
+    assert_eq!(llm.egress_network, "agents-egress");
+    let opus = ModelPrices::new(5_000_000, 25_000_000, 6_250_000, 10_000_000, 500_000, 10_000, 1_000_000);
+    assert_eq!(llm.models.get("claude-opus-5-5"), Some(&opus));
+    assert_eq!(llm.models.keys().collect::<Vec<_>>(), ["claude-haiku-5-5", "claude-opus-5-5"], "every model");
+    assert_eq!(llm.betas, ["claude-code-20250219", "interleaved-thinking-2025-05-14"]);
+    assert_eq!(llm.budget, 20_000_000, "micro-dollars");
+    assert_eq!(llm.door_limits, DoorLimits::new(500, 256 * MIB), "the default limits");
+    assert_eq!(llm.model, "claude-opus-5-5", "the default model");
+
+    let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5"}));
+    let resolved = catalog.resolve(&haiku, &author()).unwrap();
+    assert_eq!(resolved.llm.as_ref().map(|llm| llm.model.as_str()), Some("claude-haiku-5-5"));
+    assert_eq!(resolved.llm.unwrap().models.len(), 2, "the subagent's model priced too");
+
+    let command = catalog.resolve(&spec(json!({"kind": "command", "argv": ["true"]})), &author()).unwrap();
+    assert_eq!(command.llm, None, "a command spec gets no LLM");
+}
+
+/// Scenario: An unlisted model.
+#[test]
+fn an_unlisted_model_is_refused() {
+    let catalog = catalog(section()).unwrap();
+    let refusal = catalog.resolve(&spec(json!({"kind": "claudeCode", "model": "opus"})), &author()).unwrap_err();
+    assert_eq!(refusal.rule, "llm.model");
+    assert!(refusal.message.contains(r#"model "opus""#), "{refusal}");
+}
+
+#[test]
+fn a_catalog_without_a_section_gives_none() {
+    let mut config = config(Value::Null);
+    config.as_object_mut().unwrap().remove("llm");
+    let catalog = Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
+    let resolved = catalog.resolve(&spec(json!({"kind": "claudeCode", "model": "anything"})), &author()).unwrap();
+    assert_eq!(resolved.llm, None, "the run refuses it");
+}
+
+/// Scenario: A bad LLM section. Each cause fails the catalog, naming it.
+#[test]
+fn a_bad_section_fails_the_catalog_with_the_cause() {
+    let cases = [
+        (with("models", json!({})), "prices name no model"),
+        (with("models.claude-opus-5-5.contextTokens", json!(0)), "contextTokens 0"),
+        (with("budget.default", json!(0)), "budget 0 is not above 0"),
+        (with("keySecret", json!("anthropic/key")), r#"keySecret "anthropic/key": not a secret's name"#),
+        (with("keySecret", json!("..")), r#"keySecret "..": not a secret's name"#),
+        (with("egressNetwork", json!("-egress")), r#"egressNetwork "-egress": not a Docker network's name"#),
+        (with("egressNetwork", json!("agents egress")), "not a Docker network's name"),
+        (with("defaultModel", json!("claude-sonnet-5-5")), r#"llm.defaultModel: defaultModel "claude-sonnet-5-5""#),
+        (with("doorLimits", json!({"cpuMillis": 99})), "cpuMillis 99 under the least, 100"),
+        (with("doorLimits", json!({"memoryBytes": 64 * MIB - 1})), "memoryBytes 67108863 under the least, 67108864"),
+        (with("upstream", json!("http://api.anthropic.com")), "not https, nor http to a loopback address"),
+        (with("upstream", json!("https://api.anthropic.com/?x=1")), "has a query or a fragment"),
+        (with("upstream", json!("not a URL")), "is no URL"),
+        (with("betas", json!([""])), "betas holds"),
+        (with("image.reference", json!("")), "empty reference"),
+        (with("image.runtime", json!("run sc")), r#"runtime "run sc" is not a runtime name"#),
+        (with("models.claude-opus-5-5.input", json!(0.000_000_1)), "has more than 6 decimal places"),
+        (with("budget.default", json!(20.123_456_7)), "has more than 6 decimal places"),
+        (with("models.claude-opus-5-5.output", json!(-1)), "is negative"),
+    ];
+    for (section, cause) in cases {
+        let error = catalog(section.clone()).expect_err(cause);
+        assert!(error.contains(cause), "{cause:?} not in {error:?}");
+    }
+    let cases = [with("models.claude-opus-5-5.input", json!(0.000_001)), with("budget.default", json!(0.000_001))];
+    for section in cases {
+        catalog(section).expect("6 places are read");
+    }
+}
+
+#[test]
+fn a_resolved_llm_refuses_a_model_without_a_price() {
+    let config: LlmConfig = serde_json::from_value(section()).unwrap();
+    let error = ResolvedLlm::new(&config, "claude-sonnet-5-5").unwrap_err();
+    assert!(error.message.contains(r#"model "claude-sonnet-5-5": not one of the priced models"#), "{error}");
+    assert!(ResolvedLlm::new(&config, "claude-haiku-5-5").is_ok());
+}
+
+#[test]
+fn a_host_builds_a_section_in_rust() {
+    let mut config = LlmConfig::new(
+        ImageConfig::new("registry.example.com/agents/door:1"),
+        "https://api.anthropic.com",
+        "anthropic-key",
+        "agents-egress",
+        "claude-opus-5-5",
+        LlmBudget::new(20_000_000),
+    );
+    config.models.insert(
+        "claude-opus-5-5".into(),
+        ModelPrices::new(5_000_000, 25_000_000, 6_250_000, 10_000_000, 500_000, 10_000, 1_000_000),
+    );
+    let llm = ResolvedLlm::new(&config, "claude-opus-5-5").unwrap();
+    assert_eq!(
+        serde_json::to_value(&llm).unwrap(),
+        json!({
+            "image": {"reference": "registry.example.com/agents/door:1", "pull": "ifMissing"},
+            "upstream": "https://api.anthropic.com",
+            "keySecret": "anthropic-key",
+            "egressNetwork": "agents-egress",
+            "models": {"claude-opus-5-5": {"input": 5.0, "output": 25.0, "cacheWrite5m": 6.25, "cacheWrite1h": 10.0,
+                "cacheRead": 0.5, "serverToolRequest": 0.01, "contextTokens": 1_000_000}},
+            "budget": 20.0,
+            "doorLimits": {"cpuMillis": 500, "memoryBytes": 256 * MIB},
+            "model": "claude-opus-5-5"
+        })
+    );
+}
+
+proptest! {
+    /// Scenario: Exact amounts. Every amount of 6 places up to $1,000, written as a decimal in the catalog, is the
+    /// same number of micro-dollars after `Resolved`'s trip through the journal's JSON.
+    #[test]
+    fn every_amount_of_6_places_survives_the_journal(micros in 0u64..=1_000_000_000) {
+        let text = format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000);
+        let amount: Value = serde_json::from_str(&text).unwrap();
+        let mut section = with("models.claude-opus-5-5.cacheRead", amount.clone());
+        section["budget"]["default"] = if micros == 0 { json!(1) } else { amount };
+        let catalog = catalog(section).unwrap();
+        let resolved = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap();
+        prop_assert_eq!(resolved.llm.as_ref().unwrap().models["claude-opus-5-5"].cache_read, micros);
+        let journal = serde_json::to_string(&resolved).unwrap();
+        let back: Resolved = serde_json::from_str(&journal).unwrap();
+        prop_assert_eq!(&back, &resolved);
+        let llm = back.llm.unwrap();
+        prop_assert_eq!(llm.models["claude-opus-5-5"].cache_read, micros);
+        prop_assert_eq!(llm.budget, if micros == 0 { 1_000_000 } else { micros });
+        prop_assert!(llm.check().is_ok());
+    }
+}

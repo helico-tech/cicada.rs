@@ -201,6 +201,27 @@
         ],
         "type": "object"
       },
+      "DoorLimits": {
+        "additionalProperties": false,
+        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and\n64 MiB.",
+        "properties": {
+          "cpuMillis": {
+            "default": 500,
+            "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memoryBytes": {
+            "default": 268435456,
+            "description": "Memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "EndTarget": {
         "description": "Where the end and the progress go: the target and message types of the first `Start`.",
         "properties": {
@@ -370,6 +391,58 @@
           "cpuMillis",
           "memoryBytes",
           "outputBytes"
+        ],
+        "type": "object"
+      },
+      "ModelPrices": {
+        "additionalProperties": false,
+        "description": "What a model costs, in micro-dollars (USD numbers in JSON, at most 6 decimal places) per million tokens and per\nserver-tool request, and how many tokens its context holds; as the door's [`Price`].",
+        "properties": {
+          "cacheRead": {
+            "description": "Per million tokens read from the cache.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite1h": {
+            "description": "Per million tokens written to the cache for 1 hour.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite5m": {
+            "description": "Per million tokens written to the cache for 5 minutes.",
+            "format": "double",
+            "type": "number"
+          },
+          "contextTokens": {
+            "description": "The tokens of the model's context window; above 0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "description": "Per million input tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "output": {
+            "description": "Per million output tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "serverToolRequest": {
+            "description": "Per request of a server tool.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cacheWrite5m",
+          "cacheWrite1h",
+          "cacheRead",
+          "serverToolRequest",
+          "contextTokens"
         ],
         "type": "object"
       },
@@ -591,6 +664,17 @@
             "$ref": "#/$defs/Limits",
             "description": "The limits, every one set."
           },
+          "llm": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedLlm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with\n[`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model."
+          },
           "mounts": {
             "default": [],
             "description": "The mounts, in the spec's order; each read-only.",
@@ -646,6 +730,65 @@
         "required": [
           "reference",
           "pull"
+        ],
+        "type": "object"
+      },
+      "ResolvedLlm": {
+        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a\nsubagent may ask for another model than the main one), the betas, the budget, the door's limits, and `model`, the\nmodel the agent runs. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run\nkeeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
+        "properties": {
+          "betas": {
+            "description": "The `anthropic-beta` names the run may send.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "budget": {
+            "description": "What the run may spend, in micro-dollars; a USD number in JSON.",
+            "format": "double",
+            "type": "number"
+          },
+          "doorLimits": {
+            "$ref": "#/$defs/DoorLimits",
+            "description": "The door's container's CPU and memory."
+          },
+          "egressNetwork": {
+            "description": "The Docker network with a route out that the door joins.",
+            "type": "string"
+          },
+          "image": {
+            "$ref": "#/$defs/ResolvedImage",
+            "description": "The door's image."
+          },
+          "keySecret": {
+            "description": "The name of the secret that holds the real key.",
+            "type": "string"
+          },
+          "model": {
+            "description": "The model the agent runs, one of `models`: the spec's, or the section's default.",
+            "type": "string"
+          },
+          "models": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ModelPrices"
+            },
+            "description": "The price of each model the run may use.",
+            "type": "object"
+          },
+          "upstream": {
+            "description": "The LLM's base URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "upstream",
+          "keySecret",
+          "egressNetwork",
+          "models",
+          "budget",
+          "doorLimits",
+          "model"
         ],
         "type": "object"
       },
