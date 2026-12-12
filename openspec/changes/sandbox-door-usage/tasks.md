@@ -9,11 +9,11 @@ starts): the door's steps, `DoorContainer`, and the E2E's fake `claude` that ask
   the catalog's `llm.budget` refusals; `ResolvedLlm::new`'s budget argument with the same rule. Verify: "A budget
   within the maximum", "A budget above the maximum", "A budget of 0", "A maximum below the default", 7 places refused,
   a host's budget through `ResolvedLlm::new`.
-- [ ] 2. **The door's usage read.** Decisions 2 to 4: `DoorContainer` keeps its `/out` in the output store; `Setup.usage`;
-  the `doorRead` step after `doorEnd` (at most 1 MiB, store errors retried 3 times, `format` 1, one warning when not
-  replaying); `LlmUsage` with `serverToolRequests`, in `RunEnd.llm`. Verify, on virtual time with the fake runtime and
-  a `usage.json` in the door's outputs: the end's `llm` matches the file; "No usage file" with a missing, bad and
-  other-`format` file; a retried store error; "A run set up before the usage".
+- [ ] 2. **The door's usage read.** Decisions 2 to 4: `DoorContainer` keeps its `/out` in the output store;
+  `Setup.usage`; the `doorRead` step after `doorEnd` (at most 1 MiB, store errors retried 3 times, `format` 1, one
+  warning when not replaying); `LlmUsage` with `serverToolRequests`, in `RunEnd.llm`. Verify, on virtual time with the
+  fake runtime and a `usage.json` in the door's outputs: the end's `llm` matches the file; "No usage file" with a
+  missing, bad and other-`format` file; a retried store error; "A run set up before the usage".
 - [ ] 3. **`budgetExceeded`.** Decision 5: `RunOutcome::BudgetExceeded` replaces `failed` (`programFailed`) and
   `invalidOutput` when the usage says so, keeping every field but `reason`; every other end keeps its own. Verify: "A
   spent budget", "A completed run past its budget", "Another failure past the budget", and `noEnd` and `door`
