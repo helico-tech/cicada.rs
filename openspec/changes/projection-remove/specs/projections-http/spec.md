@@ -13,9 +13,9 @@ versions, and SHALL be refused with 409 while the serving node declares it.
 #### Scenario: A projection the node declares
 
 - **WHEN** the serving node declares `code-findings` and an operator deletes it
-- **THEN** the answer is 409 and nothing is removed
+- **THEN** the answer is 409 with the problem type `projection-declared`, and nothing is removed
 
 #### Scenario: An unknown or malformed name
 
 - **WHEN** no version of the name exists, or the name breaks the bounds
-- **THEN** the answer is 404
+- **THEN** the answer is 404 with the problem type `no-such-projection`

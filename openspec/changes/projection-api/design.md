@@ -7,7 +7,8 @@ version; nothing breaks.
 
 ## Decisions
 
-1. **Only declared projections.** The routes serve the projections the serving node declares (404 otherwise): the node
+1. **Only declared projections.** The routes serve the projections the serving node declares (404 otherwise, with
+   the problem type `no-such-projection`, which `projection-remove` also answers): the node
    knows their filters, their sources and their row's schema. A read is type-erased in the core:
    `system.projection(name)` gives the declared one's rows as JSON (`app-projections`' read, decoded as
    `serde_json::Value`) and its status. The status is the serving node's own runner's.
