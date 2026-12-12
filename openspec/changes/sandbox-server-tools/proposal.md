@@ -23,7 +23,7 @@ the recorded real-API run to show whether Claude Code sends them back.
 
 ## Order
 
-After `sandbox-egress-run`. Before `sandbox-door-mcp`.
+After `sandbox-egress-run`. Before `sandbox-real-run`.
 
 ## Impact
 

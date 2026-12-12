@@ -18,7 +18,7 @@ one such run (R1, agreed by the owner on 2026-12-12, after `sandbox-door-llm`): 
 
 ## Order
 
-After `sandbox-server-tools`.
+After `sandbox-server-tools`. Before `sandbox-door-mcp`.
 
 ## Impact
 
