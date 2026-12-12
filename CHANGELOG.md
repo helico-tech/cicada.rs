@@ -11,7 +11,7 @@ moves: a correction is a new version.
 
 Opens of the same new SQLite file at the same moment all succeed. `cicada get tree` prints an actor and everything
 under it, with the labels each actor adds to its parent's. The ready-made actors' own timers no longer fill the
-outcomes.
+outcomes. A container, and an image of the agents' catalog, can name its OCI runtime, such as gVisor's `runsc`.
 
 ### Added
 
@@ -24,6 +24,22 @@ outcomes.
   child gone between the listing and its read shows `(gone)`. `-o json` and `-o yaml` give one nested object
   `{address, labels, children}` with every label, `gone`, `given` and `stopped` when true. An absent actor fails with
   exit code 1, as `get actor` does. Covered by the `get_tree_` tests of `tests/cli.rs`.
+- `cicada-containers`, `cicada-agents`: a container can run under another OCI runtime than the daemon's default,
+  such as gVisor's `runsc`, so an agent with a shell does not share the machine's kernel (ADR 0097).
+  `ContainerSpec::runtime` (`None` by default) is passed to Docker as `HostConfig.Runtime`; the public
+  `check_runtime_name` takes 1 to 64 characters, a letter or digit first, then letters, digits, `_` or `-` (no `.`),
+  and `create` refuses another with `InvalidSpec` before anything is made, on Docker and on the fake. A name the
+  daemon does not know fails `create` with Docker's own message as `InvalidSpec`. gVisor's `runsc` must run with
+  `--overlay2=none`, or the container's writes stay in its sandbox and `copy_out` finds `/out` empty. The agents'
+  catalog takes `runtime` per image (`ImageConfig::runtime`), checked when the catalog is built (a `CatalogError` for
+  `images.<name>`), resolved into `ResolvedImage::runtime` and set on the run's container; a spec cannot name one. A
+  run whose image names a runtime and whose `end.json` is missing says in its message that the runtime may keep the
+  container's writes. `AGENTS_VERSION` goes from 0 to 1, so the agent run and container types' versions rise by one
+  and their registrations are replaced in a rolling upgrade, with no host action. No test runs under gVisor. Covered
+  by `an_image_under_runsc_runs_its_container_under_runsc` (`crates/cicada-agents/tests/run.rs`),
+  `a_malformed_runtime_in_the_catalog_names_the_image` (`catalog.rs`), `a_spec_that_names_a_runtime_fails_to_parse`
+  (`spec.rs`), `the_fake_refuses_a_malformed_runtime_and_keeps_a_valid_one` (`crates/cicada-containers/src/fake.rs`)
+  and the E2E step `an_unknown_runtime_fails_create_and_a_malformed_one_makes_nothing` of `ContainerDockerTest`.
 
 ### Changed
 

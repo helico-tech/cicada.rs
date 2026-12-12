@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the OCI runtime, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -71,6 +71,7 @@ pub fn class() -> Class {
                 step!(always_pulls_so_a_local_only_image_fails_and_if_missing_uses_it),
                 step!(sysctls_reach_the_container_and_a_refused_one_makes_nothing),
                 step!(ulimits_reach_the_container_a_refused_one_makes_nothing_and_one_the_host_refuses_fails_start),
+                step!(an_unknown_runtime_fails_create_and_a_malformed_one_makes_nothing),
                 step!(a_public_image_is_pulled_past_a_helper_that_is_not_installed),
                 step!(a_private_image_is_pulled_with_the_login_of_config_json),
                 step!(a_hardened_container_gets_its_limits_and_secret),
@@ -911,6 +912,25 @@ async fn ulimits_reach_the_container_a_refused_one_makes_nothing_and_one_the_hos
     let error = runtime().start(&unlimited.name).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Other, "the runtime's error: {error}");
     runtime().remove(&unlimited.name).await.unwrap();
+}
+
+/// Scenarios: An unknown runtime and A malformed name. gVisor is not installed here, so no container runs under it.
+async fn an_unknown_runtime_fails_create_and_a_malformed_one_makes_nothing() {
+    let mut unknown = spec("runtime-unknown", "true");
+    unknown.runtime = Some("cicada-no-such-runtime".into());
+    let error = runtime().create(&unknown).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidSpec, "Docker's own refusal: {error}");
+    assert!(error.message.contains("cicada-no-such-runtime"), "{error}");
+    assert_eq!(status(&unknown.name).await, ContainerStatus::Missing);
+
+    for name in ["run sc", "runsc.v1"] {
+        let mut refused = self::spec("runtime-refused", "true");
+        refused.runtime = Some(name.into());
+        let error = runtime().create(&refused).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}: {error}");
+        assert!(error.message.contains(&format!("runtime {name:?}")), "the form check, before the daemon: {error}");
+        assert_eq!(status(&refused.name).await, ContainerStatus::Missing, "{name}");
+    }
 }
 
 /// The user, password and `htpasswd -Bbn` line of the private registry.
