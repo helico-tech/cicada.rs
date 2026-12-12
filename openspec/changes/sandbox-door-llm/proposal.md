@@ -50,6 +50,10 @@ fake upstream's answers only; before the catalog is final, one recorded run agai
 waits more than the door's 5 seconds and the write of `usage.json` before it kills it. With `serverTools`, the door's
 cost is no upper bound (`sandbox-door-budget` decision 3): the catalog says so beside its exit mark.
 
+From the build of `sandbox-door` (2026-12-12): the door checks the upstream's certificate against the system's root
+certificates, so the image it runs in needs CA certificates (the `sandbox` target is `FROM scratch`); its block-key
+lists come from the builder's reading of the API reference, to check against the real API's answers.
+
 ## Order
 
 After `sandbox-door-budget`. Before `sandbox-door-egress`.
