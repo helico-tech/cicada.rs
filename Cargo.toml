@@ -11,6 +11,7 @@ members = [
     "crates/cicada-containers",
     "crates/cicada-conformance",
     "crates/cicada-sandbox",
+    "crates/cicada-agents",
     "examples",
     "sample-service",
     "e2e",

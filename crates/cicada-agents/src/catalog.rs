@@ -1,0 +1,392 @@
+//! [`Catalog`], the ready-made [`RunPolicy`], from plain config ([`CatalogConfig`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cicada::time::format_duration;
+use serde::{Deserialize, Serialize};
+
+use crate::policy::{
+    Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
+    RunPolicy,
+};
+use crate::spec::{PartialLimits, RunSpec, quoted};
+
+/// The least CPU a limit may set: Docker reads 0 as no limit.
+const MIN_CPU_MILLIS: u64 = 10;
+/// The least memory a limit may set: Docker refuses less than 6 MiB, and reads 0 as no limit.
+const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
+/// The runner's own folders in the container, which no mount may be, hold or lie in.
+const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
+
+/// The config of a [`Catalog`]: the images, the mounts and the limits per group of authors. camelCase, and unknown
+/// fields refused, so a host builds it in Rust or reads it from any format serde reads, such as TOML:
+///
+/// ```
+/// use cicada_agents::{Catalog, CatalogConfig};
+///
+/// let config: CatalogConfig = toml::from_str(r#"
+///     [images.node-agent]
+///     reference = "registry.example.com/agents/node@sha256:4f2a9c1e"
+///     [mounts.mirror]
+///     kind = "volume"
+///     source = "factory-mirror"
+///     target = "/mnt/mirror"
+///     [limits]
+///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+///     [groups.admins.max]
+///     time = "PT8H"
+/// "#)?;
+/// let catalog = Catalog::new(config)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CatalogConfig {
+    /// The images by the name a spec gives.
+    #[serde(default)]
+    pub images: BTreeMap<String, ImageConfig>,
+    /// The mounts by the name a spec gives.
+    #[serde(default)]
+    pub mounts: BTreeMap<String, MountConfig>,
+    /// The default and the maximum of every limit.
+    pub limits: LimitsConfig,
+    /// The groups of authors by name, each with its own maxima.
+    #[serde(default)]
+    pub groups: BTreeMap<String, GroupConfig>,
+}
+
+impl CatalogConfig {
+    /// A config with `limits` and no image, mount or group; add them to its maps.
+    pub fn new(limits: LimitsConfig) -> Self {
+        CatalogConfig { images: BTreeMap::new(), mounts: BTreeMap::new(), limits, groups: BTreeMap::new() }
+    }
+}
+
+/// An image of the catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ImageConfig {
+    /// The image reference, best with its digest.
+    pub reference: String,
+    /// When to pull it; `ifMissing` when not given.
+    #[serde(default)]
+    pub pull: Pull,
+}
+
+impl ImageConfig {
+    /// The image `reference`, pulled when missing.
+    pub fn new(reference: impl Into<String>) -> Self {
+        ImageConfig { reference: reference.into(), pull: Pull::default() }
+    }
+}
+
+/// A mount of the catalog, always read-only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MountConfig {
+    /// What its source is.
+    pub kind: MountKind,
+    /// The volume's name or the host's folder.
+    pub source: String,
+    /// Where it is in the container: an absolute, normalised path outside the runner's folders and other mounts.
+    pub target: String,
+}
+
+impl MountConfig {
+    /// The mount of `source` at `target`.
+    pub fn new(kind: MountKind, source: impl Into<String>, target: impl Into<String>) -> Self {
+        MountConfig { kind, source: source.into(), target: target.into() }
+    }
+}
+
+/// The catalog's default and maximum of every limit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LimitsConfig {
+    /// What a run gets for a limit its spec does not set, unless the author's maximum is lower.
+    pub default: Limits,
+    /// The most a spec may ask for, for an author whose groups set no maximum of their own.
+    pub max: Limits,
+}
+
+impl LimitsConfig {
+    /// The limits `default` and `max`.
+    pub fn new(default: Limits, max: Limits) -> Self {
+        LimitsConfig { default, max }
+    }
+}
+
+/// A group of authors: its own maxima, which replace the catalog's for its members.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GroupConfig {
+    /// The maxima the group sets; one it does not set stays the catalog's.
+    #[serde(default)]
+    pub max: PartialLimits,
+}
+
+impl GroupConfig {
+    /// A group with the maxima `max`.
+    pub fn new(max: PartialLimits) -> Self {
+        GroupConfig { max }
+    }
+}
+
+/// Why [`Catalog::new`] refuses a config: the entry, such as `mounts.mirror` or `limits.default`, and what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CatalogError {
+    /// The entry of the config.
+    pub entry: String,
+    /// What is wrong with it.
+    pub message: String,
+}
+
+impl fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "catalog entry {}: {}", self.entry, self.message)
+    }
+}
+
+impl std::error::Error for CatalogError {}
+
+/// The ready-made [`RunPolicy`]: images and mounts by name, open to every author, and limits per group of authors.
+///
+/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown` and the limits. A limit
+/// the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and
+/// output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
+/// `limits.memory`, `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else
+/// the catalog's; a limit the spec does not set takes the lower of the default and that maximum. So a group with a
+/// lower maximum lowers it for its members: put guests in no other group that sets the limit. A host that keeps an
+/// image or a mount for some authors wraps the catalog in its own policy.
+#[derive(Clone, Debug)]
+pub struct Catalog {
+    config: CatalogConfig,
+}
+
+impl Catalog {
+    /// The catalog of `config`, checked once. It refuses a default or maximum under the floor, a default over the
+    /// catalog's maximum, and a mount target that is not absolute and normalised (no `.`, `..`, `//` or trailing `/`),
+    /// that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another mount's target.
+    pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
+        let limits = &config.limits;
+        floors("limits.default", &partial(&limits.default))?;
+        floors("limits.max", &partial(&limits.max))?;
+        over_max(&limits.default, &limits.max)?;
+        for (name, group) in &config.groups {
+            floors(&format!("groups.{name}.max"), &group.max)?;
+        }
+        for (name, mount) in &config.mounts {
+            let error = |message: String| CatalogError { entry: format!("mounts.{name}"), message };
+            let target = mount.target.as_str();
+            if !normalised(target) {
+                return Err(error(format!("target {}: not an absolute, normalised path", quoted(target))));
+            }
+            if target == "/" {
+                return Err(error("target \"/\": the whole container".into()));
+            }
+            if let Some(folder) = RUNNER_FOLDERS.iter().find(|folder| overlap(target, folder)) {
+                return Err(error(format!("target {}: is, holds or lies in the runner's {folder}", quoted(target))));
+            }
+            let other = config.mounts.iter().find(|(other, m)| *other != name && overlap(target, &m.target));
+            if let Some((other, _)) = other {
+                return Err(error(format!(
+                    "target {}: is, holds or lies in mount {}'s",
+                    quoted(target),
+                    quoted(other)
+                )));
+            }
+        }
+        Ok(Catalog { config })
+    }
+
+    /// The config, as checked.
+    pub fn config(&self) -> &CatalogConfig {
+        &self.config
+    }
+
+    /// `spec` resolved for `author`, or the first rule it breaks.
+    pub fn resolve(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, Refusal> {
+        spec.check()?;
+        let image = self.config.images.get(&spec.image).ok_or_else(|| {
+            Refusal::new("image.unknown", format!("image {}: not in the catalog", quoted(&spec.image)))
+        })?;
+        let mut mounts: Vec<ResolvedMount> = Vec::new();
+        for name in &spec.mounts {
+            let mount =
+                self.config.mounts.get(name).ok_or_else(|| {
+                    Refusal::new("mount.unknown", format!("mount {}: not in the catalog", quoted(name)))
+                })?;
+            if !mounts.iter().any(|m| &m.name == name) {
+                mounts.push(ResolvedMount::new(name, mount.kind, &mount.source, &mount.target));
+            }
+        }
+        let checkout = spec
+            .checkout
+            .as_ref()
+            .map(|checkout| ResolvedCheckout::new(&self.config.mounts[&checkout.mount].target, &checkout.commit));
+        let limits = self.limits(&spec.limits, &author.groups)?;
+        Ok(Resolved { image: ResolvedImage::new(&image.reference, image.pull), mounts, checkout, limits })
+    }
+
+    /// The limits for an author in `groups` who asks for `asked`.
+    fn limits(&self, asked: &PartialLimits, groups: &BTreeSet<String>) -> Result<Limits, Refusal> {
+        let (default, max) = (&self.config.limits.default, &self.config.limits.max);
+        let groups: Vec<&PartialLimits> =
+            groups.iter().filter_map(|name| self.config.groups.get(name)).map(|group| &group.max).collect();
+        let max_of = |of: fn(&PartialLimits) -> Option<u64>, catalog: u64| {
+            groups.iter().filter_map(|group| of(group)).max().unwrap_or(catalog)
+        };
+        let time_max = groups.iter().filter_map(|group| group.time).max().unwrap_or(max.time);
+        let time = pick(asked.time, default.time, time_max, Duration::from_nanos(1)).map_err(|bound| {
+            let text = |d: Duration| format_duration(d);
+            refusal("limits.time", "time", bound.map(text), &text(asked.time.unwrap_or_default()), "above zero")
+        })?;
+        let number = |rule: &str, field: &str, of: fn(&PartialLimits) -> Option<u64>, default: u64, max: u64, floor| {
+            let asked = of(asked);
+            pick(asked, default, max_of(of, max), floor).map_err(|bound| {
+                let least = if floor == 1 { "above zero".to_string() } else { floor.to_string() };
+                refusal(rule, field, bound.map(|m| m.to_string()), &asked.unwrap_or_default().to_string(), &least)
+            })
+        };
+        Ok(Limits {
+            time,
+            cpu_millis: number(
+                "limits.cpu",
+                "cpuMillis",
+                |l| l.cpu_millis,
+                default.cpu_millis,
+                max.cpu_millis,
+                MIN_CPU_MILLIS,
+            )?,
+            memory_bytes: number(
+                "limits.memory",
+                "memoryBytes",
+                |l| l.memory_bytes,
+                default.memory_bytes,
+                max.memory_bytes,
+                MIN_MEMORY_BYTES,
+            )?,
+            output_bytes: number(
+                "limits.output",
+                "outputBytes",
+                |l| l.output_bytes,
+                default.output_bytes,
+                max.output_bytes,
+                1,
+            )?,
+        })
+    }
+}
+
+/// The bound a limit a spec asks for passes.
+enum Bound<T> {
+    /// Under its floor.
+    Under,
+    /// Over the author's maximum, this one.
+    Over(T),
+}
+
+impl<T> Bound<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Bound<U> {
+        match self {
+            Bound::Under => Bound::Under,
+            Bound::Over(max) => Bound::Over(f(max)),
+        }
+    }
+}
+
+/// The refusal by `rule` of `field` set to `value`, which passes `bound`; `least` is the text of its floor.
+fn refusal(rule: &str, field: &str, bound: Bound<String>, value: &str, least: &str) -> Refusal {
+    let why = match bound {
+        Bound::Under => format!("under the least, {least}"),
+        Bound::Over(max) => format!("over the author's maximum, {max}"),
+    };
+    Refusal::new(rule, format!("{field} {value}: {why}"))
+}
+
+#[async_trait]
+impl RunPolicy for Catalog {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        Ok(self.resolve(spec, author)?)
+    }
+}
+
+/// The value of one limit: the asked one within `floor..=max`, else the bound it passes; unset, the lower of `default`
+/// and `max`.
+fn pick<T: Ord + Copy>(asked: Option<T>, default: T, max: T, floor: T) -> Result<T, Bound<T>> {
+    match asked {
+        None => Ok(default.min(max)),
+        Some(value) if value < floor => Err(Bound::Under),
+        Some(value) if value > max => Err(Bound::Over(max)),
+        Some(value) => Ok(value),
+    }
+}
+
+/// `limits` as partial limits, each set.
+fn partial(limits: &Limits) -> PartialLimits {
+    PartialLimits {
+        time: Some(limits.time),
+        cpu_millis: Some(limits.cpu_millis),
+        memory_bytes: Some(limits.memory_bytes),
+        output_bytes: Some(limits.output_bytes),
+    }
+}
+
+/// Refuses `entry` when a limit it sets is under its floor.
+fn floors(entry: &str, limits: &PartialLimits) -> Result<(), CatalogError> {
+    let error = |message: String| Err(CatalogError { entry: entry.into(), message });
+    if limits.time == Some(Duration::ZERO) {
+        return error("time PT0S: under the least, above zero".into());
+    }
+    if let Some(cpu) = limits.cpu_millis.filter(|cpu| *cpu < MIN_CPU_MILLIS) {
+        return error(format!("cpuMillis {cpu}: under the least, {MIN_CPU_MILLIS}"));
+    }
+    if let Some(memory) = limits.memory_bytes.filter(|memory| *memory < MIN_MEMORY_BYTES) {
+        return error(format!("memoryBytes {memory}: under the least, {MIN_MEMORY_BYTES}"));
+    }
+    if limits.output_bytes == Some(0) {
+        return error("outputBytes 0: under the least, above zero".into());
+    }
+    Ok(())
+}
+
+/// Refuses a catalog's default over its maximum.
+fn over_max(default: &Limits, max: &Limits) -> Result<(), CatalogError> {
+    let over = if default.time > max.time {
+        Some(format!("time {} over the maximum {}", format_duration(default.time), format_duration(max.time)))
+    } else if default.cpu_millis > max.cpu_millis {
+        Some(format!("cpuMillis {} over the maximum {}", default.cpu_millis, max.cpu_millis))
+    } else if default.memory_bytes > max.memory_bytes {
+        Some(format!("memoryBytes {} over the maximum {}", default.memory_bytes, max.memory_bytes))
+    } else if default.output_bytes > max.output_bytes {
+        Some(format!("outputBytes {} over the maximum {}", default.output_bytes, max.output_bytes))
+    } else {
+        None
+    };
+    match over {
+        Some(message) => Err(CatalogError { entry: "limits.default".into(), message }),
+        None => Ok(()),
+    }
+}
+
+/// Whether `path` is absolute and normalised: `/`, or `/` and names with no `.`, `..` or empty one.
+fn normalised(path: &str) -> bool {
+    path == "/"
+        || path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+/// Whether one of two normalised paths is, holds or lies in the other.
+fn overlap(a: &str, b: &str) -> bool {
+    let within = |inner: &str, outer: &str| inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'));
+    a == b || within(a, b) || within(b, a)
+}

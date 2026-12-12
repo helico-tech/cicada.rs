@@ -1,0 +1,311 @@
+//! [`RunSpec`], the fixed spec of one agent run, and its own check ([`RunSpec::check`]).
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::policy::Refusal;
+
+/// The most bytes of a spec's JSON, all of it, as it lives in the run's state: 256 KiB.
+pub const MAX_SPEC_BYTES: usize = 256 * 1024;
+/// The most arrays and objects inside each other in a spec's JSON, the spec itself included; within the 64 of a state
+/// (`cicada::runtime::limits::MAX_DEPTH`).
+pub const MAX_SPEC_DEPTH: usize = 32;
+/// The names in `/in` that are the runner's own and that no input may take.
+const RESERVED_INPUTS: [&str; 3] = ["run.json", "instructions", "skills"];
+/// The most names in a skill file's path.
+const MAX_SKILL_PATH_DEPTH: usize = 4;
+/// The most characters of a name quoted in a refusal's message.
+const QUOTED_CHARS: usize = 100;
+
+/// The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a
+/// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the
+/// mounts are names in the host's catalog. A field it does not know fails to parse.
+///
+/// ```
+/// use cicada_agents::RunSpec;
+///
+/// let spec: RunSpec = serde_json::from_value(serde_json::json!({
+///     "harness": {"kind": "command", "argv": ["sh", "-c", "make test > /out/report.txt"]},
+///     "image": "node-agent",
+///     "prompt": "Run the tests and report",
+///     "inputs": {"task.json": "{\"id\": 7}"}
+/// }))
+/// .unwrap();
+/// assert!(spec.check().is_ok());
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RunSpec {
+    /// The agent program that runs.
+    pub harness: HarnessSpec,
+    /// The image, by its name in the catalog.
+    pub image: String,
+    /// The prompt, given to the program on stdin.
+    pub prompt: String,
+    /// Instruction files by name (`AGENTS.md`), each its text; a name ends in `.md`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<String, String>,
+    /// Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<String, BTreeMap<String, String>>,
+    /// Input files in `/in` by name, each its text. Binary inputs come by reference, later.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
+    /// The mounts, by their names in the catalog; each is mounted read-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<String>,
+    /// The Git commit to check out from one of the mounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+    /// The limits the author asks for; an unset one takes the policy's default.
+    #[serde(default, skip_serializing_if = "PartialLimits::is_unset")]
+    pub limits: PartialLimits,
+    /// The JSON Schema (draft 2020-12) the run's result must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+}
+
+/// The agent program of a run, by `kind`; the names of `cicada-sandbox`'s harnesses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum HarnessSpec {
+    /// Claude Code.
+    ClaudeCode {
+        /// The model, or Claude Code's own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The most turns, or no limit of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_turns: Option<u32>,
+    },
+    /// A plain command.
+    Command {
+        /// The program and its arguments; not empty.
+        argv: Vec<String>,
+    },
+}
+
+/// The Git checkout of a run: a commit from a repository on one of the spec's mounts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Checkout {
+    /// The mount that holds the repository, one of the spec's `mounts`.
+    pub mount: String,
+    /// The commit: 7 to 64 hex digits.
+    pub commit: String,
+}
+
+impl Checkout {
+    /// The checkout of `commit` from the repository on `mount`.
+    pub fn new(mount: impl Into<String>, commit: impl Into<String>) -> Self {
+        Checkout { mount: mount.into(), commit: commit.into() }
+    }
+}
+
+/// Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PartialLimits {
+    /// The longest the run may take.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "cicada::time::serde_duration::option")]
+    pub time: Option<Duration>,
+    /// CPU in thousandths of a core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_millis: Option<u64>,
+    /// Memory in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    /// The most bytes of outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+
+impl PartialLimits {
+    /// True when no limit is set.
+    pub fn is_unset(&self) -> bool {
+        *self == PartialLimits::default()
+    }
+}
+
+impl RunSpec {
+    /// A spec that runs `harness` in the catalog's image `image` with `prompt`, and nothing else; set the other fields
+    /// on it.
+    pub fn new(harness: HarnessSpec, image: impl Into<String>, prompt: impl Into<String>) -> Self {
+        RunSpec {
+            harness,
+            image: image.into(),
+            prompt: prompt.into(),
+            instructions: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            mounts: Vec::new(),
+            checkout: None,
+            limits: PartialLimits::default(),
+            output_schema: None,
+        }
+    }
+
+    /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
+    /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
+    /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
+    /// `harness.argv`, `checkout.commit`, `checkout.mount` and `schema.invalid`. See the crate's list of rules.
+    pub fn check(&self) -> Result<(), Refusal> {
+        let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
+        let bytes = json.to_string().len();
+        if bytes > MAX_SPEC_BYTES {
+            return Err(Refusal::new("spec.size", format!("the spec is {bytes} bytes, over {MAX_SPEC_BYTES}")));
+        }
+        walk(&json)?;
+        for name in self.inputs.keys() {
+            check_name("input.name", "input", name)?;
+            if RESERVED_INPUTS.contains(&name.as_str()) {
+                return Err(Refusal::new(
+                    "input.reserved",
+                    format!("input {}: the runner keeps its own file under that name in /in", quoted(name)),
+                ));
+            }
+        }
+        for name in self.instructions.keys() {
+            check_name("instruction.name", "instruction", name)?;
+            if !name.ends_with(".md") {
+                return Err(Refusal::new(
+                    "instruction.name",
+                    format!("instruction {}: the name must end in .md", quoted(name)),
+                ));
+            }
+        }
+        for (name, files) in &self.skills {
+            check_name("skill.name", "skill", name)?;
+            check_skill(name, files)?;
+        }
+        if let HarnessSpec::Command { argv } = &self.harness
+            && argv.is_empty()
+        {
+            return Err(Refusal::new("harness.argv", "the command's argv is empty"));
+        }
+        if let Some(checkout) = &self.checkout {
+            let commit = &checkout.commit;
+            if !(7..=64).contains(&commit.len()) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Refusal::new(
+                    "checkout.commit",
+                    format!("commit {}: a commit is 7 to 64 hex digits", quoted(commit)),
+                ));
+            }
+            if !self.mounts.contains(&checkout.mount) {
+                return Err(Refusal::new(
+                    "checkout.mount",
+                    format!("checkout mount {}: not one of the spec's mounts", quoted(&checkout.mount)),
+                ));
+            }
+        }
+        if let Some(schema) = &self.output_schema {
+            compile(schema).map_err(|why| Refusal::new("schema.invalid", format!("the output schema: {why}")))?;
+        }
+        Ok(())
+    }
+}
+
+/// Checks every string and key for a NUL character (`spec.text`), then the nesting (`spec.depth`), without recursion.
+fn walk(json: &Value) -> Result<(), Refusal> {
+    let mut deepest = 0;
+    let mut stack = vec![(json, 0usize)];
+    while let Some((value, depth)) = stack.pop() {
+        let (nul, depth) = match value {
+            Value::String(text) => (text.contains('\0'), depth),
+            Value::Array(items) => {
+                stack.extend(items.iter().map(|item| (item, depth + 1)));
+                (false, depth + 1)
+            }
+            Value::Object(map) => {
+                stack.extend(map.values().map(|item| (item, depth + 1)));
+                (map.keys().any(|key| key.contains('\0')), depth + 1)
+            }
+            _ => (false, depth),
+        };
+        if nul {
+            return Err(Refusal::new("spec.text", "a string or key of the spec holds a NUL character"));
+        }
+        deepest = deepest.max(depth);
+    }
+    if deepest > MAX_SPEC_DEPTH {
+        return Err(Refusal::new(
+            "spec.depth",
+            format!("the spec has {deepest} arrays and objects inside each other, over {MAX_SPEC_DEPTH}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a name: a letter or digit, then up to 99 letters, digits, `.`, `_` or `-`.
+fn is_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && name.len() <= 100
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Refuses with `rule` unless `name` is a name; the message names the `item`.
+fn check_name(rule: &str, item: &str, name: &str) -> Result<(), Refusal> {
+    if is_name(name) {
+        return Ok(());
+    }
+    let why = "a name is 1 to 100 letters, digits, '.', '_' or '-', and starts with a letter or digit";
+    Err(Refusal::new(rule, format!("{item} {}: {why}", quoted(name))))
+}
+
+/// The files of skill `name`: each path is names joined by `/`, at most 4 deep; no file is a folder of another; and
+/// `SKILL.md` is there, as Claude Code ignores a folder without one.
+fn check_skill(name: &str, files: &BTreeMap<String, String>) -> Result<(), Refusal> {
+    let refuse = |why: String| Refusal::new("skill.path", format!("skill {}: {why}", quoted(name)));
+    for path in files.keys() {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() > MAX_SKILL_PATH_DEPTH || !parts.iter().all(|part| is_name(part)) {
+            let why = format!("a path is 1 to {MAX_SKILL_PATH_DEPTH} names joined by '/'");
+            return Err(refuse(format!("file {}: {why}", quoted(path))));
+        }
+        for end in 1..parts.len() {
+            let folder = parts[..end].join("/");
+            if files.contains_key(&folder) {
+                return Err(refuse(format!("file {} is a folder of file {}", quoted(&folder), quoted(path))));
+            }
+        }
+    }
+    if !files.contains_key("SKILL.md") {
+        return Err(refuse("it has no SKILL.md".into()));
+    }
+    Ok(())
+}
+
+/// Compiles `schema` as `cicada-axum`'s check does: draft 2020-12, no format asserted, nothing loaded from outside it.
+fn compile(schema: &Value) -> Result<(), String> {
+    let options = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(false)
+        .with_retriever(NoRetriever);
+    // One line: a reason may hold line breaks.
+    options.build(schema).map(|_| ()).map_err(|e| e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// A retriever that refuses every address: the check loads nothing outside the schema.
+struct NoRetriever;
+
+impl jsonschema::Retrieve for NoRetriever {
+    fn retrieve(&self, uri: &jsonschema::Uri<String>) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err(format!("{uri} is outside the schema, and the check loads nothing").into())
+    }
+}
+
+/// `text` quoted for a message, cut after 100 characters.
+pub(crate) fn quoted(text: &str) -> String {
+    match text.char_indices().nth(QUOTED_CHARS) {
+        Some((at, _)) => format!("{:?}…", &text[..at]),
+        None => format!("{text:?}"),
+    }
+}

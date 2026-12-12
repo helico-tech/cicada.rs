@@ -1,0 +1,215 @@
+//! The policy's types and the ready-made catalog (`specs/agent-spec`, the second requirement).
+
+use std::time::Duration;
+
+use cicada_agents::{
+    Author, Catalog, CatalogConfig, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout,
+    ResolvedImage, ResolvedMount, RunPolicy, RunSpec,
+};
+use serde_json::{Value, json};
+
+const MIB: u64 = 1024 * 1024;
+
+/// The catalog of the design, as JSON.
+fn sample() -> Value {
+    json!({
+        "images": {"node-agent": {"reference": "registry.example.com/agents/node@sha256:abc"}},
+        "mounts": {"mirror": {"kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror"}},
+        "limits": {
+            "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
+            "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}
+        },
+        "groups": {"admins": {"max": {"time": "PT8H"}}}
+    })
+}
+
+fn catalog(config: Value) -> Catalog {
+    Catalog::new(serde_json::from_value(config).expect("a config")).expect("a catalog")
+}
+
+fn spec(extra: Value) -> RunSpec {
+    let mut json = json!({"harness": {"kind": "claudeCode"}, "image": "node-agent", "prompt": "Fix it"});
+    json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(json).expect("a spec")
+}
+
+fn writer() -> Author {
+    Author::new("ann", ["writers"])
+}
+
+fn refused(catalog: &Catalog, spec: &RunSpec, author: &Author) -> String {
+    catalog.resolve(spec, author).expect_err("a refusal").rule
+}
+
+#[test]
+fn a_resolved_and_a_refusal_round_trip_as_json() {
+    let mut resolved = Resolved::new(
+        ResolvedImage::new("registry.example.com/agents/node@sha256:abc", Pull::IfMissing),
+        Limits::new(Duration::from_secs(1800), 2000, 4096 * MIB, 100 * MIB),
+    );
+    resolved.mounts.push(ResolvedMount::new("mirror", MountKind::Volume, "factory-mirror", "/mnt/mirror"));
+    resolved.checkout = Some(ResolvedCheckout::new("/mnt/mirror", "4f2a9c1"));
+    let sample = json!({
+        "image": {"reference": "registry.example.com/agents/node@sha256:abc", "pull": "ifMissing"},
+        "mounts": [{"name": "mirror", "kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror", "readOnly": true}],
+        "checkout": {"target": "/mnt/mirror", "commit": "4f2a9c1"},
+        "limits": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600}
+    });
+    assert_eq!(serde_json::to_value(&resolved).unwrap(), sample);
+    assert_eq!(serde_json::from_value::<Resolved>(sample).unwrap(), resolved);
+
+    let refusal = Refusal::new("image.unknown", r#"image "x": not in the catalog"#);
+    let sample = json!({"rule": "image.unknown", "message": "image \"x\": not in the catalog"});
+    assert_eq!(serde_json::to_value(&refusal).unwrap(), sample);
+    assert_eq!(serde_json::from_value::<Refusal>(sample).unwrap(), refusal);
+    let author = Author::new("ann", ["writers", "admins"]);
+    let sample = json!({"id": "ann", "groups": ["admins", "writers"]});
+    assert_eq!(serde_json::to_value(&author).unwrap(), sample);
+    assert_eq!(serde_json::from_value::<Author>(sample).unwrap(), author);
+}
+
+#[tokio::test]
+async fn a_resolved_spec_has_the_reference_the_read_only_mount_and_the_default_limits() {
+    let catalog = catalog(sample());
+    let spec = spec(json!({"mounts": ["mirror"], "checkout": {"mount": "mirror", "commit": "4f2a9c1"}}));
+    let resolved = RunPolicy::check(&catalog, &spec, &writer()).await.unwrap();
+    assert_eq!(resolved.image, ResolvedImage::new("registry.example.com/agents/node@sha256:abc", Pull::IfMissing));
+    assert_eq!(resolved.mounts, [ResolvedMount::new("mirror", MountKind::Volume, "factory-mirror", "/mnt/mirror")]);
+    assert!(resolved.mounts[0].read_only);
+    assert_eq!(resolved.checkout, Some(ResolvedCheckout::new("/mnt/mirror", "4f2a9c1")));
+    assert_eq!(resolved.limits, Limits::new(Duration::from_secs(1800), 2000, 4096 * MIB, 100 * MIB));
+}
+
+#[tokio::test]
+async fn unknown_names_are_refused() {
+    let catalog = catalog(sample());
+    let error = RunPolicy::check(&catalog, &spec(json!({"image": "python-agent"})), &writer()).await.unwrap_err();
+    let PolicyError::Refused(refusal) = error else { panic!("a refusal") };
+    assert_eq!(refusal.rule, "image.unknown");
+    assert!(refusal.message.contains(r#""python-agent""#), "{}", refusal.message);
+    assert_eq!(refused(&catalog, &spec(json!({"mounts": ["mirror", "secrets"]})), &writer()), "mount.unknown");
+    // The spec's own check comes first.
+    assert_eq!(
+        refused(&catalog, &spec(json!({"image": "x", "inputs": {"run.json": ""}})), &writer()),
+        "input.reserved"
+    );
+}
+
+#[test]
+fn a_limit_of_zero_or_under_its_floor_is_refused() {
+    let catalog = catalog(sample());
+    let cases = [
+        (json!({"memoryBytes": 0}), "limits.memory"),
+        (json!({"memoryBytes": 6 * MIB - 1}), "limits.memory"),
+        (json!({"cpuMillis": 0}), "limits.cpu"),
+        (json!({"cpuMillis": 9}), "limits.cpu"),
+        (json!({"time": "PT0S"}), "limits.time"),
+        (json!({"outputBytes": 0}), "limits.output"),
+        (json!({"cpuMillis": 4001}), "limits.cpu"),
+        (json!({"outputBytes": 1073741825u64}), "limits.output"),
+    ];
+    for (limits, rule) in cases {
+        assert_eq!(refused(&catalog, &spec(json!({"limits": limits.clone()})), &writer()), rule, "{limits}");
+    }
+    let floors = spec(json!({"limits": {"time": "PT1S", "cpuMillis": 10, "memoryBytes": 6 * MIB, "outputBytes": 1}}));
+    assert_eq!(
+        catalog.resolve(&floors, &writer()).unwrap().limits,
+        Limits::new(Duration::from_secs(1), 10, 6 * MIB, 1)
+    );
+}
+
+#[test]
+fn a_limit_per_group() {
+    let catalog = catalog(sample());
+    let four_hours = spec(json!({"limits": {"time": "PT4H"}}));
+    let admin = Author::new("bo", ["writers", "admins"]);
+    assert_eq!(catalog.resolve(&four_hours, &admin).unwrap().limits.time, Duration::from_secs(4 * 3600));
+    let refusal = catalog.resolve(&four_hours, &writer()).unwrap_err();
+    assert_eq!(refusal.rule, "limits.time");
+    assert_eq!(refusal.message, "time PT4H: over the author's maximum, PT2H");
+    assert_eq!(refused(&catalog, &spec(json!({"limits": {"time": "PT9H"}})), &admin), "limits.time");
+}
+
+#[test]
+fn a_group_that_lowers_a_limit() {
+    let mut config = sample();
+    config["groups"]["guests"] = json!({"max": {"time": "PT10M"}});
+    let catalog = catalog(config);
+    let guest = Author::new("cy", ["guests"]);
+    assert_eq!(catalog.resolve(&spec(json!({})), &guest).unwrap().limits.time, Duration::from_secs(600));
+    assert_eq!(refused(&catalog, &spec(json!({"limits": {"time": "PT11M"}})), &guest), "limits.time");
+    // The largest of the author's groups wins.
+    let both = Author::new("di", ["guests", "admins"]);
+    assert_eq!(catalog.resolve(&spec(json!({})), &both).unwrap().limits.time, Duration::from_secs(1800));
+}
+
+#[test]
+fn a_bad_catalog_names_the_entry() {
+    let fails = |config: Value| -> (String, String) {
+        let error = Catalog::new(serde_json::from_value(config).expect("a config")).expect_err("a bad catalog");
+        (error.entry, error.message)
+    };
+    for target in ["/out/x", "/", "/tmp", "/in", "/work/a", "mnt", "/mnt/", "/mnt//a", "/mnt/./a", "/mnt/../in"] {
+        let mut config = sample();
+        config["mounts"]["mirror"]["target"] = json!(target);
+        assert_eq!(fails(config).0, "mounts.mirror", "{target}");
+    }
+    let mut config = sample();
+    config["mounts"]["cache"] = json!({"kind": "bind", "source": "/srv/cache", "target": "/mnt/mirror/cache"});
+    let (entry, message) = fails(config);
+    assert!(entry == "mounts.cache" || entry == "mounts.mirror", "{entry}");
+    assert!(message.contains("mount"), "{message}");
+    let mut config = sample();
+    config["limits"]["default"]["time"] = json!("PT3H");
+    assert_eq!(fails(config).0, "limits.default");
+    let mut config = sample();
+    config["limits"]["max"]["memoryBytes"] = json!(MIB);
+    let (entry, message) = fails(config);
+    assert_eq!(entry, "limits.max");
+    assert!(message.contains("memoryBytes"), "{message}");
+    let mut config = sample();
+    config["groups"]["guests"] = json!({"max": {"cpuMillis": 0}});
+    assert_eq!(fails(config).0, "groups.guests.max");
+    // Mounts side by side, and a target that shares only a prefix of characters, are fine.
+    let mut config = sample();
+    config["mounts"]["cache"] = json!({"kind": "bind", "source": "/srv/cache", "target": "/mnt/mirror-cache"});
+    config["mounts"]["tools"] = json!({"kind": "volume", "source": "tools", "target": "/opt/tools"});
+    Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
+}
+
+#[test]
+fn a_config_refuses_unknown_fields_and_pulls_when_missing() {
+    let mut json = sample();
+    json["images"]["node-agent"]["tag"] = json!("latest");
+    assert!(serde_json::from_value::<CatalogConfig>(json).is_err());
+    let mut json = sample();
+    json["owners"] = json!([]);
+    assert!(serde_json::from_value::<CatalogConfig>(json).is_err());
+    let config: CatalogConfig = serde_json::from_value(sample()).unwrap();
+    assert_eq!(config.images["node-agent"].pull, Pull::IfMissing);
+}
+
+#[test]
+fn the_designs_catalog_reads_from_toml() {
+    let config: CatalogConfig = toml::from_str(
+        r#"
+        [images.node-agent]
+        reference = "registry.example.com/agents/node@sha256:abc"
+        pull = "never"
+        [mounts.mirror]
+        kind = "volume"
+        source = "factory-mirror"
+        target = "/mnt/mirror"
+        [limits]
+        default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+        max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+        [groups.admins.max]
+        time = "PT8H"
+        "#,
+    )
+    .unwrap();
+    let mut expected: CatalogConfig = serde_json::from_value(self::sample()).unwrap();
+    expected.images.get_mut("node-agent").unwrap().pull = Pull::Never;
+    assert_eq!(config, expected);
+    Catalog::new(config).unwrap();
+}
