@@ -21,7 +21,16 @@ Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `s
   left (`kill(-1)` only as process 1), the result check, SIGTERM. Verify: tests for "Nothing runs after the program",
   "A stop ends the run cleanly" (the runner as a child process of the test, sent SIGTERM) and every scenario of "The
   runner reports how the run ended". Never call `kill(-1)` in a test.
-- [ ] 5. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
+- [ ] 5. **Findings of `sandbox-events`'s code review** (2026-12-12), in this crate: (a) the harnesses run their program
+  in a process group of their own and kill the group on drop and on a failed emit, so Claude Code's tool processes do
+  not outlive a dropped run (decision 5 relies on the group); (b) `harness.rs` drops the prompt's writer before it
+  waits for the program, so stdin is closed; (c) decide on purpose and say in the rustdoc of `EventBody` whether an
+  event of a known kind with fields this reader does not know (a new `role`, `stream` or `of` value) is refused or
+  kept as `Unknown`; the design's Q1 wanted newer events kept, and a bad `delta` must still never be stored;
+  (d) `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` depends on no Cicada crate; (e) the recordings'
+  `request_id` values become made-up ones, and the recordings' note says so. Verify: a test that a dropped run kills a
+  grandchild process; `bash scripts/ci/dependency-trees.sh`.
+- [ ] 6. **Changelog, handoff and finishing checks** (ADR 0083: no gate). `CHANGELOG.md` under the loop's version,
   Added; `docs-handoff.md` from the design's Breakage section. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets`; `cargo test -p cicada-sandbox`; `cargo deny check advisories` if a dependency was added;
   `cargo test -p cicada-examples --test docs`; `openspec validate sandbox-runner --strict`. Commit.
