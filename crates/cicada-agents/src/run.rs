@@ -367,12 +367,13 @@ impl<R: Runs> AgentRuns<R> {
 /// `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`). A refusal answers `refused`, and a policy that
 /// cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run whose check
-/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model. With pools, `permit` and `place` take a permit and a place; one not granted
-/// answers `notStarted` (`pool`). `start` creates the container as the run's child, pinned to the place's node when
-/// there is one, on the run's own network, named after the container with `-net`; and `end` waits for its end, at
-/// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). `read` reads `/out/end.json` and
-/// `/out/result.json` from the output store and decides the outcome. Then `remove` removes the container and its
-/// network, the place and the permit are given back, and the run answers. It never retries.
+/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model. With pools, `permit` and
+/// `place` take a permit and a place; one not granted answers `notStarted` (`pool`). `start` creates the container as
+/// the run's child, pinned to the place's node when there is one, on the run's own network, named after the container
+/// with `-net`; and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers `failed`
+/// (`noEnd`). `read` reads `/out/end.json` and `/out/result.json` from the output store and decides the outcome. Then
+/// `remove` removes the container and its network, the place and the permit are given back, and the run answers. It
+/// never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container when the start was sent and its
 /// end had not come, waits for that end as long as the main wait does, so the pools are held while the container runs,

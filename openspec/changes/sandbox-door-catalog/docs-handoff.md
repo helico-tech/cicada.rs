@@ -164,8 +164,14 @@ None.
 
 ## Status
 
-Built on `main` at `142c1e2b`. All of these passed on the branch: `cargo fmt --all --check`;
-`cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p cicada-sandbox -p cicada-agents --all-targets
---all-features -- -D warnings`; `cargo test --workspace` with PostgreSQL (5,057 passed, 0 failed);
-`bash scripts/ci/feature-builds.sh`; `bash scripts/ci/dependency-trees.sh`; and
-`openspec validate sandbox-door-catalog --strict`. All the prose above is proposed text, and none of it is written yet.
+Built on `main` at `142c1e2b`; all of these passed there: `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` with PostgreSQL (5,057 passed,
+0 failed), `bash scripts/ci/feature-builds.sh`, `bash scripts/ci/dependency-trees.sh` and
+`openspec validate sandbox-door-catalog --strict`.
+
+Rebased on `main` at `ec3fc57e` (only `openspec/changes/` moved) for the notes of code review 1. These passed after the
+rebase: `cargo fmt --all --check`; `cargo clippy -p cicada-sandbox -p cicada-agents --all-targets --all-features -- -D
+warnings`; `cargo test -p cicada-sandbox -p cicada-agents --all-features` (286 passed, 0 failed); `cargo doc -p
+cicada-agents -p cicada-sandbox --no-deps` with warnings denied; and `cargo test -p cicada-examples --test docs`.
+What users see does not change, except that `door::decimal` now refuses NaN, infinity and negative values by name.
+All the prose above is proposed text, and none of it is written yet.

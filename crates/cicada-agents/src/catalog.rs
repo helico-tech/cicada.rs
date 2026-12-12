@@ -23,7 +23,8 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
 /// The config of a [`Catalog`]: the images, the mounts, the limits per group of authors, and the LLM of Claude Code
-/// runs ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host builds it in Rust or reads it from any format serde reads, such as TOML:
+/// runs ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host builds it in Rust
+/// or reads it from any format serde reads, such as TOML:
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -173,9 +174,8 @@ impl std::error::Error for CatalogError {}
 /// The ready-made [`RunPolicy`]: images and mounts by name, open to every author, and limits per group of authors.
 ///
 /// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, the limits and
-/// `llm.model`. A limit
-/// the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and
-/// output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
+/// `llm.model`. A limit the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no
+/// limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
 /// `limits.memory`, `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else
 /// the catalog's; a limit the spec does not set takes the lower of the default and that maximum. So a group with a
 /// lower maximum lowers it for its members: put guests in no other group that sets the limit. A host that keeps an

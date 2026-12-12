@@ -396,7 +396,7 @@
       },
       "ModelPrices": {
         "additionalProperties": false,
-        "description": "What a model costs, in micro-dollars (USD numbers in JSON, at most 6 decimal places) per million tokens and per\nserver-tool request, and how many tokens its context holds; as the door's [`Price`].",
+        "description": "What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and\nwhole micro-dollars in Rust, and how many tokens its context holds; as the door's [`Price`].",
         "properties": {
           "cacheRead": {
             "description": "Per million tokens read from the cache.",
@@ -744,7 +744,7 @@
             "type": "array"
           },
           "budget": {
-            "description": "What the run may spend, in micro-dollars; a USD number in JSON.",
+            "description": "What the run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust.",
             "format": "double",
             "type": "number"
           },

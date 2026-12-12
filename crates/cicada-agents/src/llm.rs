@@ -403,9 +403,6 @@ mod usd {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
         let usd = f64::deserialize(deserializer)?;
-        if !usd.is_finite() || usd < 0.0 {
-            return Err(D::Error::custom(format!("the amount {usd} is negative")));
-        }
         decimal(usd, PRICE_PLACES).map_err(|why| D::Error::custom(format!("the amount {usd} {why}")))
     }
 }

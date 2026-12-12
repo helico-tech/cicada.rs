@@ -103,6 +103,8 @@ its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new
   `tests/secret.rs`.
 - `cicada-sandbox`: `door::decimal`, `door::upstream_base`, `door::PRICE_PLACES` and `door::BUDGET_PLACES` are public
   and outside the feature `door`, with the `url` crate for the URL, so the node checks its catalog by the door's rules.
+  `decimal` refuses a value that is NaN or infinite ("is not a number") or negative ("is negative") by name, and the
+  door's check of its prices gives the same messages.
 
 ## 0.36.3 — 2026-12-12
 

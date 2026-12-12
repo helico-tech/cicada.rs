@@ -99,12 +99,12 @@ impl RunNetwork {
 ///
 /// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
 /// mount's target, and whose Claude Code runs the model of [`Resolved::llm`](crate::Resolved::llm) (the spec's for a
-/// request without one); `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its
-/// outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits' `outputBytes`
-/// bytes; for a run that asks for changes 1002 entries and `outputBytes` plus the patch's `maxBytes` (a quarter of
-/// `outputBytes`) plus 64 KiB, so the patch and `end.json` fit when the agent's own files keep within the first limits.
-/// The copy keeps Docker's archive order and stops at its limits, so a large `/out` can lose `end.json`. Its
-/// root file system stays writable: `/in`, `/out`, `/work` and `/tmp` would each need a writable mount, and
+/// request without one); `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's
+/// text. Its outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits'
+/// `outputBytes` bytes; for a run that asks for changes 1002 entries and `outputBytes` plus the patch's `maxBytes` (a
+/// quarter of `outputBytes`) plus 64 KiB, so the patch and `end.json` fit when the agent's own files keep within the
+/// first limits. The copy keeps Docker's archive order and stops at its limits, so a large `/out` can lose `end.json`.
+/// Its root file system stays writable: `/in`, `/out`, `/work` and `/tmp` would each need a writable mount, and
 /// [`copy_in`](cicada_containers::ContainerRuntime::copy_in) cannot write into a tmpfs.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`]; one turn may take [`CONTAINER_MAX_TURN`].

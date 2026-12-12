@@ -52,9 +52,9 @@ impl fmt::Debug for Secret {
 #[non_exhaustive]
 pub enum SecretError {
     /// The name is not one the store takes; [`FolderSecrets`] takes one or more of `A-Za-z0-9._-`, not `.` or `..`.
-    #[error("secret {name}: {message}")]
+    #[error("secret {name:?}: {message}")]
     Name {
-        /// The name, quoted.
+        /// The name, as asked.
         name: String,
         /// Why.
         message: String,
@@ -98,7 +98,7 @@ impl FolderSecrets {
 
 impl SecretStore for FolderSecrets {
     fn get(&self, name: &str) -> Result<Option<Secret>, SecretError> {
-        check_secret_name(name).map_err(|message| SecretError::Name { name: crate::spec::quoted(name), message })?;
+        check_secret_name(name).map_err(|message| SecretError::Name { name: name.to_owned(), message })?;
         match std::fs::read(self.folder.join(name)) {
             Ok(bytes) => Ok(Some(Secret(bytes))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

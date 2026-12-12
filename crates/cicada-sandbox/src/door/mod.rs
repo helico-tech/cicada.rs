@@ -220,9 +220,6 @@ impl DoorFile {
                 ("cacheRead", price.cache_read),
                 ("serverToolRequest", price.server_tool_request),
             ];
-            if let Some((name, rate)) = rates.iter().find(|(_, rate)| !rate.is_finite() || *rate < 0.0) {
-                return Err(format!("door.json's price of {model} has {name} {rate}, which is negative"));
-            }
             for (name, rate) in rates {
                 usage::decimal(rate, usage::PRICE_PLACES)
                     .map_err(|why| format!("door.json's price of {model} has {name} {rate}, which {why}"))?;

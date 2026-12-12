@@ -111,18 +111,27 @@ impl ModelUsage {
 }
 
 /// `value` as a whole number of its `places`-th decimal parts, read from its shortest decimal form: `Err` completing
-/// "… which", when it has more places or does not fit. `value` is finite and not negative. The door reads its prices
-/// with it at [`PRICE_PLACES`] and its budget at [`BUDGET_PLACES`]; the node reads its catalog's amounts the same way.
+/// "… which", when it is not a number (NaN or infinite), is negative, has more places or does not fit; `-0.0` is 0.
+/// The door reads its prices with it at [`PRICE_PLACES`] and its budget at [`BUDGET_PLACES`]; the node reads its
+/// catalog's amounts the same way.
 ///
 /// ```
 /// use cicada_sandbox::door::{PRICE_PLACES, decimal};
 ///
 /// assert_eq!(decimal(6.25, PRICE_PLACES), Ok(6_250_000));
 /// assert_eq!(decimal(0.000_000_1, PRICE_PLACES), Err("has more than 6 decimal places".to_owned()));
+/// assert_eq!(decimal(-1.0, PRICE_PLACES), Err("is negative".to_owned()));
+/// assert_eq!(decimal(f64::NAN, PRICE_PLACES), Err("is not a number".to_owned()));
 /// ```
 pub fn decimal(value: f64, places: u32) -> Result<u64, String> {
+    if !value.is_finite() {
+        return Err("is not a number".to_owned());
+    }
     if value == 0.0 {
         return Ok(0);
+    }
+    if value < 0.0 {
+        return Err("is negative".to_owned());
     }
     // Rust writes an f64 in its shortest form that reads back the same, and never with an exponent.
     let text = value.to_string();
@@ -192,6 +201,15 @@ mod tests {
         assert_eq!(decimal(0.000_000_000_1, BUDGET_PLACES), Err("has more than 9 decimal places".to_owned()));
         assert_eq!(decimal(1e30, PRICE_PLACES), Err("is too large".to_owned()));
         assert_eq!(decimal(-0.0, PRICE_PLACES), Ok(0));
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_or_is_negative_is_refused_by_name() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(decimal(value, PRICE_PLACES), Err("is not a number".to_owned()), "{value}");
+        }
+        assert_eq!(decimal(-1.5, PRICE_PLACES), Err("is negative".to_owned()));
+        assert_eq!(decimal(-1e30, BUDGET_PLACES), Err("is negative".to_owned()), "not too large");
     }
 
     #[cfg(feature = "door")]

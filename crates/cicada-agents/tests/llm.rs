@@ -144,6 +144,42 @@ fn a_bad_section_fails_the_catalog_with_the_cause() {
     }
 }
 
+/// TOML has `nan` and `inf`, which JSON has not: an amount of either is not a number, and a negative one is negative.
+#[test]
+fn a_toml_amount_that_is_not_a_number_or_is_negative_fails_by_name() {
+    let catalog = |amount: &str| {
+        let text = format!(
+            r#"
+            limits.default = {{ time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }}
+            limits.max = {{ time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }}
+            [llm]
+            image = {{ reference = "registry.example.com/agents/door:1" }}
+            upstream = "https://api.anthropic.com"
+            keySecret = "anthropic-key"
+            egressNetwork = "agents-egress"
+            defaultModel = "claude-opus-5-5"
+            budget = {{ default = 20 }}
+            [llm.models.claude-opus-5-5]
+            input = {amount}
+            output = 25
+            cacheWrite5m = 6.25
+            cacheWrite1h = 10
+            cacheRead = 0.5
+            serverToolRequest = 0.01
+            contextTokens = 1000000
+            "#
+        );
+        toml::from_str::<CatalogConfig>(&text).map_err(|error| error.to_string())
+    };
+    for (amount, cause) in
+        [("nan", "is not a number"), ("inf", "is not a number"), ("-inf", "is not a number"), ("-5", "is negative")]
+    {
+        let error = catalog(amount).expect_err(amount);
+        assert!(error.contains(&format!("the amount {} {cause}", amount.replace("nan", "NaN"))), "{amount}: {error}");
+    }
+    assert!(Catalog::new(catalog("5").unwrap()).is_ok());
+}
+
 #[test]
 fn a_resolved_llm_refuses_a_model_without_a_price() {
     let config: LlmConfig = serde_json::from_value(section()).unwrap();

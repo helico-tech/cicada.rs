@@ -29,7 +29,10 @@ fn a_bad_name_is_an_error_and_reads_nothing() {
     let secrets = FolderSecrets::new(&folder);
     for name in ["../key", "", ".", "..", "a/b", "/etc/passwd", "key name"] {
         match secrets.get(name) {
-            Err(SecretError::Name { message, .. }) => assert!(message.contains("not a secret's name"), "{message}"),
+            Err(SecretError::Name { name: bare, message }) => {
+                assert_eq!(bare, name, "the bare name");
+                assert!(message.contains("not a secret's name"), "{message}");
+            }
             other => panic!("{name:?}: {other:?}"),
         }
     }
