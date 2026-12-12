@@ -7,6 +7,72 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.34.0 — unreleased
+
+Actors get labels: name and value pairs set at the create and fixed for the actor's life, so a key only has to
+identify its actor and the labels say what it is about (ADR 0098). A child has its parent's labels and its own. A create
+takes them in a turn, from `ActorSystem`, a flow's `Target`, `PUT /actors/{type}/{key}`, a worker's report and
+`cicada create actor --label`; the actor views show them. Both SQL stores gain an additive migration 11.
+
+**BREAKING** for Rust code that builds `CreateOptions` with a struct literal (use `CreateOptions::new()` and its
+builders), or builds `ActorRecord`, `ActorSnapshot`, `ActorView`, `ActorCreate`, `CreateActorRequest` or
+`ActorCreateView` by all their fields, or matches them by every field: add `labels: Default::default()`, or `..`.
+
+### Changed
+
+- **BREAKING** `cicada`: `CreateOptions` is `#[non_exhaustive]` and gains `labels: BTreeMap<String, String>` and
+  `label(name, value)`; build it with `CreateOptions::new()` and its builders. `ActorRecord`, `ActorSnapshot` and
+  `ActorView` gain `labels: BTreeMap<String, String>` after `pinned_to`, and `ActorCreate` (the commit's create, which
+  hosts build for `ActorSystem::complete_turn`), `CreateActorRequest` and `ActorCreateView` gain the create's own
+  `labels` (ADR 0098); a struct literal adds `labels: Default::default()`, and a pattern that names every field adds
+  `..`. Migration 11 of SQLite and PostgreSQL adds `actors.labels` (`TEXT NOT NULL DEFAULT '{}'`, `jsonb` on
+  PostgreSQL), with no index; every existing actor has none. It is additive: nodes of schema 10 keep running, but they
+  create actors without labels, so a child they create inherits none, and a restart of an actor in one commit by such a
+  node on PostgreSQL keeps the old life's labels; a schema-10 binary refuses the migrated store. Start the new nodes
+  before stopping the old ones, and upgrade servers before clients and workers that send labels: an older server
+  answers a `PUT` with labels with `400` and refuses a report whose creates carry them.
+
+### Added
+
+- `cicada`: labels on an actor (ADR 0098). `CreateOptions::label(name, value)` on every create: `Turn::create_with`,
+  `create_child_with`, `create_raw_with`, `create_child_raw_with`, `ActorSystem::create_with` and
+  `create_actor_with`. A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and
+  no control character; an actor has at most 16, its parent's included. Beyond those bounds the call fails:
+  `TurnError::Invalid` in a turn, `OpError::Invalid` (`400` over HTTP) outside one, `StoreError::Invalid` for a commit
+  or report that carries them. A child create, typed or raw, local or in a worker's report, gets the committing
+  actor's stored labels and its own, its own value winning; more than 16 after that merge makes the commit `Rejected`,
+  whether the child exists or not. An independent create inherits nothing. An actor that exists keeps its labels, as it
+  keeps its pin; two creates of one address in one turn with other labels are `TurnError::Invalid` at the second call.
+  A delete and create, and a restart in one commit, start a new life with the new create's labels. Names that start
+  with `cicada.` are for Cicada's own actors; nothing checks it. `ActorSystem::get_actor`, `list_actors_with_state`
+  and the views carry them. Covered by `labels_are_checked_against_their_bounds` in `runtime/limits.rs`, the
+  conformance module `labels.rs` (every backend), the labels in
+  `control_a_restart_of_an_actor_that_is_there_starts_a_new_life_in_every_field` and in the fuzz comparison,
+  `a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels` (SQLite and PostgreSQL), and the runtime
+  tests in `crates/cicada/src/tests/runtime/labels.rs`.
+- `cicada`: on the wire, `labels` is a JSON object of name to value: optional on `PUT /actors/{type}/{key}` and on a
+  report's `ActorCreateView`, where absent, `null` and `{}` mean none and an empty map is left out, so the bytes of a
+  create without labels are unchanged; always written on `ActorView`, `{}` for none, and a view of an older server
+  without it reads as none. `fixtures/leases.json` gains `complete-request-returned-labelled-create`, the accepted
+  `complete-request-create-labels-empty` and `-null`, and four invalid label cases. Covered by
+  `labels_are_optional_on_a_create_and_always_on_a_view` in `crates/cicada/src/api/tests.rs`,
+  `a_returned_create_carries_its_labels_and_bad_labels_fail_conversion` in `crates/cicada/src/api/leases/tests.rs`
+  and `crates/cicada/tests/fixtures.rs`. `docs/openapi.json` has the fields.
+- `cicada-axum`, `cicada-client`: `PUT /actors/{type}/{key}` takes `labels` and `ActorClient::create_actor_with` and
+  `HttpActorApi::create_actor_with` send them. Covered by
+  `put_takes_labels_get_shows_them_and_a_child_created_over_http_inherits` in `crates/cicada-axum/tests/api.rs`,
+  `a_labelled_create_is_read_back_and_bad_labels_are_bad_requests` in `crates/cicada-client/tests/client.rs` and
+  `create_send_and_watch_answer_as_on_the_store` in `crates/cicada-client/tests/actor_api.rs`.
+- `cicada-actors`: `Target::label(name, value)`, chained after `Target::create` or `Target::child` like `pinned_to`. A
+  label on a target the send does not create fails the turn for good; labels are not saved in the journal. Covered by
+  `a_labelled_send_creates_its_target_with_labels_and_a_label_without_a_create_fails` in
+  `crates/cicada-actors/tests/flow.rs`.
+- `cicada-app`: `cicada create actor --label name=value`, repeated, split at the first `=`; a bad label is a usage
+  error (exit 2). `describe actor` and `get actor -o json|yaml` show `labels`; the tables leave them out. Covered by
+  `labels_of_a_create_repeat_and_split_at_the_first_equals_sign` in `crates/cicada-app/src/cli.rs` and
+  `an_actor_created_with_labels_shows_them_and_a_bad_label_is_a_usage_error` in `crates/cicada-app/tests/cli.rs`.
+  `docs/reference/cli.md` has the option.
+
 ## 0.33.3 — 2026-12-09
 
 Fewer requests and an expiry for `ObjectOutputStore`: a value remembers each log's end on its node, so the log

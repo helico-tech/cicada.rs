@@ -49,7 +49,7 @@ ADR 0098 is written. The owner agreed the picks on 2026-12-12 (S, L1–L9).
   tests in `cli.rs` (repeated labels, a value with `=`, a missing `=` and a bad name exit 2); an operator test in
   `crates/cicada-app/tests/` that `create actor --label` then `get actor -o json` shows them. Run
   `cargo test -p cicada-app --features tui`.
-- [ ] 5. **Changelog and handoff.** A new `0.34.0` section under the `unreleased` heading of `CHANGELOG.md` (see
+- [x] 5. **Changelog and handoff.** A new `0.34.0` section under the `unreleased` heading of `CHANGELOG.md` (see
   builder.md, Version) with a summary line, the labels under Added (naming the tests), and a **BREAKING** line naming
   ADR 0098: `CreateOptions` is `#[non_exhaustive]` (use `new()` and the builders), `labels` in literals of
   `ActorRecord`, `ActorSnapshot`, `ActorView` and `ActorCreate`, `..` in patterns that name every field; migration 11
