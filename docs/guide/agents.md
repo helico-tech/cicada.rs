@@ -278,15 +278,15 @@ docker build --target sandbox -f images/agent/Dockerfile -t cicada-sandbox .    
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.36.1 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.36.1
+docker build --target sandbox -t cicada-sandbox:0.36.2 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.36.2
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.36.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.36.2 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \

@@ -307,7 +307,9 @@ stream: never in the config, the command line, the logs or a layer.
 To keep a run's output outside the container while it runs, call `logs_since(name, cursor, max_lines)` with the cursor
 of the page before, `None` the first time. A `LogPage` holds up to `max_lines` lines (1 to `LOG_PAGE_MAX`, 1000), each
 a `LogLine` with its `time`, its `stream` (`Out` or `Err`) and its `text` as lossy UTF-8 without the newline, and
-`next`, the cursor for the next call. Paging to the end gives every line once, in log order.
+`next`, the cursor for the next call. Paging to the end gives every line once, in log order. The order within each
+stream holds; between stdout and stderr it is Docker's, which can store a stderr line before stdout lines written just
+before it.
 
 1. Load the cursor you stored, or start with `None`.
 2. Read a page and store its lines and its `next` in one write of your own table, so a restarted follower goes on
@@ -382,7 +384,8 @@ The stream is a `LogFollow`, a boxed `Stream` of `FollowedLine`s; read it with t
 Keep the `next` of the last line you kept: a follow or a `logs_since` from it goes on without a gap or a repeat.
 
 The stream ends by itself after the last line of a container that ended, also one removed during the follow (Docker
-kills it first), and at once, empty, for a created one. An end looks the same in each case, so call `inspect` after it:
+kills it first), and at once, empty, for a created one. A read after the end gives the end again (from 0.36.2 also on
+Docker, where it panicked before). An end looks the same in each case, so call `inspect` after it:
 
 - **`Running`**: the read closed, or a created container started since. Call again from the last `next`.
 - **`Created`**: wait until the container runs, as the container actor reports it or by calling `inspect` every few
@@ -447,8 +450,9 @@ async fn watch(
 A missing container fails the call with `Conflict`. A log the runtime can never read (Docker's log driver `none`)
 gives `Unsupported` as the first item: stop, as no retry will read it. Any other error is the last item of its stream:
 call again from the last `next`, counting errors in a row. Dropping the stream closes the read. The limits of
-`logs_since` hold: a line stamped before the cursor's second but written after it is missed, log rotation of that
-second shifts the cursor, a line over 16 KiB comes in parts, and a cursor after January 2038 is `Other` on Docker.
+`logs_since` hold: the order between stdout and stderr is Docker's, a line stamped before the cursor's second but
+written after it is missed, log rotation of that second shifts the cursor, a line over 16 KiB comes in parts, and a
+cursor after January 2038 is `Other` on Docker.
 `DockerRuntime` follows the log without bollard's 120-second request timeout.
 
 ### Copy files out
