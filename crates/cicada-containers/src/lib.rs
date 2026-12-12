@@ -11,7 +11,8 @@
 //! [`OrphanWatch`] reports the containers of a job that have no actor, without removing them.
 //!
 //! The runtime's public items name no type of a Docker client, so another backend fits the trait. The crate is an
-//! optional layer outside the core (ADR 0056): no library crate of the workspace depends on it.
+//! optional layer outside the core (ADR 0056): no library crate of the workspace depends on it but `cicada-agents`,
+//! whose agent run is a container job (ADR 0097).
 //!
 //! **Every call is safe to repeat.** A container is found by its name, which its owner chooses: [`create`] keeps an
 //! existing container, [`start`] never runs an ended one again, and [`stop`] and [`remove`] of a missing one are `Ok`.

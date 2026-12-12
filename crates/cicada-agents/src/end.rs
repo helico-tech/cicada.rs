@@ -1,0 +1,546 @@
+//! How a run ended, [`RunEnd`], and how the run decides it from its container's end and the files of `/out`.
+
+use std::time::Duration;
+
+use cicada::prelude::JsonSchema;
+use cicada_containers::{ContainerEnd, FailureKind, Outcome as ContainerOutcome, OutputError, OutputStore};
+use cicada_sandbox::{Outcome as RunnerOutcome, RunnerEnd};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::policy::Refusal;
+use crate::spec::{MAX_SPEC_DEPTH, compile, depth_without_nul, one_line};
+
+/// The most bytes of a run's `/out/result.json`: 64 KiB.
+pub const MAX_RESULT_BYTES: usize = 64 * 1024;
+
+/// The most bytes of a text a run takes from `/out/end.json` or from a policy: 1 KiB, cut at a character.
+const MAX_TEXT_BYTES: usize = 1024;
+
+/// The reads of `/out` before a store error answers `failed` with the reason `outputs`.
+const READS: u32 = 3;
+
+/// The pause between two reads of `/out`.
+const READ_PAUSE: Duration = Duration::from_secs(1);
+
+/// The runner's end file in the container.
+const END_FILE: &str = "/out/end.json";
+
+/// The runner's result file in the container.
+const RESULT_FILE: &str = "/out/result.json";
+
+/// How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that
+/// is not set is left out of the JSON.
+///
+/// - `completed`: `result`, when the spec has an output schema;
+/// - `refused`: `refusal`;
+/// - `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the
+///   container's failure) and `logTail`;
+/// - `invalidOutput`: `message`;
+/// - every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's
+///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`.
+///
+/// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunEnd {
+    /// How the run ended.
+    pub outcome: RunOutcome,
+    /// The result, checked on the node against the spec's output schema; only `completed`, and only with a schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// The rule the spec breaks; only `refused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
+    /// The container's exit code, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i64>,
+    /// Why the container failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FailureKind>,
+    /// Why the run did not start or failed; only `notStarted` and `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<EndReason>,
+    /// What went wrong, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The tail of the container's output, as its end keeps it; for `notStarted` and `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<String>,
+    /// The run's usage, when the program reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    /// The agent program's session id; its file is `/out/session/<session>.jsonl` in the outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The model the program used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The output store's key of the run's `/out`: its container's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<String>,
+    /// The `seq` of the last event in `/out/transcript.jsonl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u64>,
+}
+
+/// How an agent run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum RunOutcome {
+    /// The program exited 0 and, with an output schema, wrote a result that matches it.
+    Completed,
+    /// The policy refused the spec; nothing ran.
+    Refused,
+    /// The run did not start: the policy could not answer, a pool gave no permit or place, or the container was not
+    /// made.
+    NotStarted,
+    /// The container ran past the run's time limit and was stopped.
+    TimedOut,
+    /// With an output schema, the result is missing, not JSON, or does not match it, by the runner's check or the
+    /// node's.
+    InvalidOutput,
+    /// The run failed; its `reason` says where.
+    Failed,
+    /// The container was stopped.
+    Stopped,
+}
+
+/// Why a run did not start or failed, in [`RunEnd::reason`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum EndReason {
+    /// `notStarted`: the policy could not answer now; the caller may retry the run.
+    PolicyUnavailable,
+    /// `notStarted`: the permit or placement pool gave no permit or place.
+    Pool,
+    /// `failed`: the container's end did not come within the time limit plus 90 minutes, as when its pinned node died.
+    NoEnd,
+    /// `failed`: `/out/end.json` is missing from the outputs, or is not a runner's end.
+    NoEndFile,
+    /// `failed`: `/out/end.json` names an outcome whose exit code is not the container's: the agent wrote it, and the
+    /// runner did not.
+    EndMismatch,
+    /// `failed`: the output store failed when the run read `/out`, three times.
+    Outputs,
+    /// `failed`: the runner refused its input.
+    BadInput,
+    /// `failed`: the agent program failed.
+    ProgramFailed,
+    /// `failed`: the runner itself failed.
+    RunnerFailed,
+    /// `notStarted` or `failed`: the container was not made, or the runtime ended it; its `kind` says how.
+    Container,
+}
+
+/// The usage of a run, as the agent program reported it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Usage {
+    /// Input tokens that were not read from or written to the cache.
+    pub input_tokens: u64,
+    /// Output tokens.
+    pub output_tokens: u64,
+    /// Input tokens read from the cache.
+    pub cache_read_tokens: u64,
+    /// Input tokens written to the cache.
+    pub cache_write_tokens: u64,
+    /// The cost in US dollars, only when the program reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+impl From<&cicada_sandbox::Usage> for Usage {
+    fn from(usage: &cicada_sandbox::Usage) -> Self {
+        Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cost_usd: usage.cost_usd,
+        }
+    }
+}
+
+impl RunEnd {
+    /// An end with `outcome` and nothing else.
+    pub(crate) fn of(outcome: RunOutcome) -> Self {
+        RunEnd {
+            outcome,
+            result: None,
+            refusal: None,
+            code: None,
+            kind: None,
+            reason: None,
+            message: None,
+            log_tail: None,
+            usage: None,
+            session: None,
+            model: None,
+            outputs: None,
+            last_seq: None,
+        }
+    }
+
+    /// `refused` by `refusal`.
+    pub(crate) fn refused(refusal: Refusal) -> Self {
+        RunEnd { refusal: Some(refusal), ..RunEnd::of(RunOutcome::Refused) }
+    }
+
+    /// `notStarted` for `reason`, saying `message`.
+    pub(crate) fn not_started(reason: EndReason, message: impl Into<String>) -> Self {
+        RunEnd { reason: Some(reason), message: Some(message.into()), ..RunEnd::of(RunOutcome::NotStarted) }
+    }
+
+    /// `failed` for `reason`, saying `message`.
+    pub(crate) fn failed(reason: EndReason, message: impl Into<String>) -> Self {
+        RunEnd { reason: Some(reason), message: Some(message.into()), ..RunEnd::of(RunOutcome::Failed) }
+    }
+
+    /// This end with the container's code, kind and log tail.
+    fn with_container(self, end: &ContainerEnd) -> Self {
+        RunEnd { code: end.code, kind: end.kind, log_tail: Some(end.logs.clone()), ..self }
+    }
+
+    /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.
+    fn started(self, outputs: &str, runner: Option<&RunnerEnd>) -> Self {
+        let text = |text: &Option<String>| text.as_deref().map(clean);
+        RunEnd {
+            outputs: Some(outputs.to_owned()),
+            usage: runner.and_then(|end| end.usage.as_ref()).map(Usage::from),
+            session: runner.and_then(|end| text(&end.session)),
+            model: runner.and_then(|end| text(&end.model)),
+            last_seq: runner.and_then(|end| end.last_seq),
+            ..self
+        }
+    }
+}
+
+/// The files of `/out` the run reads: `end.json` and `result.json`, each when the store has it.
+#[derive(Debug, Default)]
+pub(crate) struct Files {
+    pub(crate) end: Option<Vec<u8>>,
+    pub(crate) result: Option<Vec<u8>>,
+}
+
+/// Reads the run's files from `store` under the container `outputs`, unless the container never ran, and decides how
+/// the run ended. A store error is tried three times, a second apart.
+pub(crate) async fn read_end(
+    store: &dyn OutputStore,
+    outputs: &str,
+    end: &ContainerEnd,
+    schema: Option<&Value>,
+) -> RunEnd {
+    let files = if not_started(end) { Ok(Files::default()) } else { read_files(store, outputs).await };
+    decide(end, files, schema, outputs)
+}
+
+/// The files, or the last store error after three reads.
+async fn read_files(store: &dyn OutputStore, outputs: &str) -> Result<Files, String> {
+    let mut last = String::new();
+    for read in 0..READS {
+        if read > 0 {
+            tokio::time::sleep(READ_PAUSE).await;
+        }
+        match read_once(store, outputs).await {
+            Ok(files) => return Ok(files),
+            Err(error) => last = error.to_string(),
+        }
+    }
+    Err(last)
+}
+
+async fn read_once(store: &dyn OutputStore, outputs: &str) -> Result<Files, OutputError> {
+    let end = store.read_file(outputs, END_FILE).await?.map(|file| file.contents);
+    let result = store.read_file(outputs, RESULT_FILE).await?.map(|file| file.contents);
+    Ok(Files { end, result })
+}
+
+/// Whether the container ended without running.
+fn not_started(end: &ContainerEnd) -> bool {
+    end.outcome == ContainerOutcome::Failed && end.kind == Some(FailureKind::NotStarted)
+}
+
+/// How a run ended, from its container's `end`, the `files` read from `/out` (or why they could not be), the spec's
+/// output `schema` and the output store's key `outputs`; the first that applies:
+///
+/// 1. the container `failed` as `notStarted`: `notStarted` (`container`);
+/// 2. another `failed`: `failed` (`container`) with its kind; `timedOut`: `timedOut`; `stopped`: `stopped`;
+/// 3. for an exited container: the files not read: `failed` (`outputs`); `end.json` missing or not a runner's end:
+///    `failed` (`noEndFile`); its outcome's exit code not the container's: `failed` (`endMismatch`);
+/// 4. the runner's `stopped`: `stopped`; `badInput`, `programFailed` or `runnerFailed`: `failed` with it as the reason;
+///    `invalidOutput`: `invalidOutput`;
+/// 5. the runner's `completed`: with a schema, `result.json` checked again, as the agent can write it: at most 64 KiB
+///    of JSON, no NUL in a string or key, at most 32 levels deep, and valid against the schema, else `invalidOutput`.
+pub(crate) fn decide(
+    end: &ContainerEnd,
+    files: Result<Files, String>,
+    schema: Option<&Value>,
+    outputs: &str,
+) -> RunEnd {
+    if not_started(end) {
+        return RunEnd::not_started(EndReason::Container, clean(&end.reason)).with_container(end);
+    }
+    let (files, unread) = match files {
+        Ok(files) => (files, None),
+        Err(error) => (Files::default(), Some(error)),
+    };
+    let runner: Result<RunnerEnd, String> = match &files.end {
+        None => Err(format!("{END_FILE} is missing from the outputs")),
+        Some(bytes) => serde_json::from_slice(bytes)
+            .map_err(|e| clean(&format!("{END_FILE} is not a runner's end: {}", one_line(&e.to_string())))),
+    };
+    let started = RunEnd::of(RunOutcome::Failed).started(outputs, runner.as_ref().ok());
+    match end.outcome {
+        ContainerOutcome::Failed => {
+            let failed = RunEnd { reason: Some(EndReason::Container), message: Some(clean(&end.reason)), ..started };
+            return failed.with_container(end);
+        }
+        ContainerOutcome::TimedOut => return RunEnd { outcome: RunOutcome::TimedOut, ..started },
+        ContainerOutcome::Stopped => return RunEnd { outcome: RunOutcome::Stopped, ..started },
+        ContainerOutcome::Exited => {}
+    }
+    let failed = |reason: EndReason, message: String| {
+        RunEnd { reason: Some(reason), message: Some(clean(&message)), ..started.clone() }.with_container(end)
+    };
+    if let Some(error) = unread {
+        return failed(EndReason::Outputs, format!("the outputs could not be read: {error}"));
+    }
+    let runner = match runner {
+        Ok(runner) => runner,
+        Err(why) => return failed(EndReason::NoEndFile, why),
+    };
+    let expected = runner.outcome.exit_code();
+    if end.code != Some(i64::from(expected)) {
+        let code = end.code.map_or_else(|| "none".to_owned(), |code| code.to_string());
+        let why =
+            format!("{END_FILE} says {} (exit code {expected}), but the exit code is {code}", name(runner.outcome));
+        return failed(EndReason::EndMismatch, why);
+    }
+    let message = || runner.message.as_deref().map(clean).unwrap_or_else(|| name(runner.outcome));
+    match runner.outcome {
+        RunnerOutcome::Completed => match check_result(files.result.as_deref(), schema) {
+            Ok(result) => RunEnd { outcome: RunOutcome::Completed, result, ..started },
+            Err(why) => RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(clean(&why)), ..started },
+        },
+        RunnerOutcome::InvalidOutput => {
+            RunEnd { outcome: RunOutcome::InvalidOutput, message: Some(message()), ..started }
+        }
+        RunnerOutcome::Stopped => RunEnd { outcome: RunOutcome::Stopped, ..started },
+        RunnerOutcome::BadInput => failed(EndReason::BadInput, message()),
+        RunnerOutcome::ProgramFailed => failed(EndReason::ProgramFailed, message()),
+        _ => failed(EndReason::RunnerFailed, message()),
+    }
+}
+
+/// The runner's name of `outcome`, as in `end.json`.
+fn name(outcome: RunnerOutcome) -> String {
+    serde_json::to_value(outcome).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The result of `/out/result.json`: `None` without a schema, as the runner does not read it then; else the JSON,
+/// checked, or why it is invalid.
+fn check_result(bytes: Option<&[u8]>, schema: Option<&Value>) -> Result<Option<Value>, String> {
+    let Some(schema) = schema else {
+        return Ok(None);
+    };
+    let bytes = bytes.ok_or_else(|| format!("{RESULT_FILE} is missing from the outputs"))?;
+    if bytes.len() > MAX_RESULT_BYTES {
+        return Err(format!("{RESULT_FILE} is {} bytes, over {MAX_RESULT_BYTES}", bytes.len()));
+    }
+    let result: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("{RESULT_FILE} is not JSON: {}", one_line(&e.to_string())))?;
+    match depth_without_nul(&result) {
+        None => return Err(format!("a string or key of {RESULT_FILE} holds a NUL character")),
+        Some(depth) if depth > MAX_SPEC_DEPTH => {
+            return Err(format!(
+                "{RESULT_FILE} has {depth} arrays and objects inside each other, over {MAX_SPEC_DEPTH}"
+            ));
+        }
+        Some(_) => {}
+    }
+    let validator = compile(schema).map_err(|why| format!("the output schema does not compile: {why}"))?;
+    if let Some(error) = validator.iter_errors(&result).next() {
+        return Err(format!("{RESULT_FILE} does not match the output schema: {}", one_line(&error.to_string())));
+    }
+    Ok(Some(result))
+}
+
+/// `text` without NUL characters, cut at 1 KiB on a character, so that nothing the agent writes can stop a commit.
+pub(crate) fn clean(text: &str) -> String {
+    let mut clean: String = text.chars().filter(|c| *c != '\0').collect();
+    if clean.len() > MAX_TEXT_BYTES {
+        let mut at = MAX_TEXT_BYTES;
+        while !clean.is_char_boundary(at) {
+            at -= 1;
+        }
+        clean.truncate(at);
+    }
+    clean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cicada_containers::OutputsReport;
+    use serde_json::json;
+
+    const OUTPUTS: &str = "agent-run-1";
+
+    fn container(outcome: ContainerOutcome, code: Option<i64>, kind: Option<FailureKind>) -> ContainerEnd {
+        ContainerEnd {
+            outcome,
+            code,
+            kind,
+            reason: "why".into(),
+            logs: "the tail\n".into(),
+            outputs: Some(OutputsReport::default()),
+        }
+    }
+
+    fn exited(code: i64) -> ContainerEnd {
+        container(ContainerOutcome::Exited, Some(code), None)
+    }
+
+    fn files(end: Option<Value>, result: Option<&[u8]>) -> Result<Files, String> {
+        Ok(Files { end: end.map(|end| end.to_string().into_bytes()), result: result.map(<[u8]>::to_vec) })
+    }
+
+    fn runner(outcome: &str, code: i64) -> Value {
+        json!({"outcome": outcome, "exitCode": code, "session": "s-1", "model": "m", "lastSeq": 7,
+            "usage": {"inputTokens": 1, "outputTokens": 2, "cacheReadTokens": 3, "cacheWriteTokens": 4}})
+    }
+
+    fn schema() -> Value {
+        json!({"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}})
+    }
+
+    fn reason(end: &RunEnd) -> (RunOutcome, Option<EndReason>) {
+        (end.outcome, end.reason)
+    }
+
+    #[test]
+    fn a_completed_run_has_its_checked_result_and_the_runners_fields() {
+        let end = decide(
+            &exited(0),
+            files(Some(runner("completed", 0)), Some(br#"{"summary": "ok"}"#)),
+            Some(&schema()),
+            OUTPUTS,
+        );
+        assert_eq!(end.outcome, RunOutcome::Completed);
+        assert_eq!(end.result, Some(json!({"summary": "ok"})));
+        assert_eq!((end.session.as_deref(), end.model.as_deref(), end.last_seq), (Some("s-1"), Some("m"), Some(7)));
+        assert_eq!(end.outputs.as_deref(), Some(OUTPUTS));
+        assert_eq!(end.usage.unwrap().cache_write_tokens, 4);
+        assert_eq!((end.reason, end.log_tail, end.code), (None, None, None));
+
+        let without = decide(&exited(0), files(Some(runner("completed", 0)), None), None, OUTPUTS);
+        assert_eq!((without.outcome, without.result), (RunOutcome::Completed, None), "no schema: no result read");
+    }
+
+    /// Scenario: A result the agent changed.
+    #[test]
+    fn a_result_the_agent_changed_is_invalid_output() {
+        let completed = || Some(runner("completed", 0));
+        let big = format!(r#"{{"summary": "{}"}}"#, "a".repeat(MAX_RESULT_BYTES));
+        let deep = format!("{}{}", "[".repeat(40), "]".repeat(40));
+        let cases: [(&[u8], &str); 5] = [
+            (br#"{"summary": 7}"#, "does not match the output schema"),
+            (br#"{"summary": "a\u0000b"}"#, "NUL"),
+            (big.as_bytes(), "over 65536"),
+            (deep.as_bytes(), "inside each other"),
+            (b"{", "not JSON"),
+        ];
+        for (result, why) in cases {
+            let end = decide(&exited(0), files(completed(), Some(result)), Some(&schema()), OUTPUTS);
+            assert_eq!(end.outcome, RunOutcome::InvalidOutput, "{why}");
+            assert!(end.message.as_deref().unwrap().contains(why), "{:?} has {why}", end.message);
+            assert_eq!(end.result, None);
+            serde_json::to_vec(&end).unwrap();
+        }
+        let missing = decide(&exited(0), files(completed(), None), Some(&schema()), OUTPUTS);
+        assert_eq!(missing.outcome, RunOutcome::InvalidOutput);
+        let runner = decide(&exited(4), files(Some(runner("invalidOutput", 4)), None), Some(&schema()), OUTPUTS);
+        assert_eq!(runner.outcome, RunOutcome::InvalidOutput, "the runner's own check");
+    }
+
+    /// Scenario: Ends of the container.
+    #[test]
+    fn the_containers_end_decides_first() {
+        let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
+        let end = decide(&not_started, Ok(Files::default()), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::NotStarted, Some(EndReason::Container)));
+        assert_eq!((end.kind, end.message.as_deref(), end.outputs), (Some(FailureKind::NotStarted), Some("why"), None));
+
+        let oom = container(ContainerOutcome::Failed, Some(137), Some(FailureKind::OutOfMemory));
+        let end = decide(&oom, files(Some(runner("completed", 0)), None), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::Container)));
+        assert_eq!(
+            (end.kind, end.code, end.log_tail.as_deref()),
+            (Some(FailureKind::OutOfMemory), Some(137), Some("the tail\n"))
+        );
+
+        let timed_out = container(ContainerOutcome::TimedOut, Some(5), None);
+        let end = decide(&timed_out, files(Some(runner("stopped", 5)), None), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::TimedOut, None));
+        assert_eq!(end.last_seq, Some(7), "the usage of a run that started");
+
+        let stopped = container(ContainerOutcome::Stopped, Some(143), None);
+        assert_eq!(decide(&stopped, Ok(Files::default()), None, OUTPUTS).outcome, RunOutcome::Stopped);
+        let runner_stopped = decide(&exited(5), files(Some(runner("stopped", 5)), None), None, OUTPUTS);
+        assert_eq!(runner_stopped.outcome, RunOutcome::Stopped);
+
+        let program = json!({"outcome": "programFailed", "exitCode": 1, "message": "the program exited with code 1"});
+        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::ProgramFailed)));
+        assert_eq!((end.code, end.message.as_deref()), (Some(3), Some("the program exited with code 1")));
+        for (outcome, code, why) in [("badInput", 2, EndReason::BadInput), ("runnerFailed", 6, EndReason::RunnerFailed)]
+        {
+            let end = decide(&exited(code), files(Some(runner(outcome, code)), None), None, OUTPUTS);
+            assert_eq!(reason(&end), (RunOutcome::Failed, Some(why)));
+        }
+    }
+
+    /// Scenario: No end file.
+    #[test]
+    fn no_end_file_is_failed_with_the_code_and_the_log_tail() {
+        let end = decide(&exited(6), Ok(Files::default()), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::NoEndFile)));
+        assert_eq!((end.code, end.log_tail.as_deref()), (Some(6), Some("the tail\n")));
+        let garbage = Files { end: Some(b"not json".to_vec()), result: None };
+        assert_eq!(decide(&exited(0), Ok(garbage), None, OUTPUTS).reason, Some(EndReason::NoEndFile));
+    }
+
+    /// Scenario: An end file the agent wrote.
+    #[test]
+    fn an_end_file_whose_code_is_not_the_containers_is_a_mismatch() {
+        let end = decide(&exited(6), files(Some(runner("completed", 0)), Some(b"{}")), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::EndMismatch)));
+        assert!(end.message.unwrap().contains("exit code is 6"));
+    }
+
+    #[test]
+    fn a_store_error_is_failed_outputs_for_an_exited_container() {
+        let end = decide(&exited(0), Err("down".into()), None, OUTPUTS);
+        assert_eq!(reason(&end), (RunOutcome::Failed, Some(EndReason::Outputs)));
+        assert_eq!(end.outputs.as_deref(), Some(OUTPUTS), "the files stay for the caller");
+    }
+
+    #[test]
+    fn texts_from_the_end_file_lose_nul_and_are_cut() {
+        let long = format!("a\0{}", "é".repeat(1000));
+        let program = json!({"outcome": "programFailed", "exitCode": 1, "message": long, "session": "s\0"});
+        let end = decide(&exited(3), files(Some(program), None), None, OUTPUTS);
+        let message = end.message.unwrap();
+        assert!(
+            !message.contains('\0') && message.len() <= MAX_TEXT_BYTES && message.len() > 1000,
+            "{}",
+            message.len()
+        );
+        assert_eq!(end.session.as_deref(), Some("s"));
+    }
+}

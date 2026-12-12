@@ -1,0 +1,1072 @@
+{
+  "baseVersion": 1,
+  "messages": {
+    "Cancel": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Stops a running run's main code, without running flow code: in its turn's one commit it cancels the armed\n`Continue`, marks the run cancelling and arms a cleanup `Continue` with the flow's retry policy and its own\ncorrelation id, keeping the input, the journal and the replies; a cancelling, done, cancelled or failed run\nignores it, writing nothing. It waits for the turn before it in the mailbox and does not undo effects already\nmade; the cleanup, [`Flow::on_cancel`], runs in later turns and marks the run cancelled when it succeeds.\nSending it only queues it: read the run's status to learn that it was cancelled.",
+      "properties": {},
+      "title": "Cancel",
+      "type": "object"
+    },
+    "Continue": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Starts or recovers a running or cancelling run; a done, cancelled or failed run ignores it, unless it has a saved\nroute whose outcome is not sent yet: then it sends the outcome (ADR 0081). Sent by a host, it\ncancels the armed continuation and arms a fresh one with the flow's retry policy, without running flow code; the\narmed one replays the flow, or its cleanup once the run is cancelling, and executes its next step.",
+      "properties": {},
+      "title": "Continue",
+      "type": "object"
+    },
+    "Remove": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Removes the ended run (ADR 0101): the run sends it to itself at [`FlowState::removes_at`], once its caller has\nits outcome, when its flow has a [`Flow::keep`]. When `removes_at` is set and the turn's time is at or after it,\nit stops the run ([`Turn::stop`]) with its descendants and their mailboxes, without their cleanup, and their\nwatchers get `Stopped`; otherwise, on a running or cancelling run, before its time, or on a run that never armed\none, it changes nothing. A host or a worker of 0.34 or earlier does not know it: upgrade them all first.",
+      "properties": {},
+      "title": "Remove",
+      "type": "object"
+    },
+    "Reply": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it.",
+      "properties": {
+        "request": {
+          "description": "The id of the request's message, saved with its send entry.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "value": {
+          "description": "The reply's JSON, `null` included; required, so a missing value is not `null`."
+        }
+      },
+      "required": [
+        "request",
+        "value"
+      ],
+      "title": "Reply",
+      "type": "object"
+    },
+    "Start": {
+      "$defs": {
+        "ReplyRoute": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ReplyTo"
+            },
+            {
+              "properties": {
+                "actor": {
+                  "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+                  "type": "string"
+                },
+                "correlation": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "actor"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Starts the run as a host `Continue` does, and asks for its [`FlowOutcome`] through `reply` once it ends (ADR\n0081); build it with [`FlowMsg::start`], or from a flow with [`Step::request_flow`]. A run has one caller: it\nsaves the first route, an actor route without a correlation id with this message's, and a later `Start` with\nthe same route changes nothing but the restart, while one with another route fails for good. On a running or\ncancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run\nwithout a saved route it saves the route and sends the outcome in its own turn. A host or a worker of 0.26 or\nearlier refuses it: upgrade them all before sending it.",
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ReplyRoute",
+          "description": "Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type."
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "title": "Start",
+      "type": "object"
+    }
+  },
+  "state": {
+    "$defs": {
+      "Author": {
+        "description": "Who asks for a run, as the host knows them: an id and the groups the policy reads.",
+        "properties": {
+          "groups": {
+            "default": [],
+            "description": "The author's groups.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "id": {
+            "description": "The host's id of the author.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Checkout": {
+        "additionalProperties": false,
+        "description": "The Git checkout of a run: a commit from a repository on one of the spec's mounts.",
+        "properties": {
+          "commit": {
+            "description": "The commit: 7 to 64 hex digits.",
+            "type": "string"
+          },
+          "mount": {
+            "description": "The mount that holds the repository, one of the spec's `mounts`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mount",
+          "commit"
+        ],
+        "type": "object"
+      },
+      "CreateKind": {
+        "description": "How a send entry created its target before its message: as an independent actor or as a child of the run.",
+        "oneOf": [
+          {
+            "const": "independent",
+            "description": "Created with no parent, as [`Turn::create_raw`] does: an actor that exists already is left untouched.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Created as a child of the run, as [`Turn::create_child_raw`] does: an actor owned elsewhere rejects the commit.",
+            "type": "string"
+          }
+        ]
+      },
+      "EndReason": {
+        "description": "Why a run did not start or failed, in [`RunEnd::reason`].",
+        "oneOf": [
+          {
+            "const": "policyUnavailable",
+            "description": "`notStarted`: the policy could not answer now; the caller may retry the run.",
+            "type": "string"
+          },
+          {
+            "const": "pool",
+            "description": "`notStarted`: the permit or placement pool gave no permit or place.",
+            "type": "string"
+          },
+          {
+            "const": "noEnd",
+            "description": "`failed`: the container's end did not come within the time limit plus 90 minutes, as when its pinned node died.",
+            "type": "string"
+          },
+          {
+            "const": "noEndFile",
+            "description": "`failed`: `/out/end.json` is missing from the outputs, or is not a runner's end.",
+            "type": "string"
+          },
+          {
+            "const": "endMismatch",
+            "description": "`failed`: `/out/end.json` names an outcome whose exit code is not the container's: the agent wrote it, and the\nrunner did not.",
+            "type": "string"
+          },
+          {
+            "const": "outputs",
+            "description": "`failed`: the output store failed when the run read `/out`, three times.",
+            "type": "string"
+          },
+          {
+            "const": "badInput",
+            "description": "`failed`: the runner refused its input.",
+            "type": "string"
+          },
+          {
+            "const": "programFailed",
+            "description": "`failed`: the agent program failed.",
+            "type": "string"
+          },
+          {
+            "const": "runnerFailed",
+            "description": "`failed`: the runner itself failed.",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "`notStarted` or `failed`: the container was not made, or the runtime ended it; its `kind` says how.",
+            "type": "string"
+          }
+        ]
+      },
+      "FailureKind": {
+        "description": "Why a container ended `failed`, for a host that routes failures: set on every `failed` end since 0.21.0 and on no\nother end. An end saved before has none, also when it failed, as no kind is guessed from its reason.",
+        "oneOf": [
+          {
+            "const": "notStarted",
+            "description": "It never ran: its key, spec, image, start or inputs were refused, or a runtime call it needs is unsupported.",
+            "type": "string"
+          },
+          {
+            "const": "outOfMemory",
+            "description": "The runtime killed it for lack of memory: it reported `Failed` with the reason\n[`OUT_OF_MEMORY`](crate::OUT_OF_MEMORY).",
+            "type": "string"
+          },
+          {
+            "const": "runtimeEnded",
+            "description": "The runtime reported another failure of a started container, such as a dead one or an error of the daemon.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "A started container was gone.",
+            "type": "string"
+          },
+          {
+            "const": "runtimeErrors",
+            "description": "The runtime failed the settings' maximum errors in a row.",
+            "type": "string"
+          }
+        ]
+      },
+      "FlowReply": {
+        "description": "A reply a run kept for a request of one of its send entries.",
+        "properties": {
+          "request": {
+            "description": "The id of the request's message.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "value": {
+            "description": "The reply's JSON, `null` included; required, so a missing value is not `null`."
+          }
+        },
+        "required": [
+          "request",
+          "value"
+        ],
+        "type": "object"
+      },
+      "FlowStatus": {
+        "description": "The phase of a run (ADR 0044): its main code runs while it is running, its cleanup while it is cancelling.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Steps remain, or the flow has not yet returned.",
+            "type": "string"
+          },
+          {
+            "const": "cancelling",
+            "description": "A run that took `Cancel` while running, or whose main code failed for good, and whose cleanup,\n[`Flow::on_cancel`], has not yet succeeded.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The flow returned its output after replaying every saved entry; the run keeps its state, the output included,\nuntil it is deleted or removes itself ([`Flow::keep`]), and ignores `Continue`, `Reply` and `Cancel`, except to\nsend its outcome to a caller.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "A run ended by `Cancel` whose cleanup succeeded; it keeps its state until it is deleted or removes itself, and\nignores `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores\n`Continue`, `Reply` and `Cancel`, except to send its outcome to a caller: a new job needs a new run key.",
+            "type": "string"
+          }
+        ]
+      },
+      "HarnessSpec": {
+        "description": "The agent program of a run, by `kind`; the names of `cicada-sandbox`'s harnesses.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Claude Code.",
+            "properties": {
+              "kind": {
+                "const": "claudeCode",
+                "type": "string"
+              },
+              "maxTurns": {
+                "description": "The most turns, or no limit of its own.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model, or Claude Code's own default.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A plain command.",
+            "properties": {
+              "argv": {
+                "description": "The program and its arguments; not empty.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "command",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "argv"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "JournalEntry": {
+        "description": "One saved entry of a journal.",
+        "oneOf": [
+          {
+            "description": "The saved result of a step.",
+            "properties": {
+              "at": {
+                "description": "The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);\nabsent: none, as on an entry saved before 0.32.0.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The step id: 1 through 100 characters of `A-Za-z0-9._~-:`, unique in its journal.",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~:-]+$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "step",
+                "type": "string"
+              },
+              "result": {
+                "description": "The JSON result of its closure, `null` included."
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A durable sleep of [`Step::sleep`] until a store time: the flow goes on in the first turn at or after it.",
+            "properties": {
+              "at": {
+                "description": "The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);\nabsent: none, as on an entry saved before 0.32.0.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The sleep id, from the same namespace as the step ids.",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~:-]+$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "sleep",
+                "type": "string"
+              },
+              "until": {
+                "description": "When the sleep ends; at most `MAX_INSTANT`.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "until"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A message of [`Step::send`], enqueued in the commit that saved this entry, after the create of its target if\nany. Neither the message nor the initial state is saved.",
+            "properties": {
+              "at": {
+                "description": "The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);\nabsent: none, as on an entry saved before 0.32.0.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "create": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CreateKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the target was created in the same commit; absent or null: not created."
+              },
+              "id": {
+                "description": "The send id, from the same namespace as the step ids.",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~:-]+$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "send",
+                "type": "string"
+              },
+              "message": {
+                "description": "The id of the message; unique among the sends of both journals.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "reply": {
+                "default": false,
+                "description": "Whether the message is a request of [`Step::request`] that a reply answers; absent: false.",
+                "type": "boolean"
+              },
+              "to": {
+                "description": "Where the message went.",
+                "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "to",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A wait for the replies of earlier requests: one request, or a join of several or of mode first, without or\nwith a deadline. Its saved selection, not the replies kept later, is what replay returns.",
+            "properties": {
+              "at": {
+                "description": "The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);\nabsent: none, as on an entry saved before 0.32.0.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The wait id, from the same namespace as the step ids.",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~:-]+$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "wait",
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/$defs/WaitMode",
+                "description": "Every reply or the first one."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WaitOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How it ended; absent or null: it is open."
+              },
+              "received": {
+                "default": [],
+                "description": "The requests whose replies it selected, in the order of `requests`; absent: none. At most 100.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              "requests": {
+                "description": "The message ids of the requests it waits for: 1 through 100, unique.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              "until": {
+                "description": "Its deadline; absent or null: none. At most `MAX_INSTANT`.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "requests",
+              "mode"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PartialLimits": {
+        "additionalProperties": false,
+        "description": "Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.",
+        "properties": {
+          "cpuMillis": {
+            "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memoryBytes": {
+            "description": "Memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outputBytes": {
+            "description": "The most bytes of outputs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "time": {
+            "description": "The longest the run may take.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Refusal": {
+        "description": "A spec's refusal: the rule it breaks, a short dotted name a host can match, and a message that names the item.\n\nThe ready-made rules, stable, in the order the checks run. The spec's own check ([`RunSpec::check`]):\n\n| Rule | Refuses |\n| --- | --- |\n| `spec.size` | a spec whose JSON is over 256 KiB, all of it |\n| `spec.text` | a NUL character in any string or key |\n| `spec.depth` | more than 32 arrays and objects inside each other |\n| `input.name` | an input name that is not 1 to 100 letters, digits, `.`, `_` or `-`, starting with a letter or digit |\n| `input.reserved` | an input named `run.json`, `instructions` or `skills`, the runner's own in `/in` |\n| `instruction.name` | an instruction name that is not such a name, or does not end in `.md` |\n| `skill.name` | a skill name that is not such a name |\n| `skill.path` | a skill file whose path is not 1 to 4 such names joined by `/`, a file that is a folder of another (`a` and `a/b`), or a skill without `SKILL.md` |\n| `harness.argv` | a command with an empty `argv` |\n| `checkout.commit` | a commit that is not 7 to 64 hex digits |\n| `checkout.mount` | a checkout on a mount the spec does not list |\n| `schema.invalid` | an output schema that does not compile (draft 2020-12) |\n\nThen the [`Catalog`](crate::Catalog)'s:\n\n| Rule | Refuses |\n| --- | --- |\n| `image.unknown` | an image the catalog does not list |\n| `mount.unknown` | a mount the catalog does not list |\n| `limits.time` | a time over the author's maximum, or zero |\n| `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |\n| `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |\n| `limits.output` | `outputBytes` over the author's maximum, or zero |",
+        "properties": {
+          "message": {
+            "description": "What breaks it, naming the item.",
+            "type": "string"
+          },
+          "rule": {
+            "description": "The rule, such as `image.unknown`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ReplyRoute": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ReplyTo"
+          },
+          {
+            "properties": {
+              "actor": {
+                "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+                "type": "string"
+              },
+              "correlation": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "actor"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ReplyTo": {
+        "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+        "properties": {
+          "request": {
+            "description": "The id of the request's message.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "description": "The run that waits for the reply.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "request"
+        ],
+        "type": "object"
+      },
+      "RunEnd": {
+        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
+        "properties": {
+          "code": {
+            "description": "The container's exit code, when it has one.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the container failed, when it did."
+          },
+          "lastSeq": {
+            "description": "The `seq` of the last event in `/out/transcript.jsonl`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "logTail": {
+            "description": "The tail of the container's output, as its end keeps it; for `notStarted` and `failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "What went wrong, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The model the program used.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/$defs/RunOutcome",
+            "description": "How the run ended."
+          },
+          "outputs": {
+            "description": "The output store's key of the run's `/out`: its container's name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EndReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the run did not start or failed; only `notStarted` and `failed`."
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Refusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rule the spec breaks; only `refused`."
+          },
+          "result": {
+            "description": "The result, checked on the node against the spec's output schema; only `completed`, and only with a schema."
+          },
+          "session": {
+            "description": "The agent program's session id; its file is `/out/session/<session>.jsonl` in the outputs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run's usage, when the program reported it."
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "RunOutcome": {
+        "description": "How an agent run ended.",
+        "oneOf": [
+          {
+            "const": "completed",
+            "description": "The program exited 0 and, with an output schema, wrote a result that matches it.",
+            "type": "string"
+          },
+          {
+            "const": "refused",
+            "description": "The policy refused the spec; nothing ran.",
+            "type": "string"
+          },
+          {
+            "const": "notStarted",
+            "description": "The run did not start: the policy could not answer, a pool gave no permit or place, or the container was not\nmade.",
+            "type": "string"
+          },
+          {
+            "const": "timedOut",
+            "description": "The container ran past the run's time limit and was stopped.",
+            "type": "string"
+          },
+          {
+            "const": "invalidOutput",
+            "description": "With an output schema, the result is missing, not JSON, or does not match it, by the runner's check or the\nnode's.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The run failed; its `reason` says where.",
+            "type": "string"
+          },
+          {
+            "const": "stopped",
+            "description": "The container was stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "RunRequest": {
+        "description": "The input of an agent run: the spec and its author, whom the policy checks it for.",
+        "properties": {
+          "author": {
+            "$ref": "#/$defs/Author",
+            "description": "Who asks for the run."
+          },
+          "spec": {
+            "$ref": "#/$defs/RunSpec",
+            "description": "The spec."
+          }
+        },
+        "required": [
+          "spec",
+          "author"
+        ],
+        "type": "object"
+      },
+      "RunSpec": {
+        "additionalProperties": false,
+        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
+        "properties": {
+          "checkout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Checkout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Git commit to check out from one of the mounts."
+          },
+          "harness": {
+            "$ref": "#/$defs/HarnessSpec",
+            "description": "The agent program that runs."
+          },
+          "image": {
+            "description": "The image, by its name in the catalog.",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Input files in `/in` by name, each its text. Binary inputs come by reference, later.",
+            "type": "object"
+          },
+          "instructions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Instruction files by name (`AGENTS.md`), each its text; a name ends in `.md`.",
+            "type": "object"
+          },
+          "limits": {
+            "$ref": "#/$defs/PartialLimits",
+            "description": "The limits the author asks for; an unset one takes the policy's default."
+          },
+          "mounts": {
+            "description": "The mounts, by their names in the catalog; each is mounted read-only.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputSchema": {
+            "description": "The JSON Schema (draft 2020-12) the run's result must match."
+          },
+          "prompt": {
+            "description": "The prompt, given to the program on stdin.",
+            "type": "string"
+          },
+          "skills": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "harness",
+          "image",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "Usage": {
+        "description": "The usage of a run, as the agent program reported it.",
+        "properties": {
+          "cacheReadTokens": {
+            "description": "Input tokens read from the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheWriteTokens": {
+            "description": "Input tokens written to the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "costUsd": {
+            "description": "The cost in US dollars, only when the program reports one.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "inputTokens": {
+            "description": "Input tokens that were not read from or written to the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "description": "Output tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
+          "cacheWriteTokens"
+        ],
+        "type": "object"
+      },
+      "WaitMode": {
+        "description": "Whether a wait needs every listed reply or the first one.",
+        "oneOf": [
+          {
+            "const": "all",
+            "description": "Every request's reply.",
+            "type": "string"
+          },
+          {
+            "const": "first",
+            "description": "The first accepted reply of any request.",
+            "type": "string"
+          }
+        ]
+      },
+      "WaitOutcome": {
+        "description": "How a wait ended.",
+        "oneOf": [
+          {
+            "const": "received",
+            "description": "The replies it needed arrived.",
+            "type": "string"
+          },
+          {
+            "const": "timedOut",
+            "description": "Its deadline passed first.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The state of a run: its input, the journal of saved results, its status, the id of its armed `Continue`, the\nreplies it kept, the journal of its cleanup, how it ended: the output `O` of a done run, or the reason of a failed\none, and the caller's reply route with whether the outcome was sent.\n\nOn the wire: `{\"input\":{\"user\":\"u1\"},\"journal\":[{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\"}],\n\"status\":\"running\",\"armed\":\"m1\",\"replies\":[],\"cleanup\":[]}`; `journal`, `status`, `armed`, `replies` and `cleanup`\ndefault to empty, running, null, empty and empty, so a state of an earlier release decodes. `output` and `failure`\nare written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of\none cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are\nwritten only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome\nwas sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,\nwhen an ended run removes itself, is written only when set (ADR 0101). Each entry of both journals holds `at`, the\nstore time of the turn that saved it, or that closed it for a wait, such as\n`{\"kind\":\"step\",\"id\":\"account\",\"result\":\"a1\",\"at\":\"2026-12-08T10:00:00Z\"}`; it is written only when set, and an\nentry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A\ndecoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and\ndeadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name\nearlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,\nonly a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run\nwith a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only\nan ended run has a removal time. The schema describes field types, presence, lengths, patterns and names; the checks\nacross fields are typed checks, not part of it. A journal given at the create is trusted as progress: replay checks\nits order and result types against the flow's code, not whether its effects happened.",
+    "properties": {
+      "armed": {
+        "description": "The id of the armed `Continue`; absent or null when none is armed, and on a done, cancelled or failed run\nunless its outcome is still to be sent.",
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "cleanup": {
+        "default": [],
+        "description": "The cleanup's entries, with ids of their own; at most 1000; absent: none.",
+        "items": {
+          "$ref": "#/$defs/JournalEntry"
+        },
+        "maxItems": 1000,
+        "type": "array"
+      },
+      "failure": {
+        "description": "Why a failed run failed, or a cancelling one's main code: at most 1000 characters; absent on every other run.",
+        "maxLength": 1000,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "input": {
+        "$ref": "#/$defs/RunRequest",
+        "description": "The input of the run."
+      },
+      "journal": {
+        "default": [],
+        "description": "The saved entries, in the order the flow reached them; at most 1000, with unique ids; absent: none.",
+        "items": {
+          "$ref": "#/$defs/JournalEntry"
+        },
+        "maxItems": 1000,
+        "type": "array"
+      },
+      "output": {
+        "$ref": "#/$defs/RunEnd",
+        "description": "The output of a done run, `null` included; absent on every other run, and read as `null` on a done one."
+      },
+      "removesAt": {
+        "description": "When the ended run removes itself; absent or null: never, and always on a running or cancelling run.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "replied": {
+        "default": false,
+        "description": "Whether the outcome was sent, only with a `reply`; absent: false.",
+        "type": "boolean"
+      },
+      "replies": {
+        "default": [],
+        "description": "The replies kept for requests, one per request; at most 2000; absent: none.",
+        "items": {
+          "$ref": "#/$defs/FlowReply"
+        },
+        "maxItems": 2000,
+        "type": "array"
+      },
+      "reply": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReplyRoute"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the outcome goes once the run ends: the route of the first `Start`; absent or null: none."
+      },
+      "rerun": {
+        "default": false,
+        "description": "Whether the next new step may have run before without a commit; absent: false.",
+        "type": "boolean"
+      },
+      "status": {
+        "$ref": "#/$defs/FlowStatus",
+        "default": "running",
+        "description": "Running, cancelling, done, cancelled or failed; absent: running."
+      }
+    },
+    "required": [
+      "input"
+    ],
+    "title": "FlowState",
+    "type": "object"
+  },
+  "type": "test.agent-run"
+}

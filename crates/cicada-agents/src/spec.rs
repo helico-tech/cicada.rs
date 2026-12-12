@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -36,7 +37,7 @@ const QUOTED_CHARS: usize = 100;
 /// .unwrap();
 /// assert!(spec.check().is_ok());
 /// ```
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RunSpec {
@@ -70,7 +71,7 @@ pub struct RunSpec {
 }
 
 /// The agent program of a run, by `kind`; the names of `cicada-sandbox`'s harnesses.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum HarnessSpec {
@@ -91,7 +92,7 @@ pub enum HarnessSpec {
 }
 
 /// The Git checkout of a run: a commit from a repository on one of the spec's mounts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Checkout {
@@ -109,12 +110,13 @@ impl Checkout {
 }
 
 /// Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PartialLimits {
     /// The longest the run may take.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "cicada::time::serde_duration::option")]
+    #[schemars(with = "Option<String>")]
     pub time: Option<Duration>,
     /// CPU in thousandths of a core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,7 +208,9 @@ impl RunSpec {
             }
         }
         if let Some(schema) = &self.output_schema {
-            compile(schema).map_err(|why| Refusal::new("schema.invalid", format!("the output schema: {why}")))?;
+            compile(schema)
+                .map(|_| ())
+                .map_err(|why| Refusal::new("schema.invalid", format!("the output schema: {why}")))?;
         }
         Ok(())
     }
@@ -214,6 +218,21 @@ impl RunSpec {
 
 /// Checks every string and key for a NUL character (`spec.text`), then the nesting (`spec.depth`), without recursion.
 fn walk(json: &Value) -> Result<(), Refusal> {
+    let Some(deepest) = depth_without_nul(json) else {
+        return Err(Refusal::new("spec.text", "a string or key of the spec holds a NUL character"));
+    };
+    if deepest > MAX_SPEC_DEPTH {
+        return Err(Refusal::new(
+            "spec.depth",
+            format!("the spec has {deepest} arrays and objects inside each other, over {MAX_SPEC_DEPTH}"),
+        ));
+    }
+    Ok(())
+}
+
+/// The most arrays and objects inside each other in `json`, itself included; `None` when a string or key holds a NUL
+/// character. Without recursion.
+pub(crate) fn depth_without_nul(json: &Value) -> Option<usize> {
     let mut deepest = 0;
     let mut stack = vec![(json, 0usize)];
     while let Some((value, depth)) = stack.pop() {
@@ -230,17 +249,11 @@ fn walk(json: &Value) -> Result<(), Refusal> {
             _ => (false, depth),
         };
         if nul {
-            return Err(Refusal::new("spec.text", "a string or key of the spec holds a NUL character"));
+            return None;
         }
         deepest = deepest.max(depth);
     }
-    if deepest > MAX_SPEC_DEPTH {
-        return Err(Refusal::new(
-            "spec.depth",
-            format!("the spec has {deepest} arrays and objects inside each other, over {MAX_SPEC_DEPTH}"),
-        ));
-    }
-    Ok(())
+    Some(deepest)
 }
 
 /// Whether `name` is a name: a letter or digit, then up to 99 letters, digits, `.`, `_` or `-`.
@@ -284,13 +297,18 @@ fn check_skill(name: &str, files: &BTreeMap<String, String>) -> Result<(), Refus
 }
 
 /// Compiles `schema` as `cicada-axum`'s check does: draft 2020-12, no format asserted, nothing loaded from outside it.
-fn compile(schema: &Value) -> Result<(), String> {
+pub(crate) fn compile(schema: &Value) -> Result<jsonschema::Validator, String> {
     let options = jsonschema::options()
         .with_draft(jsonschema::Draft::Draft202012)
         .should_validate_formats(false)
         .with_retriever(NoRetriever);
     // One line: a reason may hold line breaks.
-    options.build(schema).map(|_| ()).map_err(|e| e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+    options.build(schema).map_err(|e| one_line(&e.to_string()))
+}
+
+/// `text` on one line, its whitespace runs as one space.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A retriever that refuses every address: the check loads nothing outside the schema.

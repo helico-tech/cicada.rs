@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::spec::RunSpec;
@@ -74,7 +75,7 @@ impl From<Refusal> for PolicyError {
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Refusal {
@@ -100,7 +101,7 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// Who asks for a run, as the host knows them: an id and the groups the policy reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Author {
@@ -120,7 +121,7 @@ impl Author {
 
 /// A spec resolved by the policy: what the run needs, and nothing an author typed in a path. The spec stays the
 /// source of the prompt, the files and the output schema.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Resolved {
@@ -144,7 +145,7 @@ impl Resolved {
 }
 
 /// The resolved image: its reference and when to pull it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ResolvedImage {
@@ -162,7 +163,7 @@ impl ResolvedImage {
 }
 
 /// When to pull an image.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum Pull {
@@ -176,7 +177,7 @@ pub enum Pull {
 }
 
 /// What a mount's source is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum MountKind {
@@ -187,7 +188,7 @@ pub enum MountKind {
 }
 
 /// A resolved mount.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ResolvedMount {
@@ -211,7 +212,7 @@ impl ResolvedMount {
 }
 
 /// A resolved checkout: the commit, from the repository at a mount's target.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ResolvedCheckout {
@@ -229,12 +230,13 @@ impl ResolvedCheckout {
 }
 
 /// Limits with every one set: a resolved run's, or the default and the maximum of a catalog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Limits {
     /// The longest the run may take.
     #[serde(with = "cicada::time::serde_duration")]
+    #[schemars(with = "String")]
     pub time: Duration,
     /// CPU in thousandths of a core.
     pub cpu_millis: u64,

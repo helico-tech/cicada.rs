@@ -1,0 +1,168 @@
+//! The agent container: a container job whose actors each run one agent container on no network, [`AgentContainer`].
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::path::Path;
+use std::time::Duration;
+
+use cicada::prelude::JsonSchema;
+use cicada_containers::{
+    ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, Mount, MountKind as ContainerMountKind, Networking,
+    Outputs, PullPolicy,
+};
+use cicada_sandbox::{HarnessSpec as SandboxHarness, RunFile};
+use serde::{Deserialize, Serialize};
+
+use crate::policy::{MountKind, Pull, Resolved};
+use crate::run::{AGENTS_VERSION, Runs};
+use crate::spec::{HarnessSpec, RunSpec};
+
+/// The most processes and threads in an agent container.
+pub const PIDS_LIMIT: u64 = 512;
+
+/// The longest turn of an agent container's actor: 35 minutes, for the pull of a large image in its create step.
+pub const CONTAINER_MAX_TURN: Duration = Duration::from_secs(35 * 60);
+
+/// The most entries of an agent container's `/out` that its copy keeps.
+const OUTPUT_FILES: u32 = 1000;
+
+/// What one agent container runs: the run's spec and what the policy resolved it into. It is the request of
+/// [`AgentContainer`], kept in the container actor's state, from which each create builds the container.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ContainerRequest {
+    /// The run's spec: the harness, the prompt, the files and the output schema.
+    pub spec: RunSpec,
+    /// The policy's answer for it: the image, the mounts, the checkout and the limits.
+    pub resolved: Resolved,
+}
+
+impl ContainerRequest {
+    /// The container of `spec`, resolved as `resolved`.
+    pub fn new(spec: RunSpec, resolved: Resolved) -> Self {
+        ContainerRequest { spec, resolved }
+    }
+}
+
+/// The container job of the agent runs `R`, under `R::CONTAINER_TYPE` (ADR 0097): each actor runs one agent container,
+/// a child of its run, built from a [`ContainerRequest`]. A host gets its actor type from
+/// [`AgentRuns::containers`](crate::AgentRuns::containers).
+///
+/// The container has the resolved image, pulled as the policy says; no network; each mount read-only at its target,
+/// whatever its `readOnly` says, and a `bind` mount whose source is not an absolute path refused, so the container
+/// ends `failed` as `notStarted`; the limits' CPU and memory, and their time as its timeout; all capabilities dropped,
+/// `no_new_privileges`, at most [`PIDS_LIMIT`] processes, and no init process, as the runner is process 1. The image
+/// owns its command, `/work` and `/out`.
+///
+/// Its inputs, written before it starts: `/in/run.json`, a [`RunFile`] of format 1 whose checkout clones from its
+/// mount's target; `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its
+/// outputs: `/out`, copied into the host's output store at its end, at most 1000 entries and the limits' `outputBytes`
+/// bytes. The copy keeps Docker's archive order and stops at its limits, so a large `/out` can lose `end.json`. A
+/// read-only root comes with `container-runsc`.
+///
+/// Its version is `R::VERSION` plus [`AGENTS_VERSION`]; one turn may take [`CONTAINER_MAX_TURN`].
+pub struct AgentContainer<R> {
+    runs: PhantomData<fn() -> R>,
+}
+
+impl<R> AgentContainer<R> {
+    /// The job of the runs `R`.
+    pub fn new() -> Self {
+        AgentContainer { runs: PhantomData }
+    }
+}
+
+impl<R> Default for AgentContainer<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R: Runs> fmt::Debug for AgentContainer<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AgentContainer").field(&R::CONTAINER_TYPE).finish()
+    }
+}
+
+impl<R: Runs> ContainerJob for AgentContainer<R> {
+    const TYPE: &'static str = R::CONTAINER_TYPE;
+    const VERSION: u32 = R::VERSION + AGENTS_VERSION;
+    const MAX_TURN: Option<Duration> = Some(CONTAINER_MAX_TURN);
+    type Request = ContainerRequest;
+
+    fn spec(&self, name: &str, request: &ContainerRequest) -> Result<ContainerSpec, String> {
+        let resolved = &request.resolved;
+        let mut spec = ContainerSpec::new(name, &resolved.image.reference);
+        spec.pull = match resolved.image.pull {
+            Pull::IfMissing => PullPolicy::IfMissing,
+            Pull::Never => PullPolicy::Never,
+            Pull::Always => PullPolicy::Always,
+        };
+        spec.network = Networking::None;
+        for mount in &resolved.mounts {
+            let kind = match mount.kind {
+                MountKind::Volume => ContainerMountKind::Volume,
+                MountKind::Bind if Path::new(&mount.source).is_absolute() => ContainerMountKind::Bind,
+                MountKind::Bind => {
+                    return Err(format!(
+                        "the bind mount {:?} has the source {:?}, which is not an absolute path",
+                        mount.name, mount.source
+                    ));
+                }
+            };
+            let mut read_only = Mount::new(kind, &mount.source, &mount.target);
+            read_only.read_only = true;
+            spec.mounts.push(read_only);
+        }
+        spec.cpu_millis = Some(resolved.limits.cpu_millis);
+        spec.memory_bytes = Some(resolved.limits.memory_bytes);
+        spec.drop_all_capabilities = true;
+        spec.no_new_privileges = true;
+        spec.pids_limit = Some(PIDS_LIMIT);
+        spec.init = false;
+        Ok(spec)
+    }
+
+    fn timeout(&self, request: &ContainerRequest, _settings: Option<Duration>) -> Option<Duration> {
+        Some(request.resolved.limits.time)
+    }
+
+    fn inputs(&self, _name: &str, request: &ContainerRequest) -> Result<Inputs, String> {
+        let spec = &request.spec;
+        let harness = match &spec.harness {
+            HarnessSpec::ClaudeCode { model, max_turns } => {
+                SandboxHarness::ClaudeCode { model: model.clone(), max_turns: *max_turns }
+            }
+            HarnessSpec::Command { argv } => SandboxHarness::Command { argv: argv.clone() },
+        };
+        let mut run_file = RunFile::new(harness, &spec.prompt);
+        if let Some(checkout) = &request.resolved.checkout {
+            run_file = run_file.checkout(&checkout.target, &checkout.commit);
+        }
+        if let Some(schema) = &spec.output_schema {
+            run_file = run_file.output_schema(schema.clone());
+        }
+        let run_json = serde_json::to_vec(&run_file).map_err(|e| format!("run.json does not encode: {e}"))?;
+        let mut inputs = Inputs::default();
+        inputs.files.push(CopyFile::new("/in/run.json", run_json));
+        for (name, text) in &spec.instructions {
+            inputs.files.push(CopyFile::new(format!("/in/instructions/{name}"), text.as_bytes()));
+        }
+        for (skill, files) in &spec.skills {
+            for (path, text) in files {
+                inputs.files.push(CopyFile::new(format!("/in/skills/{skill}/{path}"), text.as_bytes()));
+            }
+        }
+        for (name, text) in &spec.inputs {
+            inputs.files.push(CopyFile::new(format!("/in/{name}"), text.as_bytes()));
+        }
+        Ok(inputs)
+    }
+
+    fn outputs(&self, request: &ContainerRequest) -> Option<Outputs> {
+        let mut outputs = Outputs::new("/out");
+        outputs.limits = CopyLimits::new(OUTPUT_FILES, request.resolved.limits.output_bytes);
+        Some(outputs)
+    }
+}

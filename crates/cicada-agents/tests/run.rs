@@ -1,0 +1,608 @@
+//! The run and its agent container (`specs/agent-run`), on virtual time with the fake runtime and the in-memory output
+//! store: the container's spec and inputs, the main path, the pools and the cancel; and the contracts of a test host's
+//! two types in `tests/contracts`.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cicada::actor::contract_of;
+use cicada::prelude::*;
+use cicada::runtime::ActorSystem;
+use cicada_actors::{
+    FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsState, Placement, PlacementActor,
+    PlacementMsg, PlacementState,
+};
+use cicada_agents::{
+    AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, EndReason, PolicyError,
+    Resolved, RunEnd, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
+};
+use cicada_containers::{
+    Call, Container, ContainerActor, ContainerRuntime, ContainerSettings, ContainerState, ContainerStatus, CopyFile,
+    FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind, Networking, OutputError, OutputErrorKind,
+    OutputStore, Phase, PullPolicy, StoredFile, StoredLine,
+};
+use cicada_sandbox::{HarnessSpec, RunFile};
+use cicada_test::TestActors;
+use serde_json::{Value, json};
+
+const MIB: u64 = 1024 * 1024;
+const PREFIX: &str = "agent-";
+
+/// The test host's runs.
+struct TestRuns;
+
+impl Runs for TestRuns {
+    const TYPE: &'static str = "test.agent-run";
+    const CONTAINER_TYPE: &'static str = "test.agent-container";
+}
+
+type Run = AgentRun<TestRuns>;
+type Job = AgentContainer<TestRuns>;
+type RunState = FlowState<RunRequest, RunEnd>;
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn catalog() -> Arc<Catalog> {
+    let config = json!({
+        "images": {"node-agent": {"reference": "registry.example.com/agents/node:1", "pull": "never"}},
+        "mounts": {
+            "mirror": {"kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror"},
+            "host": {"kind": "bind", "source": "relative/dir", "target": "/mnt/host"}
+        },
+        "limits": {
+            "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
+            "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
+        }
+    });
+    Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
+}
+
+fn schema() -> Value {
+    json!({"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}})
+}
+
+/// A command run with an output schema, and `extra` fields.
+fn spec(extra: Value) -> RunSpec {
+    let mut json = json!({"harness": {"kind": "command", "argv": ["sh", "-c", "make test"]}, "image": "node-agent",
+        "prompt": "Run the tests", "outputSchema": schema()});
+    json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(json).unwrap()
+}
+
+fn author() -> Author {
+    Author::new("ann", ["writers"])
+}
+
+/// A policy that cannot answer.
+struct Down;
+
+#[async_trait]
+impl RunPolicy for Down {
+    async fn check(&self, _spec: &RunSpec, _author: &Author) -> Result<Resolved, PolicyError> {
+        Err(PolicyError::Unavailable("the policy store is down".into()))
+    }
+}
+
+/// How a test node hosts the runs.
+struct Host {
+    policy: Arc<dyn RunPolicy>,
+    store: Arc<dyn OutputStore>,
+    pooled: bool,
+}
+
+impl Host {
+    fn new(store: &MemoryOutputStore) -> Self {
+        Host { policy: catalog(), store: Arc::new(store.clone()), pooled: false }
+    }
+
+    fn runs(&self, fake: &FakeRuntime) -> AgentRuns<TestRuns> {
+        let settings = ContainerSettings::new(PREFIX).unwrap();
+        let runs = AgentRuns::new(Arc::clone(&self.policy), Arc::new(fake.clone()), settings, Arc::clone(&self.store));
+        if self.pooled {
+            runs.with_permits(Permits::named("agents")).with_placement(Placement::named("dockers"), ["docker"])
+        } else {
+            runs
+        }
+    }
+
+    /// A node hosting the runs on `fake`, and with pools the pool types and the pools: one permit, and one place on
+    /// this node, labelled `docker`.
+    async fn build(self, fake: &FakeRuntime) -> TestActors {
+        let runs = self.runs(fake);
+        let (flow, containers, pooled) = (runs.flow(), runs.containers(), self.pooled);
+        let test = TestActors::builder()
+            .with(move |node| {
+                let node = node.host(flow).host(containers);
+                if pooled { node.host(PermitsActor).host(PlacementActor) } else { node }
+            })
+            .build()
+            .await
+            .unwrap();
+        if pooled {
+            test.create(&permits(), &PermitsState::new(1, 10).unwrap()).await;
+            test.create(&placement(), &PlacementState::new(secs(3600), 10, 10, 10).unwrap()).await;
+            let here = test.system().node_id().as_str().to_owned();
+            test.send(&placement(), PlacementMsg::offer(here, "i1", ["docker"], 1).unwrap()).await;
+            test.run_until_idle().await;
+        }
+        test
+    }
+}
+
+fn permits() -> Permits {
+    Permits::named("agents")
+}
+
+fn placement() -> Placement {
+    Placement::named("dockers")
+}
+
+fn run(key: &str) -> FlowRun<Run> {
+    FlowRun::named(key)
+}
+
+/// Creates the run `key` of `spec` and runs it until it waits.
+async fn start(test: &TestActors, key: &str, spec: RunSpec) {
+    test.create(&run(key), &FlowRun::<Run>::initial(RunRequest::new(spec, author()))).await;
+    test.send(&run(key), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+}
+
+async fn state(test: &TestActors, key: &str) -> RunState {
+    test.state(&run(key)).await
+}
+
+async fn output(test: &TestActors, key: &str) -> RunEnd {
+    let state = state(test, key).await;
+    assert_eq!(state.status, FlowStatus::Done, "{state:?}");
+    state.output.unwrap()
+}
+
+/// The container id the run `key` saved.
+async fn container_id(test: &TestActors, key: &str) -> String {
+    let setup: Value = state(test, key).await.result("setup").unwrap().unwrap();
+    setup["container"].as_str().unwrap().to_owned()
+}
+
+/// The container's name, its output store's key, of the run `key`.
+async fn name(test: &TestActors, key: &str) -> String {
+    format!("{PREFIX}{}", container_id(test, key).await)
+}
+
+/// The ids of the main journal of the run `key`.
+async fn journal(test: &TestActors, key: &str) -> Vec<String> {
+    state(test, key).await.journal.iter().map(|entry| entry.id().to_owned()).collect()
+}
+
+async fn container(test: &TestActors, key: &str) -> Container<Job> {
+    Container::named(container_id(test, key).await)
+}
+
+/// Gives the container `name` the files `files` of `/out`, ends it with `code` and lets the run finish.
+async fn finish(test: &TestActors, fake: &FakeRuntime, name: &str, code: i64, files: &[(&str, Value)]) {
+    for (path, contents) in files {
+        let bytes = match contents {
+            Value::String(text) => text.clone().into_bytes(),
+            json => json.to_string().into_bytes(),
+        };
+        fake.put_file(name, CopyFile::new(*path, bytes));
+    }
+    fake.set_logs(name, "the last line");
+    fake.exit_with(name, ContainerStatus::Exited { code });
+    test.advance_time_by(secs(30)).await;
+}
+
+fn end_file(outcome: &str, code: i64) -> (&'static str, Value) {
+    (
+        "/out/end.json",
+        json!({"outcome": outcome, "exitCode": code, "session": "s-1", "lastSeq": 12,
+        "usage": {"inputTokens": 10, "outputTokens": 20, "cacheReadTokens": 0, "cacheWriteTokens": 0}}),
+    )
+}
+
+fn creates(fake: &FakeRuntime) -> usize {
+    fake.calls().iter().filter(|call| matches!(call, Call::Create(_))).count()
+}
+
+async fn container_phase(test: &TestActors, key: &str) -> Phase {
+    let state: ContainerState<ContainerRequest> = test.state(&container(test, key).await).await;
+    state.phase
+}
+
+/// The holders of the permit pool and of the placement pool.
+async fn held(test: &TestActors) -> (usize, usize) {
+    let permits: PermitsState = test.state(&permits()).await;
+    let places: PlacementState = test.state(&placement()).await;
+    (permits.holders.len(), places.holders.len())
+}
+
+/// The message types pending for the container of the run `key`.
+async fn pending_types(test: &TestActors, key: &str) -> Vec<String> {
+    test.pending(&container(test, key).await).await.into_iter().map(|m| m.message_type).collect()
+}
+
+/// Scenario: The container's spec.
+#[tokio::test(start_paused = true)]
+async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let extra = json!({
+        "harness": {"kind": "claudeCode", "model": "claude-sonnet-5-5", "maxTurns": 40},
+        "instructions": {"AGENTS.md": "Be brief."},
+        "skills": {"review": {"SKILL.md": "Review.", "refs/api.md": "The API."}},
+        "inputs": {"task.json": "{\"id\": 7}"},
+        "mounts": ["mirror"],
+        "checkout": {"mount": "mirror", "commit": "4f2a9c1"},
+        "limits": {"time": "PT1H", "outputBytes": 50 * MIB}
+    });
+    start(&test, "r1", spec(extra)).await;
+    let name = name(&test, "r1").await;
+    assert_eq!(name.len(), PREFIX.len() + 32, "a random id of 32 hex digits");
+
+    let calls = fake.calls();
+    let Some(Call::Create(created)) = calls.iter().find(|call| matches!(call, Call::Create(_))) else {
+        panic!("{calls:?}")
+    };
+    assert_eq!((created.name.as_str(), created.image.as_str()), (name.as_str(), "registry.example.com/agents/node:1"));
+    assert_eq!((created.pull, &created.network), (PullPolicy::Never, &Networking::None));
+    let mounts: Vec<_> =
+        created.mounts.iter().map(|m| (m.kind, m.source.as_str(), m.target.as_str(), m.read_only)).collect();
+    assert_eq!(mounts, [(MountKind::Volume, "factory-mirror", "/mnt/mirror", true)]);
+    assert_eq!((created.cpu_millis, created.memory_bytes), (Some(2000), Some(4096 * MIB)));
+    assert!(created.drop_all_capabilities && created.no_new_privileges && !created.init);
+    assert_eq!((created.pids_limit, created.command.as_ref(), created.entrypoint.as_ref()), (Some(512), None, None));
+    assert!(created.labels.keys().all(|key| key == "cicada.container.prefix"), "no labels of its own");
+
+    let files: Vec<CopyFile> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(files.clone()),
+            _ => None,
+        })
+        .next()
+        .unwrap();
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/in/run.json",
+            "/in/instructions/AGENTS.md",
+            "/in/skills/review/SKILL.md",
+            "/in/skills/review/refs/api.md",
+            "/in/task.json"
+        ]
+    );
+    let run_file = RunFile::parse(std::str::from_utf8(&files[0].contents).unwrap()).unwrap();
+    let expected = RunFile::new(
+        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40) },
+        "Run the tests",
+    )
+    .checkout("/mnt/mirror", "4f2a9c1")
+    .output_schema(schema());
+    assert_eq!(run_file, expected);
+    assert_eq!(files[4].contents, br#"{"id": 7}"#);
+
+    let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    let parent = test.system().get_actor(&container(&test, "r1").await.address().unwrap()).await.unwrap().unwrap();
+    assert_eq!(parent.parent, Some(run("r1").address().unwrap()), "a child of the run");
+    assert_eq!(job.deadline, Some(cicada::time::add(test.now(), secs(3600)).unwrap()), "the time limit");
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Running);
+}
+
+/// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it.
+#[tokio::test(start_paused = true)]
+async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"mounts": ["host"]}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)));
+    assert!(end.message.unwrap().contains("not an absolute path"));
+    assert_eq!(creates(&fake), 0);
+    assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+}
+
+/// Scenario: A completed command run.
+#[tokio::test(start_paused = true)]
+async fn a_completed_command_run_answers_its_result_and_removes_its_container() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+    let result = ("/out/result.json", json!({"summary": "all green"}));
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), result]).await;
+
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    assert_eq!(end.result, Some(json!({"summary": "all green"})));
+    assert_eq!((end.session.as_deref(), end.last_seq), (Some("s-1"), Some(12)));
+    assert_eq!(end.usage.unwrap().output_tokens, 20);
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()), "the output store's key");
+    assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
+    assert!(store.read_file(&name, "/out/end.json").await.unwrap().is_some(), "the outputs stay");
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A refused spec. The policy's refusal, and the spec's own check before it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_spec_creates_no_container() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"image": "unknown"}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    assert_eq!(end.refusal.unwrap().rule, "image.unknown");
+    start(&test, "r2", spec(json!({"inputs": {"run.json": "{}"}}))).await;
+    assert_eq!(output(&test, "r2").await.refusal.unwrap().rule, "input.reserved");
+    assert_eq!(creates(&fake), 0);
+    assert_eq!(journal(&test, "r1").await, ["setup", "check"]);
+}
+
+/// A store whose reads of files fail, and that counts them.
+#[derive(Clone, Default)]
+struct Unreadable {
+    store: MemoryOutputStore,
+    reads: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl OutputStore for Unreadable {
+    async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        self.store.log_end(container).await
+    }
+
+    async fn append_logs(
+        &self,
+        container: &str,
+        after: Option<&LogCursor>,
+        page: &LogPage,
+    ) -> Result<u64, OutputError> {
+        self.store.append_logs(container, after, page).await
+    }
+
+    async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
+        self.store.read_logs(container, from, limit).await
+    }
+
+    async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
+        self.store.put_file(container, file).await
+    }
+
+    async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        self.store.files(container).await
+    }
+
+    async fn read_file(&self, _container: &str, _path: &str) -> Result<Option<CopyFile>, OutputError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"))
+    }
+
+    async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        self.store.remove(container).await
+    }
+}
+
+/// Scenario: No answer from the policy or the store.
+#[tokio::test(start_paused = true)]
+async fn no_answer_from_the_policy_or_the_store() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: Arc::new(Down), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::PolicyUnavailable)));
+    assert_eq!(end.message.as_deref(), Some("the policy store is down"));
+    assert_eq!(creates(&fake), 0);
+
+    let (fake, unreadable) = (FakeRuntime::new(), Unreadable::default());
+    let host = Host { store: Arc::new(unreadable.clone()), ..Host::new(&store) };
+    let test = host.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0)]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::Outputs)));
+    assert!(end.message.unwrap().contains("the store is down"));
+    assert_eq!(unreadable.reads.load(Ordering::SeqCst), 3, "three reads");
+    assert!(unreadable.store.read_file(&name, "/out/end.json").await.unwrap().is_some(), "the files stay");
+    assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+}
+
+/// Scenario: A reused run key.
+#[tokio::test(start_paused = true)]
+async fn a_reused_run_key_reads_nothing_of_the_old_runs_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let old = name(&test, "r1").await;
+    let result = ("/out/result.json", json!({"summary": "old"}));
+    finish(&test, &fake, &old, 0, &[end_file("completed", 0), result]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+    test.system().delete_actor(&run("r1").address().unwrap()).await.unwrap();
+
+    start(&test, "r1", spec(json!({}))).await;
+    let new = name(&test, "r1").await;
+    assert_ne!(new, old, "a new container id");
+    finish(&test, &fake, &new, 6, &[]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.code), (RunOutcome::Failed, Some(EndReason::NoEndFile), Some(6)));
+    assert_eq!(end.log_tail.as_deref(), Some("the last line\n"));
+    assert_eq!((end.result, end.session, end.outputs), (None, None, Some(new)));
+}
+
+/// Scenario: No end in time. The container's actor never runs: its pinned node died.
+#[tokio::test(start_paused = true)]
+async fn no_end_in_time_answers_failed_removes_and_gives_the_pools_back() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"limits": {"time": "PT10M"}}))).await;
+    assert_eq!(held(&test).await, (1, 1));
+    let job = container(&test, "r1").await;
+    test.system().pause_mailbox(&job.address().unwrap()).await.unwrap();
+
+    test.advance_time_by(secs(99 * 60)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "not before the limit plus 90 minutes");
+    test.advance_time_by(secs(2 * 60)).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)));
+    assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
+    assert_eq!(held(&test).await, (0, 0));
+}
+
+/// Scenario: A placed run.
+#[tokio::test(start_paused = true)]
+async fn a_placed_run_pins_its_container_and_gives_the_pools_back_after_its_removal() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let job = container(&test, "r1").await;
+    let record = test.system().get_actor(&job.address().unwrap()).await.unwrap().unwrap();
+    assert_eq!(record.pinned_to.as_ref(), Some(test.system().node_id()));
+    assert_eq!(held(&test).await, (1, 1));
+
+    let name = name(&test, "r1").await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), ("/out/result.json", json!({"summary": "ok"}))]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+    assert_eq!(held(&test).await, (0, 0));
+    assert_eq!(
+        journal(&test, "r1").await,
+        [
+            "setup",
+            "check",
+            "permit",
+            "permit:wait",
+            "place",
+            "place:wait",
+            "start",
+            "end",
+            "read",
+            "remove",
+            "place:release",
+            "permit:release"
+        ]
+    );
+}
+
+/// Scenario: A refused pool.
+#[tokio::test(start_paused = true)]
+async fn a_refused_pool_answers_not_started_and_creates_nothing() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    pause_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)));
+    assert!(end.message.unwrap().contains("refused"));
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Makes the permit pool a paused one without a queue, which refuses every request.
+async fn pause_permits(test: &TestActors) {
+    test.system().delete_actor(&permits().address().unwrap()).await.unwrap();
+    test.create(&permits(), &PermitsState::new(0, 0).unwrap()).await;
+}
+
+/// Runs every due turn of `system`.
+async fn drive(system: &ActorSystem) {
+    while system.run_due_turns(1).await.unwrap() > 0 {}
+}
+
+/// Scenario: Pools added while a run waits. A node of the host restarted with pools takes the run over.
+#[tokio::test(start_paused = true)]
+async fn a_run_without_pools_goes_on_without_them_after_pools_are_added() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+
+    let runs = Host { pooled: true, ..Host::new(&store) }.runs(&fake);
+    let restarted = ActorSystem::builder(test.store().clone())
+        .host(runs.flow())
+        .host(runs.containers())
+        .host(PermitsActor)
+        .host(PlacementActor)
+        .build();
+    restarted.initialize().await.unwrap();
+    fake.put_file(&name, CopyFile::new("/out/end.json", end_file("completed", 0).1.to_string()));
+    fake.put_file(&name, CopyFile::new("/out/result.json", r#"{"summary": "ok"}"#));
+    fake.exit_with(&name, ContainerStatus::Exited { code: 0 });
+    for _ in 0..15 {
+        tokio::time::sleep(secs(2)).await;
+        drive(&restarted).await;
+    }
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "as before");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"], "no pool step");
+    assert!(!test.exists(&permits()).await && !test.exists(&placement()).await, "no pool was asked");
+}
+
+/// Scenario: A cancelled run.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_run_stops_its_container_and_gives_the_pools_back_after_its_end() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let (job, name) = (container(&test, "r1").await, name(&test, "r1").await);
+    test.system().pause_mailbox(&job.address().unwrap()).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelling);
+    assert!(pending_types(&test, "r1").await.contains(&"Stop".to_owned()));
+    assert_eq!(held(&test).await, (1, 1), "held while the container runs");
+
+    test.system().resume_mailbox(&job.address().unwrap()).await.unwrap();
+    test.advance_time_by(secs(30)).await;
+    let cancelled = state(&test, "r1").await;
+    assert_eq!((cancelled.status, cancelled.output), (FlowStatus::Cancelled, None));
+    assert!(fake.calls().iter().any(|call| matches!(call, Call::Stop { name: stopped, .. } if *stopped == name)));
+    assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing, "removed");
+    assert_eq!(held(&test).await, (0, 0));
+}
+
+/// Scenario: A cancel whose container never ends.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_whose_container_never_ends_removes_and_gives_back_after_the_deadline() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"limits": {"time": "PT10M"}}))).await;
+    let job = container(&test, "r1").await;
+    test.system().pause_mailbox(&job.address().unwrap()).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.advance_time_by(secs(99 * 60)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelling);
+    assert_eq!(held(&test).await, (1, 1));
+
+    test.advance_time_by(secs(2 * 60)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    let pending = pending_types(&test, "r1").await;
+    assert!(pending.contains(&"Stop".to_owned()) && pending.contains(&"Remove".to_owned()), "{pending:?}");
+    assert_eq!(held(&test).await, (0, 0));
+}
+
+/// A raised host version.
+struct RaisedRuns;
+
+impl Runs for RaisedRuns {
+    const TYPE: &'static str = "test.agent-run";
+    const CONTAINER_TYPE: &'static str = "test.agent-container";
+    const VERSION: u32 = 2;
+}
+
+/// The contracts of the test host's run and container, with their versions: the host's plus `AGENTS_VERSION`.
+#[test]
+fn the_run_and_its_container_have_their_contracts() {
+    let flow = contract_of::<FlowActor<Run>>().unwrap();
+    let job = contract_of::<ContainerActor<Job>>().unwrap();
+    assert_eq!(AGENTS_VERSION, 0);
+    assert_eq!((flow.version(), job.version()), (1, 1));
+    let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
+    let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
+    assert_eq!((raised.version(), raised_job.version()), (2, 2));
+    cicada_test::assert_contracts_match(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"), &[flow, job]);
+}

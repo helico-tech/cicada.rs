@@ -7,7 +7,8 @@
 # - Each store feature builds only its own driver, and SQLite builds no TLS library.
 # - The whole workspace, on every target and with its dev-dependencies, builds rustls with one crypto provider: with
 #   both ring and aws-lc-rs, every caller that leaves the choice to rustls panics.
-# - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056).
+# - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056),
+#   but cicada-agents, whose run is a container job (ADR 0097).
 # - cicada-sandbox has no other Cicada crate in its tree: its binary runs inside the agent's container (ADR 0097).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
 # - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
@@ -39,7 +40,7 @@ fi
 for crate in cicada cicada-test cicada-axum cicada-client cicada-otel cicada-actors cicada-app cicada-containers cicada-sandbox cicada-agents; do
     cargo tree -p "$crate" --all-features --target all --prefix none > "$trees/lib-$crate.txt"
     grep -q "^$crate v" "$trees/lib-$crate.txt" || { echo "the tree of $crate does not hold $crate"; exit 1; }
-    if [[ $crate != cicada-containers ]] && grep -q "^cicada-containers v" "$trees/lib-$crate.txt"; then
+    if [[ $crate != cicada-containers && $crate != cicada-agents ]] && grep -q "^cicada-containers v" "$trees/lib-$crate.txt"; then
         echo "$crate builds cicada-containers"
         exit 1
     fi

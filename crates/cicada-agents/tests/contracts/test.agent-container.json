@@ -1,0 +1,894 @@
+{
+  "messages": {
+    "Check": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Arms a fresh poll when one was lost: due when the armed one was, or at once when that passed. Does nothing with\nno work left; a removed container whose stored outputs wait for their deletion has work left.",
+      "properties": {},
+      "title": "Check",
+      "type": "object"
+    },
+    "Poll": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The actor's own timer: only the armed one acts, by taking one step toward the goal. Any other is ignored.",
+      "properties": {},
+      "title": "Poll",
+      "type": "object"
+    },
+    "Remove": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Stops the container if needed, records its end, then removes it. Send it before deleting the actor, or the\ncontainer stays. With a store and an output retention, the actor deletes the stored outputs that long after the\nremoval; deleting the actor before then leaves them in the store.",
+      "properties": {},
+      "title": "Remove",
+      "type": "object"
+    },
+    "Start": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Runs the container until it ends, and sends the end to `to`, with its progress first when `progressType` is\ngiven. The first `Start` sets the target; a later one changes nothing, unless the container has ended: then it\nsends the saved end to its own target at once, again for each such `Start`. While the outputs are collected\nthe end is not saved yet: it goes to the first target when the collection finishes. A message type out of\nbounds, and a `Start` on a container whose `StartWithReply` named a route, are refused for good, and nothing is\nsaved.",
+      "properties": {
+        "messageType": {
+          "description": "The message type of the end, whose payload is `{\"key\": …, \"end\": …}`, a [`ContainerEnded`]; not empty, at\nmost 200 characters, without NUL. The target's registry is checked only when the end is sent.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "progressType": {
+          "description": "The message type of the container's progress, whose payload is a [`ContainerProgress`]; bounded as\n`messageType`. With it, the program finds its progress file, the job's `PROGRESS_FILE`, in\n`CICADA_PROGRESS_FILE`; absent or null: no progress is read.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The target of the end.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "messageType"
+      ],
+      "title": "Start",
+      "type": "object"
+    },
+    "StartWithReply": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Runs the container until it ends, as `Start` does, and sends the end through `reply` to the flow run that asked,\nin the commit that records it: a flow's `Step::request` builds it, and its wait returns the [`ContainerEnd`].\nNo progress is read. A container with a route has one caller: the first `StartWithReply` saves its route; the\nsame route again only re-arms, and on an ended container sends the saved end again. Another route, or a route\non a container whose first `Start` named a target, is refused for good, and nothing is saved.\n\nKeep the run until the container is removed, as a reply to a deleted run rejects every commit that records the\nend: create the container as the run's child (`Target::child`), and send it `Remove` from the flow.",
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The route of the end: the flow run that waits and the id of its request."
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "title": "StartWithReply",
+      "type": "object"
+    },
+    "Stop": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.",
+      "properties": {},
+      "title": "Stop",
+      "type": "object"
+    }
+  },
+  "state": {
+    "$defs": {
+      "Checkout": {
+        "additionalProperties": false,
+        "description": "The Git checkout of a run: a commit from a repository on one of the spec's mounts.",
+        "properties": {
+          "commit": {
+            "description": "The commit: 7 to 64 hex digits.",
+            "type": "string"
+          },
+          "mount": {
+            "description": "The mount that holds the repository, one of the spec's `mounts`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mount",
+          "commit"
+        ],
+        "type": "object"
+      },
+      "ContainerEnd": {
+        "description": "The end of a container: saved in the state and sent to the target in the commit that records it, before anything\nremoves the container. Decoding refuses a `kind` on an end that is not `failed`, in a state and in a\n[`ContainerEnded`] alike.\n\nBuilt as a literal, it names every field: `outputs: None` for an end without a store.",
+        "properties": {
+          "code": {
+            "description": "The exit code, when the runtime gave one.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed, on a `failed` end only; none on an end saved before 0.21.0."
+          },
+          "logs": {
+            "default": "",
+            "description": "The tail of its output, stdout and stderr together: at most the settings' last lines and bytes, without NUL;\nempty when nothing was made, or `(no logs: …)` when they could not be read.",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/$defs/Outcome",
+            "description": "How it ended."
+          },
+          "outputs": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OutputsReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What went into the actor's [`OutputStore`](crate::OutputStore) at the end: on every end of a container that ran,\nwhen the actor has a store; absent without a store, on an end the container did not run for (`notStarted`,\n`missing`, `runtimeErrors`) and on an end saved before 0.23.0."
+          },
+          "reason": {
+            "description": "Why, in words: at most 1 KiB, without NUL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ContainerRequest": {
+        "description": "What one agent container runs: the run's spec and what the policy resolved it into. It is the request of\n[`AgentContainer`], kept in the container actor's state, from which each create builds the container.",
+        "properties": {
+          "resolved": {
+            "$ref": "#/$defs/Resolved",
+            "description": "The policy's answer for it: the image, the mounts, the checkout and the limits."
+          },
+          "spec": {
+            "$ref": "#/$defs/RunSpec",
+            "description": "The run's spec: the harness, the prompt, the files and the output schema."
+          }
+        },
+        "required": [
+          "spec",
+          "resolved"
+        ],
+        "type": "object"
+      },
+      "EndTarget": {
+        "description": "Where the end and the progress go: the target and message types of the first `Start`.",
+        "properties": {
+          "messageType": {
+            "description": "The message type, whose payload is a [`ContainerEnded`].",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "progressType": {
+            "description": "The message type of the progress, whose payload is a [`ContainerProgress`]; absent or null: no progress is read.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The target.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to",
+          "messageType"
+        ],
+        "type": "object"
+      },
+      "FailureKind": {
+        "description": "Why a container ended `failed`, for a host that routes failures: set on every `failed` end since 0.21.0 and on no\nother end. An end saved before has none, also when it failed, as no kind is guessed from its reason.",
+        "oneOf": [
+          {
+            "const": "notStarted",
+            "description": "It never ran: its key, spec, image, start or inputs were refused, or a runtime call it needs is unsupported.",
+            "type": "string"
+          },
+          {
+            "const": "outOfMemory",
+            "description": "The runtime killed it for lack of memory: it reported `Failed` with the reason\n[`OUT_OF_MEMORY`](crate::OUT_OF_MEMORY).",
+            "type": "string"
+          },
+          {
+            "const": "runtimeEnded",
+            "description": "The runtime reported another failure of a started container, such as a dead one or an error of the daemon.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "A started container was gone.",
+            "type": "string"
+          },
+          {
+            "const": "runtimeErrors",
+            "description": "The runtime failed the settings' maximum errors in a row.",
+            "type": "string"
+          }
+        ]
+      },
+      "Goal": {
+        "description": "What is wanted of a container; it moves only forward.",
+        "oneOf": [
+          {
+            "const": "run",
+            "description": "Running until it ends.",
+            "type": "string"
+          },
+          {
+            "const": "stop",
+            "description": "Stopped, with its end recorded.",
+            "type": "string"
+          },
+          {
+            "const": "remove",
+            "description": "Removed, after its end is recorded.",
+            "type": "string"
+          }
+        ]
+      },
+      "HarnessSpec": {
+        "description": "The agent program of a run, by `kind`; the names of `cicada-sandbox`'s harnesses.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Claude Code.",
+            "properties": {
+              "kind": {
+                "const": "claudeCode",
+                "type": "string"
+              },
+              "maxTurns": {
+                "description": "The most turns, or no limit of its own.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model, or Claude Code's own default.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A plain command.",
+            "properties": {
+              "argv": {
+                "description": "The program and its arguments; not empty.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "command",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "argv"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Limits": {
+        "additionalProperties": false,
+        "description": "Limits with every one set: a resolved run's, or the default and the maximum of a catalog.",
+        "properties": {
+          "cpuMillis": {
+            "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memoryBytes": {
+            "description": "Memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputBytes": {
+            "description": "The most bytes of outputs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "time": {
+            "description": "The longest the run may take.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "cpuMillis",
+          "memoryBytes",
+          "outputBytes"
+        ],
+        "type": "object"
+      },
+      "MountKind": {
+        "description": "What a mount's source is.",
+        "oneOf": [
+          {
+            "const": "volume",
+            "description": "A named volume.",
+            "type": "string"
+          },
+          {
+            "const": "bind",
+            "description": "A folder of the host.",
+            "type": "string"
+          }
+        ]
+      },
+      "Outcome": {
+        "description": "How a container ended.",
+        "oneOf": [
+          {
+            "const": "exited",
+            "description": "The program exited by itself, with its code.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The runtime ended it, or it could not be run: it did not start, ran out of memory, went missing, the runtime\nfailed too often in a row, or its key, request, spec, start or inputs were refused. The end's\n[`kind`](ContainerEnd::kind) says which.",
+            "type": "string"
+          },
+          {
+            "const": "timedOut",
+            "description": "It ran past its deadline and was stopped.",
+            "type": "string"
+          },
+          {
+            "const": "stopped",
+            "description": "It was stopped on request, or never made.",
+            "type": "string"
+          }
+        ]
+      },
+      "OutputsReport": {
+        "description": "What the container actor stored at a container's end, in [`ContainerEnd::outputs`]: the rest of its log, then the\nfiles of its job's [`outputs`](crate::ContainerJob::outputs) folder within its limits. The counts are those of the\nlast attempt; all 0 without an outputs folder.",
+        "properties": {
+          "bytes": {
+            "description": "Their bytes together.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Why the outputs could not be stored, as `(no outputs: …)`: the collection failed too often in a row, or a retry\ncannot help (a bad outputs path, a runtime or store without the call, or the container gone); none when it went\nthrough. What was stored before the error stays stored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firstSkipped": {
+            "description": "The first 10 skipped entries, each with its path and reason (a size appears only in a reason); both without NUL\nand at most 1 KiB.",
+            "items": {
+              "$ref": "#/$defs/SkippedFile"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "skipped": {
+            "description": "How many entries were skipped: by [`copy_out`](crate::ContainerRuntime::copy_out)'s limits and link rule, or\nrefused by the store.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stored": {
+            "description": "How many files were stored.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stored",
+          "bytes",
+          "skipped",
+          "firstSkipped"
+        ],
+        "type": "object"
+      },
+      "PartialLimits": {
+        "additionalProperties": false,
+        "description": "Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.",
+        "properties": {
+          "cpuMillis": {
+            "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memoryBytes": {
+            "description": "Memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outputBytes": {
+            "description": "The most bytes of outputs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "time": {
+            "description": "The longest the run may take.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Phase": {
+        "description": "Where a container is.",
+        "oneOf": [
+          {
+            "const": "new",
+            "description": "Nothing made yet, or made by a step whose commit was lost.",
+            "type": "string"
+          },
+          {
+            "const": "started",
+            "description": "Created and started.",
+            "type": "string"
+          },
+          {
+            "const": "collecting",
+            "description": "Ended, its end held as pending while its log and outputs go into the actor's\n[`OutputStore`](crate::OutputStore); its end is recorded and sent when that is done. Only with a store.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Ended, its end recorded.",
+            "type": "string"
+          },
+          {
+            "const": "removed",
+            "description": "Removed, after its end.",
+            "type": "string"
+          }
+        ]
+      },
+      "Pull": {
+        "description": "When to pull an image.",
+        "oneOf": [
+          {
+            "const": "ifMissing",
+            "description": "Only when the node does not have it.",
+            "type": "string"
+          },
+          {
+            "const": "never",
+            "description": "Never: the node must have it.",
+            "type": "string"
+          },
+          {
+            "const": "always",
+            "description": "Before every run.",
+            "type": "string"
+          }
+        ]
+      },
+      "ReplyTo": {
+        "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+        "properties": {
+          "request": {
+            "description": "The id of the request's message.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "description": "The run that waits for the reply.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "request"
+        ],
+        "type": "object"
+      },
+      "Resolved": {
+        "description": "A spec resolved by the policy: what the run needs, and nothing an author typed in a path. The spec stays the\nsource of the prompt, the files and the output schema.",
+        "properties": {
+          "checkout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedCheckout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The checkout, at its mount's target."
+          },
+          "image": {
+            "$ref": "#/$defs/ResolvedImage",
+            "description": "The image."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "description": "The limits, every one set."
+          },
+          "mounts": {
+            "default": [],
+            "description": "The mounts, in the spec's order; each read-only.",
+            "items": {
+              "$ref": "#/$defs/ResolvedMount"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "image",
+          "limits"
+        ],
+        "type": "object"
+      },
+      "ResolvedCheckout": {
+        "description": "A resolved checkout: the commit, from the repository at a mount's target.",
+        "properties": {
+          "commit": {
+            "description": "The commit.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The target of the mount that holds the repository.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "commit"
+        ],
+        "type": "object"
+      },
+      "ResolvedImage": {
+        "description": "The resolved image: its reference and when to pull it.",
+        "properties": {
+          "pull": {
+            "$ref": "#/$defs/Pull",
+            "description": "When to pull it."
+          },
+          "reference": {
+            "description": "The image reference, such as `registry.example.com/agents/node@sha256:…`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "pull"
+        ],
+        "type": "object"
+      },
+      "ResolvedMount": {
+        "description": "A resolved mount.",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/MountKind",
+            "description": "What its source is."
+          },
+          "name": {
+            "description": "Its name in the catalog.",
+            "type": "string"
+          },
+          "readOnly": {
+            "description": "Always true: an agent writes to no mount.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "The volume's name or the host's folder.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Where it is in the container: an absolute path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "source",
+          "target",
+          "readOnly"
+        ],
+        "type": "object"
+      },
+      "RunSpec": {
+        "additionalProperties": false,
+        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
+        "properties": {
+          "checkout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Checkout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Git commit to check out from one of the mounts."
+          },
+          "harness": {
+            "$ref": "#/$defs/HarnessSpec",
+            "description": "The agent program that runs."
+          },
+          "image": {
+            "description": "The image, by its name in the catalog.",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Input files in `/in` by name, each its text. Binary inputs come by reference, later.",
+            "type": "object"
+          },
+          "instructions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Instruction files by name (`AGENTS.md`), each its text; a name ends in `.md`.",
+            "type": "object"
+          },
+          "limits": {
+            "$ref": "#/$defs/PartialLimits",
+            "description": "The limits the author asks for; an unset one takes the policy's default."
+          },
+          "mounts": {
+            "description": "The mounts, by their names in the catalog; each is mounted read-only.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputSchema": {
+            "description": "The JSON Schema (draft 2020-12) the run's result must match."
+          },
+          "prompt": {
+            "description": "The prompt, given to the program on stdin.",
+            "type": "string"
+          },
+          "skills": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "harness",
+          "image",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "SkippedFile": {
+        "description": "An entry a [`copy_out`](crate::ContainerRuntime::copy_out) left out, or a file an\n[`OutputStore`](crate::OutputStore) refused; in an [`OutputsReport`](crate::OutputsReport) as\n`{\"path\": …, \"reason\": …}`.",
+        "properties": {
+          "path": {
+            "description": "Its absolute path in the container, or the archive's name for an entry outside the folder.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it is left, such as its size and the bytes left.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The state of a container actor: the host's typed request, never a spec, and the reconciliation's progress. Create it\nwith [`ContainerState::new`]; a decoded state is checked the same way.",
+    "properties": {
+      "armed": {
+        "description": "The id of the armed poll; absent or null when none is armed.",
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "deadline": {
+        "description": "The deadline of a running container; absent or null without a timeout.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "due": {
+        "description": "When the armed poll is due; present exactly with `armed`.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "end": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ContainerEnd"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The end; present exactly once ended or removed."
+      },
+      "errors": {
+        "default": 0,
+        "description": "Runtime errors in a row; absent: 0.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "goal": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Goal"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Run, stop or remove; absent or null before the first `Start`, `Stop` or `Remove`, and set in any other phase\nthan new."
+      },
+      "outputsUntil": {
+        "description": "When the stored outputs of a removed container are deleted; absent or null when none wait, and set only when\nremoved.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "pending": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ContainerEnd"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The end held while the outputs are collected; present exactly while collecting."
+      },
+      "phase": {
+        "$ref": "#/$defs/Phase",
+        "default": "new",
+        "description": "New, started, collecting, ended or removed; absent: new."
+      },
+      "progressHash": {
+        "description": "The lower-case hex SHA-256 of the last progress text sent; absent or null exactly while `progressSeq` is 0.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "progressSeq": {
+        "default": 0,
+        "description": "The `seq` of the last progress sent; absent: 0, before the first.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reply": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReplyTo"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The route of the end to a flow run; absent or null before the first `StartWithReply`, and with a target."
+      },
+      "request": {
+        "$ref": "#/$defs/ContainerRequest",
+        "description": "The host's request, from which its job builds the spec at each create."
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EndTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the end goes; absent or null before the first `Start`, and with a reply route."
+      },
+      "undelivered": {
+        "description": "Why the end could not be sent; absent or null when it was, or was not yet.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "request"
+    ],
+    "title": "ContainerState",
+    "type": "object"
+  },
+  "type": "test.agent-container"
+}

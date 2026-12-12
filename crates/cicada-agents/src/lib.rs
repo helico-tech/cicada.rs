@@ -1,5 +1,6 @@
-//! The agent run of the agent sandbox (ADR 0097), starting with its spec and the check of that spec. Pure code: no
-//! actor, no container and no flow contract yet.
+//! The agent run of the agent sandbox (ADR 0097): its spec, the check of that spec, and the run itself, a flow that runs
+//! one agent container on no network and answers once. The only library crate besides `cicada-containers` that depends
+//! on it.
 //!
 //! - [`RunSpec`]: the fixed spec of one run, plain camelCase JSON an author writes: the harness, the image and mounts
 //!   by their catalog names, the prompt, the instructions, skills and inputs as text, the Git checkout, the limits and
@@ -8,6 +9,10 @@
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
 //! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, and limits per group of
 //!   authors.
+//! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
+//!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
+//!   ([`AgentContainer`]) as its child on no network, and answers once with a [`RunEnd`]. [`AgentRuns`] gives a host
+//!   both actor types.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -30,12 +35,18 @@
 //! ```
 
 mod catalog;
+mod container;
+mod end;
 mod policy;
+mod run;
 mod spec;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
+pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT};
+pub use end::{EndReason, MAX_RESULT_BYTES, RunEnd, RunOutcome, Usage};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
 };
+pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
 pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};

@@ -1,0 +1,381 @@
+//! The run: a flow under the host's type name, [`AgentRun`], that checks a spec, runs one agent container as its
+//! child and answers once with a [`RunEnd`]; [`AgentRuns`] gives a host both of its actor types.
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cicada::prelude::*;
+use cicada::store::NodeId;
+use cicada_actors::{
+    Cleanup, Flow, FlowActor, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Step, Target,
+    Waited,
+};
+use cicada_containers::{
+    Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerState,
+    OutputStore,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::container::{AgentContainer, ContainerRequest};
+use crate::end::{EndReason, RunEnd, clean, read_end};
+use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
+use crate::spec::RunSpec;
+
+/// The version of Cicada's part of the contracts of an agent run and its container (ADR 0100): the spec, [`RunEnd`] and
+/// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
+/// the release that changes that part, as it raises `FLOW_VERSION` for flows; both only grow, so the sum does. 0 since
+/// the run exists (0.36.0).
+pub const AGENTS_VERSION: u32 = 0;
+
+/// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
+/// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
+pub const END_ROOM: Duration = Duration::from_secs(90 * 60);
+
+// The ids of the steps, kept in saved journals: never change them.
+const SETUP: &str = "setup";
+const CHECK: &str = "check";
+const PERMIT: &str = "permit";
+const PLACE: &str = "place";
+const START: &str = "start";
+const END: &str = "end";
+const READ: &str = "read";
+const STOP: &str = "stop";
+const REMOVE: &str = "remove";
+
+/// The names of a host's agent runs: the type name of the run, [`AgentRun`], and of its container, [`AgentContainer`],
+/// with the host's version of both. A host implements it on a type of its own and names that type in
+/// [`AgentRuns`].
+///
+/// ```
+/// use cicada_agents::Runs;
+///
+/// struct FactoryRuns;
+///
+/// impl Runs for FactoryRuns {
+///     const TYPE: &'static str = "factory.agent-run";
+///     const CONTAINER_TYPE: &'static str = "factory.agent-container";
+/// }
+/// ```
+pub trait Runs: Send + Sync + 'static {
+    /// The type name of the runs.
+    const TYPE: &'static str;
+    /// The type name of their containers.
+    const CONTAINER_TYPE: &'static str;
+    /// The version of the host's part of both types, 1 or more; raise it when both are to be taken over by new code.
+    /// Each type's version is this plus [`AGENTS_VERSION`].
+    const VERSION: u32 = 1;
+}
+
+/// The input of an agent run: the spec and its author, whom the policy checks it for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunRequest {
+    /// The spec.
+    pub spec: RunSpec,
+    /// Who asks for the run.
+    pub author: Author,
+}
+
+impl RunRequest {
+    /// The run of `spec` for `author`.
+    pub fn new(spec: RunSpec, author: Author) -> Self {
+        RunRequest { spec, author }
+    }
+}
+
+/// The pools a host gives its runs.
+#[derive(Clone, Debug, Default)]
+struct Pools {
+    permits: Option<Permits>,
+    placement: Option<(Placement, Vec<String>)>,
+}
+
+/// What a host shares between its agent runs and their containers: the policy, the container runtime, the containers'
+/// settings, the output store and the pools. It gives the two actor types to host: [`flow`](Self::flow) and
+/// [`containers`](Self::containers).
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use cicada_agents::{AgentRuns, Catalog, CatalogConfig, Runs};
+/// use cicada_containers::{ContainerSettings, FakeRuntime, MemoryOutputStore};
+///
+/// struct FactoryRuns;
+///
+/// impl Runs for FactoryRuns {
+///     const TYPE: &'static str = "factory.agent-run";
+///     const CONTAINER_TYPE: &'static str = "factory.agent-container";
+/// }
+///
+/// # fn config() -> CatalogConfig { serde_json::from_value(serde_json::json!({"limits": {
+/// #     "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
+/// #     "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}}})).unwrap() }
+/// let runs = AgentRuns::<FactoryRuns>::new(
+///     Arc::new(Catalog::new(config())?),
+///     Arc::new(FakeRuntime::new()),
+///     ContainerSettings::new("agent-")?,
+///     Arc::new(MemoryOutputStore::new()),
+/// );
+/// let node = cicada::runtime::ActorSystem::builder(cicada::store::Store::memory())
+///     .host(runs.flow())
+///     .host(runs.containers());
+/// # let _ = node;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct AgentRuns<R> {
+    policy: Arc<dyn RunPolicy>,
+    runtime: Arc<dyn ContainerRuntime>,
+    settings: ContainerSettings,
+    outputs: Arc<dyn OutputStore>,
+    pools: Pools,
+    runs: PhantomData<fn() -> R>,
+}
+
+impl<R: Runs> AgentRuns<R> {
+    /// The runs of `R`, checked by `policy`, with their containers on `runtime` under `settings`, whose prefix starts
+    /// each container's name, and their `/out` kept in `outputs`. Without pools, a run's container is not pinned: use
+    /// one node, or nodes that reach one Docker, as for any container job.
+    pub fn new(
+        policy: Arc<dyn RunPolicy>,
+        runtime: Arc<dyn ContainerRuntime>,
+        settings: ContainerSettings,
+        outputs: Arc<dyn OutputStore>,
+    ) -> Self {
+        AgentRuns { policy, runtime, settings, outputs, pools: Pools::default(), runs: PhantomData }
+    }
+
+    /// These runs, each holding a permit of `pool` while its container lives (ADR 0091). A run saves its pools at its
+    /// start: a run that started before keeps going without.
+    pub fn with_permits(mut self, pool: Permits) -> Self {
+        self.pools.permits = Some(pool);
+        self
+    }
+
+    /// These runs, each holding a place of `pool` on a node with every one of `needs` while its container lives, and
+    /// pinning its container to that node (ADR 0091). A run saves its pools at its start: a run that started before
+    /// keeps going without.
+    pub fn with_placement<L: Into<String>>(mut self, pool: Placement, needs: impl IntoIterator<Item = L>) -> Self {
+        self.pools.placement = Some((pool, needs.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// The flow type of the runs, under `R::TYPE`, to host.
+    pub fn flow(&self) -> FlowActor<AgentRun<R>> {
+        FlowActor::new(AgentRun {
+            policy: Arc::clone(&self.policy),
+            prefix: self.settings.prefix.clone(),
+            outputs: Arc::clone(&self.outputs),
+            pools: self.pools.clone(),
+            runs: PhantomData,
+        })
+    }
+
+    /// The container actor type of the runs, under `R::CONTAINER_TYPE`, to host, with the output store.
+    pub fn containers(&self) -> ContainerActor<AgentContainer<R>> {
+        ContainerActor::new(AgentContainer::new(), Arc::clone(&self.runtime), self.settings.clone())
+            .with_store(Arc::clone(&self.outputs))
+    }
+}
+
+/// An agent run of the runs `R`, under `R::TYPE` (ADR 0097): a flow whose input is a [`RunRequest`] and whose output is
+/// a [`RunEnd`]. Host it with [`AgentRuns::flow`]; start a run with `FlowRun::<AgentRun<R>>::named(key).start(…)`.
+///
+/// Its steps: `setup` saves the host's pools and a random container id of 32 hex digits, so a host that changes its
+/// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, and saves
+/// the answer: a refusal answers `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a
+/// retry, as the caller retries a run. With pools, `permit` and `place` take a permit and a place; one not granted
+/// answers `notStarted` (`pool`). `start` creates the container as the run's child, pinned to the place's node when
+/// there is one, and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers
+/// `failed` (`noEnd`). `read` reads `/out/end.json` and `/out/result.json` from the output store and decides the
+/// outcome. Then `remove` removes the container, the place and the permit are given back, and the run answers. It never
+/// retries.
+///
+/// A cancelled run ends cancelled, as every flow does: its cleanup stops the container when the start was sent and its
+/// end had not come, waits for that end as long as the main wait does, so the pools are held while the container runs,
+/// then removes it and gives back the place and the permit.
+///
+/// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
+pub struct AgentRun<R> {
+    policy: Arc<dyn RunPolicy>,
+    prefix: String,
+    outputs: Arc<dyn OutputStore>,
+    pools: Pools,
+    runs: PhantomData<fn() -> R>,
+}
+
+impl<R: Runs> fmt::Debug for AgentRun<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentRun").field("type", &R::TYPE).field("prefix", &self.prefix).finish_non_exhaustive()
+    }
+}
+
+/// What a run saves at its start: its container's random id and the host's pools of that moment.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Setup {
+    container: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permits: Option<Permits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement: Option<Placement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    needs: Vec<String>,
+}
+
+/// The saved answer of the check.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Checked {
+    Resolved { resolved: Resolved },
+    Refused { refusal: Refusal },
+    Unavailable { message: String },
+}
+
+impl Checked {
+    /// The spec's own check, then the policy's.
+    async fn of(policy: &dyn RunPolicy, spec: &RunSpec, author: &Author) -> Checked {
+        if let Err(refusal) = spec.check() {
+            return Checked::Refused { refusal };
+        }
+        match policy.check(spec, author).await {
+            Ok(resolved) => Checked::Resolved { resolved },
+            Err(PolicyError::Refused(refusal)) => {
+                Checked::Refused { refusal: Refusal::new(clean(&refusal.rule), clean(&refusal.message)) }
+            }
+            Err(PolicyError::Unavailable(why)) => Checked::Unavailable { message: clean(&why) },
+        }
+    }
+}
+
+/// How long a run waits for its container's end.
+fn end_deadline(limits: &Limits) -> Duration {
+    limits.time.saturating_add(END_ROOM)
+}
+
+/// The wire name of a pool's answer, such as `refused`.
+fn kind_name(kind: impl Serialize) -> String {
+    serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+impl<R: Runs> AgentRun<R> {
+    /// The container of the run's `setup`.
+    fn container(setup: &Setup) -> Container<AgentContainer<R>> {
+        Container::named(setup.container.clone())
+    }
+
+    /// Gives back what the run holds: the place, then the permit.
+    async fn give_back(step: &mut Step, setup: &Setup) -> HandlerResult {
+        if setup.placement.is_some() {
+            step.release(PLACE).await?;
+        }
+        if setup.permits.is_some() {
+            step.release(PERMIT).await?;
+        }
+        Ok(())
+    }
+}
+
+impl<R: Runs> Flow for AgentRun<R> {
+    const TYPE: &'static str = R::TYPE;
+    const VERSION: u32 = R::VERSION + AGENTS_VERSION;
+    type Input = RunRequest;
+    type Output = RunEnd;
+
+    async fn run(&self, step: &mut Step, request: RunRequest) -> Result<RunEnd, HandlerError> {
+        let pools = self.pools.clone();
+        let setup: Setup = step
+            .run(SETUP, |_key| async move {
+                let (placement, needs) = pools.placement.unzip();
+                Ok(Setup {
+                    container: uuid::Uuid::new_v4().simple().to_string(),
+                    permits: pools.permits,
+                    placement,
+                    needs: needs.unwrap_or_default(),
+                })
+            })
+            .await?;
+        let policy = Arc::clone(&self.policy);
+        let (spec, author) = (request.spec.clone(), request.author.clone());
+        let checked: Checked =
+            step.run(CHECK, |_key| async move { Ok(Checked::of(&*policy, &spec, &author).await) }).await?;
+        let resolved = match checked {
+            Checked::Resolved { resolved } => resolved,
+            Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
+            Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
+        };
+
+        if let Some(permits) = &setup.permits {
+            let notice = step.take_permit(PERMIT, permits).await?;
+            if notice.kind != PermitNoticeKind::Granted {
+                let why = format!("the permit pool {} answered {}", permits.pool, kind_name(notice.kind));
+                return Ok(RunEnd::not_started(EndReason::Pool, why));
+            }
+        }
+        let mut node = None;
+        if let Some(placement) = &setup.placement {
+            let answer = step.take_place(PLACE, placement, setup.needs.clone()).await?;
+            match (answer.kind, answer.node) {
+                (PlacementAnswerKind::Granted, Some(granted)) => {
+                    node = Some(NodeId::new(granted).map_err(HandlerError::permanent)?);
+                }
+                (kind, _) => {
+                    if setup.permits.is_some() {
+                        step.release(PERMIT).await?;
+                    }
+                    let why = format!("the placement pool {} answered {}", placement.pool, kind_name(kind));
+                    return Ok(RunEnd::not_started(EndReason::Pool, why));
+                }
+            }
+        }
+
+        let container = Self::container(&setup);
+        let deadline = end_deadline(&resolved.limits);
+        let initial = ContainerState::new(ContainerRequest::new(request.spec.clone(), resolved));
+        let mut target = Target::child(&container, &initial);
+        if let Some(node) = node {
+            target = target.pinned_to(node);
+        }
+        let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
+        let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
+            Waited::Received(end) => end,
+            Waited::TimedOut => {
+                step.send(REMOVE, &container, ContainerMsg::Remove).await?;
+                Self::give_back(step, &setup).await?;
+                let why = format!("the container's end did not come within the time limit plus {END_ROOM:?}");
+                let failed = RunEnd::failed(EndReason::NoEnd, why);
+                return Ok(RunEnd { outputs: Some(format!("{}{}", self.prefix, setup.container)), ..failed });
+            }
+        };
+
+        let store = Arc::clone(&self.outputs);
+        let outputs = format!("{}{}", self.prefix, setup.container);
+        let schema = request.spec.output_schema.clone();
+        let run_end: RunEnd =
+            step.run(READ, |_key| async move { Ok(read_end(&*store, &outputs, &end, schema.as_ref()).await) }).await?;
+        step.send(REMOVE, &container, ContainerMsg::Remove).await?;
+        Self::give_back(step, &setup).await?;
+        Ok(run_end)
+    }
+
+    async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {
+        if let Some(start) = cleanup.main_request::<ContainerEnd>(START)? {
+            let Some(setup) = cleanup.main_result::<Setup>(SETUP)? else {
+                return Err(HandlerError::permanent("the main journal has a start and no setup"));
+            };
+            let container = Self::container(&setup);
+            if matches!(cleanup.main_reply(&start)?, MainReply::Open) {
+                let Some(Checked::Resolved { resolved }) = cleanup.main_result::<Checked>(CHECK)? else {
+                    return Err(HandlerError::permanent("the main journal has a start and no resolved check"));
+                };
+                cleanup.send(STOP, &container, ContainerMsg::Stop).await?;
+                let _waited = cleanup.wait_timeout(END, &start, end_deadline(&resolved.limits)).await?;
+            }
+            cleanup.send(REMOVE, &container, ContainerMsg::Remove).await?;
+        }
+        cleanup.give_back(PLACE).await?;
+        cleanup.give_back(PERMIT).await
+    }
+}

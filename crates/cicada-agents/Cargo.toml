@@ -1,24 +1,39 @@
 [package]
 name = "cicada-agents"
-description = "The agent run's spec, its check against the host's policy, and the ready-made catalog policy."
+description = "The agent run: its spec, its check against the host's policy, the ready-made catalog policy, and the run as a flow with its agent container."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Not yet cicada-containers or cicada-sandbox: `agent-run` brings them (ADR 0097).
+# The one library crate besides cicada-containers that has it in its tree (ADR 0097); ADR 0056 forbids it for others.
 [dependencies]
 async-trait.workspace = true
-# `time::serde_duration`, the ISO-8601 durations of the limits.
+# `time::serde_duration`, the ISO-8601 durations of the limits; the actor API of the run.
 cicada.workspace = true
-# The check that an output schema compiles, as cicada-axum's.
+# The run is a flow, with the permit and placement pools.
+cicada-actors.workspace = true
+# The agent container is a container job, and its outputs are in the host's output store.
+cicada-containers = { path = "../cicada-containers" }
+# `RunFile`, `RunnerEnd` and `Usage`, so the container's contract has one source; no binary and no command line.
+cicada-sandbox = { path = "../cicada-sandbox", default-features = false }
+# The check that an output schema compiles, as cicada-axum's, and the check of a run's result on the node.
 jsonschema.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The pause between the reads of a run's outputs.
+tokio.workspace = true
+# The random id of a run's container.
+uuid.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+# The run's tests on virtual time, and the contract snapshots.
+cicada-test.workspace = true
+# The fake runtime and the in-memory output store.
+cicada-containers = { path = "../cicada-containers", features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
 # The catalog of the design, read from TOML.
 toml.workspace = true
 
