@@ -49,18 +49,20 @@ the commit (T2), and that the rows of a removed actor go with it (H1).
 - **Raising `VERSION` rebuilds.** The old rows are served until the new ones are complete.
 - An error for one actor keeps its old rows, is tried again with a back-off and does not stop the others.
 - The app reads the rows in code: `system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50)`, paged.
-- An appended migration adds the tables. A new ADR: what a projection promises and what it does not.
+- The tables and the store's operations come from `projection-store`, with ADR 0102.
+
+## Decided
+
+In the change loop on 2026-12-12, under the owner's standing yes, with the split into `projection-store` and this
+change (ADR 0102): every node with a store that declares a projection runs it, and the store refuses an older result,
+so there is no lease; a node whose version is lower than a complete one stops; filters are equality on declared string
+fields; one `i64` order per projection; a key unique per source actor; the bounds are in `projection-store`'s design.
 
 ## To decide
 
-- Which node runs a projection when several have it. My proposal: one at a time, by a lease in the store, so that a
-  second node takes over. The other way: each node does it and a write with an older version is refused.
-- During a rolling upgrade two nodes have different versions of one projection: the lower one stops (my proposal).
-- How a row is filtered: equality on the declared top-level fields of its JSON, and how both stores index that.
-- One order per projection (my proposal); a second order is a second projection, or the app sorts.
-- A row's bounds, and the number of rows of one actor (a CVE memory holds up to 5,000 findings).
-- How a full rebuild is kept from using all the store's time.
+- How the runner paces a rebuild, so it does not take all the store's time.
 - What a node shows of a projection that is behind or failing.
+- How `TestActors` runs projections on virtual time.
 
 ## Out of scope
 
@@ -72,11 +74,11 @@ the commit (T2), and that the rows of a removed actor go with it (H1).
 
 ## Order
 
-After `sandbox-changes`. Before `projection-api`.
+After `projection-store`. Before `projection-api`.
 
 ## Impact
 
 Crates: cicada, cicada-app, cicada-test.
 
-A schema change (an appended migration) and additive public API. No guarantee, contract or turn changes. The
+Additive public API on `projection-store`'s tables. No guarantee, contract or turn changes. The
 architecture, core and app guides, and a place in the design guide for "what does the screen need", through the handoff.
