@@ -7,8 +7,7 @@ should look like `projection-api`'s, so it was split off (2026-12-12, in the cha
 
 ## What Changes
 
-- An SSE route that serves a run's events from a `seq`, with `AgentRuns::transcript` behind it: first from the store,
-  then from the hub; a viewer on another node reads the store.
+- An SSE route that serves a run's events from a `seq`, with `AgentRuns::transcript` behind it.
 
 ## To decide
 
@@ -16,7 +15,7 @@ should look like `projection-api`'s, so it was split off (2026-12-12, in the cha
 
 ## Order
 
-After `agent-transcripts`. Before `agent-inputs`.
+After `agent-transcripts`. Before `container-follow-fixes`.
 
 ## Impact
 

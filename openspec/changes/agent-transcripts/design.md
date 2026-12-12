@@ -2,44 +2,54 @@
 
 People follow a run while it works (ADR 0097, part 8): an event on screen well under a second on the run's node, a
 stored transcript for late viewers and other nodes, never a transcript in actor state. The stored part already exists:
-the agent's stdout is its container's log, which a `LogArchiver` keeps in the output store with a cursor, under the
-same key as the run's `/out`. So this change adds a filter to the archiver, the live hub and a reader; the SSE route
-waits for `projection-api`'s shape (`agent-transcript-route`, split on 2026-12-12). Version: the batch's unreleased
-version; nothing breaks.
+the agent's stdout is its container's log, which the container actor and a `LogArchiver` keep in the output store
+with a cursor, under the same key as the run's `/out`. So this change adds a filter and a reader, and ADR 0103 says
+where it departs from ADR 0097's part 8. The SSE route waits for `projection-api`'s shape (`agent-transcript-route`,
+split on 2026-12-12). Version: the batch's unreleased version; nothing breaks.
 
 ## Decisions
 
-1. **The store is the archived log.** `AgentRuns::archiver(settings)` gives a `LogArchiver` for the host's agent
-   containers (the container actor's prefix, `R::CONTAINER_TYPE`), which the host runs as an app task as it runs one
-   for its own containers. Each stdout line is kept as it came, so a newer image's fields survive an older node
-   (`sandbox-runner` review note 3). Not taken: a `TranscriptStore` of its own, which would keep the same lines twice.
+1. **The store is the archived log** (ADR 0103). `AgentRuns::archiver(settings)` gives a `LogArchiver` for the host's
+   agent containers (the container actor's prefix, `R::CONTAINER_TYPE`), which the host runs as an app task as it does
+   for its own containers; the container actor stores the rest of the log at the container's end, as now. Each stdout
+   line is kept as it came, so a newer image's fields survive an older node (`sandbox-runner` review note 3). Not
+   taken: a `TranscriptStore` of its own, which would keep the same lines twice.
 
-2. **`delta` is never stored** (ADR 0097). `ArchiveSettings` gains `keep: Option<Arc<dyn Fn(&LogLine) -> bool + Send +
-   Sync>>`, none by default (every line, as now); a line it refuses is read past (the cursor moves) but not stored.
-   The agents' archiver keeps a line unless it is stdout and parses as an event of kind `delta`; stderr and lines that
-   are not events stay, for a person who looks into a broken run.
+2. **`delta` is never stored** (ADR 0097; review B1). `AgentRuns` wraps the host's `OutputStore` in `EventsOnly`,
+   which drops from each page it appends the stdout lines that parse as an event of kind `delta` and passes the rest
+   (stderr, lines that are not events, every other kind) and every other call through. The container actor (its
+   `with_store`, which drains the log at the end) and `archiver()` both get the wrapper, so no path stores a delta.
+   `ArchiveSettings` does not change.
 
-3. **The live hub.** `AgentRuns::follower()` gives a task the host runs on each node that runs agent containers. Each
-   round (1 s) it lists the running agent containers on this node (the prefix label) and follows each new one with
-   `follow_logs` from its start; each stdout line that parses as an event goes to a `TranscriptHub`, one
-   `tokio::sync::broadcast` channel per run (1,024 lines; a viewer that falls behind gets `Lagged` and reads the store
-   again). A container that ends closes its channel after its last line. A restarted node follows its running
-   containers again from their start; a viewer skips what it has (decision 4).
+3. **The reader.** `AgentRuns::transcript(system, run, from_seq)` gives a stream of `TranscriptLine { seq, line }`, the
+   raw line, each `seq` once and in order:
+   - an absent run answers `None`; a run whose container was never made (refused, not started) gives an empty stream;
+   - a run that has ended: the lines of `/out/transcript.jsonl` from the output store, every stored event whole (no
+     `delta`, nothing cut), then the stream ends;
+   - a running run on this node (its container's `pinned_to` is this node): the stored lines up to the store's
+     `log_end`, then `follow_logs` from that cursor, so no line falls between the two (review B2, Q1 decided in the
+     loop); a read error follows again from the last cursor it gave, as `follow_logs` asks; the stream ends when the
+     follow ends with the container. One Docker stream per viewer, not per run: viewers are people, so few;
+   - a running run on another node: the stored lines, then the store again every 2 seconds (the archiver's interval,
+     longer while the archiver backs off) until the run's state says it ended, then as an ended run.
 
-4. **The reader.** `AgentRuns::transcript(system, run, from_seq)` gives a stream of `TranscriptLine { seq, line }`
-   (the raw line): first the stored lines of the run's container from the store (`read_logs`, stdout, `seq ≥ from_seq`),
-   then the hub's lines when the run's container is followed on this node, else the store again every 2 seconds (the
-   archiver's interval), until the run has ended and the store holds no more. It skips any `seq` at or below the last it
-   gave, so the store and the hub can overlap. It reads the run's container name from the run's state; one listing
-   per call, not per line (`agent-run` review note 4).
+   Lines on stdout may be cut (`cut: true`, the runner's 15 KiB line cap); after the end the reader gives the whole
+   events. It skips any `seq` at or below the last it gave, so the sources can overlap.
 
-5. **`follow_logs`' findings** (`container-follow` review), as this is its first user: the Docker follow is fused, so
-   a read after its end returns the end as the fake does; the cursor's `Counter` keeps only the current second's
-   count; the rustdoc of `ErrorKind::Conflict` and `Unsupported` names `follow_logs`; the fake's `fail_follows` says
-   what it skips.
+4. **ADR 0103** records the departures from ADR 0097 part 8: no `TranscriptStore` and no follower or hub, but the
+   archived log and a follow per viewer; other nodes see events after the archiver's interval (about 2 seconds, more
+   while it backs off), not about a second.
 
 ## Breakage
 
-- Nothing breaks: `ArchiveSettings` is `non_exhaustive`; new items in `cicada-agents`.
-- Handoff: the archiver and the follower in the agents guide's set-up, reading a transcript, `delta` not stored, the
-  latency (under a second on the run's node, about 2 seconds elsewhere).
+- Nothing breaks: new items in `cicada-agents`.
+- Handoff: the archiver in the agents guide's set-up, reading a transcript, `delta` not stored, cut lines until the
+  end, the latency on the run's node and elsewhere.
+
+## Design review
+
+Round 1 (`agent-transcripts.design.1`, not yet): B1 the filter in an output-store wrapper the actor and the archiver
+share; B2 a follow from the store's cursor per viewer instead of a hub (Q1 decided in the loop); B3 the paths of an
+absent run, a run without a container, the end and a follow error; B4 ADR 0103. Notes taken: `follow_logs`' fixes
+move to `container-follow-fixes`, without the cursor `Counter` change; whole events after the end. The `agent-run`
+review note 4 does not apply: reading the log lists no files.

@@ -7,18 +7,17 @@ on the run's node, a stored transcript for late viewers and for other nodes, and
 
 ## What Changes
 
-- The stored transcript is the agent container's log, which a `LogArchiver` keeps in the output store; it leaves the
-  `delta` events out.
-- A follower on the run's node follows the agent container's stdout with the call of `container-follow` and sends
-  events to a live hub in memory.
-- A reader gives a run's events from a `seq`: first from the store, then from the hub; a viewer on another node reads
-  the store.
+- The stored transcript is the agent container's log, which the container actor and a `LogArchiver` keep in the
+  output store; a wrapper of the store leaves the `delta` events out.
+- A reader gives a run's events from a `seq`: after the end from `/out/transcript.jsonl`; while it runs, from the store
+  and then, on the run's node, a follow of the container with the call of `container-follow`; elsewhere from the store.
+- ADR 0103: where this departs from ADR 0097 part 8.
 - The SSE route is split off into `agent-transcript-route`, after `projection-api` (2026-12-12).
 
 ## Decided
 
-In the change loop on 2026-12-12, under the owner's standing yes: the archived log is the store, the follower and the
-archiver are app tasks as the `LogArchiver` is, the store's latency is the archiver's interval (`design.md`).
+In the change loop on 2026-12-12, under the owner's standing yes: the archived log is the store, a follow per viewer
+on the run's node instead of a hub, the store's latency elsewhere is the archiver's interval (`design.md`).
 
 ## Findings to take
 
@@ -31,12 +30,7 @@ From the code review of `agent-run` (2026-12-12), round 2 note 4: each read atte
 its `/out` (up to 1,000) to check the sizes, which on the object store reads each file's header; when this change
 reads the transcript from the same store, list once per run and share the listing.
 
-From the code review of `container-follow` (2026-12-12), in `cicada-containers`, as this change is the first user of
-`follow_logs`: the Docker follow panics when read again after it ended, while the fake keeps returning the end
-(`.fuse()` makes them alike); the cursor's `Counter` in `logs.rs` keeps an entry for every second with output for as
-long as a follow runs; the rustdoc of `ErrorKind::Conflict` and `ErrorKind::Unsupported` does not name `follow_logs`;
-the rustdoc of the fake's `fail_follows` says "every open follow" but skips an ended container's follow with unread
-lines.
+The findings of `container-follow`'s code review moved to `container-follow-fixes` (2026-12-12).
 
 ## Out of scope
 
@@ -49,6 +43,6 @@ After `sandbox-door-mcp`. Before `agent-transcript-route`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-containers.
+Crates: cicada-agents.
 
-A new route in the HTTP API. The docs handoff carries the route for the guide.
+New items in `cicada-agents` and ADR 0103. The docs handoff carries the reader and the archiver for the guide.
