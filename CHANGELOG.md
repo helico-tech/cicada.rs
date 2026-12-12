@@ -10,8 +10,9 @@ moves: a correction is a new version.
 ## 0.37.0 — unreleased
 
 Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
-having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. Nothing else is on
-it yet, so the agent still reaches no host. A container job can now own networks: the container actor ensures them
+having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. The network holds
+the agent and, for a Claude Code run, its door; the agent does not use the door yet, so it still reaches no host
+outside its run. A container job can now own networks: the container actor ensures them
 before it creates the container and removes them after it, the last container of a shared network removing it, through
 the new required `ContainerRuntime::remove_network`.
 
@@ -143,8 +144,9 @@ without the door type each such run waits 2 minutes for a door that never ends.
   `a_run_replayed_after_its_secret_step_keeps_its_token`,
   `a_run_set_up_before_the_upgrade_or_checked_without_a_section_has_no_door`, `a_command_run_has_no_door`,
   `a_cancel_before_the_agent_stops_and_removes_the_door`, `a_cancelled_run_stops_and_removes_its_door_too`,
-  `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_door_that_does_not_end_is_removed_and_the_run_answers`
-  and `a_door_that_ends_by_itself_fails_a_run_that_did_not_complete`, and the unit test of the same name in `end.rs`.
+  `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_door_that_does_not_end_is_removed_and_the_run_answers`,
+  `a_door_that_ends_by_itself_fails_a_run_that_did_not_complete` and `a_run_failed_by_its_door_keeps_the_agents_changes`,
+  and the unit test `a_door_that_ended_by_itself_fails_a_run_that_did_not_complete` in `end.rs`.
 - `e2e`: the suite builds the `door` target as `cicada-rs-e2e-agent:door` and the test image `e2e/images/fake-claude`,
   the `claude-code` image whose `claude` asks `door:8080/ready`, as `cicada-rs-e2e-agent:fake-claude`. The step
   `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` makes the egress network with the

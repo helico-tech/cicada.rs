@@ -47,28 +47,28 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   then a fresh container; a wrong secret gives `Other`; a file whose header is over 4 KiB is listed, so the backend
   honours `If-Match` on a ranged read. About 20 s on top of the stack. Run only this class with
   `CICADA_E2E_ONLY=ObjectStoreDockerTest`.
-- `AgentRunDockerTest` runs twelfth: `AgentRun` of `cicada-agents` with `DockerRuntime`, in the test process, on a
-  node on a SQLite file with a `FolderOutputStore` and a folder of secrets in a temporary folder, on real time. The
-  suite builds the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile` as
-  `cicada-rs-e2e-agent:command`, `cicada-rs-e2e-agent:claude-code` and `cicada-rs-e2e-agent:door`, then
-  `e2e/images/fake-claude` on the `claude-code` one as `cicada-rs-e2e-agent:fake-claude`, right after the sample image,
-  outside the 4-minute bound of a test, so it needs Docker Hub and npm, and the first build compiles `cicada-sandbox` in
-  Docker. The class's catalog names them by their targets, and `fake-claude`, with `"pull": "never"`. Its tests: a command run whose result reports `id -u`, `/proc/1/cmdline` and
-  the owners of `/work` and `/out` answers `completed` with uid 10001, process 1 `/usr/local/bin/cicada-sandbox run`
-  and both folders owned by 10001; a run whose result the schema refuses answers `invalidOutput`; a `sleep 300` run
-  cancelled once its container runs ends cancelled; and `claude --version` on the `claude-code` image answers
-  `completed`, its transcript showing `2.1.346 (Claude Code)`; a run that writes `one`, then `two` 4 seconds later,
-  has its transcript read on its node through `AgentRuns::transcript`: `one` comes while the run runs, then every
-  event to `ended` in `seq` order, and a read after the end gives the same events from `/out/transcript.jsonl`; and a
-  run whose container, while it runs, is on its run's network `<container>-net` as `agent` and on no other, the
-  network internal, isolated and labelled `cicada.agent-run` with the run's address, and whose TCP connect to
-  `1.1.1.1:443` fails; and a Claude Code run of the fake `claude`, whose door, while the fake waits, is on the run's
-  network as `door` and on the egress network `cicada-rs-e2e-egress`, which the test makes with the suite's label, and
-  does not answer on its address there, and whose outputs hold the door's `204` to the fake's `door:8080/ready`. Each
-  checks that no container and no run network is left. Agent containers and doors carry no label, so everything is
-  named `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove
-  containers and networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack still comes up
-  first).
+- `AgentRunDockerTest` runs twelfth: `AgentRun` of `cicada-agents` with `DockerRuntime`, in the test process, on a node
+  on a SQLite file with a `FolderOutputStore` and a folder of secrets in a temporary folder, on real time. The suite
+  builds the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile` as `cicada-rs-e2e-agent:command`,
+  `cicada-rs-e2e-agent:claude-code` and `cicada-rs-e2e-agent:door`, then `e2e/images/fake-claude` on the `claude-code`
+  one as `cicada-rs-e2e-agent:fake-claude`, right after the sample image, outside the 4-minute bound of a test, so it
+  needs Docker Hub and npm, and the first build compiles `cicada-sandbox` in Docker. The class's catalog names them by
+  their targets, and `fake-claude`, with `"pull": "never"`. Its tests: a command run whose result reports `id -u`,
+  `/proc/1/cmdline` and the owners of `/work` and `/out` answers `completed` with uid 10001, process 1
+  `/usr/local/bin/cicada-sandbox run` and both folders owned by 10001; a run whose result the schema refuses answers
+  `invalidOutput`; a `sleep 300` run cancelled once its container runs ends cancelled; and `claude --version` on the
+  `claude-code` image answers `completed`, its transcript showing `2.1.346 (Claude Code)`; a run that writes `one`, then
+  `two` 4 seconds later, has its transcript read on its node through `AgentRuns::transcript`: `one` comes while the run
+  runs, then every event to `ended` in `seq` order, and a read after the end gives the same events from
+  `/out/transcript.jsonl`; and a run whose container, while it runs, is on its run's network `<container>-net` as
+  `agent` and on no other, the network internal, isolated and labelled `cicada.agent-run` with the run's address, and
+  whose TCP connect to `1.1.1.1:443` fails; and a Claude Code run of the fake `claude`, whose door, while the fake
+  waits, is on the run's network as `door` and on the egress network `cicada-rs-e2e-egress`, which the test makes with
+  the suite's label, and does not answer on its address there, and whose outputs hold the door's `204` to the fake's
+  `door:8080/ready`. Each checks that no container and no run network is left. Agent containers and doors carry no
+  label, so everything is named `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown
+  remove containers and networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
+  still comes up first).
 
 ## Run the suite
 
@@ -86,10 +86,10 @@ The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-
 leftovers of an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
 under load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again,
 full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs), and always
-removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every test is bounded by 4 minutes. A
-run takes about 3 minutes (170–180 s; plus the first image builds, which compile the workspace and `cicada-sandbox` in
-Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it the output appears only when the suite
-fails.
+removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C.
+Every test is bounded by 4 minutes. A run takes about 3 minutes (170–180 s; plus the first image builds, which compile
+the workspace and `cicada-sandbox` in Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it the
+output appears only when the suite fails.
 
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
 `sqlite-<time>.log`, `executor-<time>.log`).

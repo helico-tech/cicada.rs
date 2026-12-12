@@ -76,8 +76,8 @@ impl DoorRequest {
 /// `/out/usage.json`, so an operator's own image needs both.
 ///
 /// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
-/// `/in/door.json`, the door's config with the run token and `keyFile` `key`, and `/in/key`, the real key, read from the
-/// host's secret store at each create. Without a store, or without the secret, the container ends `failed` as
+/// `/in/door.json`, the door's config with the run token and `keyFile` `key`, and `/in/key`, the real key, read from
+/// the host's secret store at each create. Without a store, or without the secret, the container ends `failed` as
 /// `notStarted`. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its job's
 /// network is the run's, which the last container of the run removes.
 ///

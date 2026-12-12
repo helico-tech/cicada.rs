@@ -1362,6 +1362,28 @@ async fn a_door_that_ends_by_itself_fails_a_run_that_did_not_complete() {
     }
 }
 
+/// Scenario: A door that ends by itself, on a run that asks for changes. The run fails with the door's end and keeps
+/// the agent's changes, its patch written.
+#[tokio::test(start_paused = true)]
+async fn a_run_failed_by_its_door_keeps_the_agents_changes() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let changes = json!({"mounts": ["mirror"], "checkout": {"mount": "mirror", "commit": "4f2a9c1"}, "changes": true});
+    start(&test, "r1", claude_code(changes)).await;
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    fake.exit_with(&door_name, ContainerStatus::Exited { code: 2 });
+    test.advance_time_by(secs(10)).await;
+    let (path, mut end_json) = end_file("programFailed", 3);
+    end_json["changes"] = json!({"base": "4f2a9c1e00", "patch": "written"});
+    let patch = ("/out/changes/changes.patch", Value::String("diff --git a/a.txt b/a.txt\n".into()));
+    finish(&test, &fake, &name, 3, &[(path, end_json), summary(), patch]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::Door)), "{end:?}");
+    let changes = end.changes.expect("the agent's changes");
+    assert_eq!((changes.base.as_str(), changes.patch), ("4f2a9c1e00", PatchState::Written));
+    assert!(store.read_file(&name, "/out/changes/changes.patch").await.unwrap().is_some());
+}
+
 /// Scenario: The door's own prefix. An `OrphanWatch` of the agent type does not report a living run's door, which it
 /// would as `door-<id>` under the agent's prefix.
 #[tokio::test(start_paused = true)]

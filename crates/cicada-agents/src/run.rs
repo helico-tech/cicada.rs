@@ -30,12 +30,14 @@ use crate::secret::{SecretStore, read_secret};
 use crate::spec::{HarnessSpec, RunSpec};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 
-/// The version of Cicada's part of the contracts of an agent run and its container (ADR 0100): the spec, [`RunEnd`] and
-/// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
-/// the release that changes that part, as it raises `FLOW_VERSION` for flows; both only grow, so the sum does. 0 since
-/// the run exists (0.36.0); 1 since 0.36.1, which added the image's [`runtime`](crate::ResolvedImage::runtime) to the
-/// resolved run; 2 since 0.36.3, which added the spec's [`changes`](RunSpec::changes) and [`RunEnd::changes`]; 3 since
-/// 0.37.0, which added the container request's [`network`](ContainerRequest::network).
+/// The version of Cicada's part of the contracts of an agent run, its container and its door (ADR 0100): the spec,
+/// [`RunEnd`], the container's request and the door's. The three types' version is the host's [`Runs::VERSION`] plus
+/// this number, which Cicada raises in the release that changes that part, as it raises `FLOW_VERSION` for flows; both
+/// only grow, so the sum does. 0 since the run exists (0.36.0); 1 since 0.36.1, which added the image's
+/// [`runtime`](crate::ResolvedImage::runtime) to the resolved run; 2 since 0.36.3, which added the spec's
+/// [`changes`](RunSpec::changes) and [`RunEnd::changes`]; 3 since 0.37.0, which added the container request's
+/// [`network`](ContainerRequest::network), the resolved run's [`llm`](Resolved::llm), the door's type
+/// ([`DoorContainer`] with its [`DoorRequest`]) and the reason [`Door`](EndReason::Door).
 pub const AGENTS_VERSION: u32 = 3;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
@@ -460,8 +462,9 @@ impl<R: Runs> AgentRuns<R> {
 /// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
 /// `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with
 /// the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and changes.
-/// Then `remove` removes the container and its network, `doorRemove` the door, the place and the permit are given
-/// back, and the run answers. It never retries.
+/// Then `remove` removes the container and `doorRemove` the door; the run's network goes with the container of a run
+/// without a door, else with whichever of the two is removed last. The place and the permit are given back, and the run answers. It never
+/// retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the

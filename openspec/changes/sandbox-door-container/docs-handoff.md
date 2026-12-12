@@ -30,8 +30,8 @@ Proven by `crates/cicada-agents/tests/run.rs`: `a_claude_code_run_starts_its_doo
 `a_run_set_up_before_the_upgrade_or_checked_without_a_section_has_no_door`, `a_command_run_has_no_door`,
 `a_cancel_before_the_agent_stops_and_removes_the_door`, `a_cancelled_run_stops_and_removes_its_door_too`,
 `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_door_that_does_not_end_is_removed_and_the_run_answers`,
-`a_door_that_ends_by_itself_fails_a_run_that_did_not_complete`, `an_orphan_watch_of_the_agents_does_not_report_a_door`
-and the contract snapshot `tests/contracts/test.agent-run.door.json`; the unit test
+`a_door_that_ends_by_itself_fails_a_run_that_did_not_complete`, `a_run_failed_by_its_door_keeps_the_agents_changes`,
+`an_orphan_watch_of_the_agents_does_not_report_a_door` and the contract snapshot `tests/contracts/test.agent-run.door.json`; the unit test
 `a_door_that_ended_by_itself_fails_a_run_that_did_not_complete` in `crates/cicada-agents/src/end.rs`; the rustdoc of
 `Runs` (the default `DOOR_TYPE`) and of `AgentRuns` (hosting `runs.door()`); and the E2E step
 `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest`. No guarantee row changes; no
@@ -142,8 +142,10 @@ None.
 
 ## Status
 
-Base: `main` at `b584c819`. Checks: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
-warnings`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D warnings`; `cargo test --workspace` with
-PostgreSQL (5073 passed, 0 failed); `cargo test -p cicada-agents --all-features` (118 passed);
-`bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-door-container --strict`; the E2E class
-`AgentRunDockerTest` on Docker 29 (8 steps passed). All the text above is proposed; none is written.
+Base: `main` at `965cc09f`. Round 1 (review notes, no behaviour change): `cargo fmt --all --check`; `cargo clippy -p
+cicada-agents --all-targets --all-features -- -D warnings`; `cargo test -p cicada-agents --all-features` (119 passed);
+`cargo doc -p cicada-agents --no-deps` with `-D warnings`; `cargo test -p cicada-examples --test docs`. The first round
+on `b584c819` also ran `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` with
+PostgreSQL (5073 passed, 0 failed), `bash scripts/ci/feature-builds.sh`, `openspec validate sandbox-door-container
+--strict` and the E2E class `AgentRunDockerTest` on Docker 29 (8 steps passed).
+All the text above is proposed; none is written.
