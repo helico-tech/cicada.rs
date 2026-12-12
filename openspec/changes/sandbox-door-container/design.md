@@ -19,57 +19,80 @@ with `sandbox-door-catalog` (ADR 0083).
    resolves the alias `door` to the door's address there, so the run token works on that network only.
 
 3. **The door's container.** A container job `DoorContainer`, hosted through `AgentRuns::door()` beside
-   `container()`, with the type name `R::TYPE` plus `.door` and the actor key of the run's id. Its containers have a
-   prefix of their own, the settings' prefix with `door-`, so the container actor's prefix label tells doors and
-   agents apart: an `OrphanWatch` of either type reports only its own, and `AgentRuns`' log archiver, which works by
-   the agent's prefix, never takes a door's logs (round 2, B1). Its request holds the run's network, the egress
-   network, the image, the `DoorFile` without the key (the run token, the upstream, `keyFile: "key"`, the prices, the
-   betas, the budget), the secret's name and the run's time limit; never the key: its `inputs` read the secret at
-   create time and write `/in/door.json` and `/in/key` as secret files on a tmpfs at `/in`, so the key is in no state,
-   journal or log. Its `networks` is the run's network (`sandbox-network`: the last container of the run removes it);
-   it joins the run's network with the alias `door`, and the egress network. Its `timeout` is the run's time limit
-   plus `END_ROOM`, as long as the agent may live (round 2, note 1). It is hardened as the agent is (capabilities
-   dropped, `no_new_privileges`, a pids limit), with `ResolvedLlm`'s door limits. A missing egress network fails the
-   door's create like any runtime error the runtime does not class: it is retried until the door ends `failed`
-   (`runtimeErrors`), and the run sees it after the agent's end (decision 4; round 2, B2). The run token is random per
-   run, made at the `door` step and kept in the run's journal and the door's request: the agent will hold it anyway.
+   `container()`, with the type name `R::TYPE` plus `.door`, the version `R::VERSION` plus `AGENTS_VERSION` as the
+   agent's container, and the actor key of the run's saved random id (`Setup.container`, the agent's key), never the
+   run's own key. Its containers are named `<prefix>door-<id>`, the settings' prefix (as `agent-`) followed by `door-`
+   and the id, as `agent-door-3f2a…`, so the container actor's prefix label tells doors and agents apart: an
+   `OrphanWatch` of either type reports only its own, and `AgentRuns`' log archiver, which works by the agent's
+   prefix, never takes a door's logs. Its request holds the run's network, the egress network, the run token,
+   `ResolvedLlm` and the run's time limit; never the key, and no `DoorFile` (it has no schema): `inputs` builds
+   `/in/door.json` from them (`keyFile: "key"`) and reads the secret at create time for `/in/key`, both as secret
+   files on a tmpfs at `/in`, so the key is in no state, journal or log. Its `networks` is the run's network
+   (`sandbox-network`: the last container of the run removes it); it joins the run's network with the alias `door`,
+   and the egress network. Its `timeout` is the run's time limit plus `END_ROOM`, as long as the agent may live. It is
+   hardened as the agent is (capabilities dropped, `no_new_privileges`, a pids limit), with `ResolvedLlm`'s door
+   limits. A missing egress network fails the door's create like any runtime error the runtime does not class: it is
+   retried until the door ends `failed` (`runtimeErrors`), and the run sees it after the agent's end. The run token is
+   random per run, made at the `door` step and kept in the run's journal and the door's request: the agent will hold it
+   anyway. The secret is read on the flow's node and again on the door's: every node that hosts either type needs the
+   secret store (the handoff says so; round 3, note 2).
 
-4. **The run's steps.** A step `door` after the pools and before `start`, run only when the journaled `Resolved` has
-   `llm`, so a run in flight at the upgrade, checked without it, replays its `start` as before (round 2, note 4): it
-   reads the secret once from the store, without keeping it, so a missing secret or store ends the run `notStarted`
-   (reason `door`, naming the secret) before any container is made; then it creates and starts the door child, pinned
-   to the place's node like the agent, and goes on: the container actor answers only at the end, so the run does not
-   wait for the door to be up (`sandbox-door-llm`'s runner waits for its `/ready`). The run then waits for the agent's
-   end as now. After it, and on the `noEnd` and cancel paths, the run sends the door `Stop` and waits for the door's
-   end (at most its `stop_grace` and 2 minutes), then removes the agent and the door. A door that ended by itself (any
-   end the run's `Stop` did not cause) makes a run that did not complete end `failed` with the reason `door` and the
-   door's end message; a completed run stays `completed`. The door's type gets `AgentRuns`' settings with a
-   `stop_grace` of at least 10 s, above the door's 5 seconds and its last write. `AGENTS_VERSION` rises, as the flow's
-   steps change; the contract snapshots are regenerated.
+4. **The run's steps** (step ids, kept in journals: `secret`, `door`, `doorStop`, `doorEnd`, `doorRemove`). `Setup`
+   gets `door: bool` (`serde(default)`), true in every run this code sets up, and the door's steps run only when it is
+   true and the journaled `Resolved` has `llm`: a run set up before the upgrade replays as before, whichever release
+   brings `sandbox-door-catalog` (round 3, note 1).
+   - `secret`, after the pools and before `start`: reads the secret once from the store, without keeping it, and
+     journals only whether it was there. A missing secret, no store, or an error of the store (`SecretError`, as a bad
+     name or a failed read) ends the run `notStarted` with the reason `door` (`EndReason::Door`) and a message naming
+     the secret and the error, gives the pools back, and makes no container (round 3, B1).
+   - `door`: creates and starts the door child, pinned to the place's node like the agent, and goes on: the container
+     actor answers only at the end, so the run does not wait for the door to be up (`sandbox-door-llm`'s runner waits
+     for its `/ready`). The run then waits for the agent's end as now.
+   - After it, and on the `noEnd` and cancel paths: `doorStop` sends the door `Stop`, and `doorEnd` waits for the
+     door's end for at most 2 minutes, well past its `stop_grace` of 10 s; when that wait ends without it, the run goes
+     on and logs it (round 3, B2). Then the run removes the agent and, with `doorRemove`, the door; removing a door
+     that has not ended kills it. `on_cancel` looks at `door` as at `start`, so a cancel between the two steps stops
+     and removes the door too (round 3, note 3).
+   - A door that ended by itself (any end the run's `doorStop` did not cause) makes a run that did not complete end
+     `failed` with the reason `door` and the door's end message; a completed run stays `completed`.
+   - The pools stay taken until both containers are removed. The door's type gets `AgentRuns`' settings with a
+     `stop_grace` of at least 10 s, above the door's 5 seconds and its last write. `AGENTS_VERSION` rises, as the
+     flow's steps change; the contract snapshots are regenerated.
 
 ## Tests
 
-Fake runtime: a `claudeCode` run reads its secret, then creates and starts the door (its own prefix, `door-`) before
-the agent, with the run's network (alias `door`) and the egress network, `/in/door.json` and `/in/key` as secret
-files, and no key in any request, state or journal; a missing secret or store ends the run `notStarted` (`door`) with
-no container; a `command` run, and a run whose journaled `Resolved` has no `llm`, has no door; after the agent the door
-is stopped, its end awaited, and both removed, also on `noEnd` and cancel; a door that ends by itself before the agent
+Fake runtime: a `claudeCode` run reads its secret, then creates and starts the door (`<prefix>door-<id>`) before the
+agent, with the run's network (alias `door`) and the egress network, `/in/door.json` and `/in/key` as secret
+files, and no key in any request, state or journal; a missing secret, no store or a store's error ends the run
+`notStarted` (`door`) with no container and the pools given back; a `command` run, and a run whose journaled `Resolved` has no `llm`, has no door; after the agent the door
+is stopped, its end awaited, and both removed, also on `noEnd`, on cancel, and on a cancel between `door` and `start`;
+a door that does not end in 2 minutes is removed and the run answers; a run journaled with a `Setup` without `door`
+replays with no door; a door that ends by itself before the agent
 ends a run that did not complete `failed` (`door`); an `OrphanWatch` of the agent type does not report a door.
 `cicada-sandbox`: `--listen door:8080` binds every address the name gives; a name that does not resolve, or an address
-not its own, exits 2. E2E (`AgentRunDockerTest`): the suite builds a test image `e2e/images/fake-claude` from the
-`claude-code` target, whose `claude` is a script that asks `door:8080/ready` over bash's `/dev/tcp` and writes the
-answer to `/out`; a `claudeCode` run with that image in the test catalog ends with the door's `204` in its outputs, a
+not its own, exits 2. E2E (`AgentRunDockerTest`): the test creates the egress network with the suite's label, so its teardown
+removes it; the suite builds a test image `e2e/images/fake-claude` from the `claude-code` target, whose `claude` is a
+script that asks `door:8080/ready` over bash's `/dev/tcp`, again each second for up to 30 s as the agent may start
+before the door listens, and writes the answer to `/out`; a `claudeCode` run with that image in the test catalog ends with the door's `204` in its outputs, a
 door container on the run's network and the egress network while it ran, and no container or network of the run
 after.
 
 ## Breakage
 
-- New public items: `AgentRuns::door`, `DoorContainer`. A host hosts the door type beside the container type, and an
-  `OrphanWatch` of it if it watches the agent's.
-- Handoff: the door's type and its prefix for the agents guide; the image target in the operations guide; the
+- New public items: `AgentRuns::door`, `DoorContainer`, `EndReason::Door` (`EndReason` is `#[non_exhaustive]`). A host
+  hosts the door type beside the container type, and an `OrphanWatch` of it if it watches the agent's.
+- Handoff: the door's type and its prefix for the agents guide, and that every node hosting the run or the door type
+  needs the secret store; the upgrade guide's step "host `runs.door()`"; the image target in the operations guide; the
   `cicada-agents` and `cicada-sandbox` rows of `docs/architecture.md`.
 
 ## Design review
+
+Round 3 (`sandbox-door-container.design.3`, not yet): B1 a store's error ends the run `notStarted` (`door`); B2 the
+container name `<prefix>door-<id>`, the saved random id, the 2-minute wait for the door's end and what follows. Notes
+taken: `Setup.door` for runs set up before the upgrade (so the release with `sandbox-door-catalog` needs no tie), the
+secret on every node, the pools, the cancel between `door` and `start`, the step ids, `ResolvedLlm` in the request
+instead of `DoorFile`, the door type's version, `EndReason::Door`, the E2E's egress network and retries, the upgrade
+step, the proposal's sections moved.
 
 Round 2 (`sandbox-door-container.design.2`, not yet): B1 the door's own prefix; B2 a missing egress network is retried
 like other runtime errors and seen after the agent's end; B3 too big: the LLM section, the refusals and the secret store

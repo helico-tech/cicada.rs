@@ -18,18 +18,16 @@ with a route out, holding the real key the agent never sees (ADR 0097, part 7). 
 
 ## Decided
 
-In `design.md`, in the change loop: the door resolves its alias `door` at start and binds that address; a Claude Code
-run under a catalog without an LLM section is refused.
+In `design.md`, in the change loop: the door resolves its alias `door` at start and binds its addresses there; the
+door's container has its own prefix; the run reads the secret before any container. The catalog's LLM section and its
+refusals, and the catalog findings of `sandbox-door`'s reviews, are `sandbox-door-catalog`'s.
 
 ## Findings to take
 
-From the design reviews of `sandbox-door` (2026-12-12): the catalog's prices are the highest tier of each model (long
-context included); its `betas` are the ten names in `sandbox-door/recording.md`, refreshed with each bump of the image;
-its models include the one a subagent may pick (`haiku`); every request carries `max_tokens` 128000, which the budget's
-worst case uses. The door's default `--listen 0.0.0.0:8080` serves every network of its container; the run token is
-meant to work only on the run's network. With server tools the door's cost is no upper bound. From the build of
-`sandbox-door`: the door checks the upstream's certificate against the system's roots, so its image needs CA
-certificates (the `sandbox` target is `FROM scratch`).
+From the design reviews of `sandbox-door` (2026-12-12): the door's default `--listen 0.0.0.0:8080` serves every network
+of its container; the run token is meant to work only on the run's network. From the build of `sandbox-door`: the door
+checks the upstream's certificate against the system's roots, so its image needs CA certificates (the `sandbox` target
+is `FROM scratch`).
 
 ## Order
 

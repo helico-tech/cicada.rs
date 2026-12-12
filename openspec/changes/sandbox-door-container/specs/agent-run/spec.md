@@ -20,8 +20,25 @@ door.
 
 #### Scenario: A missing secret
 
-- **WHEN** the secret store has no secret of `Resolved.llm`'s key secret, or the run has no secret store
-- **THEN** the run ends `notStarted` with the reason `door` naming the secret, and no container is created
+- **WHEN** the secret store has no secret of `Resolved.llm`'s key secret, the run has no secret store, or the store
+  answers an error
+- **THEN** the run ends `notStarted` with the reason `door` naming the secret and the error, gives its pools back, and
+  no container is created
+
+#### Scenario: A cancel before the agent
+
+- **WHEN** a `claudeCode` run is cancelled after its door started and before its agent
+- **THEN** the run stops and removes the door, and gives its pools back
+
+#### Scenario: A door that does not end
+
+- **WHEN** the door has not ended 2 minutes after the run sent it `Stop`
+- **THEN** the run removes both containers and answers
+
+#### Scenario: A run set up before the upgrade
+
+- **WHEN** a run set up by a version without the door's steps is replayed with an LLM section in its journal
+- **THEN** it runs without a door, as it started
 
 #### Scenario: The door after the agent
 
@@ -41,7 +58,7 @@ door.
 #### Scenario: The door's own prefix
 
 - **WHEN** a host runs an `OrphanWatch` of the agent type while a `claudeCode` run's door lives
-- **THEN** the watch does not report the door's container
+- **THEN** the watch does not report the door's container, named `<prefix>door-<id>`
 
 ## MODIFIED Requirements
 
