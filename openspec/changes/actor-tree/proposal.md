@@ -12,11 +12,11 @@ The owner chose a tree view on 2026-12-12 (N2).
 
   ```text
   $ cicada get tree sigrid.repo/monorepo
-  sigrid.repo/monorepo               workflow=sigrid repo=monorepo
+  sigrid.repo/monorepo               repo=monorepo workflow=sigrid
   └─ sigrid.read/4hd81kzq0m3c
      ├─ runs.run/7k2m9xq4c1ab        finding=fafe3eb5
-     │  ├─ runs.fetch/7k2m9xq4c1ab
-     │  └─ runs.agent/7k2m9xq4c1ab
+     │  ├─ runs.agent/7k2m9xq4c1ab
+     │  └─ runs.fetch/7k2m9xq4c1ab
      └─ runs.run/b09x3tq8w5ne        finding=cf427366
   ```
 
@@ -24,7 +24,7 @@ The owner chose a tree view on 2026-12-12 (N2).
 
 ## Decided
 
-In the change loop on 2026-12-12, under the owner's standing yes: a limit of 500 actors by default, `--limit` to
+In the change loop on 2026-12-12, under the owner's standing yes: a limit of 500 actors by default, `--max` to
 change it; nested JSON; `--root` walks up first (`design.md`).
 
 ## Findings to take

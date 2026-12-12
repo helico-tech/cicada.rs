@@ -12,13 +12,23 @@ differ from each parent's, and SHALL stop at its limit with a line that says so.
 
 #### Scenario: The limit
 
-- **WHEN** an actor has 10 children and the tree is printed with `--limit 5`
-- **THEN** five actors are printed, then a line that the walk stopped at 5 actors
+- **WHEN** an actor has 10 children and the tree is printed with `--max 5`
+- **THEN** five actors are printed, then a line that the walk stopped at 5 actors, and the command exits 0
 
 #### Scenario: From the root
 
-- **WHEN** `get tree --root` names a grandchild
-- **THEN** the tree starts at the top actor and marks the grandchild
+- **WHEN** `get tree --root --max 3` names a grandchild whose grandparent has 5 children
+- **THEN** the tree starts at the top actor, holds the path to the grandchild and marks it
+
+#### Scenario: An absent actor
+
+- **WHEN** the named actor does not exist
+- **THEN** the command fails with exit 1 as `get actor` does
+
+#### Scenario: A gone child
+
+- **WHEN** a child listed by its parent is deleted before its labels are read
+- **THEN** it is printed with `(gone)`, and `gone: true` in JSON
 
 #### Scenario: JSON
 
