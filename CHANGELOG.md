@@ -24,7 +24,9 @@ Kubernetes' secret folders. Each Claude Code run now starts its door in a contai
 run's network as `door` and on the catalog's egress network, with its config and the real key as secret files, and
 stops and removes it after the agent. The runner in the agent's container waits for the door's `GET /ready`, at most 5
 minutes, and starts Claude Code with the door as its `ANTHROPIC_BASE_URL` and the run token as its `ANTHROPIC_API_KEY`,
-so the agent never holds the real key.
+so the agent never holds the real key. The door also serves an HTTP `CONNECT` proxy behind the run token for the hosts
+its config's new `egress` lists, by name and port and without breaking TLS, connecting only to the global addresses it
+resolved itself (private ones where an entry allows them) and refusing plain HTTP; no node writes these hosts yet.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -182,6 +184,25 @@ the runner of an older image does not know the run file's `door` and ends every 
   `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds that key to be the run token,
   the door's `404` to it (the token passed, the path is refused) and `401` to the other, and no part of the test's key
   in the agent container's environment, Claude Code's or `/in/run.json`.
+- `cicada-sandbox`: the door's egress (ADR 0097, part 7). `DoorFile.egress` lists `EgressHost`s (`host`, `port` 443
+  by default, `private` false by default), not written when empty, so `door.json` stays format 1; `DoorFile::egress`
+  adds one. A host is a DNS name (letters, digits, `-` and `.`, at most 253 characters, a last label not all digits)
+  or `*.` and one, which matches every name below it but not itself; names are compared lowercase without a trailing
+  dot. `EgressHost::check`, outside the feature `door` for the node's catalog, refuses a bad name, port 0 and
+  `private` on a `*.` entry; the door exits 2 on such an entry. On its listener the door answers `CONNECT name:port`
+  with the run token as the password of `Proxy-Authorization: Basic` (any user) with `200` and relays the connection
+  both ways unread. It answers `407` with `Proxy-Authenticate: Basic realm="door"` without the header (not counted)
+  and with another token (`egressToken`); `403` for an IP address or a name and port no entry matches (`egressHost`),
+  for a name none of whose addresses is allowed (`egressPrivate`) and for a request in absolute form, plain HTTP
+  (`egressPlainHttp`); `503` past `door::TUNNELS`, 64 tunnels at once (`egressBusy`), or once it stops (`stopping`);
+  `502` for a name that does not resolve and `504` when no allowed address answers within 10 seconds, neither
+  counted. It resolves each name itself and connects only to the allowed addresses: global ones by IANA's
+  special-purpose registries, and with a matching entry's `private` also RFC 1918, `100.64.0.0/10` and `fc00::/7`;
+  IPv4 in IPv6 is checked as IPv4. `DoorUsage.egress`, an `EgressUsage` with `tunnels` (opened) and `refusedHosts`
+  (per refused name or IP address, at most `door::REFUSED_HOSTS`, 32, and no name that fails the rule), is there
+  once the config lists a host or a `CONNECT` came, and read as none when absent. Tunnels are not priced; the door's
+  stop waits up to its 5-second grace for them, then cuts them. Covered by the unit tests of `door/egress.rs` and
+  `door/proxy.rs` and by `tests/egress.rs`, on loopback through the door's hidden test seam (`Door::with_seam`).
 
 ## 0.36.3 — 2026-12-12
 

@@ -268,13 +268,14 @@ async fn tunnel(
         let mut client = TokioIo::new(upgrade.await.map_err(io::Error::other)?);
         tokio::io::copy_bidirectional(&mut client, &mut upstream).await
     };
-    tokio::select! {
+    let end = tokio::select! {
         relayed = relayed => match relayed {
-            Ok((sent, received)) => eprintln!("cicada-sandbox door: CONNECT {shown} 200 sent={sent} received={received}"),
-            Err(why) => eprintln!("cicada-sandbox door: CONNECT {shown} 200 ended: {why}"),
+            Ok((sent, received)) => format!("sent={sent} received={received}"),
+            Err(why) => format!("ended: {why}"),
         },
-        _ = cut.wait_for(|cut| *cut) => eprintln!("cicada-sandbox door: CONNECT {shown} 200 cut at the stop"),
-    }
+        _ = cut.wait_for(|cut| *cut) => "cut at the stop".to_owned(),
+    };
+    eprintln!("cicada-sandbox door: CONNECT {shown} 200 {end}");
     drop(place);
 }
 

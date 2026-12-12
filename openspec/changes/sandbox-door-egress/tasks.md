@@ -16,7 +16,7 @@ feature `door`.
   name that does not resolve or answer" (`504` on virtual time), "Plain HTTP".
 - [x] 4. **The usage.** Decision 5: `DoorUsage.egress` with `tunnels` and `refusedHosts`. Verify: "The egress usage",
   the 33rd name not listed, a junk name counted by rule only, no `egress` in a usage without hosts or `CONNECT`.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` with the `cicada-sandbox` row
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` with the `cicada-sandbox` row
   of `docs/architecture.md`. `cargo fmt --all --check`; `cargo clippy -p cicada-sandbox --all-targets --all-features
   -- -D warnings`; `cargo test -p cicada-sandbox --all-features`; `cargo check -p cicada-sandbox
   --no-default-features`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-door-egress --strict`.
