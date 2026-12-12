@@ -11,9 +11,10 @@ lets a host run containers under gVisor (`runsc`) instead.
 - `DockerRuntime` passes it to Docker; a runtime the daemon lacks fails `create` with its own error.
 - The catalog of `cicada-agents` can name it per image.
 
-## To decide
+## Decided
 
-- Whether names are checked against a list, as `sysctls` are.
+In the change loop on 2026-12-12, under the owner's standing yes: names are checked for their form, not against a list
+(`design.md`).
 
 ## Out of scope
 
