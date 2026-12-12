@@ -10,6 +10,9 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::store::projection::{
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+};
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
@@ -146,6 +149,8 @@ pub struct PostgresStore {
     retention: Duration,
     socket_timeout: Duration,
     channel: String,
+    /// The start of the keys of the advisory locks of projections, from the schema name ([`projection_lock`]).
+    lock_seed: u64,
     listener: NotificationListener,
     /// Set by the first poll of [`Backend::close`]: no new work is admitted. Cleanup may still be unfinished.
     closed: AtomicBool,
@@ -224,6 +229,7 @@ impl PostgresStore {
             retention: config.retention,
             socket_timeout: config.socket_timeout,
             channel,
+            lock_seed: lock_seed(&config.schema),
             listener,
             closed: AtomicBool::new(false),
             closing: tokio::sync::Mutex::new(Closing { listener: None, done: false }),
@@ -284,6 +290,7 @@ impl PostgresStore {
             notify: Vec::new(),
             changes: ChangeCollector::default(),
             retention: self.retention,
+            lock_seed: self.lock_seed,
             open: true,
         };
         let begin = if read_only {
@@ -440,6 +447,8 @@ struct Tx {
     notify: Vec<String>,
     changes: ChangeCollector,
     retention: Duration,
+    /// The store's [`PostgresStore::lock_seed`].
+    lock_seed: u64,
     /// A transaction is open on `c` that was neither committed nor rolled back yet.
     open: bool,
 }
@@ -455,6 +464,31 @@ impl Tx {
         let now = time::truncate(now);
         self.now = Some(now);
         Ok(now)
+    }
+
+    /// Takes the transaction's advisory lock on `value` of `kind` (ADR 0102): shared or exclusive.
+    async fn lock_projection(&mut self, kind: LockKind, value: &str, shared: bool) -> Result<(), TxError> {
+        let sql = if shared { "SELECT pg_advisory_xact_lock_shared($1)" } else { "SELECT pg_advisory_xact_lock($1)" };
+        sqlx::query(sql).bind(projection_lock(self.lock_seed, kind, value)).execute(&mut *self.c).await?;
+        Ok(())
+    }
+
+    /// Removes the projection data of the actors at `sources` (ADR 0102): takes each source's exclusive advisory lock,
+    /// in the order given, so a write of its rows in progress ends first or sees the removal; then deletes their rows
+    /// and then their handled snapshots, the order of a completion.
+    async fn remove_projection_data(&mut self, sources: &[String]) -> Result<(), TxError> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        for source in sources {
+            self.lock_projection(LockKind::Source, source, false).await?;
+        }
+        sqlx::query("DELETE FROM projection_rows WHERE source = ANY ($1)").bind(sources).execute(&mut *self.c).await?;
+        sqlx::query("DELETE FROM projection_sources WHERE source = ANY ($1)")
+            .bind(sources)
+            .execute(&mut *self.c)
+            .await?;
+        Ok(())
     }
 
     /// Retention cutoff: outcomes that finished at or before it are expired.
@@ -477,6 +511,44 @@ impl Tx {
             Err(_) => self.changes.overflow(),
         }
     }
+}
+
+/// What an advisory lock of projections is on: a projection's name, or a source actor's address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockKind {
+    Name,
+    Source,
+}
+
+/// The 64-bit FNV-1a hash of `bytes`, continued from `hash`.
+fn fnv64(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, byte| (h ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// The start of the keys of the advisory locks of projections in `schema`: the hash of the schema name and a NUL.
+fn lock_seed(schema: &str) -> u64 {
+    fnv64(fnv64(0xcbf2_9ce4_8422_2325, schema.as_bytes()), &[0])
+}
+
+/// The key of the advisory lock of projections on `value` of `kind`, from the schema's `seed`: a hash of the schema,
+/// the kind and the value, whose lowest bit is the kind's, so a name and a source never share a key. It must not
+/// change, so that nodes of different versions lock alike.
+fn projection_lock(seed: u64, kind: LockKind, value: &str) -> i64 {
+    let (tag, bit) = match kind {
+        LockKind::Name => (b"name", 0),
+        LockKind::Source => (b"srce", 1),
+    };
+    let hash = fnv64(fnv64(fnv64(seed, tag), &[0]), value.as_bytes());
+    ((hash & !1) | bit) as i64
+}
+
+/// Whether a version of projection `name` above `version` is complete.
+async fn projection_superseded(tx: &mut Tx, name: &str, version: u32) -> Result<bool, TxError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projections WHERE name = $1 AND version > $2 AND complete)")
+        .bind(name)
+        .bind(i64::from(version))
+        .fetch_one(&mut *tx.c)
+        .await?)
 }
 
 /// The error of a `COMMIT`: a full notification queue (SQLSTATE `54000`, raised at commit) is an unavailable store,
@@ -940,9 +1012,10 @@ async fn lock_tree(tx: &mut Tx, root: &str) -> Result<Vec<String>, TxError> {
     Ok(locked)
 }
 
-/// Removes every instance of `tree`, whose rows the caller has locked, purges their mailboxes and removes the watches
-/// they hold as watchers; returns how many messages were purged.
+/// Removes every instance of `tree`, whose rows the caller has locked, purges their mailboxes, removes the watches they
+/// hold as watchers and their projection data; returns how many messages were purged.
 async fn remove_tree(tx: &mut Tx, tree: &[String]) -> Result<usize, TxError> {
+    tx.remove_projection_data(tree).await?;
     let mut purged = 0;
     for addr in tree {
         tx.changed(addr);
@@ -2101,6 +2174,233 @@ impl Backend for PostgresStore {
 
     // ---- nodes and running turns ----
 
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        let rows = &rows;
+        transaction!(self, false, |tx| -> ReplaceResult {
+            // The name's shared lock, then the source's exclusive one, always in this order (ADR 0102). The actor's
+            // row is not locked: claims skip locked rows, and a commit would wait for this write.
+            tx.lock_projection(LockKind::Name, name, true).await?;
+            tx.lock_projection(LockKind::Source, source.as_str(), false).await?;
+            if projection_superseded(tx, name, version).await? {
+                return commit(ReplaceResult::Superseded);
+            }
+            let actor: Option<(Timestamp, i64)> =
+                sqlx::query_as("SELECT created_at, version FROM actors WHERE address = $1")
+                    .bind(source.as_str())
+                    .fetch_optional(&mut *tx.c)
+                    .await?;
+            let Some((at, current)) = actor else {
+                return commit(ReplaceResult::Gone);
+            };
+            if at != created_at || current != version_of_source {
+                return commit(ReplaceResult::Stale);
+            }
+            let now = tx.now().await?;
+            let v = i64::from(version);
+            sqlx::query(
+                "INSERT INTO projections (name, version, complete, created_at) VALUES ($1, $2, false, $3)
+                 ON CONFLICT (name, version) DO NOTHING",
+            )
+            .bind(name)
+            .bind(v)
+            .bind(now)
+            .execute(&mut *tx.c)
+            .await?;
+            sqlx::query(
+                "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (name, version, source)
+                 DO UPDATE SET source_created_at = excluded.source_created_at, source_version = excluded.source_version",
+            )
+            .bind(name)
+            .bind(v)
+            .bind(source.as_str())
+            .bind(at)
+            .bind(current)
+            .execute(&mut *tx.c)
+            .await?;
+            sqlx::query("DELETE FROM projection_rows WHERE name = $1 AND version = $2 AND source = $3")
+                .bind(name)
+                .bind(v)
+                .bind(source.as_str())
+                .execute(&mut *tx.c)
+                .await?;
+            // One statement with arrays: 10,000 rows of single parameters pass the 65,535 of a statement.
+            let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+            let ords: Vec<i64> = rows.iter().map(|r| r.ord).collect();
+            let filters: Vec<Value> = rows.iter().map(|r| projection::filters_json(&r.filters)).collect();
+            let values: Vec<&Value> = rows.iter().map(|r| &r.row).collect();
+            sqlx::query(
+                "INSERT INTO projection_rows (name, version, source, key, ord, filters, row)
+                 SELECT $1, $2, $3, k, o, f, r FROM unnest($4::text[], $5::bigint[], $6::jsonb[], $7::jsonb[])
+                     AS t(k, o, f, r)",
+            )
+            .bind(name)
+            .bind(v)
+            .bind(source.as_str())
+            .bind(&keys)
+            .bind(&ords)
+            .bind(&filters)
+            .bind(&values)
+            .execute(&mut *tx.c)
+            .await?;
+            commit(ReplaceResult::Replaced)
+        })
+    }
+
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>> {
+        check_limit(limit)?;
+        let types: Vec<&str> = types.iter().map(TypeName::as_str).collect();
+        let after = cursor.map_or("", |c| c.0.as_str());
+        let types = &types;
+        transaction!(self, true, |tx| -> Page<Behind> {
+            let rows: Vec<(String, Timestamp, i64)> = sqlx::query_as(
+                "SELECT a.address, a.created_at, a.version FROM actors a
+                 LEFT JOIN projection_sources s ON s.name = $1 AND s.version = $2 AND s.source = a.address
+                 WHERE a.type = ANY ($3) AND a.address > $4
+                     AND (s.source IS NULL OR s.source_created_at <> a.created_at OR s.source_version <> a.version)
+                 ORDER BY a.address LIMIT $5",
+            )
+            .bind(name)
+            .bind(i64::from(version))
+            .bind(types)
+            .bind(after)
+            .bind(limit as i64 + 1)
+            .fetch_all(&mut *tx.c)
+            .await?;
+            let items = rows
+                .into_iter()
+                .map(|(a, created_at, version)| Ok(Behind { address: address(a)?, created_at, version }))
+                .collect::<Result<Vec<_>, TxError>>()?;
+            commit(support::page_of(items, limit, |b| PageCursor(b.address.to_string())))
+        })
+    }
+
+    async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
+        transaction!(self, false, |tx| -> CompleteResult {
+            tx.lock_projection(LockKind::Name, name, false).await?;
+            if projection_superseded(tx, name, version).await? {
+                return commit(CompleteResult::Superseded);
+            }
+            let now = tx.now().await?;
+            let v = i64::from(version);
+            sqlx::query(
+                "INSERT INTO projections (name, version, complete, created_at) VALUES ($1, $2, true, $3)
+                 ON CONFLICT (name, version) DO UPDATE SET complete = true",
+            )
+            .bind(name)
+            .bind(v)
+            .bind(now)
+            .execute(&mut *tx.c)
+            .await?;
+            // The rows, then the handled snapshots, as an actor's delete removes them; a deadlock with one is re-run.
+            for sql in [
+                "DELETE FROM projection_rows WHERE name = $1 AND version < $2",
+                "DELETE FROM projection_sources WHERE name = $1 AND version < $2",
+                "DELETE FROM projections WHERE name = $1 AND version < $2",
+            ] {
+                sqlx::query(sql).bind(name).bind(v).execute(&mut *tx.c).await?;
+            }
+            commit(CompleteResult::Completed)
+        })
+    }
+
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        transaction!(self, true, |tx| -> Vec<ProjectionVersion> {
+            let rows: Vec<(i64, bool)> =
+                sqlx::query_as("SELECT version, complete FROM projections WHERE name = $1 ORDER BY version")
+                    .bind(name)
+                    .fetch_all(&mut *tx.c)
+                    .await?;
+            let versions = rows
+                .into_iter()
+                .map(|(version, complete)| {
+                    let version =
+                        u32::try_from(version).map_err(|_| corrupt(format!("projection version {version}")))?;
+                    Ok(ProjectionVersion { version, complete })
+                })
+                .collect::<Result<Vec<_>, TxError>>()?;
+            commit(versions)
+        })
+    }
+
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows> {
+        check_limit(limit)?;
+        let after = cursor.map(projection::decode_row_cursor).transpose()?;
+        let (ord, source, key) = match &after {
+            Some((ord, source, key)) => (Some(*ord), source.as_str(), key.as_str()),
+            None => (None, "", ""),
+        };
+        let wanted = serde_json::to_value(filters).expect("a map of strings is JSON");
+        // One statement: the version's record and its rows are of one snapshot. A version without a record gives no
+        // row at all; one with a record and no matching rows gives one row of nulls.
+        let sql = if descending {
+            "SELECT r.source, r.key, r.ord, r.row FROM projections p
+             LEFT JOIN LATERAL (
+                 SELECT source, key, ord, row FROM projection_rows
+                 WHERE name = $1 AND version = $2 AND filters @> $3::jsonb
+                     AND ($4::bigint IS NULL OR (ord, source, key) < ($4, $5, $6))
+                 ORDER BY ord DESC, source DESC, key DESC LIMIT $7
+             ) r ON true
+             WHERE p.name = $1 AND p.version = $2"
+        } else {
+            "SELECT r.source, r.key, r.ord, r.row FROM projections p
+             LEFT JOIN LATERAL (
+                 SELECT source, key, ord, row FROM projection_rows
+                 WHERE name = $1 AND version = $2 AND filters @> $3::jsonb
+                     AND ($4::bigint IS NULL OR (ord, source, key) > ($4, $5, $6))
+                 ORDER BY ord, source, key LIMIT $7
+             ) r ON true
+             WHERE p.name = $1 AND p.version = $2"
+        };
+        let wanted = &wanted;
+        transaction!(self, true, |tx| -> ReadRows {
+            let rows: Vec<(Option<String>, Option<String>, Option<i64>, Option<Value>)> = sqlx::query_as(sql)
+                .bind(name)
+                .bind(i64::from(version))
+                .bind(wanted)
+                .bind(ord)
+                .bind(source)
+                .bind(key)
+                .bind(limit as i64 + 1)
+                .fetch_all(&mut *tx.c)
+                .await?;
+            if rows.is_empty() {
+                return commit(ReadRows::Superseded);
+            }
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                if let (Some(source), Some(key), Some(ord), Some(row)) = row {
+                    items.push(StoredRow { source: address(source)?, key, ord, row });
+                }
+            }
+            commit(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
+        })
+    }
+
     async fn heartbeat_node(&self, id: &NodeId, hosted: &BTreeSet<TypeName>, details: &NodeDetails) -> StoreResult<()> {
         transaction!(self, false, |tx| -> () {
             let now = tx.now().await?;
@@ -2525,8 +2825,8 @@ impl Backend for PostgresStore {
                 }
             }
             // 3. deletes, and 4. the creates of what they remove. An instance that is removed and created again keeps
-            // its row, which starts a new life: its mailbox is purged, its watches as a watcher go and every column is
-            // set as a create sets it. A transaction that waits for the row's lock then finds the new life, where a
+            // its row, which starts a new life: its mailbox is purged, its watches as a watcher and its projection data
+            // go and every column is set as a create sets it. A transaction that waits for the row's lock then finds the new life, where a
             // deleted row would be skipped while the inserted one is not yet visible to it.
             let mut again: Vec<&ActorCreate> = Vec::new();
             for create in r.creates.iter().filter(|c| deleted.contains(c.address.as_str())) {
@@ -2540,6 +2840,7 @@ impl Backend for PostgresStore {
             for create in again {
                 let at = create.address.as_str();
                 tx.changes.add(&create.address);
+                tx.remove_projection_data(&[at.to_owned()]).await?;
                 purge_mailbox(tx, at).await?;
                 sqlx::query("DELETE FROM watches WHERE watcher = $1").bind(at).execute(&mut *tx.c).await?;
                 let now = tx.now().await?;

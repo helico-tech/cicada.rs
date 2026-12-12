@@ -1,0 +1,447 @@
+//! Projections (ADR 0102): an actor's rows are replaced only by a result of its current snapshot and never for a
+//! version below a complete one; the store names the actors a version is behind on and removes an actor's projection
+//! data with the actor; a complete version removes the older ones; rows are read by filters, an order and pages.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::address::ActorAddress;
+use crate::store::projection::{
+    Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+};
+use crate::store::{
+    ActorCreate, Backend, CommitRequest, Control, ControlEffect, MessageId, Page, StateChange, Store, StoreError,
+};
+use crate::time::Timestamp;
+use serde_json::{Map, Value, json};
+
+use crate::tests::conformance::env::*;
+use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
+
+const NAME: &str = "conformance.list";
+
+/// A row with `key`, `ord` and the filter `state`.
+fn row(key: &str, ord: i64, state: &str) -> ProjectionRow {
+    let filters: Map<String, Value> = [("state".to_owned(), json!(state))].into_iter().collect();
+    ProjectionRow { key: key.into(), ord, filters, row: json!({"key": key, "state": state}) }
+}
+
+/// The snapshot of `actor` a runner would have read: its creation time and version.
+async fn snapshot(store: &dyn Backend, actor: &ActorAddress) -> (Timestamp, i64) {
+    let record = store.get(actor).await.unwrap().expect("the actor exists");
+    (record.created_at, record.version)
+}
+
+/// Writes `rows` for `actor` in `version` of [`NAME`], made from its current snapshot.
+async fn write(store: &dyn Backend, version: u32, actor: &ActorAddress, rows: Vec<ProjectionRow>) -> ReplaceResult {
+    let (created_at, at) = snapshot(store, actor).await;
+    store.replace_rows(NAME, version, actor, created_at, at, rows).await.unwrap()
+}
+
+/// Commits a turn of `actor` that writes a new state, so its version goes up by 1.
+async fn bump<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) {
+    t.send(actor).await;
+    let c = t.claim_one_types(&[actor.type_name()]).await;
+    assert_eq!(&c.actor, actor);
+    t.commit_ok(CommitRequest { state: StateChange::NewState(json!({"n": c.epoch})), ..done(&c) }).await;
+}
+
+/// Every row of `version` of [`NAME`], ascending; `None` when the version is not recorded.
+async fn all_rows(store: &dyn Backend, version: u32) -> Option<Vec<StoredRow>> {
+    match store.read_rows(NAME, version, &BTreeMap::new(), false, None, 1000).await.unwrap() {
+        ReadRows::Rows(page) => Some(page.items),
+        ReadRows::Superseded => None,
+    }
+}
+
+/// The keys of the rows of `actor` in `version` of [`NAME`].
+async fn keys_of(store: &dyn Backend, version: u32, actor: &ActorAddress) -> Vec<String> {
+    let rows = all_rows(store, version).await.unwrap_or_default();
+    rows.into_iter().filter(|r| &r.source == actor).map(|r| r.key).collect()
+}
+
+/// The actors version `version` of [`NAME`] is behind on among those of [`TYPE`].
+async fn behind(store: &dyn Backend, version: u32) -> Vec<ActorAddress> {
+    let types = BTreeSet::from([TYPE.clone()]);
+    let page: Page<Behind> = store.projection_lag(NAME, version, &types, None, 100).await.unwrap();
+    page.items.into_iter().map(|b| b.address).collect()
+}
+
+fn versions(list: &[(u32, bool)]) -> Vec<ProjectionVersion> {
+    list.iter().map(|(version, complete)| ProjectionVersion { version: *version, complete: *complete }).collect()
+}
+
+fn page(result: ReadRows) -> Page<StoredRow> {
+    match result {
+        ReadRows::Rows(page) => page,
+        ReadRows::Superseded => panic!("expected rows, got Superseded"),
+    }
+}
+
+/// projections - rows of the actor's current snapshot replace its earlier ones, and only those remain
+pub async fn projections_a_current_result_replaces<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        for _ in 0..3 {
+            bump(t, &a).await;
+        }
+        assert_eq!(snapshot(&*store, &a).await.1, 3);
+        assert_eq!(
+            write(&*store, 1, &a, vec![row("v3a", 1, "open"), row("v3b", 2, "open")]).await,
+            ReplaceResult::Replaced
+        );
+        bump(t, &a).await;
+        assert_eq!(write(&*store, 1, &a, vec![row("v4", 1, "done")]).await, ReplaceResult::Replaced);
+        assert_eq!(keys_of(&*store, 1, &a).await, ["v4"]);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(1, false)]), "recorded, incomplete");
+    })
+    .await
+}
+
+/// projections - rows made from an older version or of a deleted actor are refused and write nothing
+pub async fn projections_an_older_result_or_a_gone_actor_writes_nothing<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let (created_at, _) = snapshot(&*store, &a).await;
+        for _ in 0..4 {
+            bump(t, &a).await;
+        }
+        let stale = store.replace_rows(NAME, 1, &a, created_at, 3, vec![row("old", 1, "open")]).await.unwrap();
+        assert_eq!(stale, ReplaceResult::Stale);
+        let other_life = store.replace_rows(NAME, 1, &a, plus(created_at, t.ticks(1)), 4, vec![]).await.unwrap();
+        assert_eq!(other_life, ReplaceResult::Stale, "another creation time");
+        assert_eq!(all_rows(&*store, 1).await, None, "nothing written, not even the version");
+
+        let b = t.new_actor(&TYPE, json!({})).await;
+        let (created_at, version) = snapshot(&*store, &b).await;
+        store.delete(&b, &MessageId::new("delete-b").unwrap()).await.unwrap();
+        let gone = store.replace_rows(NAME, 1, &b, created_at, version, vec![row("k", 1, "open")]).await.unwrap();
+        assert_eq!(gone, ReplaceResult::Gone);
+        assert!(store.projection_versions(NAME).await.unwrap().is_empty());
+    })
+    .await
+}
+
+/// projections - two writers of one snapshot at once both replace, and one set of rows remains
+pub async fn projections_two_writers_of_one_snapshot_leave_one_set<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let a = t.new_actor(&TYPE, json!({})).await;
+        bump(t, &a).await;
+        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        for _ in 0..5 {
+            let a = a.clone();
+            let results = t
+                .concurrently(4, move |_, peer| {
+                    let a = a.clone();
+                    async move {
+                        let rows = (0..50).map(|i| row(&format!("k{i:02}"), i, "open")).collect();
+                        peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap()
+                    }
+                })
+                .await;
+            assert!(results.iter().all(|r| *r == ReplaceResult::Replaced), "{results:?}");
+            let keys = keys_of(&*t.store(), 1, &a).await;
+            assert_eq!(keys, (0..50).map(|i| format!("k{i:02}")).collect::<Vec<_>>());
+        }
+    })
+    .await
+}
+
+/// projections - rows for a version below a complete one are refused and write nothing
+pub async fn projections_a_superseded_version_writes_nothing<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(write(&*store, 1, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Superseded);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(2, true)]));
+        assert_eq!(write(&*store, 3, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced, "a higher one");
+        assert_eq!(write(&*store, 2, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced, "the complete one");
+    })
+    .await
+}
+
+/// projections - the lag of a version holds the actors never handled and those changed since, not the unchanged
+/// ones, in address order and pages, and only of the given types
+pub async fn projections_the_lag_names_new_and_changed_actors<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let new = t.new_actor_named(&TYPE, "a-new", json!({})).await;
+        let changed = t.new_actor_named(&TYPE, "b-changed", json!({})).await;
+        let same = t.new_actor_named(&TYPE, "c-same", json!({})).await;
+        t.register_type(&OTHER).await;
+        t.new_actor_named(&OTHER, "elsewhere", json!({})).await;
+        assert_eq!(write(&*store, 1, &changed, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(write(&*store, 1, &same, vec![]).await, ReplaceResult::Replaced, "no rows is handled too");
+        bump(t, &changed).await;
+        assert_eq!(behind(&*store, 1).await, [new.clone(), changed.clone()]);
+        let types = BTreeSet::from([TYPE.clone()]);
+        let first = store.projection_lag(NAME, 1, &types, None, 1).await.unwrap();
+        let (created_at, version) = snapshot(&*store, &new).await;
+        assert_eq!(first.items, [Behind { address: new.clone(), created_at, version }]);
+        let second = store.projection_lag(NAME, 1, &types, first.next.as_ref(), 1).await.unwrap();
+        assert_eq!(second.items.iter().map(|b| &b.address).collect::<Vec<_>>(), [&changed]);
+        assert_eq!(second.items[0].version, 1);
+        let third = store.projection_lag(NAME, 1, &types, second.next.as_ref(), 1).await.unwrap();
+        assert!(third.items.is_empty() && third.next.is_none(), "{third:?}");
+        assert_eq!(behind(&*store, 2).await, [new, changed, same], "a new version is behind on every actor");
+        assert!(store.projection_lag(NAME, 1, &BTreeSet::new(), None, 10).await.unwrap().items.is_empty());
+    })
+    .await
+}
+
+/// projections - a commit that deletes a handled actor and creates it again removes its old rows and handled
+/// snapshot, on every store
+pub async fn projections_deleted_and_created_in_one_commit<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let p = t.new_actor_named(&TYPE, "p", json!({})).await;
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        assert_eq!(write(&*store, 1, &x, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        t.send(&p).await;
+        let c = t.claim_one().await;
+        assert_eq!(c.actor, p);
+        let create = ActorCreate {
+            address: x.clone(),
+            state: json!({}),
+            child: false,
+            pinned_to: None,
+            labels: Default::default(),
+        };
+        let restart = CommitRequest {
+            controls: vec![Control { effect: ControlEffect::Delete, actor: x.clone() }],
+            creates: vec![create],
+            ..done(&c)
+        };
+        t.commit_ok(restart).await;
+        assert!(keys_of(&*store, 1, &x).await.is_empty(), "its old rows are gone");
+        assert_eq!(behind(&*store, 1).await, [p, x], "and so is its handled snapshot");
+    })
+    .await
+}
+
+/// projections - an actor deleted and created again at the same address, at the same store time where the clock
+/// allows it, has no old rows, and the lag holds the new actor; a stop removes the rows too
+pub async fn projections_a_deleted_and_recreated_actor_starts_without_rows<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        assert_eq!(write(&*store, 1, &x, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(write(&*store, 2, &x, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        store.delete(&x, &MessageId::new("delete-x").unwrap()).await.unwrap();
+        let again = t.new_actor_named(&TYPE, "x", json!({})).await;
+        assert!(keys_of(&*store, 1, &again).await.is_empty() && keys_of(&*store, 2, &again).await.is_empty());
+        assert_eq!(behind(&*store, 1).await, [again.clone()]);
+        assert_eq!(behind(&*store, 2).await, [again.clone()]);
+
+        assert_eq!(write(&*store, 1, &again, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        t.send(&again).await;
+        let c = t.claim_one().await;
+        t.commit_ok(CommitRequest { state: StateChange::Stop, ..done(&c) }).await;
+        assert!(keys_of(&*store, 1, &again).await.is_empty(), "a stop removes its rows");
+        assert_eq!(
+            store.projection_versions(NAME).await.unwrap(),
+            versions(&[(1, false), (2, false)]),
+            "the versions stay"
+        );
+    })
+    .await
+}
+
+/// projections - a write racing the delete of its actor answers gone or has its rows removed by the delete: no row of
+/// the actor remains
+pub async fn projections_a_write_against_a_delete_leaves_no_row<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        for round in 0..5 {
+            let a = t.new_actor_named(&TYPE, &format!("race-{round}"), json!({})).await;
+            let (created_at, version) = snapshot(&*t.store(), &a).await;
+            let target = a.clone();
+            let results = t
+                .concurrently(2, move |i, peer| {
+                    let a = target.clone();
+                    async move {
+                        if i == 0 {
+                            peer.delete(&a, &MessageId::new(format!("delete-{a}")).unwrap()).await.unwrap();
+                            None
+                        } else {
+                            let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
+                            Some(peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap())
+                        }
+                    }
+                })
+                .await;
+            let written = results.into_iter().flatten().next().expect("the write answered");
+            assert!(matches!(written, ReplaceResult::Replaced | ReplaceResult::Gone), "{written:?}");
+            assert!(keys_of(&*t.store(), 1, &a).await.is_empty(), "round {round}: {written:?}");
+            assert_eq!(behind(&*t.store(), 1).await, Vec::<ActorAddress>::new());
+        }
+    })
+    .await
+}
+
+/// projections - a write of a lower version racing a completion answers superseded or has its rows removed by the
+/// completion: no row of the lower version remains
+pub async fn projections_a_write_against_a_completion_leaves_no_lower_row<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        for round in 1..=5u32 {
+            let target = a.clone();
+            let results = t
+                .concurrently(2, move |i, peer| {
+                    let a = target.clone();
+                    async move {
+                        if i == 0 {
+                            assert_eq!(
+                                peer.complete_projection(NAME, round + 1).await.unwrap(),
+                                CompleteResult::Completed
+                            );
+                            None
+                        } else {
+                            let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
+                            Some(peer.replace_rows(NAME, round, &a, created_at, version, rows).await.unwrap())
+                        }
+                    }
+                })
+                .await;
+            let written = results.into_iter().flatten().next().expect("the write answered");
+            assert!(matches!(written, ReplaceResult::Replaced | ReplaceResult::Superseded), "{written:?}");
+            assert_eq!(all_rows(&*t.store(), round).await, None, "round {round}: {written:?}");
+            assert_eq!(t.store().projection_versions(NAME).await.unwrap(), versions(&[(round + 1, true)]));
+        }
+    })
+    .await
+}
+
+/// projections - completing a version removes the rows, handled snapshots and record of every lower version
+pub async fn projections_completing_a_rebuild_removes_the_older_version<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        assert_eq!(write(&*store, 1, &a, vec![row("old", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(store.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(write(&*store, 2, &a, vec![row("new", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(1, true), (2, false)]));
+        assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(2, true)]));
+        assert_eq!(all_rows(&*store, 1).await, None, "version 1 is gone");
+        assert_eq!(keys_of(&*store, 2, &a).await, ["new"]);
+        assert_eq!(behind(&*store, 1).await, [a], "with its handled snapshots");
+        assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed, "again");
+    })
+    .await
+}
+
+/// projections - completing a version below a complete one is superseded and changes nothing, and a version over no
+/// actors completes
+pub async fn projections_a_lower_completion_is_superseded_and_an_empty_one_completes<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(2, true)]), "over no actors");
+        let a = t.new_actor(&TYPE, json!({})).await;
+        assert_eq!(write(&*store, 2, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(store.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Superseded);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(2, true)]));
+        assert_eq!(keys_of(&*store, 2, &a).await, ["k"]);
+        assert!(store.projection_versions("conformance.other").await.unwrap().is_empty(), "names apart");
+    })
+    .await
+}
+
+/// projections - rows are read by their filters in `(ord, source, key)` order, ascending or descending, in pages that
+/// continue from a cursor
+pub async fn projections_rows_are_read_by_filters_in_order_and_pages<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor_named(&TYPE, "a", json!({})).await;
+        let b = t.new_actor_named(&TYPE, "b", json!({})).await;
+        let a_rows = vec![row("a1", 5, "open"), row("a2", 1, "done"), row("a3", 3, "open")];
+        assert_eq!(write(&*store, 1, &a, a_rows).await, ReplaceResult::Replaced);
+        assert_eq!(
+            write(&*store, 1, &b, vec![row("b1", 3, "open"), row("b2", 4, "done")]).await,
+            ReplaceResult::Replaced
+        );
+        let open = BTreeMap::from([("state".to_owned(), "open".to_owned())]);
+        let keys = |page: &Page<StoredRow>| page.items.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+
+        let first = page(store.read_rows(NAME, 1, &open, false, None, 2).await.unwrap());
+        assert_eq!(keys(&first), ["a3", "b1"], "ord 3 of a before ord 3 of b");
+        assert_eq!(first.items[0].row, json!({"key": "a3", "state": "open"}));
+        assert_eq!((first.items[0].source.clone(), first.items[0].ord), (a.clone(), 3));
+        let second = page(store.read_rows(NAME, 1, &open, false, first.next.as_ref(), 2).await.unwrap());
+        assert_eq!(keys(&second), ["a1"]);
+        assert_eq!(second.next, None);
+
+        let down = page(store.read_rows(NAME, 1, &open, true, None, 2).await.unwrap());
+        assert_eq!(keys(&down), ["a1", "b1"]);
+        let rest = page(store.read_rows(NAME, 1, &open, true, down.next.as_ref(), 2).await.unwrap());
+        assert_eq!((keys(&rest), rest.next), (vec!["a3".to_owned()], None));
+
+        let all = page(store.read_rows(NAME, 1, &BTreeMap::new(), false, None, 10).await.unwrap());
+        assert_eq!(keys(&all), ["a2", "a3", "b1", "b2", "a1"]);
+        let both = BTreeMap::from([("state".to_owned(), "open".to_owned()), ("repo".to_owned(), "x".to_owned())]);
+        assert!(page(store.read_rows(NAME, 1, &both, false, None, 10).await.unwrap()).items.is_empty(), "every field");
+        assert_eq!(
+            store.read_rows(NAME, 7, &open, false, None, 10).await.unwrap(),
+            ReadRows::Superseded,
+            "not recorded"
+        );
+    })
+    .await
+}
+
+/// projections - a reader holding a cursor of a version that a completion removed gets superseded
+pub async fn projections_a_removed_version_reads_as_superseded<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let rows = (0..4).map(|i| row(&format!("k{i}"), i, "open")).collect();
+        assert_eq!(write(&*store, 1, &a, rows).await, ReplaceResult::Replaced);
+        let first = page(store.read_rows(NAME, 1, &BTreeMap::new(), false, None, 2).await.unwrap());
+        assert!(first.next.is_some());
+        assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed);
+        let next = store.read_rows(NAME, 1, &BTreeMap::new(), false, first.next.as_ref(), 2).await.unwrap();
+        assert_eq!(next, ReadRows::Superseded);
+    })
+    .await
+}
+
+/// projections - the store refuses as invalid, before any backend and writing nothing, a filter field that is not a
+/// string, more than 10,000 rows or 16 MiB of one actor, and two rows of one call with one key
+pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = Store::from_backend(t.store());
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let (created_at, version) = snapshot(&store, &a).await;
+        let mut not_string = row("k", 1, "open");
+        not_string.filters.insert("count".into(), json!(1));
+        let big = json!("x".repeat(60 * 1024));
+        let cases: Vec<(&str, Vec<ProjectionRow>)> = vec![
+            ("not a string", vec![not_string]),
+            ("At most 10000 rows", (0..10_001).map(|i| row(&i.to_string(), i, "open")).collect()),
+            (
+                "more than 16777216 bytes",
+                (0..300).map(|i| ProjectionRow { row: big.clone(), ..row(&i.to_string(), i, "open") }).collect(),
+            ),
+            ("the key 'k'", vec![row("k", 1, "open"), row("k", 2, "done")]),
+        ];
+        for (reason, rows) in cases {
+            let result = store.replace_rows(NAME, 1, &a, created_at, version, rows).await;
+            assert!(matches!(&result, Err(StoreError::Invalid(text)) if text.contains(reason)), "{reason}: {result:?}");
+        }
+        assert!(store.projection_versions(NAME).await.unwrap().is_empty(), "nothing written");
+        let result = store.replace_rows("Not A Name", 1, &a, created_at, version, vec![]).await;
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        let result = store.complete_projection(NAME, 0).await;
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        let bad_filter = BTreeMap::from([("State".to_owned(), "open".to_owned())]);
+        let result = store.read_rows(NAME, 1, &bad_filter, false, None, 10).await;
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        let ok: Arc<dyn Backend> = Arc::new(store.clone());
+        assert_eq!(write(&*ok, 1, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced, "within the bounds");
+    })
+    .await
+}

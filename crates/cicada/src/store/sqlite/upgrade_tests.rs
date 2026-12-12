@@ -825,6 +825,42 @@ async fn a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_
     store.close().await;
 }
 
+/// Migration 14 adds the tables of projections (ADR 0102): a database of schema version 13 opens at 14 with the three
+/// tables and the indexes a new database has, an actor made before gets rows, and its delete removes them.
+#[tokio::test]
+async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection_rows() {
+    let db = Db::at_version(13).await;
+    db.exec(
+        "INSERT INTO actors (address, type, state, version, epoch, created_at) VALUES ('notes/a', 'notes', '{}', 2, 1, 7)",
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let indexes = "SELECT name || ': ' || sql FROM sqlite_master
+        WHERE type IN ('table', 'index') AND tbl_name LIKE 'projection%' AND sql IS NOT NULL ORDER BY name";
+    let fresh = tempfile::tempdir().unwrap();
+    let file = fresh.path().join("actors.db");
+    SqliteStore::open(&file, SqliteOptions::default()).await.unwrap().close().await;
+    let migrated = Db::texts(&db.file, indexes).await;
+    assert_eq!(migrated.len(), 6, "three tables and three indexes: {migrated:?}");
+    assert_eq!(migrated, Db::texts(&file, indexes).await, "as a new database has");
+
+    use crate::store::projection::{ProjectionRow, ReadRows, ReplaceResult};
+    let a = address("notes/a");
+    let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({"n": 1}) };
+    let replaced = store.replace_rows("notes.list", 1, &a, time::from_micros(7), 2, vec![row]).await.unwrap();
+    assert_eq!(replaced, ReplaceResult::Replaced);
+    let read = store.read_rows("notes.list", 1, &Default::default(), false, None, 10).await.unwrap();
+    assert!(matches!(&read, ReadRows::Rows(page) if page.items.len() == 1), "{read:?}");
+    store.delete(&a, &crate::store::MessageId::new("delete").unwrap()).await.unwrap();
+    assert_eq!(Db::texts(&db.file, "SELECT count(*) FROM projection_rows").await, ["0"]);
+    assert_eq!(Db::texts(&db.file, "SELECT count(*) FROM projection_sources").await, ["0"]);
+    store.close().await;
+}
+
 fn expect_finished(status: Option<MessageStatus>) -> crate::store::OutcomeRecord {
     match status {
         Some(MessageStatus::Finished(outcome)) => outcome,

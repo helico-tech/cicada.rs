@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
+use crate::store::projection::{
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+};
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
@@ -109,6 +112,13 @@ struct State {
     last_now: Option<Timestamp>,
     /// The change hints of the operation running under the lock, published after it.
     changes: ChangeCollector,
+    /// The recorded versions of each projection, by `(name, version)`: whether complete (ADR 0102).
+    projections: BTreeMap<(String, u32), bool>,
+    /// The snapshot each projection version handled of each source, `(created_at, version)`, by `(name, version,
+    /// source)`.
+    projection_sources: BTreeMap<(String, u32, String), (Timestamp, i64)>,
+    /// The rows, by `(name, version, source, key)`.
+    projection_rows: BTreeMap<(String, u32, String, String), ProjectionRow>,
 }
 
 /// A complete [`Backend`] held in memory, for tests and single-process experiments. Passes the S1–S10 conformance suite
@@ -334,6 +344,10 @@ impl InMemoryStore {
             }
         }
         s.watches.retain(|(_, watcher)| !tree.contains(watcher));
+        // The projection data of a removed actor goes with it (ADR 0102).
+        let removed: BTreeSet<&str> = tree.iter().map(ActorAddress::as_str).collect();
+        s.projection_rows.retain(|(_, _, source, _), _| !removed.contains(source.as_str()));
+        s.projection_sources.retain(|(_, _, source), _| !removed.contains(source.as_str()));
         purged
     }
 
@@ -488,6 +502,11 @@ fn held_lease<'a>(s: &'a mut State, address: &ActorAddress, epoch: i64) -> Optio
 }
 
 /// True when `types` gives `name` the hash it is registered with (ADR 0100).
+/// Whether a version of projection `name` above `version` is complete.
+fn superseded(s: &State, name: &str, version: u32) -> bool {
+    s.projections.iter().any(|((n, v), complete)| n == name && *v > version && *complete)
+}
+
 fn admitted(s: &State, types: &BTreeMap<TypeName, String>, name: &TypeName) -> bool {
     types.get(name).is_some_and(|hash| s.types.get(name.as_str()).is_some_and(|d| &d.contract_hash == hash))
 }
@@ -1174,6 +1193,136 @@ impl Backend for InMemoryStore {
             }
             self.notify(s, &commit.event, notices, now)?;
             Ok(CommitResult::Committed { version, sent, cancelled })
+        })
+    }
+
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        self.locked(|s, _| {
+            if superseded(s, name, version) {
+                return Ok(ReplaceResult::Superseded);
+            }
+            let Some(actor) = s.actors.get(source.as_str()) else {
+                return Ok(ReplaceResult::Gone);
+            };
+            if actor.created_at != created_at || actor.version != version_of_source {
+                return Ok(ReplaceResult::Stale);
+            }
+            s.projections.entry((name.to_owned(), version)).or_insert(false);
+            let at = (name.to_owned(), version, source.to_string());
+            s.projection_sources.insert(at.clone(), (created_at, version_of_source));
+            s.projection_rows.retain(|(n, v, src, _), _| (n, *v, src) != (&at.0, at.1, &at.2));
+            for row in rows {
+                s.projection_rows.insert((at.0.clone(), at.1, at.2.clone(), row.key.clone()), row);
+            }
+            Ok(ReplaceResult::Replaced)
+        })
+    }
+
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>> {
+        check_limit(limit)?;
+        self.locked(|s, _| {
+            let after = cursor.map_or("", |c| c.0.as_str());
+            let items: Vec<Behind> = s
+                .actors
+                .values()
+                .filter(|r| r.address.as_str() > after && types.contains(r.address.type_name()))
+                .filter(|r| {
+                    let at = (name.to_owned(), version, r.address.to_string());
+                    s.projection_sources.get(&at) != Some(&(r.created_at, r.version))
+                })
+                .take(limit + 1)
+                .map(|r| Behind { address: r.address.clone(), created_at: r.created_at, version: r.version })
+                .collect();
+            Ok(support::page_of(items, limit, |b| PageCursor(b.address.to_string())))
+        })
+    }
+
+    async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
+        self.locked(|s, _| {
+            if superseded(s, name, version) {
+                return Ok(CompleteResult::Superseded);
+            }
+            s.projections.insert((name.to_owned(), version), true);
+            s.projection_rows.retain(|(n, v, _, _), _| n != name || *v >= version);
+            s.projection_sources.retain(|(n, v, _), _| n != name || *v >= version);
+            s.projections.retain(|(n, v), _| n != name || *v >= version);
+            Ok(CompleteResult::Completed)
+        })
+    }
+
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        self.locked(|s, _| {
+            Ok(s.projections
+                .iter()
+                .filter(|((n, _), _)| n == name)
+                .map(|((_, version), complete)| ProjectionVersion { version: *version, complete: *complete })
+                .collect())
+        })
+    }
+
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows> {
+        check_limit(limit)?;
+        let after = cursor.map(projection::decode_row_cursor).transpose()?;
+        self.locked(|s, _| {
+            if !s.projections.contains_key(&(name.to_owned(), version)) {
+                return Ok(ReadRows::Superseded);
+            }
+            let mut rows: Vec<(i64, &str, &str, &ProjectionRow)> = s
+                .projection_rows
+                .iter()
+                .filter(|((n, v, _, _), row)| n == name && *v == version && projection::matches(&row.filters, filters))
+                .map(|((_, _, source, key), row)| (row.ord, source.as_str(), key.as_str(), row))
+                .collect();
+            rows.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+            if descending {
+                rows.reverse();
+            }
+            let past = |row: &(i64, &str, &str, &ProjectionRow)| match &after {
+                None => true,
+                Some((ord, source, key)) => {
+                    let at = (row.0, row.1, row.2);
+                    let cursor = (*ord, source.as_str(), key.as_str());
+                    if descending { at < cursor } else { at > cursor }
+                }
+            };
+            let items = rows
+                .into_iter()
+                .filter(past)
+                .take(limit + 1)
+                .map(|(ord, source, key, row)| {
+                    Ok(StoredRow {
+                        source: ActorAddress::parse(source)
+                            .map_err(|e| StoreError::Corrupt(format!("projection source '{source}': {e}")))?,
+                        key: key.to_owned(),
+                        ord,
+                        row: row.row.clone(),
+                    })
+                })
+                .collect::<StoreResult<Vec<_>>>()?;
+            Ok(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
         })
     }
 

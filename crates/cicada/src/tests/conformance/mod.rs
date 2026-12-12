@@ -65,6 +65,7 @@ mod last_turn;
 mod lost_claims;
 mod operator;
 mod placement;
+mod projections;
 mod reschedule;
 mod retention;
 mod robustness;
@@ -89,6 +90,7 @@ pub mod cases {
     pub use super::lost_claims::*;
     pub use super::operator::*;
     pub use super::placement::*;
+    pub use super::projections::*;
     pub use super::reschedule::*;
     pub use super::retention::*;
     pub use super::robustness::*;
@@ -342,6 +344,21 @@ macro_rules! for_each_case {
             type_versions_a_lower_or_equal_version_conflicts_and_names_the_rule,
             type_versions_concurrent_replaces_end_at_the_highest_version,
             type_versions_a_claim_with_an_old_hash_admits_nothing_of_a_replaced_type,
+            // projections.rs
+            projections_a_current_result_replaces,
+            projections_an_older_result_or_a_gone_actor_writes_nothing,
+            projections_two_writers_of_one_snapshot_leave_one_set,
+            projections_a_superseded_version_writes_nothing,
+            projections_the_lag_names_new_and_changed_actors,
+            projections_deleted_and_created_in_one_commit,
+            projections_a_deleted_and_recreated_actor_starts_without_rows,
+            projections_a_write_against_a_delete_leaves_no_row,
+            projections_a_write_against_a_completion_leaves_no_lower_row,
+            projections_completing_a_rebuild_removes_the_older_version,
+            projections_a_lower_completion_is_superseded_and_an_empty_one_completes,
+            projections_rows_are_read_by_filters_in_order_and_pages,
+            projections_a_removed_version_reads_as_superseded,
+            projections_rows_beyond_the_bounds_are_invalid,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,
@@ -412,6 +429,7 @@ fn every_case_is_generated() {
         include_str!("s1_to_s10.rs"),
         include_str!("operator.rs"),
         include_str!("placement.rs"),
+        include_str!("projections.rs"),
         include_str!("reschedule.rs"),
         include_str!("retention.rs"),
         include_str!("robustness.rs"),

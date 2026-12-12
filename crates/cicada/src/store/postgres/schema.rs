@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 13.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 14.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -38,8 +38,10 @@
 //! migration's transaction, not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the
 //! table. Migration 13 is additive: it adds the version and the base version of a type (ADR 0100), 1 and 0 for every
 //! registered type; a node of version 12 that keeps running registers and claims as before, as it does not check the
-//! registered hash in its claims, and it cannot open the migrated database. Start the new nodes before stopping the old
-//! ones.
+//! registered hash in its claims, and it cannot open the migrated database. Migration 14 is additive: it adds the tables
+//! of projections (ADR 0102), which a node of version 13 never reads or writes; but it deletes an actor without its
+//! projection data, whose rows then stay until a higher version of the projection completes, so every node runs schema
+//! 14 before any node declares a projection. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -219,6 +221,43 @@ const MIGRATIONS: &[&[&str]] = &[
         "ALTER TABLE {s}.actor_types ADD COLUMN version integer NOT NULL DEFAULT 1",
         "ALTER TABLE {s}.actor_types ADD COLUMN base_version integer NOT NULL DEFAULT 0",
     ],
+    // 14: projections (ADR 0102). `projections` records each version of a projection and whether it is complete;
+    // `projection_sources` the snapshot (creation time and version) a version handled of each source actor, indexed by
+    // source for the removal with an actor; `projection_rows` the rows, by source and key, indexed in read order and by
+    // source, and its filter fields by a GIN index as the labels. Names, sources and keys sort by code point. Additive
+    // (see the module docs), but a node of version 13 deletes actors without their projection data, so every node runs
+    // schema 14 before any node declares a projection.
+    &[
+        r#"CREATE TABLE {s}.projections (
+            name       text COLLATE "C" NOT NULL,
+            version    bigint NOT NULL,
+            complete   boolean NOT NULL DEFAULT false,
+            created_at timestamptz NOT NULL,
+            PRIMARY KEY (name, version)
+        )"#,
+        r#"CREATE TABLE {s}.projection_sources (
+            name              text COLLATE "C" NOT NULL,
+            version           bigint NOT NULL,
+            source            text COLLATE "C" NOT NULL,
+            source_created_at timestamptz NOT NULL,
+            source_version    bigint NOT NULL,
+            PRIMARY KEY (name, version, source)
+        )"#,
+        "CREATE INDEX projection_sources_source ON {s}.projection_sources (source)",
+        r#"CREATE TABLE {s}.projection_rows (
+            name    text COLLATE "C" NOT NULL,
+            version bigint NOT NULL,
+            source  text COLLATE "C" NOT NULL,
+            key     text COLLATE "C" NOT NULL,
+            ord     bigint NOT NULL,
+            filters jsonb NOT NULL,
+            row     jsonb NOT NULL,
+            PRIMARY KEY (name, version, source, key)
+        )"#,
+        "CREATE INDEX projection_rows_order ON {s}.projection_rows (name, version, ord, source, key)",
+        "CREATE INDEX projection_rows_source ON {s}.projection_rows (source)",
+        "CREATE INDEX projection_rows_filters ON {s}.projection_rows USING gin (filters jsonb_path_ops)",
+    ],
 ];
 
 /// The schema version this code writes.
@@ -354,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_13() {
-        assert_eq!(VERSION, 13);
+    fn the_schema_is_at_version_14() {
+        assert_eq!(VERSION, 14);
     }
 }

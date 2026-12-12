@@ -10,6 +10,9 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeBatch, ChangeCollector, ChangeHub, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::store::projection::{
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+};
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
@@ -725,8 +728,20 @@ impl SqliteStore {
         .await
     }
 
-    /// Removes every instance of `tree` with its mailbox and the watches it holds as a watcher; returns how many
-    /// messages were purged.
+    /// Whether a version of projection `name` above `version` is complete.
+    async fn projection_superseded(c: &mut SqliteConnection, name: &str, version: u32) -> StoreResult<bool> {
+        let row = fetch_optional(
+            c,
+            sqlx::query("SELECT 1 FROM projections WHERE name = ? AND version > ? AND complete = 1 LIMIT 1")
+                .bind(name)
+                .bind(i64::from(version)),
+        )
+        .await?;
+        Ok(row.is_some())
+    }
+
+    /// Removes every instance of `tree` with its mailbox, the watches it holds as a watcher and its projection data;
+    /// returns how many messages were purged.
     async fn remove_all(
         &self,
         c: &mut SqliteConnection,
@@ -740,6 +755,9 @@ impl SqliteStore {
             purged += self.purge_mailbox(c, address, now).await?;
             execute(c, sqlx::query("DELETE FROM actors WHERE address = ?").bind(address.as_str())).await?;
             execute(c, sqlx::query("DELETE FROM watches WHERE watcher = ?").bind(address.as_str())).await?;
+            // Its projection data goes with it (ADR 0102): the rows, then the handled snapshots.
+            execute(c, sqlx::query("DELETE FROM projection_rows WHERE source = ?").bind(address.as_str())).await?;
+            execute(c, sqlx::query("DELETE FROM projection_sources WHERE source = ?").bind(address.as_str())).await?;
         }
         Ok(purged)
     }
@@ -2162,6 +2180,236 @@ impl Backend for SqliteStore {
         let mut tx = self.write().await?;
         let now = tx.now;
         let result = self.purge_in(tx.conn(), address, None, now).await;
+        tx.end(result).await
+    }
+
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        let mut tx = self.write().await?;
+        let now = tx.now;
+        let result = async {
+            let c = tx.conn();
+            if Self::projection_superseded(c, name, version).await? {
+                return Ok(ReplaceResult::Superseded);
+            }
+            let actor = fetch_optional(
+                c,
+                sqlx::query("SELECT created_at, version FROM actors WHERE address = ?").bind(source.as_str()),
+            )
+            .await?;
+            let Some(actor) = actor else {
+                return Ok(ReplaceResult::Gone);
+            };
+            let (at, current): (i64, i64) = (col(&actor, "created_at")?, col(&actor, "version")?);
+            if at != micros(created_at) || current != version_of_source {
+                return Ok(ReplaceResult::Stale);
+            }
+            execute(
+                c,
+                sqlx::query(
+                    "INSERT INTO projections (name, version, complete, created_at) VALUES (?, ?, 0, ?)
+                     ON CONFLICT (name, version) DO NOTHING",
+                )
+                .bind(name)
+                .bind(i64::from(version))
+                .bind(micros(now)),
+            )
+            .await?;
+            execute(
+                c,
+                sqlx::query(
+                    "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (name, version, source)
+                     DO UPDATE SET source_created_at = excluded.source_created_at,
+                         source_version = excluded.source_version",
+                )
+                .bind(name)
+                .bind(i64::from(version))
+                .bind(source.as_str())
+                .bind(at)
+                .bind(current),
+            )
+            .await?;
+            execute(
+                c,
+                sqlx::query("DELETE FROM projection_rows WHERE name = ? AND version = ? AND source = ?")
+                    .bind(name)
+                    .bind(i64::from(version))
+                    .bind(source.as_str()),
+            )
+            .await?;
+            for row in &rows {
+                execute(
+                    c,
+                    sqlx::query(
+                        "INSERT INTO projection_rows (name, version, source, key, ord, filters, row)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(name)
+                    .bind(i64::from(version))
+                    .bind(source.as_str())
+                    .bind(row.key.as_str())
+                    .bind(row.ord)
+                    .bind(json(&projection::filters_json(&row.filters)))
+                    .bind(json(&row.row)),
+                )
+                .await?;
+            }
+            Ok(ReplaceResult::Replaced)
+        }
+        .await;
+        tx.end(result).await
+    }
+
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>> {
+        check_limit(limit)?;
+        if types.is_empty() {
+            return Ok(Page::new(Vec::new(), None));
+        }
+        let sql = format!(
+            "SELECT a.address, a.created_at, a.version FROM actors a
+             LEFT JOIN projection_sources s ON s.name = ? AND s.version = ? AND s.source = a.address
+             WHERE a.type IN {} AND a.address > ?
+                 AND (s.source IS NULL OR s.source_created_at <> a.created_at OR s.source_version <> a.version)
+             ORDER BY a.address LIMIT ?",
+            placeholders(types.len())
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(name).bind(i64::from(version));
+        for t in types {
+            query = query.bind(t.as_str());
+        }
+        let query = query.bind(cursor.map_or("", |c| c.0.as_str())).bind(limit as i64 + 1);
+        let mut tx = self.read().await?;
+        let result = fetch_all(tx.conn(), query, |row| {
+            Ok(Behind {
+                address: rows::address(&col::<String>(row, "address")?)?,
+                created_at: instant(col(row, "created_at")?),
+                version: col(row, "version")?,
+            })
+        })
+        .await
+        .map(|items| support::page_of(items, limit, |b| PageCursor(b.address.to_string())));
+        tx.end(result).await
+    }
+
+    async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
+        let mut tx = self.write().await?;
+        let now = tx.now;
+        let result = async {
+            let c = tx.conn();
+            if Self::projection_superseded(c, name, version).await? {
+                return Ok(CompleteResult::Superseded);
+            }
+            let v = i64::from(version);
+            execute(
+                c,
+                sqlx::query(
+                    "INSERT INTO projections (name, version, complete, created_at) VALUES (?, ?, 1, ?)
+                     ON CONFLICT (name, version) DO UPDATE SET complete = 1",
+                )
+                .bind(name)
+                .bind(v)
+                .bind(micros(now)),
+            )
+            .await?;
+            for table in ["projection_rows", "projection_sources", "projections"] {
+                let sql = format!("DELETE FROM {table} WHERE name = ? AND version < ?");
+                execute(c, sqlx::query(AssertSqlSafe(sql)).bind(name).bind(v)).await?;
+            }
+            Ok(CompleteResult::Completed)
+        }
+        .await;
+        tx.end(result).await
+    }
+
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        let mut tx = self.read().await?;
+        let result = fetch_all(
+            tx.conn(),
+            sqlx::query("SELECT version, complete FROM projections WHERE name = ? ORDER BY version").bind(name),
+            |row| {
+                let version: i64 = col(row, "version")?;
+                Ok(ProjectionVersion {
+                    version: u32::try_from(version)
+                        .map_err(|_| StoreError::Corrupt(format!("projection version {version}")))?,
+                    complete: col::<i64>(row, "complete")? != 0,
+                })
+            },
+        )
+        .await;
+        tx.end(result).await
+    }
+
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows> {
+        check_limit(limit)?;
+        let after = cursor.map(projection::decode_row_cursor).transpose()?;
+        let (direction, past) = if descending { ("DESC", "<") } else { ("ASC", ">") };
+        let mut sql = String::from("SELECT source, key, ord, row FROM projection_rows WHERE name = ? AND version = ?");
+        for _ in filters {
+            sql.push_str(" AND json_extract(filters, ?) = ?");
+        }
+        if after.is_some() {
+            sql.push_str(&format!(" AND (ord, source, key) {past} (?, ?, ?)"));
+        }
+        sql.push_str(&format!(" ORDER BY ord {direction}, source {direction}, key {direction} LIMIT ?"));
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(name).bind(i64::from(version));
+        for (field, value) in filters {
+            // The name is of a-z, 0-9 and '_' (checked by the caller), so the path is exact.
+            query = query.bind(format!("$.\"{field}\"")).bind(value.as_str());
+        }
+        if let Some((ord, source, key)) = after {
+            query = query.bind(ord).bind(source).bind(key);
+        }
+        let query = query.bind(limit as i64 + 1);
+        // One read transaction: the version and its rows are of one snapshot.
+        let mut tx = self.read().await?;
+        let result = async {
+            let c = tx.conn();
+            let recorded = fetch_optional(
+                c,
+                sqlx::query("SELECT 1 FROM projections WHERE name = ? AND version = ?")
+                    .bind(name)
+                    .bind(i64::from(version)),
+            )
+            .await?;
+            if recorded.is_none() {
+                return Ok(ReadRows::Superseded);
+            }
+            let items = fetch_all(c, query, |row| {
+                Ok(StoredRow {
+                    source: rows::address(&col::<String>(row, "source")?)?,
+                    key: col(row, "key")?,
+                    ord: col(row, "ord")?,
+                    row: rows::parse_json(&col::<String>(row, "row")?, "a projection row")?,
+                })
+            })
+            .await?;
+            Ok(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
+        }
+        .await;
         tx.end(result).await
     }
 

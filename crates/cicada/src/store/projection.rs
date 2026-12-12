@@ -1,0 +1,315 @@
+//! The store side of projections (ADR 0102): the rows an app shapes from its actors, per projection name and version,
+//! with what each version has handled of each source actor. The private [`Backend`](super::Backend) operations take
+//! and return these types; [`check_rows`] and its siblings are the bounds that [`Store`](super::Store) checks before
+//! any backend.
+
+// Only the tests call these until the runner of `app-projections` does.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde_json::{Map, Value};
+
+use super::{PageCursor, StoreError, StoreResult};
+use crate::address::ActorAddress;
+use crate::contract::canonical_json;
+use crate::runtime::limits;
+use crate::time::Timestamp;
+
+/// Longest projection name, in characters.
+pub(crate) const MAX_NAME_LENGTH: usize = 128;
+/// Longest key of a row, in bytes.
+pub(crate) const MAX_KEY_BYTES: usize = 256;
+/// Most rows of one source actor in one projection version.
+pub(crate) const MAX_ROWS: usize = 10_000;
+/// Most bytes of the rows of one source actor, their canonical JSON counted.
+pub(crate) const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// Most bytes of one row's canonical JSON.
+pub(crate) const MAX_ROW_BYTES: usize = 64 * 1024;
+/// Most filter fields of one row, and of one read.
+pub(crate) const MAX_FILTERS: usize = 8;
+/// Longest filter field name, in characters.
+pub(crate) const MAX_FILTER_NAME_LENGTH: usize = 64;
+/// Longest filter value, in bytes.
+pub(crate) const MAX_FILTER_VALUE_BYTES: usize = 256;
+
+/// One row an app made from a source actor: its key, unique for that actor, its order and its filter fields, each a
+/// string.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProjectionRow {
+    /// Names the row within its source actor.
+    pub key: String,
+    /// The row's place in a read, before its source and key.
+    pub ord: i64,
+    /// The fields a read may filter on; every value must be a string.
+    pub filters: Map<String, Value>,
+    /// The row itself.
+    pub row: Value,
+}
+
+/// A stored row, as a read returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoredRow {
+    /// The actor it was made from.
+    pub source: ActorAddress,
+    /// Its key within that actor.
+    pub key: String,
+    /// Its order.
+    pub ord: i64,
+    /// The row itself.
+    pub row: Value,
+}
+
+/// The answer of a replace of an actor's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplaceResult {
+    /// The actor's rows are the given ones.
+    Replaced,
+    /// The actor was created at another time or is at another version: the rows were made from another snapshot.
+    Stale,
+    /// The actor does not exist.
+    Gone,
+    /// A higher version of the projection is complete.
+    Superseded,
+}
+
+/// The answer of marking a projection version complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompleteResult {
+    /// The version is complete, and every lower one removed.
+    Completed,
+    /// A higher version is complete; nothing changed.
+    Superseded,
+}
+
+/// A stored version of a projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectionVersion {
+    /// The version.
+    pub version: u32,
+    /// Whether it was marked complete.
+    pub complete: bool,
+}
+
+/// An actor a projection version is behind on: never handled, or handled at another creation time or version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Behind {
+    /// The actor.
+    pub address: ActorAddress,
+    /// Its creation time now.
+    pub created_at: Timestamp,
+    /// Its version now.
+    pub version: i64,
+}
+
+/// The answer of a read of rows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ReadRows {
+    /// A page of rows, by `(ord, source, key)`.
+    Rows(super::Page<StoredRow>),
+    /// The version is not stored (a completion removed it, or it never was).
+    Superseded,
+}
+
+/// Checks a projection name: 1 to 128 characters of `a-z`, `0-9`, `.`, `-` and `_`.
+pub(crate) fn check_name(name: &str) -> StoreResult<()> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_');
+    if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH || !name.chars().all(allowed) {
+        return Err(StoreError::Invalid(format!(
+            "A projection name is 1 to {MAX_NAME_LENGTH} characters of a-z, 0-9, '.', '-' and '_', got '{name}'"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a projection version: from 1.
+pub(crate) fn check_version(version: u32) -> StoreResult<()> {
+    if version == 0 {
+        return Err(StoreError::Invalid("A projection version starts at 1".into()));
+    }
+    Ok(())
+}
+
+/// Checks the rows of one source actor: at most 10,000 with unique keys of 1 to 256 bytes without NUL, each of at
+/// most 64 KiB of canonical JSON nested at most [`MAX_DEPTH`](limits::MAX_DEPTH) without NUL, and at most 16 MiB
+/// together; at most 8 filter fields per row, each a [`check_filter`] field with a string value.
+pub(crate) fn check_rows(rows: &[ProjectionRow]) -> StoreResult<()> {
+    let invalid = |text: String| Err(StoreError::Invalid(text));
+    if rows.len() > MAX_ROWS {
+        return invalid(format!("At most {MAX_ROWS} rows per actor are allowed, got {}", rows.len()));
+    }
+    let mut keys = HashSet::with_capacity(rows.len());
+    let mut total = 0usize;
+    for row in rows {
+        let key = &row.key;
+        if key.is_empty() || key.len() > MAX_KEY_BYTES || key.contains('\0') {
+            return invalid(format!(
+                "A row key is 1 to {MAX_KEY_BYTES} bytes without NUL, got '{}'",
+                key.escape_debug()
+            ));
+        }
+        if !keys.insert(key.as_str()) {
+            return invalid(format!("Two rows of one actor have the key '{key}'"));
+        }
+        if row.filters.len() > MAX_FILTERS {
+            return invalid(format!("Row '{key}': at most {MAX_FILTERS} filter fields, got {}", row.filters.len()));
+        }
+        for (name, value) in &row.filters {
+            let Value::String(value) = value else {
+                return invalid(format!("Row '{key}': the filter field '{name}' is not a string"));
+            };
+            check_filter(name, value).map_err(|e| StoreError::Invalid(format!("Row '{key}': {e}")))?;
+        }
+        limits::check_json(&format!("row '{key}'"), Some(&row.row)).map_err(StoreError::Invalid)?;
+        let bytes = canonical_json(&row.row).len();
+        if bytes > MAX_ROW_BYTES {
+            return invalid(format!("Row '{key}' is {bytes} bytes of JSON, more than {MAX_ROW_BYTES}"));
+        }
+        total += bytes + key.len();
+        if total > MAX_SOURCE_BYTES {
+            return invalid(format!("The rows of one actor are more than {MAX_SOURCE_BYTES} bytes"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the filters of a read: at most 8 fields, each a [`check_filter`] field.
+pub(crate) fn check_filters(filters: &BTreeMap<String, String>) -> StoreResult<()> {
+    if filters.len() > MAX_FILTERS {
+        return Err(StoreError::Invalid(format!("At most {MAX_FILTERS} filter fields, got {}", filters.len())));
+    }
+    filters.iter().try_for_each(|(name, value)| check_filter(name, value).map_err(StoreError::Invalid))
+}
+
+/// Checks one filter field: a name of 1 to 64 characters of `a-z`, `0-9` and `_` (SQLite builds a JSON path from it),
+/// and a value of at most 256 bytes without NUL.
+fn check_filter(name: &str, value: &str) -> Result<(), String> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    if name.is_empty() || name.len() > MAX_FILTER_NAME_LENGTH || !name.chars().all(allowed) {
+        return Err(format!(
+            "A filter field name is 1 to {MAX_FILTER_NAME_LENGTH} characters of a-z, 0-9 and '_', got '{}'",
+            name.escape_debug()
+        ));
+    }
+    if value.len() > MAX_FILTER_VALUE_BYTES || value.contains('\0') {
+        return Err(format!("The filter field '{name}' is at most {MAX_FILTER_VALUE_BYTES} bytes without NUL"));
+    }
+    Ok(())
+}
+
+/// The filter fields of a row as one JSON object, as the stores keep them.
+pub(crate) fn filters_json(filters: &Map<String, Value>) -> Value {
+    Value::Object(filters.clone())
+}
+
+/// The cursor after `row` in a read: the JSON array `[ord, source, key]`.
+pub(crate) fn row_cursor(row: &StoredRow) -> PageCursor {
+    PageCursor(serde_json::json!([row.ord, row.source.as_str(), row.key]).to_string())
+}
+
+/// Decodes a [`row_cursor`] into `(ord, source, key)`.
+pub(crate) fn decode_row_cursor(cursor: &PageCursor) -> StoreResult<(i64, String, String)> {
+    serde_json::from_str(&cursor.0).map_err(|_| StoreError::Invalid(format!("Invalid cursor '{cursor}'")))
+}
+
+/// Whether `filters` (a row's) hold every field of `wanted` with that value.
+pub(crate) fn matches(filters: &Map<String, Value>, wanted: &BTreeMap<String, String>) -> bool {
+    wanted.iter().all(|(name, value)| filters.get(name).and_then(Value::as_str) == Some(value.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(key: &str) -> ProjectionRow {
+        ProjectionRow { key: key.into(), ord: 0, filters: Map::new(), row: json!({}) }
+    }
+
+    fn refused(result: StoreResult<()>, part: &str) {
+        match result {
+            Err(StoreError::Invalid(text)) => assert!(text.contains(part), "{text}"),
+            other => panic!("expected invalid with '{part}', got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_is_1_to_128_characters_of_its_alphabet() {
+        check_name("cves.by-repo_2").unwrap();
+        check_name(&"a".repeat(128)).unwrap();
+        for bad in ["", "Upper", "a b", "a/b", "ä", &"a".repeat(129)] {
+            refused(check_name(bad), "projection name");
+        }
+    }
+
+    #[test]
+    fn a_version_starts_at_1() {
+        check_version(1).unwrap();
+        refused(check_version(0), "starts at 1");
+    }
+
+    #[test]
+    fn a_key_is_1_to_256_bytes_without_nul_and_unique() {
+        check_rows(&[row("a"), row(&"k".repeat(256))]).unwrap();
+        refused(check_rows(&[row("")]), "row key");
+        refused(check_rows(&[row(&"k".repeat(257))]), "row key");
+        refused(check_rows(&[row("a\0b")]), "row key");
+        refused(check_rows(&[row("a"), row("b"), row("a")]), "the key 'a'");
+    }
+
+    #[test]
+    fn at_most_10000_rows_and_16_mib_per_actor() {
+        let rows: Vec<_> = (0..10_000).map(|i| row(&i.to_string())).collect();
+        check_rows(&rows).unwrap();
+        let rows: Vec<_> = (0..10_001).map(|i| row(&i.to_string())).collect();
+        refused(check_rows(&rows), "At most 10000 rows");
+        let big = json!("x".repeat(60 * 1024));
+        let rows: Vec<_> = (0..300).map(|i| ProjectionRow { row: big.clone(), ..row(&i.to_string()) }).collect();
+        refused(check_rows(&rows), "more than 16777216 bytes");
+    }
+
+    #[test]
+    fn a_row_is_at_most_64_kib_not_too_deep_and_without_nul() {
+        let fits = json!("x".repeat(64 * 1024 - 2));
+        check_rows(&[ProjectionRow { row: fits, ..row("a") }]).unwrap();
+        let big = json!("x".repeat(64 * 1024));
+        refused(check_rows(&[ProjectionRow { row: big, ..row("a") }]), "more than 65536");
+        let mut deep = json!(1);
+        for _ in 0..=limits::MAX_DEPTH {
+            deep = json!([deep]);
+        }
+        refused(check_rows(&[ProjectionRow { row: deep, ..row("a") }]), "row 'a'");
+        refused(check_rows(&[ProjectionRow { row: json!({"t": "a\0"}), ..row("a") }]), "row 'a'");
+    }
+
+    #[test]
+    fn filters_are_at_most_8_strings_with_bounded_names_and_values() {
+        let filters = |pairs: &[(&str, Value)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+        let with = |f: Map<String, Value>| check_rows(&[ProjectionRow { filters: f, ..row("a") }]);
+        with(filters(&[("state", json!("open")), ("repo_2", json!("x".repeat(256)))])).unwrap();
+        refused(with(filters(&[("state", json!(1))])), "not a string");
+        refused(with(filters(&[("state", json!(null))])), "not a string");
+        refused(with(filters(&[("State", json!("open"))])), "filter field name");
+        refused(with(filters(&[("a.b", json!("open"))])), "filter field name");
+        refused(with(filters(&[(&"n".repeat(65), json!("open"))])), "filter field name");
+        refused(with(filters(&[("state", json!("x".repeat(257)))])), "at most 256 bytes");
+        refused(with(filters(&[("state", json!("a\0"))])), "without NUL");
+        let nine: Map<String, Value> = (0..9).map(|i| (format!("f{i}"), json!("v"))).collect();
+        refused(with(nine), "at most 8 filter fields");
+
+        let read: BTreeMap<String, String> = (0..8).map(|i| (format!("f{i}"), "v".into())).collect();
+        check_filters(&read).unwrap();
+        let read: BTreeMap<String, String> = (0..9).map(|i| (format!("f{i}"), "v".into())).collect();
+        refused(check_filters(&read), "At most 8");
+        refused(check_filters(&BTreeMap::from([("A".into(), "v".into())])), "filter field name");
+    }
+
+    #[test]
+    fn a_cursor_reads_back_and_a_bad_one_is_invalid() {
+        let row =
+            StoredRow { source: ActorAddress::parse("t/a").unwrap(), key: "k \"1\"".into(), ord: -5, row: json!({}) };
+        let cursor = row_cursor(&row);
+        assert_eq!(decode_row_cursor(&cursor).unwrap(), (-5, row.source.to_string(), row.key.clone()));
+        refused(decode_row_cursor(&PageCursor("nope".into())).map(|_| ()), "Invalid cursor");
+    }
+}

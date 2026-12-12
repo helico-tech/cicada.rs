@@ -9,6 +9,7 @@ mod handle;
 mod model;
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
+pub(crate) mod projection;
 mod results;
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite;
@@ -40,6 +41,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
+use projection::{Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 
 /// A failed store operation.
 #[derive(Debug, thiserror::Error)]
@@ -206,7 +208,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// the whole tree. Any lease is voided, and every epoch issued after a re-create is greater than all earlier ones
     /// for this URI. The walk visits each instance once, so it ends on parent links that form a cycle. The removed
     /// instances' watches as watchers go, and the watchers of each removed instance get a `Stopped` (cause `deleted`
-    /// for the instance, `parent` for a descendant, no `by` and no `causedBy`), named after `event`.
+    /// for the instance, `parent` for a descendant, no `by` and no `causedBy`), named after `event`. The projection data
+    /// of every removed instance (its rows and handled snapshots in every projection version, ADR 0102) goes with it.
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult>;
 
     // ---- watches ----
@@ -391,7 +394,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// [`Self::delete`]), and nothing to an instance that is absent when it is applied. A purge leaves the message
     /// being handled: of this instance, the turn's own. A delete removes the instance, its descendants and their
     /// mailboxes, every message ending `purged`, and voids their leases, so a turn running on one of them commits
-    /// nothing. Deletes come before creates, so a delete and a create of one address restart it; an address that is
+    /// nothing. Every removal of an instance, by a delete or a stop, also removes its projection data (ADR 0102), and so
+    /// does a delete and create of one address in one commit. Deletes come before creates, so a delete and a create of one address restart it; an address that is
     /// absent then is only created, and nothing is removed. Creates come before the other effects, so a new instance
     /// can be paused or purged and sent to in one commit.
     ///
@@ -413,6 +417,64 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// [`support::check_creates`] and [`support::check_controls`]), the message is not the one claimed under the epoch,
     /// the cancels contain the turn's own message, or the data cannot be stored; nothing is applied then either.
     async fn commit(&self, commit: CommitRequest) -> StoreResult<CommitResult>;
+
+    // ---- projections (ADR 0102); only the tests call them until the runner of `app-projections` does ----
+
+    /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
+    /// they were made from the actor's current snapshot: [`ReplaceResult::Superseded`] when a higher version of `name`
+    /// is complete, [`ReplaceResult::Gone`] when the actor is absent, [`ReplaceResult::Stale`] when its creation time
+    /// or version is not `created_at` and `version_of_source`; nothing is written then. Otherwise records the version
+    /// (incomplete) when it is new, records `created_at` and `version_of_source` as handled for the actor, and puts
+    /// `rows` in place of its earlier ones. On PostgreSQL the transaction first takes the name's shared advisory lock,
+    /// then the source's exclusive one, so writes of one source go one at a time and none overlaps a completion or the
+    /// actor's delete. The bounds were checked by the caller ([`projection::check_rows`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult>;
+
+    /// The actors of `types` that version `version` of projection `name` is behind on (no handled snapshot, or one of
+    /// another creation time or version), with their creation time and version now, in ascending address order, at
+    /// most `limit` per page. One read.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>>;
+
+    /// Marks version `version` of projection `name` complete, recording it when it is new, and removes the rows, the
+    /// handled snapshots and the record of every lower version, in one transaction; [`CompleteResult::Superseded`],
+    /// changing nothing, when a higher version is complete. On PostgreSQL under the name's exclusive advisory lock.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult>;
+
+    /// The recorded versions of projection `name`, in ascending order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>>;
+
+    /// The rows of version `version` of projection `name` whose filter fields hold every field of `filters` with that
+    /// value, by `(ord, source, key)`, ascending or `descending`, after `cursor`, at most `limit` per page, in one
+    /// statement; [`ReadRows::Superseded`] when the version is not recorded. The filters were checked by the caller.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows>;
 
     // ---- change hints (ADR 0034) ----
 

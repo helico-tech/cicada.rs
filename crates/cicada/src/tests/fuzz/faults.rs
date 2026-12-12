@@ -855,6 +855,55 @@ impl Backend for FaultStore {
         self.gate(Method::RunningTurn, || self.inner.running_turn(address)).await
     }
 
+    // Projections pass through: the runtime does not call them yet.
+
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: crate::time::Timestamp,
+        version_of_source: i64,
+        rows: Vec<crate::store::projection::ProjectionRow>,
+    ) -> StoreResult<crate::store::projection::ReplaceResult> {
+        self.inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+    }
+
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &std::collections::BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<crate::store::projection::Behind>> {
+        self.inner.projection_lag(name, version, types, cursor, limit).await
+    }
+
+    async fn complete_projection(
+        &self,
+        name: &str,
+        version: u32,
+    ) -> StoreResult<crate::store::projection::CompleteResult> {
+        self.inner.complete_projection(name, version).await
+    }
+
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<crate::store::projection::ProjectionVersion>> {
+        self.inner.projection_versions(name).await
+    }
+
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &std::collections::BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<crate::store::projection::ReadRows> {
+        self.inner.read_rows(name, version, filters, descending, cursor, limit).await
+    }
+
     async fn request_cancel(&self, address: &ActorAddress) -> StoreResult<bool> {
         self.gate(Method::RequestCancel, || self.inner.request_cancel(address)).await
     }

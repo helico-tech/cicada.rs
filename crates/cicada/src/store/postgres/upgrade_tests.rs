@@ -710,6 +710,54 @@ async fn a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_
     .await;
 }
 
+/// Migration 14 adds the tables of projections (ADR 0102): a database of schema version 13 opens at 14 with the three
+/// tables and their indexes, an actor made before gets rows, and its delete removes them.
+#[tokio::test]
+async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection_rows() {
+    Old::run(13, async |db| {
+        db.exec(
+            "INSERT INTO {s}.actors (address, type, state, version, epoch, created_at)
+                VALUES ('notes/a', 'notes', '{}', 2, 1, '2026-01-01T00:00:00Z')",
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let indexes = format!(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = '{}' AND tablename LIKE 'projection%' ORDER BY 1",
+            db.name
+        );
+        assert_eq!(
+            db.texts(&indexes).await,
+            [
+                "projection_rows_filters",
+                "projection_rows_order",
+                "projection_rows_pkey",
+                "projection_rows_source",
+                "projection_sources_pkey",
+                "projection_sources_source",
+                "projections_pkey",
+            ]
+        );
+
+        use crate::store::projection::{ProjectionRow, ReadRows, ReplaceResult};
+        let a = address("notes/a");
+        let created_at = store.get(&a).await.unwrap().expect("made before").created_at;
+        let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({"n": 1}) };
+        let replaced = store.replace_rows("notes.list", 1, &a, created_at, 2, vec![row]).await.unwrap();
+        let read = store.read_rows("notes.list", 1, &Default::default(), false, None, 10).await.unwrap();
+        store.delete(&a, &crate::store::MessageId::new("delete").unwrap()).await.unwrap();
+        let left = db.texts("SELECT count(*) FROM {s}.projection_rows").await;
+        let handled = db.texts("SELECT count(*) FROM {s}.projection_sources").await;
+        store.close().await;
+        assert_eq!(replaced, ReplaceResult::Replaced);
+        assert!(matches!(&read, ReadRows::Rows(page) if page.items.len() == 1), "{read:?}");
+        assert_eq!((left, handled), (vec!["0".to_owned()], vec!["0".to_owned()]));
+    })
+    .await;
+}
+
 fn expect_finished(status: Option<MessageStatus>) -> OutcomeRecord {
     match status {
         Some(MessageStatus::Finished(outcome)) => outcome,

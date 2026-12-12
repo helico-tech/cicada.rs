@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 13: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 14: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -30,7 +30,10 @@
 //! a node of version 11 cannot open the migrated database. Migration 13 is additive: it adds the version and the base
 //! version of a type (ADR 0100), 1 and 0 for every registered type; a node of version 12 that keeps running registers
 //! and claims as before, as it does not check the registered hash in its claims, and it cannot open the migrated
-//! database. Start the new nodes before stopping the old ones.
+//! database. Migration 14 is additive: it adds the tables of projections (ADR 0102), which a node of version 13 never
+//! reads or writes; but it deletes an actor without its projection data, whose rows then stay until a higher version
+//! of the projection completes, so every node runs schema 14 before any node declares a projection. Start the new
+//! nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -232,6 +235,42 @@ SELECT address, type, state, version, epoch, lease_owner, lease_until, lease_mes
     &[
         "ALTER TABLE actor_types ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE actor_types ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0",
+    ],
+    // 14: projections (ADR 0102). `projections` records each version of a projection and whether it is complete;
+    // `projection_sources` the snapshot (creation time and version) a version handled of each source actor, indexed by
+    // source for the removal with an actor; `projection_rows` the rows, by source and key, indexed in read order and by
+    // source. Filter fields are a JSON object, tested with `json_extract`. Additive (see the module docs), but a node
+    // of version 13 deletes actors without their projection data, so every node runs schema 14 before any node
+    // declares a projection.
+    &[
+        "CREATE TABLE projections (
+    name       TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    complete   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (name, version)
+)",
+        "CREATE TABLE projection_sources (
+    name              TEXT NOT NULL,
+    version           INTEGER NOT NULL,
+    source            TEXT NOT NULL,
+    source_created_at INTEGER NOT NULL,
+    source_version    INTEGER NOT NULL,
+    PRIMARY KEY (name, version, source)
+)",
+        "CREATE INDEX projection_sources_source ON projection_sources (source)",
+        "CREATE TABLE projection_rows (
+    name    TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    source  TEXT NOT NULL,
+    key     TEXT NOT NULL,
+    ord     INTEGER NOT NULL,
+    filters TEXT NOT NULL,
+    row     TEXT NOT NULL,
+    PRIMARY KEY (name, version, source, key)
+)",
+        "CREATE INDEX projection_rows_order ON projection_rows (name, version, ord, source, key)",
+        "CREATE INDEX projection_rows_source ON projection_rows (source)",
     ],
 ];
 

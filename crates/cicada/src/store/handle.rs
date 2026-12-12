@@ -17,6 +17,7 @@ use super::Clock;
 use super::PostgresOptions;
 #[cfg(feature = "sqlite")]
 use super::SqliteOptions;
+use super::projection::{self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
@@ -388,6 +389,62 @@ impl Backend for Store {
 
     async fn commit(&self, commit: CommitRequest) -> StoreResult<CommitResult> {
         self.backend.commit(commit).await
+    }
+
+    // The bounds of projections are checked here, before any backend (ADR 0102).
+
+    async fn replace_rows(
+        &self,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        created_at: Timestamp,
+        version_of_source: i64,
+        rows: Vec<ProjectionRow>,
+    ) -> StoreResult<ReplaceResult> {
+        projection::check_name(name)?;
+        projection::check_version(version)?;
+        projection::check_rows(&rows)?;
+        self.backend.replace_rows(name, version, source, created_at, version_of_source, rows).await
+    }
+
+    async fn projection_lag(
+        &self,
+        name: &str,
+        version: u32,
+        types: &BTreeSet<TypeName>,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Behind>> {
+        projection::check_name(name)?;
+        projection::check_version(version)?;
+        self.backend.projection_lag(name, version, types, cursor, limit).await
+    }
+
+    async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
+        projection::check_name(name)?;
+        projection::check_version(version)?;
+        self.backend.complete_projection(name, version).await
+    }
+
+    async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
+        projection::check_name(name)?;
+        self.backend.projection_versions(name).await
+    }
+
+    async fn read_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filters: &BTreeMap<String, String>,
+        descending: bool,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<ReadRows> {
+        projection::check_name(name)?;
+        projection::check_version(version)?;
+        projection::check_filters(filters)?;
+        self.backend.read_rows(name, version, filters, descending, cursor, limit).await
     }
 
     fn changes(&self) -> Arc<ChangeHub> {
