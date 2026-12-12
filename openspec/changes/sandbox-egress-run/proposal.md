@@ -24,9 +24,14 @@ From `sandbox-door-llm`'s design review 1: with an `HTTP_PROXY` in the agent's e
 change's), Claude Code would send its calls to `http://door:8080` through that proxy: the runner sets `NO_PROXY` to
 the door's host whenever a proxy is set.
 
+From the recording of the pinned Claude Code (`sandbox-door/recording.md`, 2026-12-12), moved here from
+`sandbox-egress-catalog`: WebFetch first asks `api.anthropic.com` (`/api/web/domain_info`) whether a domain may be
+fetched and refuses every page without an answer; the catalog refuses the LLM upstream's host in a profile, so the
+runner sets Claude Code's `skipWebFetchPreflight` when the run has a profile.
+
 ## Order
 
-After `sandbox-egress-catalog`. Before `sandbox-door-mcp`.
+After `sandbox-egress-catalog`. Before `sandbox-server-tools`.
 
 ## Impact
 
