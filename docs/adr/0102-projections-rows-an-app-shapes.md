@@ -34,11 +34,12 @@ and Cicada stores them (P2), soon after the commit (T2), and that a removed acto
   `{version, schema}`, and `GET /projections/{name}/changes`, Server-Sent Events of `resync` and
   `changed {source}`, sent by the node's own runner only after the rows that reads serve changed. The filters, the
   schema, the status and the hints are the serving node's; the rows are the version reads serve, which another node
-  may have built, and a page says its version. A cursor of a version no longer read is `409`.
+  may have built, and a page says its version. A cursor of a version no longer read is `409`. An operator removes a
+  projection the serving node does not declare with `DELETE /projections/{name}` (`projection-remove`).
 
-Not promised: complete rows for a version completed just after an operator removed the projection (until the next scan
-of a node that declares it), rows in the same commit as the actor, reading one's own write, any order across actors,
-history after an actor is gone, rows made from several actors, sums and counts.
+Not promised: complete rows for a version completed by a scan that ran across an operator's removal of the projection
+(until the next scan of a node that declares it), rows in the same commit as the actor, reading one's own write, any
+order across actors, history after an actor is gone, rows made from several actors, sums and counts.
 
 ## Consequences
 

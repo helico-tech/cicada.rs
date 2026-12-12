@@ -17,14 +17,14 @@ transaction, waiting on PostgreSQL for a completion of the same name in progress
 
 ### Requirement: A node that declares a removed projection builds it again
 
-A node that declares a projection SHALL build its version again after an operator removed it, at its next scan.
+A node whose runner runs a projection SHALL build its version again after an operator removed it, at its next scan.
 
 #### Scenario: Removed while another node declares it
 
 - **WHEN** a projection is removed through a node that does not declare it while another node runs it
 - **THEN** the other node's next scan builds the version again and completes it
 
-#### Scenario: A completion just after the removal
+#### Scenario: A scan across the removal
 
-- **WHEN** a completion of that node lands just after the removal
+- **WHEN** a scan of that node that started before the removal completes the version after it
 - **THEN** the version is complete with rows missing until that node's next scan writes them
