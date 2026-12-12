@@ -18,7 +18,7 @@ starts): the door's steps, `DoorContainer`, and the E2E's fake `claude` that ask
   `invalidOutput` when the usage says so, keeping every field but `reason`; every other end keeps its own. Verify: "A
   spent budget", "A completed run past its budget", "Another failure past the budget", and `noEnd` and `door`
   unchanged.
-- [ ] 4. **E2E.** `AgentRunDockerTest`'s Claude Code run ends with `llm` read through the real output store, its
+- [x] 4. **E2E.** `AgentRunDockerTest`'s Claude Code run ends with `llm` read through the real output store, its
   `refusals` holding the fake `claude`'s refused path and wrong token. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e
   -- --nocapture` (or the class's filter) on this Mac's Docker.
 - [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries and the **Breaking** line for

@@ -497,6 +497,17 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     let run_json = read("/out/run.json").await;
     assert!(run_json.contains(r#""door":{"url":"http://door:8080","token":"#), "{run_json}");
     assert!(!run_json.contains(TEST_KEY), "no key in the run file: {run_json}");
+    // Scenario: The door's usage in the end, read from the door's `/out` in the real output store: the fake's two
+    // asks are refused, the path and the other key, and nothing went upstream.
+    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
+    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {end:?}"));
+    let refused: Vec<(&str, u64)> = llm.refusals.iter().map(|(rule, n)| (rule.as_str(), *n)).collect();
+    assert_eq!(refused, [("path", 1), ("token", 1)], "{llm:?}");
+    assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
+    assert_eq!((llm.cost_nano_usd, llm.budget_exceeded), (0, false));
+    let usage = node.outputs.read_file(&door, "/out/usage.json").await.unwrap().expect("the door's usage.json");
+    let usage: Value = serde_json::from_slice(&usage.contents).unwrap();
+    assert_eq!(usage["format"], 1, "kept under the door's name: {usage}");
     no_container_left().await;
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);

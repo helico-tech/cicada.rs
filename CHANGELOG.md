@@ -24,9 +24,12 @@ Kubernetes' secret folders. Each Claude Code run now starts its door in a contai
 run's network as `door` and on the catalog's egress network, with its config and the real key as secret files, and
 stops and removes it after the agent. The runner in the agent's container waits for the door's `GET /ready`, at most 5
 minutes, and starts Claude Code with the door as its `ANTHROPIC_BASE_URL` and the run token as its `ANTHROPIC_API_KEY`,
-so the agent never holds the real key. The door also serves an HTTP `CONNECT` proxy behind the run token for the hosts
-its config's new `egress` lists, by name and port and without breaking TLS, connecting only to the global addresses it
-resolved itself (private ones where an entry allows them) and refusing plain HTTP; no node writes these hosts yet.
+so the agent never holds the real key. A Claude Code spec may ask a budget of its own, up to the catalog's new budget
+`max`; the run reads what its door counted into its end (`llm`), and ends `budgetExceeded` when the door refused for
+the budget and the agent then failed or gave no valid result. The door also serves an HTTP `CONNECT` proxy behind the
+run token for the hosts its config's new `egress` lists, by name and port and without breaking TLS, connecting only to
+the global addresses it resolved itself (private ones where an entry allows them) and refusing plain HTTP; no node
+writes these hosts yet.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -39,7 +42,8 @@ its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new
 store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
 without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0:
 the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
-`badInput`.
+`badInput`. Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget`, and `ResolvedLlm::new`
+takes the spec's budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
 
 ### Changed
 
@@ -75,6 +79,10 @@ the runner of an older image does not know the run file's `door` and ends every 
   `a_claude_code_spec_without_an_llm_section_is_refused`, `a_host_policys_bad_llm_section_is_refused_with_the_cause`,
   `a_command_spec_gets_no_llm_section`, `a_spec_without_a_model_runs_the_default_model` and
   `a_run_checked_before_the_upgrade_keeps_its_check`.
+- **BREAKING** `cicada-agents`: `HarnessSpec::ClaudeCode` gains `budget: Option<u64>`, so host code that builds the
+  variant field by field adds it, and `ResolvedLlm::new(config, model, budget)` takes the spec's budget in
+  micro-dollars, or `None` for the section's `default`, under the catalog's rule (`llm.budget`). The run's and the
+  agent container's contracts change; their snapshots are recorded again at the same version.
 
 ### Added
 
@@ -207,6 +215,35 @@ the runner of an older image does not know the run file's `door` and ends every 
   are not priced; the door's stop waits up to its 5-second grace for them, then cuts them. Covered by the unit tests
   of `door/egress.rs` and `door/proxy.rs`, by `tests/egress.rs`, on loopback through the door's hidden test seam
   (`Door::with_seam`), and by `a_bad_config_exits_2_before_it_listens` in `tests/door.rs`.
+- `cicada-agents`: a run's budget. A `claudeCode` spec's `budget` is USD of at most 6 decimal places, read by the
+  door's own rule (7 places or a negative amount fail to parse). `LlmBudget` gains `max: Option<u64>`; `Catalog::new`
+  fails with the entry `llm.budget` when it is under `default`. The catalog gives the run the spec's budget, or
+  `default` without one, and refuses with the new rule `llm.budget` a budget of 0, over `max`, or over `default` when
+  there is no `max`: one cap for the catalog, not per author group as ADR 0097 first had it. Covered in `tests/llm.rs`
+  by `a_budget_within_the_maximum_is_the_runs`, `a_budget_of_0_or_above_the_maximum_is_refused`,
+  `a_budget_of_7_places_fails_to_parse`, `a_maximum_below_the_default_fails_the_catalog` and
+  `a_hosts_budget_through_resolved_llm_new_has_the_same_rule`.
+- `cicada-agents`: a run reads what its door counted. The door's container keeps its `/out` (at most 16 entries and
+  2 MiB) in `AgentRuns`' output store under its container's name, `AgentRuns::door()` now having the store. After
+  `doorEnd` the run's new step `doorRead` reads the door's `/out/usage.json`, at most 1 MiB, a store error tried three
+  times a second apart, into `RunEnd.llm`, a new `LlmUsage`: the `requests` per endpoint, the `refusals` per rule, each
+  model's tokens, server-tool requests and cost (`LlmModelUsage`), the total `costNanoUsd` and `budgetExceeded`; also
+  on `noEnd`. A missing, too large or bad file, or one whose `format` is not 1, leaves the end without `llm`, is saved
+  with its cause and logged once as a warning. `RunEnd.usage`, Claude Code's own report, stays. A run whose saved
+  `setup` has no `usage` (set up before this) reads none. Covered in `tests/run.rs` by
+  `the_ends_llm_is_what_the_door_counted`, `no_readable_usage_file_leaves_the_end_without_llm`,
+  `a_store_error_in_the_usage_read_is_retried` and `a_run_set_up_before_the_usage_does_not_read_it`, and the unit
+  tests of `usage.rs`.
+- `cicada-agents`: the outcome `RunOutcome::BudgetExceeded` (ADR 0097). When the door's usage says `budgetExceeded`, a
+  run that would end `failed` with the reason `programFailed`, or `invalidOutput`, ends `budgetExceeded` with no
+  `reason` and every other field of that end; every other end keeps its outcome and reason, its `llm` saying
+  `budgetExceeded`: `completed`, and `failed` for `container`, `door`, `noEnd` and the rest. Covered in `tests/run.rs` by
+  `a_spent_budget_ends_budget_exceeded`, `a_completed_run_past_its_budget_stays_completed` and
+  `another_failure_past_the_budget_keeps_its_reason`, and in `end.rs` by
+  `a_spent_budget_replaces_program_failed_and_invalid_output` and `a_spent_budget_keeps_every_other_end`.
+- `e2e`: the step `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds the run's
+  `llm` read through the real `FolderOutputStore`: the fake `claude`'s refused path and wrong token, one each, nothing
+  sent upstream, and the door's `usage.json` kept under its name.
 
 ## 0.36.3 — 2026-12-12
 
