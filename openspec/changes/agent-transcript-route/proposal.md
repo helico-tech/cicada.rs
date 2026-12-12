@@ -11,8 +11,7 @@ should look like `projection-api`'s, so it was split off (2026-12-12, in the cha
 
 ## Decided
 
-In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): a router of a new feature `http`
-that the host merges, at `/agent-runs/{type}/{key}/transcript`; its auth is the host's, as for every route a host
+In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): a router that the host merges, at `/agent-runs/{type}/{key}/transcript`; its auth is the host's, as for every route a host
 merges (ADR 0087); events carry their `seq` so a page resumes.
 
 ## Out of scope
@@ -28,4 +27,4 @@ After `agent-transcripts`. Before `agent-inputs`.
 
 Crates: cicada-agents.
 
-A new feature and router in `cicada-agents`, for the host to merge. The docs handoff carries the route for the guide.
+A new router in `cicada-agents`, for the host to merge, and `axum` as its dependency. The docs handoff carries the route for the guide.

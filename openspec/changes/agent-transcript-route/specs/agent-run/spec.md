@@ -2,9 +2,9 @@
 
 ### Requirement: A run's transcript over HTTP
 
-With the feature `http`, `AgentRuns::transcript_router` SHALL serve `GET /agent-runs/{type}/{key}/transcript` as
+`AgentRuns::transcript_router` SHALL serve `GET /agent-runs/{type}/{key}/transcript` as
 Server-Sent Events: each event with its `seq` as `id`, from `from` or after `Last-Event-ID`, then `end` at the
-transcript's end, or `error` when the reader fails.
+transcript's end, or `failed` when the reader or the run's lookup fails.
 
 #### Scenario: A late viewer
 
@@ -29,4 +29,19 @@ transcript's end, or `error` when the reader fails.
 #### Scenario: A reader error
 
 - **WHEN** the reader's stream ends with an error
-- **THEN** the client gets `error` with its message, and the response ends
+- **THEN** the client gets `failed` with its message, and the response ends
+
+#### Scenario: The lookup fails
+
+- **WHEN** the store answers `Unavailable` while the route looks up the run
+- **THEN** the answer is 200 with one `failed` event, and the response ends
+
+#### Scenario: Bad numbers
+
+- **WHEN** `from` or `Last-Event-ID` is not a whole number
+- **THEN** the answer is 400
+
+#### Scenario: An encoded key
+
+- **WHEN** a run's key holds `/` and the client asks with it percent-encoded once
+- **THEN** the route finds the run, as `/actors/{type}/{key}` would

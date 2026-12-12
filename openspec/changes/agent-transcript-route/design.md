@@ -5,16 +5,20 @@ from a `seq` as Server-Sent Events that resume. Version: the batch's unreleased 
 
 ## Decisions
 
-1. **A router the host merges.** A new feature `http` of `cicada-agents` (off by default; `axum` from the workspace)
-   adds `AgentRuns::transcript_router(system) -> axum::Router` with one route,
+1. **A router the host merges.** `AgentRuns::transcript_router(system) -> axum::Router` (`axum` from the workspace
+   becomes a dependency of `cicada-agents`, with no feature, so the workspace's tests and clippy always build it;
+   round 1, note 1) with one route,
    `GET /agent-runs/{R::TYPE}/{key}/transcript`: the host type's name is a literal segment, so the routers of two host
    types merge without a clash. The host merges it with `App::http`. Not taken: a route in `cicada-axum`, which knows
    no agents; a route of the actor API itself, which would need `cicada-axum` to depend on `cicada-agents`.
 
-2. **Auth is the host's** (to decide). Routes a host merges are not checked by `App::tokens` (ADR 0087), and this one
-   follows that rule rather than amend it: the rustdoc and the guide say that a transcript holds the agent's work and
-   its tools' answers, so the host merges it under its own auth layer, or only when `HttpContext::token_check` is off
-   and `serve` listens on loopback. Not taken: a way to merge host routes under the token check (an amendment of ADR
+2. **Auth is the host's.** Routes a host merges are not checked by `App::tokens` (ADR 0087), and this one follows
+   that rule rather than amend it. The router has no auth of its own: the rustdoc and the guide say that a transcript
+   holds the agent's work and its tools' answers, so the host merges it only under an auth layer of its own that a
+   browser can pass. A browser's `EventSource` sends no `Authorization` header, so that layer takes a cookie, or the
+   page reads the stream with `fetch`. Loopback is no protection (ADR 0090: DNS rebinding reaches it). A host such as
+   Factory, which merges its dashboard on loopback without auth of its own, adds auth first or calls `transcript` from
+   a route of its own (round 1, B2 and Q1, decided in the loop). Not taken: a way to merge host routes under the token check (an amendment of ADR
    0087 for one route; it can come when a second route needs it); a required guard argument (an API of its own for
    what a layer does).
 
@@ -24,18 +28,31 @@ from a `seq` as Server-Sent Events that resume. Version: the batch's unreleased 
      again, wins and starts after it;
    - at the transcript's end, `event: end` with `{}`, and the response ends; a page closes its `EventSource` on it, or
      it connects again and gets `end` at once;
-   - the reader's error item becomes `event: error` with `{"message"}` and the response ends, so `EventSource`
-     connects again from its last `id`;
-   - the same keep-alive as `GET /changes`; an absent run is `404` before the stream starts, a `from` that is not a
-     number `400`.
+   - the reader's error item becomes `event: failed` with `{"message"}` (not `error`, which `EventSource` fires
+     itself; round 1, note 2) and the response ends, so `EventSource` connects again from its last `id`;
+   - the key is decoded as on `/actors/{type}/{key}` (once, ADR 0021); a key the run type refuses, and an absent run,
+     are `404` before the stream starts; a `from` or a `Last-Event-ID` that is not a whole number is `400`;
+   - an error of the run's lookup (the store `Unavailable`) is `200` with one `failed` event, so `EventSource`
+     connects again rather than give up on a `5xx` (round 1, B1);
+   - the keep-alive of `GET /changes`, repeated here as `cicada-agents` does not see `cicada-axum`'s constant: a
+     comment every 15 seconds, with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 
-4. **The cap** of 32 follows is the reader's (`agent-transcripts` decision 3): a viewer past it reads the store, more
-   slowly, and the route says nothing of it.
+4. **Shared with the reader.** The router calls the same `AgentRuns` as `transcript`, so it shares its cap of 32
+   follows and the interval that `archiver` was given, whichever was called first: a viewer past the cap reads the
+   store, more slowly, and the route says nothing of it.
 
 ## Breakage
 
-- Nothing breaks: a new feature and function. The route is the host's, so it is not in `docs/openapi.json`. Tested in
+- Nothing breaks: a new function and a dependency. The route is the host's, so it is not in `docs/openapi.json`. Tested in
   `cicada-agents` with the router called in-process, on the fake runtime; `AgentRunDockerTest` gets no step, as the
   reader's own step covers the follow.
-- Handoff: the route in the agents guide: merging it, the auth rule of decision 2, the events and how a page resumes
-  and ends.
+- Handoff: the route in the agents guide: merging it, the auth rule of decision 2 (a cookie or `fetch`), the events
+  and how a page resumes and ends; the live path is fast only when the browser's node runs the container, and with
+  placement on worker nodes a viewer waits about two intervals.
+
+## Design review
+
+Round 1 (`agent-transcript-route.design.1`, not yet): B1 the lookup's error, the key's decoding, a bad
+`Last-Event-ID` and `from`, with scenarios; B2 the auth rule without the loopback clause. Notes taken: no feature, the
+event `failed`, the shared cap and interval, the keep-alive repeated, the live path's node. Q1 decided in the loop: a
+host without auth of its own does not merge the router.
