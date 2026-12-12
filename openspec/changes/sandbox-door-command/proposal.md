@@ -14,7 +14,7 @@ with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with netw
 
 ## Order
 
-After `flow-runs-projection`.
+After `flow-runs-projection`. Before `sandbox-real-run`.
 
 ## Impact
 

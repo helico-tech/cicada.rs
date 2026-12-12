@@ -18,7 +18,8 @@ one such run (R1, agreed by the owner on 2026-12-12, after `sandbox-door-llm`): 
 
 ## Order
 
-After `sandbox-server-tools`. Before `sandbox-door-mcp`.
+After `sandbox-door-command`, at the end of the line: it waits for the owner's key and must not hold up the
+changes after it.
 
 ## Impact
 
