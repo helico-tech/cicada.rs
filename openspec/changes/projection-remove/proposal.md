@@ -25,6 +25,14 @@ declares it builds it again.
 - Listing projections that no node declares: an operator removes a name it knows (round 1, Q1).
 - Refusing a removal while another node declares the projection: no store record of it.
 
+## Findings to take
+
+From the code review of `projection-store` (round 3, 2026-12-12), in `crates/cicada/src/tests/postgres/store.rs`: the
+40,000-actor test polls `pg_stat_activity` inside the probe's open transaction, which freezes its list of backends, so
+it passes only while the delete reuses the pool's idle connection: call `pg_stat_clear_snapshot()` before each poll or
+poll `pg_locks`; and check `deleting.is_finished()` in the loop, so a delete that fails before it waits shows its own
+error instead of a 30-second time-out.
+
 ## Order
 
 After `projection-changes`. Before `sandbox-door`.
