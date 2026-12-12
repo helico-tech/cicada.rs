@@ -11,12 +11,17 @@ Split from `sandbox-door-llm` on 2026-12-12, in the change loop.
 - A run's budget in its spec, bounded by the catalog's maximum.
 - The run reads the door's `usage.json` after the door stopped: its usage and cost go into `RunEnd`, and a run whose
   door refused for the budget ends `budgetExceeded`, a new outcome.
-- An E2E test: a spent budget ends the run `budgetExceeded`.
+- An E2E test: the run's end holds the usage its door counted.
 
-## To decide
+## Decided
 
-- Whether `budgetExceeded` wins over the agent's own end (a result submitted after the refusal).
-- How a missing or unreadable `usage.json` ends the run.
+In `design.md`, in the change loop (2026-12-12): the budget inside the `claudeCode` harness, capped by the catalog's new
+`max`; `budgetExceeded` replaces a `failed` or `invalidOutput` end, never a `completed` one; a missing `usage.json`
+leaves the end as it is, without usage; the E2E checks the usage, not a spent budget.
+
+## Out of scope
+
+A spent budget in Docker (no upstream there; the door's own tests cover it); server tools (`sandbox-door-egress`).
 
 ## Order
 
