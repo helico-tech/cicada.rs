@@ -28,10 +28,12 @@ breaks; a new flow contract.
      answers `notStarted` with its reason (no retry: the caller retries a run, ADR 0097).
    - `permit` and `place` when `setup` saved pools; a refusal, `cancelled` or `gone` answers `notStarted`.
    - `start`: the container child, `pinned_to` the place's node when there is one, with `StartWithReply`; `end`:
-     `wait_timeout` for its `ContainerEnd`, the deadline the time limit plus 15 minutes, past which the run answers
-     `failed` with the reason `noEnd` (a pinned node that died).
-   - `read`: `end.json` and `result.json` from the output store, checked as decision 6 says, a store error answering
-     `failed` with the reason `outputs` (the files stay for the caller).
+     `wait_timeout` for its `ContainerEnd`. The deadline is the time limit plus 90 minutes, room for two create turns
+     of 35 minutes (a slow pull), the stop grace and the copy of `/out` (review round 2); past it the run answers
+     `failed` with the reason `noEnd` (a pinned node that died), sends `Remove` and gives the pools back.
+   - `read`: `end.json` and `result.json` from the output store, tried three times a second apart within the step,
+     then checked as decision 6 says; a store error still there answers `failed` with the reason `outputs` (the files
+     stay for the caller).
    - `remove`, the pools given back, and the answer. Without pools the container is not pinned: one node, or one
      Docker, as for any container job. No labels: the child link finds it.
 
@@ -41,29 +43,34 @@ breaks; a new flow contract.
    limits; `drop_all_capabilities`, `no_new_privileges`, `pids_limit` 512; `init` off, as the runner is process 1.
    Its inputs: `/in/run.json` (a `RunFile` of format 1, the checkout's `from` the mount's target),
    `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`; the image owns `/work` and `/out`. Its
-   outputs: `/out`, with `outputBytes` as the copy's byte limit; the builder checks that `end.json` and `result.json`
-   are kept before larger files, or keeps them first. `MAX_TURN` 35 minutes, for a pull of a large image. A read-only
+   outputs: `/out`, with `outputBytes` as the copy's byte limit. The copy keeps Docker's archive order and stops at
+   its limits, so a large `/out` can lose `end.json`: the run then answers `failed` with the reason `noEndFile`. `MAX_TURN` 35 minutes, for a pull of a large image. A read-only
    root is left to `container-runsc`.
 
 5. **`RunEnd`**, flat like `ContainerEnd`, serde and `JsonSchema`: `outcome` (`completed`, `refused`, `notStarted`,
    `timedOut`, `invalidOutput`, `failed`, `stopped`; `non_exhaustive`; `budgetExceeded` comes with the door), and the
-   fields each needs: `result`; `refusal`; `code`, `kind` and `reason` with `logTail` (the container end's logs) for
-   `failed` and `notStarted`; and for every run that started: `usage` (its own `Usage` type, mapped from the
+   fields each needs: `result`; `refusal`; `code`, `kind`, `reason` and `message` with `logTail` (the container end's
+   logs) for `failed` and `notStarted`, where `reason` is a closed, `non_exhaustive` set of names
+   (`policyUnavailable`, `pool`, `noEnd`, `noEndFile`, `endMismatch`, `outputs`, `badInput`, `programFailed`,
+   `runnerFailed`, `container`) and `message` the free text (review round 2); and for every run that started: `usage` (its own `Usage` type, mapped from the
    runner's), `session`, `model`, `outputs` (the output store's key) and `lastSeq`. No `summary`: the runner writes no
    message (review B5).
 
 6. **How it ended**, the first that applies: the container `failed` with `notStarted` → `notStarted`; another
    `failed` → `failed` with its kind; `timedOut` → `timedOut`; `stopped`, or the runner's `stopped` → `stopped`;
-   `end.json` missing or not a `RunnerEnd` → `failed` with the exit code; the runner's `badInput`, `programFailed`
+   `end.json` missing or not a `RunnerEnd` → `failed` (`noEndFile`) with the exit code; an outcome whose exit code
+   (0 `completed` … 6 `runnerFailed`, `sandbox-runner` decision 7) is not the container's → `failed` (`endMismatch`),
+   as the agent can write `end.json` before the runner fails; the runner's `badInput`, `programFailed`
    or `runnerFailed` → `failed` with its outcome as the reason; `invalidOutput` → `invalidOutput`; `completed` →
    the result checked on the node, as the agent can write `/out` (review B1): at most 64 KiB, no NUL in a string or
    key, at most 32 levels deep, and valid against the spec's schema, else `invalidOutput`. Strings taken from
    `end.json` lose NUL characters and are cut at 1 KiB, so nothing the agent writes can stop the run's commit.
 
 7. **Cancel.** A cancel stays a flow's cancel, as for every flow (review Q1, decided in the loop): `RunEnd` is for
-   runs that end by themselves. `on_cancel`, when the start was sent and the main code has no end, sends the
-   container `Stop` and waits on the main `start` request for its end, so the pools are held while the container
-   runs (review B4); then it sends `Remove` and gives back the place and the permit.
+   runs that end by themselves. `on_cancel`, when the start was sent: if `main_reply(start)` is still open, it sends
+   the container `Stop` and waits on the main `start` request with the same deadline as the main wait, so the pools are
+   held while the container runs (review B4); then, whether it waited or not, it sends `Remove` and gives back the
+   place and the permit.
 
 ## Breakage
 
@@ -78,4 +85,6 @@ breaks; a new flow contract.
 Round 1 (`agent-run.design.1`, not yet): B1 the result and `end.json` checked before they are saved; B2 a random
 container id; B3 the pools in the journal; B4 every way out a `RunEnd` or a flow's cancel, a deadline on the wait, the
 pools held while the container runs; B5 no `summary`, an own `Usage`. Notes taken: `RunSpec::check` in the run,
-`AGENTS_VERSION`, the outputs' order, the wait's deadline, the `AGENTS.md` row. Q1 decided in the loop.
+`AGENTS_VERSION`, the outputs' order, the wait's deadline, the `AGENTS.md` row. Q1 decided in the loop. Round 2
+(`agent-run.design.2`, not yet): the deadline is the limit plus 90 minutes in both waits, with scenarios; notes taken:
+the cleanup waits only on an open start, a closed `reason` with a `message`, `noEndFile`, `endMismatch`, three reads.

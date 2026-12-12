@@ -27,7 +27,8 @@ node.
 #### Scenario: No answer from the policy or the store
 
 - **WHEN** the policy answers `Unavailable`, or the output store fails when the run reads `/out`
-- **THEN** the run answers `notStarted`, or `failed` with the reason `outputs`
+- **THEN** the run answers `notStarted` with the reason `policyUnavailable`, or, after three reads, `failed` with the
+  reason `outputs`
 
 #### Scenario: A reused run key
 
@@ -42,7 +43,17 @@ node.
 #### Scenario: No end file
 
 - **WHEN** the container exits 6 and `/out` holds no `end.json`
-- **THEN** the run answers `failed` with code 6 and the log tail
+- **THEN** the run answers `failed` with the reason `noEndFile`, code 6 and the log tail
+
+#### Scenario: An end file the agent wrote
+
+- **WHEN** the container exits 6 and `/out/end.json` says `completed`
+- **THEN** the run answers `failed` with the reason `endMismatch`
+
+#### Scenario: No end in time
+
+- **WHEN** the container's end does not come within the time limit plus 90 minutes
+- **THEN** the run answers `failed` with the reason `noEnd`, sends the container `Remove`, and gives the pools back
 
 ### Requirement: The container is a hardened child with the run's inputs
 
@@ -80,3 +91,8 @@ pools saved in its journal at its start; a cancelled run SHALL stop its containe
 - **WHEN** a running run is cancelled
 - **THEN** its container gets `Stop`, the place and permit are given back only after its end, and the run ends
   cancelled
+
+#### Scenario: A cancel whose container never ends
+
+- **WHEN** a run is cancelled and its container's end does not come within the time limit plus 90 minutes
+- **THEN** the cleanup sends `Remove`, gives the pools back, and the run ends cancelled

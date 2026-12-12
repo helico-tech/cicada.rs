@@ -21,7 +21,7 @@ the image from `agent-image`.
 ## Decided
 
 In the change loop on 2026-12-12, under the owner's standing yes; `design.md` holds the decisions (steps, names,
-no labels, the child keyed by the run's key, `cicada-sandbox` as a dependency).
+no labels, the container keyed by a random id the run journals, `cicada-sandbox` as a dependency).
 
 ## Findings to take
 
