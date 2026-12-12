@@ -88,27 +88,29 @@ it when it saves an automation, so an author sees a refusal at once.
 **Where.** The same guide, a section `How a run ends`.
 **Text.** A run answers once with `RunEnd`, flat JSON with the fields its outcome needs:
 
-| `outcome` | When | Fields |
-| --- | --- | --- |
-| `completed` | the runner's `end.json` says `completed`, exit 0, and the result passed the node's check | `result` (with an output schema) |
-| `refused` | the spec's own check or the policy refused it | `refusal` (`rule`, `message`) |
-| `notStarted` | the policy could not answer (`policyUnavailable`), a pool gave no permit or place (`pool`), or the container was not made (`container`) | `reason`, `message`; for `container` also `code`, `kind` and `logTail` |
-| `timedOut` | the container ran past the time limit | |
-| `invalidOutput` | the runner's or the node's check of `/out/result.json` failed | `message` |
-| `failed` | `reason`: `noEnd`, `noEndFile`, `endMismatch`, `outputs`, `badInput`, `programFailed`, `runnerFailed` or `container` | `reason`, `message`, `code`, `kind`, `logTail` |
-| `stopped` | the container, or the runner, was stopped | |
+- `completed`: the runner's `end.json` says `completed`, exit 0, and the result passed the node's check; `result` with
+  an output schema.
+- `refused`: the spec's own check or the policy refused it; `refusal` (`rule`, `message`).
+- `notStarted`: the policy could not answer (`policyUnavailable`), a pool gave no permit or place (`pool`), or the
+  container was not made (`container`); `reason` and `message`, and for `container` also `code` when there is one,
+  `kind` and `logTail`.
+- `timedOut`: the container ran past the time limit.
+- `invalidOutput`: the runner's or the node's check of `/out/result.json` failed; `message`.
+- `failed`: `reason` is `noEnd`, `noEndFile`, `endMismatch`, `outputs`, `badInput`, `programFailed`, `runnerFailed` or
+  `container`; `message`, `code`, `kind` and `logTail`.
+- `stopped`: the container, or the runner, was stopped.
 
 Every run whose container started also has `outputs` (the output store's key of its `/out`) and, from `end.json`,
 `usage` (tokens and cost), `session` (the agent program's session id; its file is `/out/session/<session>.jsonl`),
 `model` and `lastSeq`. The node checks `result.json` again, as the agent can write `/out`: at most 64 KiB, no NUL in a
-string or key, at most 32 levels deep, valid against the schema. The run reads `end.json` and `result.json` only after the output store's listing shows
-them at most 64 KiB, so an agent cannot make the node hold a large file: a larger `end.json` is `failed` with
-`noEndFile`, a larger `result.json` `invalidOutput`. A text from `end.json` loses NUL characters and is cut
-at 1 KiB. An `end.json` whose outcome's exit code (0 `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5
-`stopped`, 6 `runnerFailed`) is not the container's is `failed` with `endMismatch`: the agent wrote it before the runner
-failed. `noEnd` is a container whose end did not come within the time limit plus 90 minutes, such as one pinned to a node
-that died; the run then sends it `Remove` and gives the pools back. `outputs` is an output store that failed three reads,
-a second apart; the files stay for the caller.
+string or key, at most 32 levels deep, valid against the schema. The run reads `end.json` and `result.json` only after
+the output store's listing shows them at most 64 KiB, so an agent cannot make the node hold a large file: a larger
+`end.json` is `failed` with `noEndFile`, a larger `result.json` `invalidOutput`. A text from `end.json` loses NUL
+characters and is cut at 1 KiB. An `end.json` whose outcome's exit code (0 `completed`, 2 `badInput`, 3 `programFailed`,
+4 `invalidOutput`, 5 `stopped`, 6 `runnerFailed`) is not the container's is `failed` with `endMismatch`: the agent wrote
+it before the runner failed. `noEnd` is a container whose end did not come within the time limit plus 90 minutes, such
+as one pinned to a node that died; the run then sends it `Remove` and gives the pools back. `outputs` is an output store
+that failed three reads, a second apart; the files stay for the caller.
 **Caveats.** `RunOutcome` and `EndReason` are `non_exhaustive`: `budgetExceeded` comes with the door. A large `/out` can
 lose `end.json`, as the copy keeps Docker's archive order and stops at its limits: the run then answers `noEndFile`.
 
@@ -117,11 +119,11 @@ lose `end.json`, as the copy keeps Docker's archive order and stops at its limit
 **Where.** The same guide, a section `Pools and cancel`.
 **Text.** `AgentRuns::with_permits(Permits::named("agents"))` and `with_placement(Placement::named("dockers"),
 ["docker"])` make each run hold a permit and a place while its container lives (ADR 0091), and pin the container to the
-granted node. A run that is refused a permit or a place answers `notStarted` with the reason `pool`. A run saves the pools
-at its start, so a host that restarts with other pools changes no run that is under way. A cancel is a flow's cancel:
-the run ends cancelled, not with a `RunEnd`. Its cleanup sends the container `Stop` when the container was started and
-its end had not come, waits for that end, so the pools stay held while the container runs, then sends `Remove` and
-gives the place and the permit back.
+granted node. A run that is refused a permit or a place answers `notStarted` with the reason `pool`. A run saves the
+pools at its start, so a host that restarts with other pools changes no run that is under way. A cancel is a flow's
+cancel: the run ends cancelled, not with a `RunEnd`. Its cleanup sends the container `Stop` when the container was
+started and its end had not come, waits for that end, so the pools stay held while the container runs, then sends
+`Remove` and gives the place and the permit back.
 **Caveats.** The cleanup's wait starts afresh at the cancel, with its own time limit plus 90 minutes: a container that
 never ends after a late cancel holds the pools up to about twice the main deadline from the run's start.
 
@@ -151,6 +153,10 @@ None.
 
 ## Status
 
-Checks run on the branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features` (44 passed); `cargo test --workspace` before the review fixes (4667 passed, 0 failed); `cargo test -p cicada-examples --test docs` (11) and `--test skill` (18); `bash scripts/ci/dependency-trees.sh`; `cargo deny check advisories`; `openspec validate agent-run --strict`. All prose above is proposed text; none of it is written yet. The
-guide's Rust blocks need a doctest wrapper of the docs session's choosing (the hosting block compiles as the doc example
-of `AgentRuns`).
+Checks run on the branch: `cargo fmt --all --check`;
+`cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features` (44 passed);
+`cargo test --workspace` before the review fixes (4667 passed, 0 failed); `cargo test -p cicada-examples --test docs`
+(11) and `--test skill` (18); `bash scripts/ci/dependency-trees.sh`; `cargo deny check advisories`;
+`openspec validate agent-run --strict`. All prose above is proposed text; none of it is written yet. The guide's Rust
+blocks need a doctest wrapper of the docs session's choosing (the hosting block compiles as the doc example of
+`AgentRuns`).

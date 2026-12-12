@@ -180,7 +180,7 @@
           },
           {
             "const": "noEndFile",
-            "description": "`failed`: `/out/end.json` is missing from the outputs, or is not a runner's end.",
+            "description": "`failed`: `/out/end.json` is missing from the outputs, over 64 KiB, or not a runner's end.",
             "type": "string"
           },
           {

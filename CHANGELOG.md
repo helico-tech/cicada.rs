@@ -123,30 +123,31 @@ nothing.
   least 6 MiB); an unset limit takes the lower of the default and the author's maximum. Images and mounts are open to
   every author. Covered by `crates/cicada-agents/tests/catalog.rs`.
 - `cicada-agents`: the run (ADR 0097). A host implements `Runs` (`TYPE`, `CONTAINER_TYPE`, `VERSION` = 1) and builds
-  `AgentRuns::<R>::new(policy, runtime, settings, outputs)`, with `with_permits` and `with_placement(pool, needs)`
-  for pools; it hosts `flow()`, the flow `AgentRun<R>` (input `RunRequest {spec, author}`, output `RunEnd`), and
-  `containers()`, the container job `AgentContainer<R>` with the output store. Both types' version is `R::VERSION`
-  plus `AGENTS_VERSION`, 0. The run's steps: `setup` saves the pools and a random container id of 32 hex digits,
-  `check` saves the spec's own check and the policy's answer, `permit` and `place` with pools, `start` creates the
-  container as the run's child (pinned to the place's node), `end` waits at most the time limit plus 90 minutes
-  (`END_ROOM`), `read` reads `/out/end.json` and, with an output schema, `/out/result.json` from the output store
-  (three tries a second apart), after its listing, so a file over 64 KiB (`MAX_END_BYTES`, `MAX_RESULT_BYTES`) is never
-  read: such an `end.json` is `noEndFile`, such a `result.json` `invalidOutput`; then `remove`, the pools given back, and the answer; no retries. The container has the resolved image and
-  pull, no network, each mount read-only (a `bind` source that is not absolute is refused), the CPU and memory limits
-  and the time limit as its timeout, all capabilities dropped, `no_new_privileges`, 512 processes, no init, inputs
-  `/in/run.json` (`cicada_sandbox::RunFile`), `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and
-  `/in/<input>`, outputs `/out` (1000 entries, `outputBytes`), and a 35-minute turn. `RunEnd` is flat: `outcome`
-  (`completed`, `refused`, `notStarted`, `timedOut`, `invalidOutput`, `failed`, `stopped`), `result`, `refusal`,
-  `code`, `kind`, `reason` (`EndReason`: `policyUnavailable`, `pool`, `noEnd`, `noEndFile`, `endMismatch`, `outputs`,
-  `badInput`, `programFailed`, `runnerFailed`, `container`), `message`, `logTail`, `usage` (its own `Usage`),
-  `session`, `model`, `outputs` (the output store's key) and `lastSeq`. The node checks `result.json` again (at most
-  64 KiB, no NUL, at most 32 levels, valid against the schema), and an `end.json` whose exit code is not the
-  container's is `endMismatch`. A cancelled run stops its container, waits for its end as long as the main wait, then
-  removes it and gives the pools back, and ends cancelled. The spec's and the policy's types derive `JsonSchema`.
-  `cicada-agents` depends on `cicada-actors`, `cicada-containers`, `cicada-sandbox` (without its `cli` feature),
-  `schemars`, `tokio` and `uuid`, and `scripts/ci/dependency-trees.sh` lets it have `cicada-containers` in its tree.
-  Covered by `crates/cicada-agents/tests/run.rs`, the unit tests of `src/end.rs`, and the contract snapshots
-  `test.agent-run.json` and `test.agent-container.json` in `crates/cicada-agents/tests/contracts`.
+  `AgentRuns::<R>::new(policy, runtime, settings, outputs)`, with `with_permits` and `with_placement(pool, needs)` for
+  pools; it hosts `flow()`, the flow `AgentRun<R>` (input `RunRequest {spec, author}`, output `RunEnd`), and
+  `containers()`, the container job `AgentContainer<R>` with the output store. Both types' version is `R::VERSION` plus
+  `AGENTS_VERSION`, 0. The run's steps: `setup` saves the pools and a random container id of 32 hex digits, `check`
+  saves the spec's own check and the policy's answer, `permit` and `place` with pools, `start` creates the container as
+  the run's child (pinned to the place's node), `end` waits at most the time limit plus 90 minutes (`END_ROOM`), `read`
+  reads `/out/end.json` and, with an output schema, `/out/result.json` from the output store (three tries a second
+  apart), after its listing, so a file over 64 KiB (`MAX_END_BYTES`, `MAX_RESULT_BYTES`) is never read: such an
+  `end.json` is `noEndFile`, such a `result.json` `invalidOutput`; then `remove`, the pools given back, and the answer;
+  no retries. The container has the resolved image and pull, no network, each mount read-only (a `bind` source that is
+  not absolute is refused), the CPU and memory limits and the time limit as its timeout, all capabilities dropped,
+  `no_new_privileges`, 512 processes, no init, inputs `/in/run.json` (`cicada_sandbox::RunFile`),
+  `/in/instructions/<name>`, `/in/skills/<skill>/<path>` and `/in/<input>`, outputs `/out` (1000 entries,
+  `outputBytes`), and a 35-minute turn. `RunEnd` is flat: `outcome` (`completed`, `refused`, `notStarted`, `timedOut`,
+  `invalidOutput`, `failed`, `stopped`), `result`, `refusal`, `code`, `kind`, `reason` (`EndReason`:
+  `policyUnavailable`, `pool`, `noEnd`, `noEndFile`, `endMismatch`, `outputs`, `badInput`, `programFailed`,
+  `runnerFailed`, `container`), `message`, `logTail`, `usage` (its own `Usage`), `session`, `model`, `outputs` (the
+  output store's key) and `lastSeq`. The node checks `result.json` again (at most 64 KiB, no NUL, at most 32 levels,
+  valid against the schema), and an `end.json` whose exit code is not the container's is `endMismatch`. A cancelled run
+  stops its container, waits for its end as long as the main wait, then removes it and gives the pools back, and ends
+  cancelled. The spec's and the policy's types derive `JsonSchema`. `cicada-agents` depends on `cicada-actors`,
+  `cicada-containers`, `cicada-sandbox` (without its `cli` feature), `schemars`, `tokio` and `uuid`, and
+  `scripts/ci/dependency-trees.sh` lets it have `cicada-containers` in its tree. Covered by
+  `crates/cicada-agents/tests/run.rs`, the unit tests of `src/end.rs`, and the contract snapshots `test.agent-run.json`
+  and `test.agent-container.json` in `crates/cicada-agents/tests/contracts`.
 
 ## 0.35.0 — 2026-12-12
 
