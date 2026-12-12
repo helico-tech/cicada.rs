@@ -26,6 +26,13 @@ pass them by name when the run's egress profile lists them, and nothing else.
 - Credentials for these hosts: not in the first version (ADR 0097).
 - Per-step rules inside one run.
 
+## Findings to take
+
+From the recording of the pinned Claude Code (`sandbox-door/recording.md`, 2026-12-12): WebFetch first asks
+`api.anthropic.com` (`/api/web/domain_info`) whether a domain may be fetched and refuses every page without an answer,
+so a host that allows web hosts must also let that one through (or set Claude Code's `skipWebFetchPreflight`); with
+nonessential traffic off, as the runner sets it, that check is the only other host Claude Code tries.
+
 ## Order
 
 After `sandbox-door-llm`. Before `sandbox-door-mcp`.

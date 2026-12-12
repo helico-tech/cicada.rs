@@ -33,6 +33,10 @@ From the design review of `sandbox-door` (2026-12-12): a catalog that allows the
 `web_search` makes the LLM upstream a way out, an `exit` of ADR 0097's rule of three; the catalog marks it so. The
 catalog's prices are the highest tier of each model (long context included), as the door's cost is an upper bound.
 
+From the recording of the pinned Claude Code (`sandbox-door/recording.md`, 2026-12-12): the catalog's `betas` are the
+ten names listed there, refreshed with each bump of the image; its `models` include the one a subagent may pick
+(`haiku`), as Claude Code's Agent tool offers it; every request carries `max_tokens` 128000.
+
 ## Order
 
 After `sandbox-door`. Before `sandbox-door-egress`.
