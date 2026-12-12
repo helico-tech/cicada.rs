@@ -16,17 +16,17 @@ of flows wants the same first list, and it should not need code. The owner agree
 
   ```text
   $ cicada get rows flow-runs --filter status=failed
-  RUN                         STATUS  WHY                       STARTED           ENDED
-  runs.run/b09x3tq8w5ne       failed  the agent exited with 1   2026-12-11 10:44  2026-12-11 10:48
+  SOURCE                 KEY  ORD            ROW
+  runs.run/b09x3tq8w5ne  run  1765449840000  {"type":"runs.run","status":"failed","failure":"the agent exited with 1",…}
   ```
 
 - A row has the run's type, status, failure, start, end, the wait it is parked in, its parent and its labels.
 
-## To decide
+## Decided
 
-- Whether an `App` adds it on its own for every hosted flow, or only when the host asks (my proposal: when asked).
-- The end of a run: from the time of its last turn, or a field of its own in the state (a contract change).
-- Whether labels can be a filter here, as their names are the host's.
+In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): the host asks for it; the end is a
+field `endedAt` of the run, which raises `FLOW_VERSION`; labels are no filters, as a projection's filters are
+constant.
 
 ## Findings to take
 
@@ -49,4 +49,5 @@ After `agent-inputs`. The last change of the line.
 
 Crates: cicada-actors, cicada-examples.
 
-Additive public API. The actors guide through the handoff.
+Additive public API; `FlowState` gains `endedAt` and `FLOW_VERSION` rises to 2, so every flow type's base version
+rises (ADR 0100). The actors and upgrade guides through the handoff.
