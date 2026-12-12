@@ -21,7 +21,8 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
 - [ ] 2. **`ActorSystem` and HTTP.** Decisions 2, 4 and 5: `ActorSystem::list_actors` and `list_actors_with_state`
   take `filter: impl Into<ActorFilter>` and refuse a bad one with `OpError::Invalid`. `GET /actors` and
   `GET /actors/states` read `label` repeated, split at the first `=`, refuse a malformed one, a name twice or more than
-  16 with 400, and write `Cicada-Label-Filter: applied` when the request had a `label`. Both OpenAPI documents name
+  16 with 400, and write `Cicada-Label-Filter: applied` when the request had a `label`. The rustdoc of
+  `ActorSystem::get_actor` names `labels` among the snapshot's fields (review note 4 of `actor-labels`). Both OpenAPI documents name
   the parameter (repeated) and the header; then `CICADA_UPDATE_OPENAPI=true cargo test --workspace`, and commit what
   it writes. Verify: runtime tests on virtual time (`#[tokio::test(start_paused = true)]`, `TestActors`) in
   `crates/cicada/src/tests/runtime/labels.rs` for both system listings and a bad filter; in
@@ -34,9 +35,13 @@ owner split this change off `actor-labels` on 2026-12-12 (S).
   answers 200 without the header (the error), and a listing without labels against that stub (no error). Run
   `cargo test -p cicada-client`.
 - [ ] 4. **The command line.** Decision 4: `cicada get actors --label name=value`, repeated; a bad one is a usage
-  error (exit 2); the client's error exits 1. Then `CICADA_UPDATE_CLI=true cargo test -p cicada-app --features tui`;
+  error (exit 2); the client's error exits 1. From the review of `actor-labels` (notes 1 and 2): `create actor --label`
+  and `get actors --label` parse through one helper that uses the public label constants of the core instead of
+  literals, and refuse a name given twice (exit 2); the help says so. Then
+  `CICADA_UPDATE_CLI=true cargo test -p cicada-app --features tui`;
   commit `docs/reference/cli.md`. Verify: parse tests in `cli.rs`; an operator test in `crates/cicada-app/tests/`
-  that `get actors --label` lists only the matching actors. Run `cargo test -p cicada-app --features tui`.
+  that `get actors --label` lists only the matching actors, and parse tests that a name twice exits 2 for both
+  commands. Run `cargo test -p cicada-app --features tui`.
 - [ ] 5. **Changelog and handoff.** In the `0.34.0` section of `CHANGELOG.md`: the filter under Added (naming the
   tests), and on the **BREAKING** list the calls that stop compiling (design, Breakage) and "upgrade every server
   before a client filters by labels". `docs-handoff.md` (template in `.claude/skills/change-loop/builder.md`) from the
