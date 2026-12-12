@@ -1010,7 +1010,8 @@ async fn types_return_the_generated_schemas() {
     assert_eq!(names, [&json!("counter"), &json!("ping")]);
     let counter = &types[0];
     let keys: Vec<&str> = counter.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
+    assert_eq!((counter["version"].clone(), counter["baseVersion"].clone()), (json!(1), json!(0)), "always written");
     assert!(counter["hash"].as_str().unwrap().starts_with("sha256:"));
     let messages: Vec<&str> = counter["messages"].as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(messages, ["Add", "Block", "Fail", "Forward", "Spawn"]);
@@ -1130,7 +1131,8 @@ async fn a_type_registered_over_http_answers_its_view_and_gates_creates_and_send
     assert_eq!(reply.content_type(), "application/json");
     let view = reply.json();
     let keys: Vec<&str> = view.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
+    assert_eq!((view["version"].clone(), view["baseVersion"].clone()), (json!(1), json!(0)), "always written");
     assert_eq!(view["name"], "counter");
     assert_eq!(view["hash"], hash_of("counter", COUNTER_SCHEMAS));
     assert_eq!(view["messages"]["Add"]["required"], json!(["n"]));
@@ -1213,10 +1215,54 @@ async fn a_different_contract_for_a_registered_name_is_a_409_naming_both_hashes(
     let reply = put(&app, "/types/counter", other).await;
     assert_problem(&reply, 409, pt::CONTRACT_CONFLICT);
     let detail = reply.json()["detail"].as_str().unwrap().to_owned();
-    for part in ["counter", view["hash"].as_str().unwrap(), &hash_of("counter", other)] {
+    for part in ["counter", view["hash"].as_str().unwrap(), &hash_of("counter", other), "raise VERSION"] {
         assert!(detail.contains(part), "{part}: {detail}");
     }
     assert_eq!(get_json(&app, "/types/counter").await, view);
+}
+
+/// The body of `COUNTER_SCHEMAS`-like `schemas` with `fields` added to the envelope.
+fn with_fields(schemas: &str, fields: Value) -> String {
+    let mut body: Value = serde_json::from_str(schemas).unwrap();
+    body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    body.to_string()
+}
+
+/// Requirement: Versions on the HTTP API. Scenario: Register a newer version over HTTP; versions out of bounds are
+/// bad requests.
+#[tokio::test(start_paused = true)]
+async fn a_newer_version_registered_over_http_replaces_the_type_and_an_older_one_is_a_409() {
+    let app = bare(memory_store()).await;
+    let v1 = put(&app, "/types/counter", COUNTER_SCHEMAS).await.json();
+    let other = r#"{"state": {}, "messages": {"Reset": {}}}"#;
+    let reply = put(&app, "/types/counter", &with_fields(other, json!({"version": 2}))).await;
+    assert_eq!(reply.status, StatusCode::OK, "a replace answers 200: {}", reply.text);
+    let v2 = reply.json();
+    assert_eq!((v2["version"].clone(), v2["baseVersion"].clone()), (json!(2), json!(0)));
+    assert_ne!(v2["hash"], v1["hash"]);
+    assert_eq!(v2["messages"], json!({"Reset": {}}));
+    assert_eq!(get_json(&app, "/types/counter").await, v2, "GET shows version 2");
+
+    let refused = put(&app, "/types/counter", COUNTER_SCHEMAS).await;
+    assert_problem(&refused, 409, pt::CONTRACT_CONFLICT);
+    let detail = refused.json()["detail"].as_str().unwrap().to_owned();
+    assert!(detail.contains("version 2 is registered"), "{detail}");
+    assert_eq!(get_json(&app, "/types/counter").await, v2);
+
+    let based = put(&app, "/types/counter", &with_fields(other, json!({"version": 2, "baseVersion": 1}))).await;
+    assert_eq!(based.status, StatusCode::OK, "{}", based.text);
+    assert_eq!(based.json()["baseVersion"], 1);
+
+    for bad in [
+        json!({"version": 0}),
+        json!({"version": 2147483648_u64}),
+        json!({"baseVersion": 2147483648_u64}),
+        json!({"version": -1}),
+        json!({"version": "2"}),
+    ] {
+        assert_problem(&put(&app, "/types/counter", &with_fields(other, bad.clone())).await, 400, pt::BAD_REQUEST);
+    }
+    assert_eq!(get_json(&app, "/types/counter").await["baseVersion"], 1, "nothing changed");
 }
 
 /// Scenario: Existing body and store errors.

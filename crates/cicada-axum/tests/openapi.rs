@@ -342,7 +342,7 @@ async fn one_type_is_served_by_name() {
     assert_eq!(found["name"], "counter");
     // Scenario: The view of a type.
     let keys: Vec<&str> = found.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
     assert_problem(&get(&app, "/types/nope").await, 404, cicada::api::problem_types::NO_SUCH_TYPE);
 }
 

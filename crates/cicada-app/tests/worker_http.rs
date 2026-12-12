@@ -353,7 +353,10 @@ async fn a_conflicting_contract_fails_the_start_and_is_read_with_the_token() {
         error.to_string().starts_with("the worker cannot start") && error.to_string().contains("counter"),
         "{error}"
     );
-    assert_eq!(server.behaviour.count("GET", "/types/counter"), 1, "{:?}", server.behaviour.seen());
+    // The start checks every type against `GET /types` before it registers any (ADR 0100): the conflict is found
+    // there, and nothing is put.
+    assert!(server.behaviour.count("GET", "/types") >= 1, "{:?}", server.behaviour.seen());
+    assert_eq!(server.behaviour.count("PUT", "/types/counter"), 0, "{:?}", server.behaviour.seen());
     assert_eq!(server.behaviour.count("POST", "/leases"), 0);
     assert!(server.behaviour.seen().iter().all(|s| s.authorization.as_deref() == Some("Bearer s3cret")));
 }

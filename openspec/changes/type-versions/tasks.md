@@ -32,7 +32,7 @@ Built after `actor-label-filter` landed: migration 13 follows its 12.
   start replaces, A claims nothing more of the type and does not spin, A's running turn commits, B runs the waiting
   messages, A's other types go on); one conflict stops the whole start; `VERSION = 0` fails. Run
   `cargo test -p cicada --all-features`.
-- [ ] 4. **HTTP, client, command line and the referee.** Decision 4: `RegisterTypeRequest` gains optional `version` and
+- [x] 4. **HTTP, client, command line and the referee.** Decision 4: `RegisterTypeRequest` gains optional `version` and
   `baseVersion` (bounds: 400), `TypeView` both, always written (`#[serde(default)]` reads an older view as 1 and 0); a
   replace answers 200, a conflict 409 with the rule in its detail; the client's `register_type` sends the versions and
   leaves them out at their defaults; `cicada get types` gains a `VERSION` column (`2`, or `2+1` with a base version);

@@ -1634,7 +1634,7 @@
           }
         ],
         "requestBody": {
-          "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. Both fields are\nrequired; the name comes from the path and the server computes the hash, so neither is a field.",
+          "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.",
           "content": {
             "application/json": {
               "schema": {
@@ -3767,6 +3767,20 @@
             "description": "JSON Schema per message type name.",
             "type": "object",
             "additionalProperties": true
+          },
+          "version": {
+            "description": "The type's version (ADR 0100); always written, and 1 in a view of a server before 0.34.0.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
+          },
+          "baseVersion": {
+            "description": "The version of what Cicada writes into the type, such as a flow's journal; always written, and 0 in a view of\na server before 0.34.0.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
           }
         },
         "required": [
@@ -3891,7 +3905,7 @@
         ]
       },
       "RegisterTypeRequest": {
-        "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. Both fields are\nrequired; the name comes from the path and the server computes the hash, so neither is a field.",
+        "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.",
         "type": "object",
         "properties": {
           "state": {
@@ -3901,6 +3915,26 @@
             "description": "JSON Schema per message type name, each an object or a boolean; may be empty.",
             "type": "object",
             "additionalProperties": true
+          },
+          "version": {
+            "description": "The type's version, 1 to 2147483647; 1 when absent. A higher version than the registered one replaces it.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "baseVersion": {
+            "description": "The version of what Cicada writes into the type, 0 to 2147483647; 0 when absent.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 2147483647
           }
         },
         "additionalProperties": false,

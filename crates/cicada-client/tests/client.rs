@@ -865,6 +865,27 @@ async fn a_generated_contract_is_registered_over_http_without_a_handler() {
     assert_eq!(bodies.lock().unwrap().len(), 2);
 }
 
+/// type-registry, Scenario: Typed registration; Requirement: Versions on the HTTP API. A contract at version 1 sends no
+/// version fields, a higher version sends them and replaces the type, and a lower one is a conflict.
+#[tokio::test]
+async fn a_higher_version_is_sent_and_replaces_the_type_and_the_defaults_are_left_out() {
+    let (actors, bodies) = registry_test().await;
+    let generated = cicada::actor::contract_of::<AccountActor>().unwrap();
+    let v1 = actors.register_type(&generated).await.unwrap();
+    assert_eq!((v1.version, v1.base_version), (1, 0));
+    let newer = Contract::new(generated.type_name().clone(), json!({}), Default::default()).versioned(2, 1);
+    let v2 = actors.register_type(&newer).await.unwrap();
+    assert_eq!((v2.hash.as_str(), v2.version, v2.base_version), (newer.hash(), 2, 1), "a replace answers the type");
+    assert_eq!(actors.get_type(&TypeName::parse("account").unwrap()).await.unwrap(), Some(v2.clone()));
+    assert_problem(actors.register_type(&generated).await, 409, pt::CONTRACT_CONFLICT);
+
+    let bodies = bodies.lock().unwrap();
+    let keys = |body: &Value| body.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&bodies[0]), ["state", "messages"], "version 1 and base version 0 are left out");
+    assert_eq!(keys(&bodies[1]), ["state", "messages", "version", "baseVersion"]);
+    assert_eq!((bodies[1]["version"].clone(), bodies[1]["baseVersion"].clone()), (json!(2), json!(1)));
+}
+
 /// type-registry, Scenario: Typed registration, a conflict and an invalid contract are ordinary problems.
 #[tokio::test]
 async fn a_refused_registration_is_a_problem() {

@@ -1265,7 +1265,8 @@ mod worker_tests {
         let error = http_worker(parts(), settings(), fake.clone(), api_of(), never()).await.unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().contains("connection refused"), "{error}");
-        assert_eq!((fake.count("list"), fake.count("register"), fake.count("lease")), (1, 1, 0));
+        // The preflight reads the types, and the start reads them again to check every type before it registers.
+        assert_eq!((fake.count("list"), fake.count("register"), fake.count("lease")), (2, 1, 0));
     }
 
     /// Scenario: A stopped worker and a failed worker: a stop of a healthy worker succeeds.

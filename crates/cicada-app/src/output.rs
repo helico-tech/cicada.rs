@@ -315,9 +315,17 @@ impl Columns for NodeDetailView {
     }
 }
 
+/// The version of a type (ADR 0100): `2`, or `2+1` with a base version.
+fn type_version(view: &TypeView) -> String {
+    match view.base_version {
+        0 => view.version.to_string(),
+        base => format!("{}+{base}", view.version),
+    }
+}
+
 impl Columns for TypeView {
     fn headers(wide: bool) -> Vec<&'static str> {
-        wide_cols(vec!["NAME", "MESSAGES"], &["HASH"], wide)
+        wide_cols(vec!["NAME", "VERSION", "MESSAGES"], &["HASH"], wide)
     }
     fn cells(&self, wide: bool, _: Timestamp) -> Vec<String> {
         let messages = if wide {
@@ -325,7 +333,7 @@ impl Columns for TypeView {
         } else {
             self.messages.len().to_string()
         };
-        let mut cells = vec![self.name.clone(), messages];
+        let mut cells = vec![self.name.clone(), type_version(self), messages];
         if wide {
             cells.push(self.hash.clone());
         }
@@ -406,6 +414,26 @@ mod tests {
         assert_eq!(independent.cells(true, now())[4], "-");
         assert_eq!(independent.cells(true, now())[5], "-");
         assert_eq!(address.cells(false, now()), ["account/acme:7", "account", "acme:7"]);
+    }
+
+    /// Requirement: Versions on the HTTP API. `get types` shows a type's version, with its base version when it has
+    /// one (ADR 0100).
+    #[test]
+    fn a_type_shows_its_version_and_its_base_version_when_it_has_one() {
+        let messages = [("Add".to_owned(), serde_json::json!({})), ("Run".to_owned(), serde_json::json!({}))];
+        let view = |version, base_version| TypeView {
+            name: "billing.invoice".into(),
+            hash: "sha256:h".into(),
+            state: serde_json::json!({}),
+            messages: messages.clone().into(),
+            version,
+            base_version,
+        };
+        assert_eq!(TypeView::headers(false), ["NAME", "VERSION", "MESSAGES"]);
+        assert_eq!(view(1, 0).cells(false, now()), ["billing.invoice", "1", "2"]);
+        assert_eq!(view(2, 0).cells(false, now()), ["billing.invoice", "2", "2"]);
+        assert_eq!(view(2, 1).cells(true, now()), ["billing.invoice", "2+1", "Add,Run", "sha256:h"]);
+        assert_eq!(TypeView::headers(true), ["NAME", "VERSION", "MESSAGES", "HASH"]);
     }
 
     /// A node of a newer server with details, and the same node as an older server serves it.

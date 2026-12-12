@@ -454,8 +454,10 @@ async fn nodes_types_and_health() {
     assert!(rows(&cicada(&s, &["get", "turns"]).await).is_empty());
     assert!(cicada_fails(&s, &["get", "turn", "account/acme:1"]).await.contains("not found"));
 
-    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  4"]);
-    assert!(rows(&cicada(&s, &["get", "type", "account", "-o", "wide"]).await)[0].starts_with("account  Deposit,"));
+    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        4"]);
+    assert!(
+        rows(&cicada(&s, &["get", "type", "account", "-o", "wide"]).await)[0].starts_with("account  1        Deposit,")
+    );
     let account = json(&s, &["get", "type", "account"]).await;
     assert_eq!((account["name"].as_str(), account["messages"]["Hold"].is_object()), (Some("account"), true));
     assert_eq!(cicada_fails(&s, &["get", "type", "ghost"]).await, "type ghost not found");
