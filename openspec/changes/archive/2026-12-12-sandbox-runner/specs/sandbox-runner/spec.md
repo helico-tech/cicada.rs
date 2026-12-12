@@ -91,8 +91,9 @@ first that applies in that order of precedence: stopped, bad input, program fail
 
 ### Requirement: Nothing runs after the program
 
-When the program has exited, the runner SHALL kill every process left (its container's, as process 1; the program's
-group otherwise) before it copies the session, checks the result and writes `end.json`.
+When the program has exited and its stdout and stderr are closed, the runner SHALL kill every process left (its
+container's, as process 1; the program's group otherwise) before it copies the session, checks the result and writes
+`end.json`.
 
 #### Scenario: A detached process
 

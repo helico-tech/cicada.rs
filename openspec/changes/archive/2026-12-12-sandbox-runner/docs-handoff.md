@@ -10,8 +10,8 @@ Version: 0.36.0. Refresh the dependency pins of `docs/how-to/install.md` once it
 `ClaudeCode::arg`. The binary needs the default feature `cli` (its command line, `clap`); a library user such as the
 node's crate depends with `default-features = false` and does not build it. Two behaviours of the library change: a known event kind whose fields do not match this version
 now decodes as `EventBody::Unknown` (kept, not refused; an unknown `delta` is still never stored), and a harness kills
-its program's process group as soon as the program exits, so a process left holding stdout or stdin no longer keeps
-the run open. **BREAKING** for code that builds `AgentEvent` by all its fields (add `cut: false`). Proven by
+its program's process group as soon as the program exits, so a process of that group left holding stdout or stderr no
+longer keeps the run open. **BREAKING** for code that builds `AgentEvent` by all its fields (add `cut: false`). Proven by
 `crates/cicada-sandbox/tests/runner.rs` (the binary through every scenario of the spec), the unit tests of
 `src/runner.rs`, `src/run_file.rs`, `src/event.rs` and `src/command.rs`. No guarantee row changes. No guide has a user
 for the crate yet: `agent-run` runs the agent container, `agent-image` builds the image and runs the binary in Docker,

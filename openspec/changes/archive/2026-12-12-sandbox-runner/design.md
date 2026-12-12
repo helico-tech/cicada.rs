@@ -48,7 +48,8 @@ Cicada crates. Version: a minor, nothing breaks.
    The runner's own steps (the checkout) are `progress` events.
 
 5. **After the program, nothing else runs (review B2).** The program runs in a process group of its own. When it has
-   exited, the runner kills what is left: as process 1 of its container, every other process (`kill(-1, SIGKILL)`),
+   exited and its output is closed (a process that left its group and holds the output keeps the run open until a
+   stop, as the program itself could: code review round 1), the runner kills what is left: as process 1 of its container, every other process (`kill(-1, SIGKILL)`),
    so a process the agent detached cannot change `/out` after the check; otherwise (tests) the program's group. Then
    it copies the session file (`<config>/projects/*/<session>.jsonl` to `/out/session/<session>.jsonl`; none for a
    command), checks the result, and writes `end.json` last, over anything the agent wrote there. The agent can still
@@ -61,7 +62,8 @@ Cicada crates. Version: a minor, nothing breaks.
 
 7. **How it ended.** `/out/end.json` (`RunnerEnd {outcome, exitCode, reason, session, model, usage, lastSeq,
    message}`) and the exit code: 0 `completed`; 2 `badInput`; 3 `programFailed`; 4 `invalidOutput`; 5 `stopped`; 6
-   `runnerFailed` (its own I/O error or a panic; `end.json` when it can, and the cause on stderr). The first that
+   `runnerFailed` (its own I/O error, a panic or a usage error of its command line; `end.json` when it can, and the
+   cause on stderr). The first that
    applies wins: `stopped`, `badInput`, `programFailed` (a harness error, a non-zero exit, or a Claude Code result
    whose reason is not `success`, such as `error_max_turns`, even with a valid result), `invalidOutput` (with a
    schema, `/out/result.json` missing or invalid), `completed`. Without a schema the result is not read.
