@@ -9,6 +9,53 @@ moves: a correction is a new version.
 
 ## 0.35.1 — unreleased
 
+`cicada-sandbox` gets its binary and its first command, `cicada-sandbox run`: the program inside an agent's container
+(ADR 0097). It reads `/in/run.json`, checks out a Git commit into `/work`, gives Claude Code a config folder of the
+run's own, runs the harness with each event as one capped JSON line on stdout and every stored event whole in
+`/out/transcript.jsonl`, kills what the program left, keeps Claude Code's session, checks `/out/result.json` against the
+run's schema, and writes `/out/end.json` last, with an exit code per outcome. No Cicada crate changes.
+
+**BREAKING** for Rust code that builds `cicada_sandbox::AgentEvent` by all its fields: add `cut: false`, or `..`.
+
+### Changed
+
+- **BREAKING** `cicada-sandbox`: `AgentEvent` gains `cut: bool`, `"cut": true` on the wire only when set: the runner
+  cut the event's long fields to fit a stdout line (`text`; `input` and `output` then hold the start of their JSON
+  text as a string), and the event is whole, with the same `seq`, in the run's transcript.
+- `cicada-sandbox`: a known kind whose fields do not match this version (a new `role`, `stream` or `of`, a field of
+  another type, a missing field) decodes as `EventBody::Unknown` and encodes back as it came, instead of failing, so an
+  older reader keeps the events of a newer image. `EventBody::is_stored` is false for an unknown `delta` too. Covered
+  by the tests of `src/event.rs`.
+- `cicada-sandbox`: a harness kills its program's process group as soon as the program has exited (on Linux before it
+  is reaped, so the group's id cannot be reused in between), repeats the kill while the output is still open, and
+  reads the output left in the pipes; it drops the prompt's writer when the program exits. A process the program left
+  that holds stdout, or holds stdin without reading, no longer keeps the run open. Covered by
+  `a_program_that_exits_without_reading_while_a_child_holds_stdin_ends_the_run` and
+  `a_child_that_holds_stdout_is_killed_when_the_program_exits` in `src/command.rs`.
+- `cicada-sandbox`: the recorded Claude Code streams in `tests/recordings` hold made-up `request_id`s.
+
+### Added
+
+- `cicada-sandbox`: the binary `cicada-sandbox run [--in /in] [--out /out] [--work /work]` (`runner::run` on Unix).
+  It refuses, as `badInput` before the program starts, an output folder it cannot write, a `run.json` it cannot read,
+  another `format`, a field it does not know, a schema that does not compile (draft 2020-12, nothing loaded from
+  outside), and a checkout that fails (`git clone --no-hardlinks` of the read-only mount, then a detached checkout).
+  Instructions are `/in/instructions/*.md` in name order and skills `/in/skills/<name>/`. Claude Code runs with
+  `--setting-sources user --permission-mode bypassPermissions` and `CLAUDE_CONFIG_DIR` set to a fresh folder holding
+  `settings.json` (non-essential traffic off, permission prompts off), `CLAUDE.md` (the instructions, then the import
+  `@/work/CLAUDE.md` when the checkout has one) and `skills/`. Each event is one JSON line of at most 15 KiB on stdout
+  (`runner::LINE_CAP`), and every event but `delta` is whole in `/out/transcript.jsonl`. Claude Code's session files
+  are copied to `/out/session/<session>.jsonl`. `/out/end.json` (`RunnerEnd`: `outcome`, `exitCode`, `reason`,
+  `session`, `model`, `usage`, `lastSeq`, `message`) is written last, over anything there; the exit code is 0
+  `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5 `stopped` or 6 `runnerFailed`. As process 1 of
+  its container the runner kills every other process once the program has exited, and on SIGTERM sends them SIGTERM
+  and 3 seconds later SIGKILL; otherwise a SIGTERM drops the program's run, which kills its group. `RunFile`,
+  `HarnessSpec`, `Checkout`, `RunnerEnd` and `Outcome` are public for the node that writes the run's file and reads
+  its end. `ClaudeCode` gains `extra_args` and `arg`. `clap`, `jsonschema` and `tempfile` become dependencies of the
+  crate, and `nix` gets its `process` feature. Covered by `tests/runner.rs`, which runs the binary through every
+  scenario of the change's spec, and the unit tests of `src/runner.rs` and `src/run_file.rs`.
+- `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` has no other Cicada crate in its tree.
+
 ## 0.35.0 — 2026-12-12
 
 A container's log can be followed as a stream: `ContainerRuntime::follow_logs` gives each line as it is written, with
