@@ -23,8 +23,12 @@
 //! assert!(line.contains(r#""kind":"message","role":"assistant","text":"Done.","item":"msg_1""#));
 //! ```
 
+mod command;
 mod error;
 mod event;
+mod harness;
 
+pub use command::Command;
 pub use error::HarnessError;
 pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};
+pub use harness::{Harness, HarnessEnd, RunContext};

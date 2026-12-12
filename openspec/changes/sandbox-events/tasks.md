@@ -3,11 +3,11 @@
 Normal lane. Version: the one the loop names. Follow `design.md`; the spec is `specs/sandbox-events`. A new crate,
 `crates/cicada-sandbox`, that depends on no Cicada crate.
 
-- [ ] 1. **The crate and the event.** Decisions 1 to 3: the crate in the workspace (workspace lints, `missing_docs`)
+- [x] 1. **The crate and the event.** Decisions 1 to 3: the crate in the workspace (workspace lints, `missing_docs`)
   and in the crate list of `scripts/ci/dependency-trees.sh`; `AgentEvent`, `EventBody` (with `Unknown`), `Usage`,
   `Draft`, `Sequence`, `EventSink` and `Recorder`. Verify: tests for every scenario of "An agent event has one JSON
   shape" and "Events are numbered from 1 without gaps", a round trip of each kind. Run `cargo test -p cicada-sandbox`.
-- [ ] 2. **The trait and `Command`.** Decisions 4 and 6: `Harness`, `RunContext`, `HarnessEnd`, `HarnessError`, and
+- [x] 2. **The trait and `Command`.** Decisions 4 and 6: `Harness`, `RunContext`, `HarnessEnd`, `HarnessError`, and
   `Command` (prompt on stdin, lossy UTF-8, kill on drop). Verify: tests for every scenario of "The command harness
   reports its output", with `sh -c` programs in a temporary folder.
 - [ ] 3. **`ClaudeCode`.** Decision 5: `ClaudeCodeParser` and the harness. Verify: parser tests line by line (each
