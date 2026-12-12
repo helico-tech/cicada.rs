@@ -27,6 +27,5 @@ No prose is needed or proposed; nothing was prepared by the owner. Checks: `carg
 --all-features -- -D warnings`; `cargo test -p cicada-containers --all-features` (460 passed); `cargo test -p
 cicada-examples --test docs` (11 passed) and `--test skill` (18 passed); `openspec validate container-follow-fixes
 --strict`; `ContainerDockerTest` in Docker, whose new reads after the end passed in every run. Its step
-`a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends` fails at times on its order check, as Docker
-itself stores a stderr line written after stdout lines before them in about one run in six; this is older than the
-change (see the report).
+`a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends` now sleeps a second before its stderr line, as
+Docker itself could store that line before the stdout lines written just before it; a test-only fix.

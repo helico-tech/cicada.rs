@@ -18,7 +18,8 @@ one crate; the cursor `Counter` stays as it is (see the proposal). Version: the 
 3. **Tests.** The fake: the existing test in `fake.rs` that checks only `is_ready()` after a follow's end checks
    `Ready(None)` instead. Docker (`ContainerDockerTest`): `a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends`
    reads once more after the end and gets `None`, and so does the step that ends with `Unsupported` (the end after an
-   error item).
+   error item). The first step's script sleeps a second before its stderr line, as Docker's two pipes can store that
+   line before the stdout lines written just before it (found while building; the coordinator's decision).
 
 ## Breakage
 

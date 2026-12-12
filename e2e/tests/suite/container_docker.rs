@@ -631,7 +631,9 @@ async fn next_within(follow: &mut LogFollow, limit: Duration) -> Option<Result<F
 /// than a poll, and the stream ends after the last, also when read again; the `next` of a followed line gives the
 /// same lines to `logs_since` and to a new follow.
 async fn a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends() {
-    let script = r#"for i in 1 2 3; do echo "line $i"; done; echo "err 4" >&2; sleep 4; echo "line 5"; echo "line 6""#;
+    // Docker's two pipes can store `err 4` before the stdout lines just before it: the `sleep 1` keeps their order.
+    let script =
+        r#"for i in 1 2 3; do echo "line $i"; done; sleep 1; echo "err 4" >&2; sleep 4; echo "line 5"; echo "line 6""#;
     let spec = spec("log-follow-stream", script);
     runtime().create(&spec).await.unwrap();
     runtime().start(&spec.name).await.unwrap();
