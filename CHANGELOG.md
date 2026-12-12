@@ -16,14 +16,18 @@ before it creates the container and removes them after it, the last container of
 the new required `ContainerRuntime::remove_network`.
 
 The agent image also gains the door's own target, and `cicada-sandbox door --listen` takes a host name, so the door
-listens on the run's network only.
+listens on the run's network only. The agents' catalog gains an LLM section, what each Claude Code run's door needs (its
+image, the upstream, the models' prices, the betas and the budget), checked by the door's own rules when the catalog
+loads and carried to the run; the real key comes from a new `SecretStore`, such as `FolderSecrets` for Docker's and
+Kubernetes' secret folders.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
 Docker's message. Each running run holds one bridge network, so Docker's default address pools, about 30 networks,
 bound the runs one daemon runs at once unless the operator widens them. The agent run and container types' version
 rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
-(`CICADA_UPDATE_CONTRACTS=true`).
+(`CICADA_UPDATE_CONTRACTS=true`). A Claude Code run is refused without an LLM section (`llm.missing`): give the catalog
+its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`.
 
 ### Changed
 
@@ -49,6 +53,16 @@ rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over
   `the_runs_network_is_internal_isolated_labelled_and_ensured_before_the_create` and
   `a_request_saved_without_a_network_keeps_none`, and by the step `a_run_has_no_way_out_and_its_network_goes_with_it`
   of `AgentRunDockerTest`, whose TCP connect to a public address fails.
+- **BREAKING** `cicada-agents`: a run refuses a `claudeCode` spec whose policy answered no LLM section, with the rule
+  `llm.missing`, and one whose section fails `ResolvedLlm::check`, with `llm.invalid` and the cause; it drops a
+  `command` spec's section unchecked. It decides this in its saved `check` step, whatever the policy, so a host's own
+  policy sets `Resolved.llm` for a `claudeCode` spec with `ResolvedLlm::new`; it could not reach the LLM before either,
+  with no network. A run checked before 0.37.0 keeps its saved check: no section, and its run file names the spec's
+  model. The run file of a run with a section names the section's `model`. The container's contract changes with
+  `Resolved`; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `a_claude_code_spec_without_an_llm_section_is_refused`, `a_host_policys_bad_llm_section_is_refused_with_the_cause`,
+  `a_command_spec_gets_no_llm_section`, `a_spec_without_a_model_runs_the_default_model` and
+  `a_run_checked_before_the_upgrade_keeps_its_check`.
 
 ### Added
 
@@ -73,6 +87,22 @@ rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over
   of `tests/warnings.rs`.
 - `e2e`: the suite's teardown and the agent class's hooks remove the networks named `cicada-rs-e2e-agent-*` too
   (`remove_agent_leftovers`, `agent_networks`).
+- `cicada-agents`: `CatalogConfig.llm`, an `LlmConfig`: the door's `image`, the `upstream`, the `keySecret` (the name
+  of the secret with the real key), the `egressNetwork`, the `models` with their `ModelPrices` by full model ID, the
+  `defaultModel`, the `betas`, the `budget` (`LlmBudget`, its `default`) and the `doorLimits` (`DoorLimits`, 500
+  thousandths of a core and 256 MiB by default, at least 100 and 64 MiB). Amounts are USD numbers of at most 6 decimal
+  places, kept as whole micro-dollars. `Catalog::new` checks it by the door's own check of the `door.json` it gives,
+  the upstream's URL rule, the image as the agents', the secret-name and Docker network-name rules and the limits'
+  floors, so a catalog that loads gives doors that start; the egress network's existence is not checked. The catalog
+  answers a `claudeCode` spec with `Resolved.llm`, a `ResolvedLlm` with every model's prices and `model`, the spec's or
+  the `defaultModel`, and refuses a model it does not price with `llm.model`; a `command` spec gets none. Covered by
+  `tests/llm.rs`, with a proptest that every amount of 6 places up to $1,000 survives `Resolved`'s JSON exactly.
+- `cicada-agents`: `SecretStore`, whose synchronous `get(name)` answers a `Secret` (printed as `Secret(..)`), none, or
+  a `SecretError`; `FolderSecrets` reads `<folder>/<name>`, for Docker's and Kubernetes' secret folders, with a name of
+  `A-Za-z0-9._-` that is not `.` or `..`. Nothing reads it yet: the door's container will. Covered by
+  `tests/secret.rs`.
+- `cicada-sandbox`: `door::decimal`, `door::upstream_base`, `door::PRICE_PLACES` and `door::BUDGET_PLACES` are public
+  and outside the feature `door`, with the `url` crate for the URL, so the node checks its catalog by the door's rules.
 
 ## 0.36.3 — 2026-12-12
 

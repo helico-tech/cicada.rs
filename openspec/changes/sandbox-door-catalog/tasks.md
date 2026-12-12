@@ -29,7 +29,7 @@ it, but regenerate the contract snapshots (`CICADA_UPDATE_CONTRACTS=true`).
 - [x] 5. **`SecretStore`.** Decision 6: the trait, `Secret` (`Debug` as `Secret(..)`), `SecretError`, `FolderSecrets`
   with the name rule; the rustdoc says why `get` is synchronous and must not block for long. Verify: "A missing secret
   file", "A bad name", "A secret in a log", and a file read.
-- [ ] 6. **Changelog, handoff and finishing checks.** `Added` entries under the unreleased version; a **Breaking** line
+- [x] 6. **Changelog, handoff and finishing checks.** `Added` entries under the unreleased version; a **Breaking** line
   that a `claudeCode` run without an LLM section is refused and a host's own policy sets `Resolved.llm` with
   `ResolvedLlm::new`. `docs-handoff.md` as the Breakage section says, with the documented catalog. `cargo fmt --all
   --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `bash
