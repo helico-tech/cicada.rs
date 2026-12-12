@@ -9,7 +9,7 @@ when the run ends or is cancelled.
 
 ### Requirement: A run answers once with how its agent container ended
 
-An agent run SHALL check its spec with the policy, run one container with no network as its child, and answer once
+An agent run SHALL check its spec with the policy, run one container on its own network as its child, and answer once
 with a `RunEnd` whose outcome follows the container's end, the runner's `end.json` and the result checked again on the
 node.
 
@@ -64,14 +64,28 @@ node.
 
 ### Requirement: The container is a hardened child with the run's inputs
 
-The run's container SHALL have no network, the resolved image, mounts and limits, no capabilities, and `/in/run.json`
-with the spec's files under `/in`.
+The run's container SHALL be on its run's own `internal`, `isolated` network and no other, with the resolved image,
+mounts and limits, no capabilities, and `/in/run.json` with the spec's files under `/in`; the network SHALL be removed
+with the container.
 
 #### Scenario: The container's spec
 
 - **WHEN** a run starts on the fake runtime
-- **THEN** the created spec has network none, the mounts read-only, the limits, dropped capabilities and
-  `no_new_privileges`, and the inputs hold `/in/run.json` in `RunFile` format 1 and each instruction, skill and input
+- **THEN** the created spec attaches the alias `agent` to the network named after the run and to no other, the job's
+  networks give that network `internal` and `isolated` with the label `cicada.agent-run`, the mounts are read-only,
+  with the limits, dropped capabilities and `no_new_privileges`, and the inputs hold `/in/run.json` in `RunFile`
+  format 1 and each instruction, skill and input
+
+#### Scenario: No way out
+
+- **WHEN** a command run on Docker opens a TCP connection to a public address
+- **THEN** its container is attached to its run's network and no other, the connection fails, and after the run the
+  network is gone
+
+#### Scenario: A run saved before the upgrade
+
+- **WHEN** a node of this version takes over a run whose container request was saved without a network
+- **THEN** the container keeps no network, and no network is ensured or removed
 
 ### Requirement: Pools and cancel
 
