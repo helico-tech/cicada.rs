@@ -7,6 +7,24 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.35.0 — unreleased
+
+A container's log can be followed as a stream: `ContainerRuntime::follow_logs` gives each line as it is written, with
+the cursor after it, so a live view shows a run's output within a second instead of polling `logs_since`. Nothing
+breaks: the method has a default that fails with `Unsupported`.
+
+### Added
+
+- `cicada-containers`: `ContainerRuntime::follow_logs(name, cursor)` returns a `LogFollow`, a boxed `Stream` of
+  `FollowedLine`s (the `LogLine` and `next`, the cursor `logs_since` would give after it), from the cursor, then each
+  new line, until the container ends or is removed (at once for a created one); call `inspect` after the end. A missing
+  container fails the call with `Conflict`, a log that can never be read gives `Unsupported` as the first item, and a
+  read error is the last item. The default fails with `Unsupported`, so a host's own runtime compiles unchanged.
+  `DockerRuntime` follows Docker's log without bollard's request timeout. `FakeRuntime` streams its log and each
+  `push_log` until the container ends, with `Method::FollowLogs`, `Call::FollowLogs` and `fail_follows(name, kind)`,
+  which breaks the open follows of a container. `futures-core` becomes a dependency of the crate. Covered by the
+  fake's follow tests in `src/fake.rs` and the follow scenarios of the E2E class `ContainerDockerTest`.
+
 ## 0.34.0 — 2026-12-12
 
 Actors get labels: name and value pairs set at the create and fixed for the actor's life, so a key only has to
