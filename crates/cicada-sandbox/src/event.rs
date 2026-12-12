@@ -1,7 +1,7 @@
 //! The agent event: what an agent program does, as one typed JSON object per event.
 
 use chrono::{DateTime, SubsecRound, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::HarnessError;
@@ -37,12 +37,20 @@ pub struct AgentEvent {
     /// The item of the subagent call the event runs inside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Whether the event's long fields were cut to fit a line of the runner's stdout: `text`, and `input` and
+    /// `output`, which then hold the start of their JSON text as a string. Written only when true; the event is
+    /// whole, with the same `seq`, in the run's `transcript.jsonl`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// The kind of an [`AgentEvent`] and its fields, tagged `kind` in JSON.
 ///
 /// A kind this version does not know decodes as [`EventBody::Unknown`] and encodes back as it came, so an older
-/// reader keeps and serves the events of a newer agent image.
+/// reader keeps and serves the events of a newer agent image. So does a known kind whose fields do not match this
+/// version: a value it does not know (a new `role`, `stream` or `of`), a field of another type, or a missing field.
+/// Such an event is kept, not refused, as a newer image may write it; only a `delta` is never stored, also when it
+/// decodes as unknown ([`EventBody::is_stored`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[non_exhaustive]
@@ -109,11 +117,10 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
-    /// A kind this version does not know, kept as it came.
+    /// A kind this version does not know, or a known kind whose fields do not match this version, kept as it came.
     #[serde(untagged)]
     Unknown {
         /// The kind's name.
-        #[serde(deserialize_with = "unknown_kind")]
         kind: String,
         /// Its other fields.
         #[serde(flatten)]
@@ -121,23 +128,15 @@ pub enum EventBody {
     },
 }
 
-/// The kinds [`EventBody`] knows; an event with one of them never decodes as [`EventBody::Unknown`].
-const KINDS: [&str; 9] =
-    ["started", "message", "thought", "toolCall", "toolResult", "progress", "usage", "delta", "ended"];
-
-/// Refuses a known kind for [`EventBody::Unknown`], so a known kind with a wrong field is an error, not unknown.
-fn unknown_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let kind = String::deserialize(deserializer)?;
-    if KINDS.contains(&kind.as_str()) {
-        return Err(serde::de::Error::custom(format_args!("the fields of a `{kind}` event do not match it")));
-    }
-    Ok(kind)
-}
-
 impl EventBody {
-    /// Whether a transcript stores events of this kind: every kind but `delta`.
+    /// Whether a transcript stores events of this kind: every kind but `delta`, also a `delta` whose fields this
+    /// version does not know.
     pub fn is_stored(&self) -> bool {
-        !matches!(self, EventBody::Delta { .. })
+        match self {
+            EventBody::Delta { .. } => false,
+            EventBody::Unknown { kind, .. } => kind != "delta",
+            _ => true,
+        }
     }
 }
 
@@ -234,7 +233,8 @@ impl Sequence {
     pub fn stamp(&mut self, draft: Draft) -> AgentEvent {
         let seq = self.next;
         self.next += 1;
-        AgentEvent { seq, time: Utc::now().trunc_subsecs(3), body: draft.body, item: draft.item, parent: draft.parent }
+        let time = Utc::now().trunc_subsecs(3);
+        AgentEvent { seq, time, body: draft.body, item: draft.item, parent: draft.parent, cut: false }
     }
 }
 
@@ -301,6 +301,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The kinds [`EventBody`] knows.
+    const KINDS: [&str; 9] =
+        ["started", "message", "thought", "toolCall", "toolResult", "progress", "usage", "delta", "ended"];
+
     fn event(body: EventBody) -> AgentEvent {
         AgentEvent {
             seq: 4,
@@ -308,6 +312,7 @@ mod tests {
             body,
             item: Some("toolu_01".into()),
             parent: None,
+            cut: false,
         }
     }
 
@@ -404,9 +409,26 @@ mod tests {
     }
 
     #[test]
-    fn a_known_kind_with_wrong_fields_is_an_error() {
-        let json = json!({"seq": 1, "time": "2026-12-12T10:00:02.000Z", "kind": "toolCall", "input": {}});
-        assert!(serde_json::from_value::<AgentEvent>(json).is_err());
+    fn a_known_kind_with_fields_this_version_does_not_know_is_kept_as_it_came() {
+        let newer = [
+            json!({"seq": 1, "time": "2026-12-12T10:00:02.000Z", "kind": "message", "role": "system", "text": "hi"}),
+            json!({"seq": 2, "time": "2026-12-12T10:00:02.000Z", "kind": "progress", "text": "a", "stream": "log"}),
+            json!({"seq": 3, "time": "2026-12-12T10:00:02.000Z", "kind": "toolCall", "input": {}}),
+        ];
+        for json in newer {
+            let event: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+            assert!(matches!(event.body, EventBody::Unknown { .. }), "{json}");
+            assert!(event.body.is_stored());
+            assert_eq!(serde_json::to_value(&event).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn a_delta_this_version_does_not_know_is_not_stored() {
+        let json = json!({"seq": 1, "time": "2026-12-12T10:00:02.000Z", "kind": "delta", "text": "a", "of": "plan"});
+        let event: AgentEvent = serde_json::from_value(json).unwrap();
+        assert!(matches!(event.body, EventBody::Unknown { ref kind, .. } if kind == "delta"));
+        assert!(!event.body.is_stored());
     }
 
     #[test]

@@ -8,6 +8,7 @@
 # - The whole workspace, on every target and with its dev-dependencies, builds rustls with one crypto provider: with
 #   both ring and aws-lc-rs, every caller that leaves the choice to rustls panics.
 # - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056).
+# - cicada-sandbox has no other Cicada crate in its tree: its binary runs inside the agent's container (ADR 0097).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
 # - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
 #   objects-azure each build object_store and rustls, and neither native-tls nor openssl (openssl-probe, which only
@@ -43,6 +44,9 @@ for crate in cicada cicada-test cicada-axum cicada-client cicada-otel cicada-act
         exit 1
     fi
 done
+if grep -E '^cicada(-[a-z]+)* v' "$trees/lib-cicada-sandbox.txt" | grep -qv '^cicada-sandbox v'; then
+    echo "cicada-sandbox depends on a Cicada crate"; exit 1
+fi
 
 cargo tree -p cicada-containers -e normal --target all > "$trees/containers.txt"
 cargo tree -p cicada-containers -e normal --target all --features docker > "$trees/containers-docker.txt"

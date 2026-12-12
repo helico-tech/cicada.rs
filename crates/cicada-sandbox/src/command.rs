@@ -241,4 +241,37 @@ mod tests {
         assert_eq!(end.unwrap().exit_code, Some(0));
         assert_eq!(std::fs::read_to_string(dir.path().join("prompt.txt")).unwrap(), prompt);
     }
+
+    #[tokio::test]
+    async fn a_program_that_exits_without_reading_while_a_child_holds_stdin_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // Larger than a pipe's buffer: the write waits for a reader that never reads.
+        let prompt = "a prompt line\n".repeat(100_000);
+        let script = "exec 3<&0; sleep 30 <&3 >/dev/null 2>&1 & echo $! > sleep.tmp; mv sleep.tmp sleep.pid; exit 0";
+        let mut recorder = Recorder::new();
+        let end = tokio::time::timeout(
+            Duration::from_secs(10),
+            Command::new(["sh", "-c", script]).run(&RunContext::new(dir.path(), prompt.as_str()), &mut recorder),
+        )
+        .await
+        .expect("the run hangs");
+        assert_eq!(end.unwrap().exit_code, Some(0));
+        assert_gone(pid(dir.path(), "sleep.pid")).await;
+    }
+
+    #[tokio::test]
+    async fn a_child_that_holds_stdout_is_killed_when_the_program_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "sleep 30 & echo $! > sleep.tmp; mv sleep.tmp sleep.pid; echo left";
+        let mut recorder = Recorder::new();
+        let end = tokio::time::timeout(
+            Duration::from_secs(10),
+            Command::new(["sh", "-c", script]).run(&RunContext::new(dir.path(), ""), &mut recorder),
+        )
+        .await
+        .expect("the run waits for the child");
+        assert_eq!(end.unwrap().exit_code, Some(0));
+        assert!(recorder.events().iter().any(|event| event.body == progress("left", Stream::Out)));
+        assert_gone(pid(dir.path(), "sleep.pid")).await;
+    }
 }

@@ -774,6 +774,8 @@ version = "0.35.1"
 dependencies = [
  "async-trait",
  "chrono",
+ "clap",
+ "jsonschema",
  "nix 0.31.4",
  "serde",
  "serde_json",

@@ -25,4 +25,6 @@ The `stream-json` output of two real runs, played by the `ClaudeCode` harness te
   the pieces after the first empty one became one piece.
 - The `rate_limit_info` of the `rate_limit_event` line became `{"status":"allowed"}`, and the `result` line lost
   `credential_expires_at`: both described the recording account.
+- Each `request_id` became a made-up one, `req_` and a counter (`req_000000000000000000000001`), so no id of a real
+  API request is kept; the parser does not read it.
 - Each line was written again as compact JSON with its keys in their order.

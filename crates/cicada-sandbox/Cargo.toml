@@ -1,6 +1,6 @@
 [package]
 name = "cicada-sandbox"
-description = "The agent sandbox's runner library: the agent event, the Harness trait, and the Claude Code and command harnesses."
+description = "The agent sandbox's runner: the agent event, the Harness trait, the Claude Code and command harnesses, and the binary that runs one inside the agent's container."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,19 +12,22 @@ publish.workspace = true
 async-trait.workspace = true
 # The event's time, RFC 3339 in UTC with milliseconds.
 chrono.workspace = true
+# The binary's command line.
+clap.workspace = true
+# The run's output schema, compiled before the program starts and checked against `/out/result.json` after it.
+jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Claude Code's config folder of a run, fresh under the temporary folder; the folders of the tests.
+tempfile.workspace = true
 thiserror.workspace = true
-# The agent program's process, its stdin and its output lines.
+# The agent program's process, its stdin and its output lines; the runner's SIGTERM.
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# The kill of the program's whole process group.
-nix.workspace = true
-
-[dev-dependencies]
-# The folders the harness tests run in, and the scripts that stand in for the agent program.
-tempfile.workspace = true
+# The kill of the program's whole process group, the wait that leaves it unreaped, and the kill and reaping of every
+# other process when the runner is process 1 of its container.
+nix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true
