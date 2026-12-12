@@ -12,14 +12,14 @@ deploy. Cicada's own types change too: eight releases changed the contract of a 
 - `cicada_test::assert_contracts_match` records each type's version in its snapshot and fails, before a deploy, when a
   contract changed and its version did not: `billing.invoice: contract changed; raise VERSION to 2, or give the type a
   new name`. A lower version fails too.
-- The ready-made actors and the flows declare their numbers: each ready-made actor its `VERSION`, and every flow the
-  base version of the journal Cicada writes, so a later journal change raises Cicada's number and no host's.
+- Flows and container jobs get a `VERSION` for the host and a base version for Cicada's part (`FLOW_VERSION`,
+  `CONTAINER_VERSION`, 0 now), so a later change of Cicada's part raises Cicada's number and no host's. The ready-made
+  actors keep version 1 until their next change.
 - `docs/reference/contracts` records the versions, and its test asks for a raised version on a change.
 
-## To decide
+## Decided
 
-- Where a flow's base version lives (a constant in `cicada-actors`), and that it starts at 0 so no hash changes now.
-- Whether the snapshot file format changes (a `version` entry) or the version is read from the contract.
+In the change loop on 2026-12-12, under the owner's standing yes; `design.md` holds the decisions.
 
 ## Out of scope
 

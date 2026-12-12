@@ -79,8 +79,8 @@ It SHALL preserve ordinary problem errors on refusal. OpenAPI SHALL describe reg
 
 ActorSystem::register_contract SHALL accept a Contract without starting or hosting its actor. It SHALL compute the
 hash from the name, the versions and the schemas, then use the store's atomic registration. An equal hash SHALL
-return the stored contract. A different hash whose version and base version are both at least the registered ones
-SHALL replace the registration. Any other different hash SHALL return a conflict that names the rule, without
+return the stored contract. A different hash whose version and base version are none lower than the registered ones
+and at least one higher SHALL replace the registration. Any other different hash SHALL return a conflict that names the rule, without
 replacing it.
 
 #### Scenario: Registration on a system without handlers

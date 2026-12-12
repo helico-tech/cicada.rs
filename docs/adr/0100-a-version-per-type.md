@@ -21,8 +21,8 @@ this of every consumer. Kubernetes gives each resource a version and lets a newe
   writes into the type, such as a flow's journal; 0 for an actor a host writes). The contract's JSON form holds them
   when they are not the default, and the hash is taken over that form, so every existing hash stays and a new version
   has a new hash.
-- At registration, in the store's atomic step: an equal hash is registered already; both numbers at least the
-  registered ones and another hash replace the registration; anything else is a conflict that names the rule. A
+- At registration, in the store's atomic step: an equal hash is registered already; no number lower and at least
+  one higher replaces the registration; anything else is a conflict that names the rule. A
   start checks every type against the registry before it registers any, so one conflict leaves nothing replaced.
 - A version is 1 to 2³¹−1 and a base version 0 to 2³¹−1; `Actor::VERSION` and `Actor::BASE_VERSION` set them.
 - A claim, local or through `lease_turns`, admits an actor only when the claimer's hash for its type is the

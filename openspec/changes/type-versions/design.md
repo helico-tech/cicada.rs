@@ -22,8 +22,8 @@ contract-hash equality) of the design questions in `docs/adr/README.md`. **BREAK
    hash (a worker's lease request names only hashes, so an old worker with unchanged schemas would keep leasing after
    a takeover); one number for a flow (a Cicada journal change would make every host raise its flows).
 
-2. **The rule at registration, in the store's atomic step.** Equal hash: registered, unchanged (as now). Both numbers
-   at least the registered ones and the hash different: the new contract replaces the registered one
+2. **The rule at registration, in the store's atomic step.** Equal hash: registered, unchanged (as now). No
+   number lower and at least one higher: the new contract replaces the registered one
    (`RegisterResult::Replaced`, `RegisterContractResult::Replaced { previous }`). Otherwise a conflict that names the
    rule: a lower number (`billing.invoice: version 2 is registered, this node has 1`), the same numbers
    (`raise VERSION, or give the type a new name`), or one higher and one lower. A start that replaces logs it at info.
