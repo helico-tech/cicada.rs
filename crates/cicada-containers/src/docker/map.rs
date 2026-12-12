@@ -283,6 +283,7 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
                 })
                 .collect()
         }),
+        runtime: spec.runtime.clone(),
         ..Default::default()
     };
     ContainerCreateBody {
@@ -913,6 +914,35 @@ mod tests {
         let host = create_body(&spec).host_config.unwrap();
         let expected = [("net.ipv4.ip_forward", "0"), ("net.ipv4.ip_local_port_range", "40000 50000")];
         assert_eq!(host.sysctls, Some(expected.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()));
+    }
+
+    #[test]
+    fn the_runtime_of_a_spec_is_the_host_configs_runtime() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        assert_eq!(create_body(&spec).host_config.unwrap().runtime, None, "the daemon's default");
+        spec.runtime = Some("runsc".into());
+        assert_eq!(create_body(&spec).host_config.unwrap().runtime.as_deref(), Some("runsc"));
+    }
+
+    #[test]
+    fn a_malformed_runtime_is_refused_before_the_body_is_made() {
+        for name in ["run sc", "runsc.v1"] {
+            let mut spec = ContainerSpec::new("job-1", "alpine:3");
+            spec.runtime = Some(name.into());
+            let error = spec.check_runtime().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}");
+        }
+    }
+
+    #[test]
+    fn docker_refusing_an_unknown_runtime_is_an_invalid_spec() {
+        let error = DockerError::DockerResponseServerError {
+            status_code: 400,
+            message: "unknown or invalid runtime name: cicada-no-such-runtime".into(),
+        };
+        let error = fail("create", "job-1", &error);
+        assert_eq!(error.kind, ErrorKind::InvalidSpec);
+        assert_eq!(error.message, "create job-1: unknown or invalid runtime name: cicada-no-such-runtime");
     }
 
     #[test]

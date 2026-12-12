@@ -262,6 +262,7 @@ impl DockerRuntime {
     async fn create_unscrubbed(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
         spec.check_sysctls()?;
         spec.check_ulimits()?;
+        spec.check_runtime()?;
         let name = spec.name.as_str();
         let docker = self.docker().await?;
         if self.find(docker, name).await?.is_some() {

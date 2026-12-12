@@ -79,6 +79,15 @@ pub struct ContainerSpec {
     /// on rootless Docker, a hard limit above the daemon's own, still fails at start. Limits are not secret: `Debug`
     /// shows them.
     pub ulimits: BTreeMap<String, Ulimit>,
+    /// The OCI runtime the daemon runs the container under, such as gVisor's `runsc`; `None`, the default, is the
+    /// daemon's default runtime (`runc` on most machines). Which runtimes exist is the daemon admin's choice, and the
+    /// host sets this, not an author: the name is checked for its form only ([`check_runtime_name`]), and
+    /// [`create`](crate::ContainerRuntime::create) fails with `InvalidSpec`, before anything is made, for a malformed
+    /// one. On Docker a name the daemon does not know fails `create` with Docker's own message as `InvalidSpec`.
+    /// gVisor by default keeps a container's writes to its own file system inside the sandbox, where
+    /// [`copy_out`](crate::ContainerRuntime::copy_out) from the host side does not see them: the daemon's `runsc`
+    /// entry must run with `--overlay2=none` (in `runtimeArgs` of Docker's `daemon.json`).
+    pub runtime: Option<String>,
 }
 
 impl ContainerSpec {
@@ -108,6 +117,7 @@ impl ContainerSpec {
             pull: PullPolicy::IfMissing,
             sysctls: BTreeMap::new(),
             ulimits: BTreeMap::new(),
+            runtime: None,
         }
     }
 
@@ -137,6 +147,17 @@ impl ContainerSpec {
         Ok(())
     }
 
+    /// Fails with `InvalidSpec` for a malformed [`runtime`](Self::runtime) ([`check_runtime_name`]).
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    pub(crate) fn check_runtime(&self) -> Result<(), crate::ContainerError> {
+        match &self.runtime {
+            Some(runtime) => check_runtime_name(runtime).map_err(|error| {
+                crate::ContainerError::new(error.kind, format!("create {}: {}", self.name, error.message))
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Fails with `InvalidSpec` for the first ulimit with a name outside Docker's list, a limit below -1, or a soft
     /// limit above the hard one ([`ulimits`](Self::ulimits)).
     #[cfg(any(feature = "docker", feature = "testing"))]
@@ -160,6 +181,41 @@ impl ContainerSpec {
             }
         }
         Ok(())
+    }
+}
+
+/// The most characters of an OCI runtime's name ([`check_runtime_name`]).
+const MAX_RUNTIME_NAME: usize = 64;
+
+/// Checks the form of an OCI runtime's name, such as `runsc`, for [`ContainerSpec::runtime`]: 1 to 64 characters, a
+/// letter or a digit first, then letters, digits, `_` or `-`. No `.`: Docker 23 and later pass an unknown name with a
+/// dot to containerd as a shim's name, which fails only at start. Otherwise `InvalidSpec`, naming the runtime. Whether
+/// the daemon has the runtime is not checked here.
+///
+/// ```
+/// use cicada_containers::check_runtime_name;
+///
+/// assert!(check_runtime_name("runsc").is_ok());
+/// assert!(check_runtime_name("kata-runtime").is_ok());
+/// assert!(check_runtime_name("run sc").is_err());
+/// assert!(check_runtime_name("runsc.v1").is_err());
+/// assert!(check_runtime_name("").is_err());
+/// ```
+pub fn check_runtime_name(name: &str) -> Result<(), crate::ContainerError> {
+    let mut chars = name.chars();
+    let valid = name.len() <= MAX_RUNTIME_NAME
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(crate::ContainerError::new(
+            crate::ErrorKind::InvalidSpec,
+            format!(
+                "runtime {name:?} is not a runtime name: a letter or a digit first, then only A-Za-z0-9_-, and at \
+                 most {MAX_RUNTIME_NAME} characters"
+            ),
+        ))
     }
 }
 
@@ -243,6 +299,7 @@ impl fmt::Debug for ContainerSpec {
             .field("pull", &self.pull)
             .field("sysctls", &self.sysctls)
             .field("ulimits", &self.ulimits)
+            .field("runtime", &self.runtime)
             .finish()
     }
 }
@@ -618,5 +675,31 @@ mod tests {
         let error = sysctl("net.ipv4.ip_forward", "0\n1").unwrap_err();
         assert_eq!(error.kind, crate::ErrorKind::InvalidSpec);
         assert!(error.message.contains("value"), "{error}");
+    }
+
+    #[test]
+    fn runtime_names_are_checked_for_their_form() {
+        for name in ["runsc", "kata-runtime", "io_containerd_runc", "9", &"a".repeat(64)] {
+            assert_eq!(check_runtime_name(name), Ok(()), "{name:?}");
+        }
+        for name in ["", "run sc", "runsc.v1", "-runsc", "_runsc", "runsc/", "rünsc", "runsc\n", &"a".repeat(65)] {
+            let error = check_runtime_name(name).unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::InvalidSpec, "{name:?}");
+            assert!(error.message.contains(&format!("runtime {name:?}")), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_runtime_fails_the_specs_check() {
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        assert!(spec.check_runtime().is_ok(), "none");
+        spec.runtime = Some("runsc".into());
+        assert!(spec.check_runtime().is_ok());
+        for name in ["run sc", "runsc.v1"] {
+            spec.runtime = Some(name.into());
+            let error = spec.check_runtime().unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::InvalidSpec);
+            assert!(error.message.starts_with(&format!("create job-1: runtime {name:?}")), "{error}");
+        }
     }
 }

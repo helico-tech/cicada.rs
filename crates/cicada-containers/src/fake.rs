@@ -39,7 +39,8 @@ const STOPPED_CODE: i64 = 143;
 /// method fail without effect, and [`calls`](Self::calls) lists every call in order. It models no images, so a
 /// [`pull`](ContainerSpec::pull) policy changes nothing; it checks [`sysctls`](ContainerSpec::sysctls) and
 /// [`ulimits`](ContainerSpec::ulimits) as Docker does and keeps them with the spec, running no process they could
-/// limit. A started
+/// limit; it checks the form of a [`runtime`](ContainerSpec::runtime) and keeps it with the spec, knowing every
+/// well-formed name. A started
 /// container runs until a test ends it or [`stop`](ContainerRuntime::stop) does (exit code 143).
 #[derive(Clone, Debug, Default)]
 pub struct FakeRuntime {
@@ -496,7 +497,8 @@ fn has(labels: &BTreeMap<String, String>, label: &Label) -> bool {
 impl ContainerRuntime for FakeRuntime {
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
         let call = Call::Create(Box::new(spec.clone()));
-        if let Err(error) = spec.check_sysctls().and_then(|()| spec.check_ulimits()) {
+        if let Err(error) = spec.check_sysctls().and_then(|()| spec.check_ulimits()).and_then(|()| spec.check_runtime())
+        {
             self.lock().calls.push(call);
             return Err(error);
         }
@@ -1710,6 +1712,24 @@ mod tests {
         spec.ulimits.insert("core".into(), Ulimit::new(0, 0));
         now(fake.create(&spec)).unwrap();
         assert_eq!(fake.lock().containers["job-1"].spec, spec, "a valid ulimit is kept with the spec");
+    }
+
+    #[test]
+    fn the_fake_refuses_a_malformed_runtime_and_keeps_a_valid_one() {
+        let fake = FakeRuntime::new();
+        for name in ["run sc", "runsc.v1"] {
+            let mut spec = ContainerSpec::new("job-1", "alpine:3");
+            spec.runtime = Some(name.into());
+            let error = now(fake.create(&spec)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidSpec, "{name}");
+            assert!(error.message.contains(&format!("runtime {name:?}")), "{error}");
+            assert_eq!(fake.calls().last(), Some(&Call::Create(Box::new(spec))));
+        }
+        assert!(fake.lock().containers.is_empty());
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.runtime = Some("runsc".into());
+        now(fake.create(&spec)).unwrap();
+        assert_eq!(fake.lock().containers["job-1"].spec.runtime.as_deref(), Some("runsc"), "kept with the spec");
     }
 
     #[test]

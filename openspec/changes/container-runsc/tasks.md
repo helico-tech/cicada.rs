@@ -3,7 +3,7 @@
 Normal lane. Version: 0.36.1 (the batch's unreleased version; add to its section). Follow `design.md`; the specs are
 `specs/container-runtime` and `specs/agent-spec`.
 
-- [ ] 1. **`cicada-containers`.** Decisions 1 and 2: `ContainerSpec::runtime`, the public `check_runtime_name` called
+- [x] 1. **`cicada-containers`.** Decisions 1 and 2: `ContainerSpec::runtime`, the public `check_runtime_name` called
   by the spec's check, `HostConfig.Runtime` on Docker with an unknown name as `InvalidSpec`, the fake's check and
   record; the field's rustdoc with decision 3's `--overlay2=none`. Verify: "A malformed name" on the fake and in
   `docker/map.rs`'s pure tests; `cargo test -p cicada-containers --all-features`.
