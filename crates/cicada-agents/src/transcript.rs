@@ -136,6 +136,7 @@ pub enum TranscriptError {
 pub type Transcript = Pin<Box<dyn Stream<Item = Result<TranscriptLine, TranscriptError>> + Send>>;
 
 /// What a reader shares with its [`AgentRuns`](crate::AgentRuns).
+#[derive(Clone)]
 pub(crate) struct Readers {
     pub(crate) runtime: Arc<dyn ContainerRuntime>,
     pub(crate) store: Arc<dyn OutputStore>,

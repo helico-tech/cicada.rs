@@ -11,7 +11,8 @@
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
 //!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
 //!   ([`AgentContainer`]) as its child on no network, and answers once with a [`RunEnd`]. [`AgentRuns`] gives a host
-//!   both actor types, the archiver of their containers' logs, and a reader of a run's [`Transcript`] (ADR 0103).
+//!   both actor types, the archiver of their containers' logs, and a reader of a run's [`Transcript`] (ADR 0103),
+//!   also as Server-Sent Events from a router the host merges.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -37,6 +38,7 @@ mod catalog;
 mod container;
 mod end;
 mod policy;
+mod route;
 mod run;
 mod spec;
 mod transcript;

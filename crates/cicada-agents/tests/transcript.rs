@@ -24,6 +24,7 @@ use cicada_test::TestActors;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tower::ServiceExt;
 
 const MIB: u64 = 1024 * 1024;
 const PREFIX: &str = "agent-";
@@ -588,4 +589,286 @@ async fn past_the_cap_a_viewer_reads_the_store() {
     node.test.advance_time_by(secs(4)).await;
     assert_eq!(viewers[MAX_FOLLOWS].seen().await, [1], "from the store");
     assert_eq!(node.follows().len(), MAX_FOLLOWS);
+}
+
+// ---- The route: a run's transcript over HTTP (`agent-transcript-route`) ----
+
+/// The path of the run `key`'s transcript, its key as written.
+fn path(key: &str) -> String {
+    format!("/agent-runs/test.agent-run/{key}/transcript")
+}
+
+/// The answer of `router` to `GET path`, with a `Last-Event-ID` when given.
+async fn get(router: &axum::Router, path: &str, last: Option<&str>) -> axum::response::Response {
+    let mut request = axum::http::Request::get(path);
+    if let Some(last) = last {
+        request = request.header("last-event-id", last);
+    }
+    router.clone().oneshot(request.body(axum::body::Body::empty()).unwrap()).await.unwrap()
+}
+
+/// One frame of an event stream: its fields, a comment as `comment`.
+#[derive(Debug, Default, PartialEq)]
+struct Frame {
+    id: Option<String>,
+    event: Option<String>,
+    data: Option<String>,
+    comment: Option<String>,
+}
+
+/// The whole frames of `text`.
+fn frames(text: &str) -> Vec<Frame> {
+    let whole = text.rfind("\n\n").map_or("", |end| &text[..end]);
+    let blocks = whole.split("\n\n").filter(|block| !block.is_empty());
+    blocks
+        .map(|block| {
+            let mut frame = Frame::default();
+            for field in block.lines() {
+                let (name, value) = field.split_once(':').unwrap();
+                let value = value.strip_prefix(' ').unwrap_or(value).to_owned();
+                match name {
+                    "" => frame.comment = Some(value),
+                    "id" => frame.id = Some(value),
+                    "event" => frame.event = Some(value),
+                    "data" => frame.data = Some(value),
+                    other => panic!("an unknown field {other}"),
+                }
+            }
+            frame
+        })
+        .collect()
+}
+
+/// The `event` frame of `seq`, whose data is `text`.
+fn sse_event(seq: u64, text: String) -> Frame {
+    Frame { id: Some(seq.to_string()), event: Some("event".into()), data: Some(text), comment: None }
+}
+
+/// A frame `event` with `data` and no id.
+fn named(event: &str, data: &str) -> Frame {
+    Frame { event: Some(event.into()), data: Some(data.into()), ..Frame::default() }
+}
+
+/// The frames of a response that ends.
+async fn read_body(response: axum::response::Response) -> Vec<Frame> {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    frames(std::str::from_utf8(&bytes).unwrap())
+}
+
+/// Checks a problem answer: its status, media type, problem type and instance.
+async fn assert_problem(response: axum::response::Response, status: u16, kind: &str, instance: &str) {
+    assert_eq!(response.status().as_u16(), status);
+    assert_eq!(response.headers()["content-type"], "application/problem+json");
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let problem: cicada::api::Problem = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(problem.problem_type, format!("urn:cicada:problem:{kind}"));
+    assert_eq!((problem.status, problem.instance.as_deref()), (status, Some(instance)));
+}
+
+/// A client that reads an event stream in a task of its own.
+struct Listener {
+    chunks: mpsc::UnboundedReceiver<String>,
+    task: tokio::task::JoinHandle<()>,
+    text: String,
+    ended: bool,
+}
+
+impl Listener {
+    fn new(response: axum::response::Response) -> Listener {
+        let (sender, chunks) = mpsc::unbounded_channel();
+        let mut body = response.into_body().into_data_stream();
+        let task = tokio::spawn(async move {
+            while let Some(chunk) = body.next().await {
+                if sender.send(String::from_utf8(chunk.unwrap().to_vec()).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Listener { chunks, task, text: String::new(), ended: false }
+    }
+
+    /// The frames so far, after letting the other tasks run without moving time.
+    async fn seen(&mut self) -> Vec<Frame> {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        loop {
+            match self.chunks.try_recv() {
+                Ok(chunk) => self.text.push_str(&chunk),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    break;
+                }
+            }
+        }
+        frames(&self.text)
+    }
+}
+
+/// Scenario: A late viewer. Every event with its `seq` as `id`, then `end`; from `from` when given.
+#[tokio::test(start_paused = true)]
+async fn the_route_gives_a_late_viewer_every_event_then_end() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let file = [event(1, "thought"), event(3, "thought"), event(4, "thought")];
+    node.finish(&name, Some(&file)).await;
+    let router = node.runs.transcript_router(node.test.system());
+
+    let response = get(&router, &path("r1"), None).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert_eq!(response.headers()["cache-control"], "no-cache");
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    let expected: Vec<Frame> =
+        [1, 3, 4].into_iter().zip(file.clone()).map(|(seq, text)| sse_event(seq, text)).collect();
+    let mut got = read_body(response).await;
+    assert_eq!(got.pop(), Some(named("end", "{}")));
+    assert_eq!(got, expected);
+
+    let got = read_body(get(&router, &format!("{}?from=3", path("r1")), None).await).await;
+    assert_eq!(got, [sse_event(3, file[1].clone()), sse_event(4, file[2].clone()), named("end", "{}")]);
+}
+
+/// Scenario: Resuming. `Last-Event-ID` wins over `from`, and the stream starts after it.
+#[tokio::test(start_paused = true)]
+async fn the_route_resumes_after_the_last_event_id() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let file: Vec<String> = (1..=10).map(|seq| event(seq, "thought")).collect();
+    node.finish(&name, Some(&file)).await;
+    let router = node.runs.transcript_router(node.test.system());
+    let got = read_body(get(&router, &format!("{}?from=2", path("r1")), Some("7")).await).await;
+    let ids: Vec<_> = got.iter().map(|frame| frame.id.as_deref()).collect();
+    assert_eq!(ids, [Some("8"), Some("9"), Some("10"), None]);
+    assert_eq!(got[0], sse_event(8, file[7].clone()));
+}
+
+/// Scenario: A running run. An event arrives on the open stream, a keep-alive comment follows 15 seconds without one,
+/// and the run's end ends the response.
+#[tokio::test(start_paused = true)]
+async fn the_route_streams_a_running_runs_events() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let router = node.runs.transcript_router(node.test.system());
+    let mut listener = Listener::new(get(&router, &path("r1"), None).await);
+    assert!(listener.seen().await.is_empty());
+    node.write(&name, &[event(1, "thought"), event(2, "delta")]);
+    assert_eq!(listener.seen().await, [sse_event(1, event(1, "thought")), sse_event(2, event(2, "delta"))]);
+
+    node.test.advance_time_by(secs(15)).await;
+    let keep_alive = Frame { comment: Some("keep-alive".into()), ..Frame::default() };
+    assert_eq!(listener.seen().await.last(), Some(&keep_alive));
+    assert!(!listener.ended);
+
+    node.finish(&name, Some(&[event(1, "thought"), event(3, "thought")])).await;
+    node.test.advance_time_by(secs(4)).await;
+    let seen = listener.seen().await;
+    assert_eq!(seen[seen.len() - 2..], [sse_event(3, event(3, "thought")), named("end", "{}")]);
+    assert!(listener.ended);
+}
+
+/// Scenario: A reader error. `failed` with its message, no `end`, and the response ends.
+#[tokio::test(start_paused = true)]
+async fn the_route_ends_with_failed_on_a_reader_error() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.finish(&name, Some(&[event(1, "thought")])).await;
+    node.store.fail(OutputErrorKind::Other, 1);
+    let router = node.runs.transcript_router(node.test.system());
+    let got = read_body(get(&router, &path("r1"), None).await).await;
+    assert_eq!(got, [named("failed", r#"{"message":"the output store: error: the store failed"}"#)]);
+}
+
+/// Scenario: A client that goes away. Its reader is dropped, and the viewer past the cap takes its follow place.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_goes_away_frees_its_follow() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let router = node.runs.transcript_router(node.test.system());
+    let mut listeners = Vec::new();
+    for _ in 0..=MAX_FOLLOWS {
+        let mut listener = Listener::new(get(&router, &path("r1"), None).await);
+        listener.seen().await;
+        listeners.push(listener);
+    }
+    assert_eq!(node.follows().len(), MAX_FOLLOWS);
+    node.test.advance_time_by(secs(4)).await;
+    assert_eq!(node.follows().len(), MAX_FOLLOWS, "the last one reads the store");
+
+    let gone = listeners.remove(0);
+    gone.task.abort();
+    drop(gone);
+    listeners[0].seen().await;
+    node.test.advance_time_by(secs(4)).await;
+    listeners[0].seen().await;
+    assert_eq!(node.follows().len(), MAX_FOLLOWS + 1, "the place is free for another viewer");
+}
+
+/// Scenario: An absent run is a `404`.
+#[tokio::test(start_paused = true)]
+async fn the_route_answers_404_for_an_absent_run() {
+    let node = Node::new(false).await;
+    let router = node.runs.transcript_router(node.test.system());
+    let instance = format!("{}?from=2", path("nope"));
+    assert_problem(get(&router, &instance, None).await, 404, "not-found", &instance).await;
+}
+
+/// Scenario: The lookup fails. A closed store: `200` with one `failed` event.
+#[tokio::test(start_paused = true)]
+async fn the_route_answers_a_failed_lookup_with_one_failed_event() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let router = node.runs.transcript_router(node.test.system());
+    node.test.store().close().await;
+    let response = get(&router, &path("r1"), None).await;
+    assert_eq!(response.status(), 200);
+    let got = read_body(response).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].event.as_deref(), Some("failed"));
+    let data: Value = serde_json::from_str(got[0].data.as_deref().unwrap()).unwrap();
+    assert!(data["message"].as_str().unwrap().starts_with("the actors' store"), "{data}");
+}
+
+/// Scenario: Bad numbers. A `from` or `Last-Event-ID` that is not a whole number is a `400`.
+#[tokio::test(start_paused = true)]
+async fn the_route_answers_400_for_bad_numbers() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let router = node.runs.transcript_router(node.test.system());
+    for from in ["x", "-1", "1.5", ""] {
+        let instance = format!("{}?from={from}", path("r1"));
+        assert_problem(get(&router, &instance, None).await, 400, "bad-request", &instance).await;
+    }
+    for last in ["x", "-1", ""] {
+        assert_problem(get(&router, &path("r1"), Some(last)).await, 400, "bad-request", &path("r1")).await;
+    }
+}
+
+/// Scenario: A key the run type refuses, or that does not decode, is a `404` `not-found`.
+#[tokio::test(start_paused = true)]
+async fn the_route_answers_404_for_a_refused_key() {
+    let node = Node::new(false).await;
+    let router = node.runs.transcript_router(node.test.system());
+    for key in [".", "%2E", "%FF"] {
+        assert_problem(get(&router, &path(key), None).await, 404, "not-found", &path(key)).await;
+    }
+}
+
+/// Scenario: An encoded key. A key with `/`, encoded once, finds the run, as on `/actors/{type}/{key}`.
+#[tokio::test(start_paused = true)]
+async fn the_route_finds_a_run_by_its_key_encoded_once() {
+    let node = Node::new(false).await;
+    node.start("team/r1", "node-agent").await;
+    let name = node.name("team/r1").await;
+    node.finish(&name, Some(&[event(1, "thought")])).await;
+    let router = node.runs.transcript_router(node.test.system());
+    let got = read_body(get(&router, &path("team%2Fr1"), None).await).await;
+    assert_eq!(got, [sse_event(1, event(1, "thought")), named("end", "{}")]);
+    let twice = path("team%252Fr1");
+    assert_problem(get(&router, &twice, None).await, 404, "not-found", &twice).await;
 }

@@ -23,6 +23,7 @@ use tokio::sync::Semaphore;
 use crate::container::{AgentContainer, ContainerRequest};
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
+use crate::route;
 use crate::spec::RunSpec;
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 
@@ -100,7 +101,8 @@ struct Pools {
 /// What a host shares between its agent runs and their containers: the policy, the container runtime, the containers'
 /// settings, the output store and the pools. It gives the two actor types to host: [`flow`](Self::flow) and
 /// [`containers`](Self::containers); the [`archiver`](Self::archiver) of their containers' logs, which the host runs as a
-/// task; and a reader of a run's [`transcript`](Self::transcript) (ADR 0103).
+/// task; and a reader of a run's [`transcript`](Self::transcript) (ADR 0103), also over HTTP with the
+/// [`transcript_router`](Self::transcript_router).
 ///
 /// The containers' logs go into the output store without the `delta` events, through the container actor and the
 /// archiver alike: each other stdout line, and each stderr line, is kept as it came.
@@ -250,14 +252,101 @@ impl<R: Runs> AgentRuns<R> {
         from_seq: u64,
     ) -> Result<Option<Transcript>, TranscriptError> {
         let address = FlowRun::<AgentRun<R>>::named(run).address().map_err(|e| TranscriptError::Run(e.to_string()))?;
-        let readers = Readers {
+        transcript::read::<R>(self.readers(), system, address, from_seq).await
+    }
+
+    /// The router of the runs' transcripts on the node `system`, for the host to merge: one route,
+    /// `GET /agent-runs/{R::TYPE}/{key}/transcript`, which serves [`transcript`](Self::transcript) as Server-Sent
+    /// Events. The type's name is a literal segment, so the routers of two host types merge without a clash.
+    ///
+    /// **Auth is the host's.** The router checks nothing, and `App::tokens` does not cover a route a host merges (ADR
+    /// 0087). A transcript holds the agent's work and its tools' answers: merge the router only under an auth layer
+    /// of the host's that a browser can pass. A browser's `EventSource` sends no `Authorization` header, so that layer
+    /// takes a cookie, or the page reads the stream with `fetch`. Listening on loopback is no protection (ADR 0090: DNS
+    /// rebinding reaches it). A route of the host's own that calls [`transcript`](Self::transcript) needs the same
+    /// auth.
+    ///
+    /// **The wire.**
+    ///
+    /// - Each event is `event: event` with `id: <seq>` and the event's line as its `data`, in `seq` order.
+    /// - It starts at `?from=<seq>` (1 without it); a `Last-Event-ID` header, which `EventSource` sends when it
+    ///   connects again, wins: the stream starts after it.
+    /// - At the transcript's end comes `event: end` with `{}`, and the response ends. A page closes its `EventSource`
+    ///   on it; one that does not connects again about every 3 seconds, reads the transcript again each time, and gets
+    ///   `end` at once.
+    /// - The reader's error (the stream's last item) is `event: failed` with `{"message": …}`, and the response ends,
+    ///   so `EventSource` connects again from its last `id`. A failed lookup of the run in the actors' store is a
+    ///   `200` with that one event.
+    /// - A key that does not decode (`%FF`), one the run type refuses (`.`) and an absent run are `404` with the
+    ///   problem type `not-found`; a `from` or a `Last-Event-ID` that is not a whole number is `400` `bad-request`.
+    ///   Both bodies are a [`Problem`](cicada::api::Problem) as `application/problem+json`. The key is decoded once,
+    ///   as on `/actors/{type}/{key}`.
+    /// - A comment `keep-alive` follows each 15 seconds without output, with `Cache-Control: no-cache` and
+    ///   `X-Accel-Buffering: no`, as on `GET /changes`.
+    ///
+    /// An event's text comes from the agent (tool answers, web pages): a page shows it as plain text. The router shares
+    /// the readers' cap of [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) follows with [`transcript`](Self::transcript): a viewer
+    /// past it reads the store. A response that ends, a client that goes away included, drops its reader and frees its
+    /// follow. The router copies the interval of the readers when it is built: call [`archiver`](Self::archiver) first.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use cicada_agents::{AgentRuns, Catalog, CatalogConfig, Runs};
+    /// # use cicada_containers::{ArchiveSettings, ContainerSettings, FakeRuntime, MemoryOutputStore};
+    /// use axum::extract::Request;
+    /// use axum::http::{StatusCode, header};
+    /// use axum::middleware::{self, Next};
+    /// use axum::response::Response;
+    /// use cicada::runtime::ActorSystem;
+    /// use cicada::store::Store;
+    ///
+    /// # struct FactoryRuns;
+    /// # impl Runs for FactoryRuns {
+    /// #     const TYPE: &'static str = "factory.agent-run";
+    /// #     const CONTAINER_TYPE: &'static str = "factory.agent-container";
+    /// # }
+    /// # fn is_session(_cookie: &axum::http::HeaderValue) -> bool { true }
+    /// /// The host's own check of a browser's session cookie.
+    /// async fn signed_in(request: Request, next: Next) -> Result<Response, StatusCode> {
+    ///     match request.headers().get(header::COOKIE) {
+    ///         Some(cookie) if is_session(cookie) => Ok(next.run(request).await),
+    ///         _ => Err(StatusCode::UNAUTHORIZED),
+    ///     }
+    /// }
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn config() -> CatalogConfig { serde_json::from_value(serde_json::json!({"limits": {
+    /// #     "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
+    /// #     "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}}})).unwrap() }
+    /// let mut runs = AgentRuns::<FactoryRuns>::new(
+    ///     Arc::new(Catalog::new(config())?),
+    ///     Arc::new(FakeRuntime::new()),
+    ///     ContainerSettings::new("agent-")?,
+    ///     Arc::new(MemoryOutputStore::new()),
+    /// );
+    /// // First: the router copies the archiver's interval.
+    /// let archiver = runs.archiver(ArchiveSettings::new())?;
+    /// let system = ActorSystem::builder(Store::memory()).host(runs.flow()).host(runs.containers()).build();
+    /// let transcripts = runs.transcript_router(&system).route_layer(middleware::from_fn(signed_in));
+    /// // With an `App`: `.http(move |router, system| router.merge(runs.transcript_router(system).route_layer(…)))`.
+    /// # let _ = (archiver, transcripts);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn transcript_router(&self, system: &ActorSystem) -> axum::Router {
+        route::router::<R>(self.readers(), system.clone())
+    }
+
+    /// What the transcript readers share, with the interval of now.
+    fn readers(&self) -> Readers {
+        Readers {
             runtime: Arc::clone(&self.runtime),
             store: Arc::clone(&self.outputs),
             prefix: self.settings.prefix.clone(),
             interval: self.interval,
             follows: Arc::clone(&self.follows),
-        };
-        transcript::read::<R>(readers, system, address, from_seq).await
+        }
     }
 }
 
