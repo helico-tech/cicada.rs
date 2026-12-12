@@ -55,8 +55,9 @@ Cicada crates. Version: a minor, nothing breaks.
    write `/out/result.json` and `/out/end.json` while it runs, so `agent-run` checks the result again on the node.
 
 6. **A stop (review B1).** The container actor stops a run with SIGTERM and 10 seconds before SIGKILL (ADR 0066).
-   The runner handles SIGTERM itself, which also works as process 1: it sends SIGTERM to the program's group, then
-   SIGKILL after 3 seconds, then does what decision 5 says, with the outcome `stopped`, within the 10 seconds.
+   The runner handles SIGTERM itself, which also works as process 1: it sends SIGTERM to every other process
+   (`kill(-1)`), then SIGKILL after 3 seconds, then does what decision 5 says, with the outcome `stopped`, within the
+   10 seconds. Not as process 1 (tests), it drops the run, which kills the program's group (`sandbox-process-group`).
 
 7. **How it ended.** `/out/end.json` (`RunnerEnd {outcome, exitCode, reason, session, model, usage, lastSeq,
    message}`) and the exit code: 0 `completed`; 2 `badInput`; 3 `programFailed`; 4 `invalidOutput`; 5 `stopped`; 6

@@ -25,7 +25,7 @@ Lane: fast
 
 ## Order
 
-After `sandbox-events`. Before `sandbox-runner`.
+After `sandbox-process-group`. Before `sandbox-runner`.
 
 ## Impact
 
