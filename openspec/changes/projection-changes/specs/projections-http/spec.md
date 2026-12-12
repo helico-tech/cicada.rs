@@ -26,10 +26,35 @@ resync of the actor feed, without `id` or replay. A stream SHALL end when the pr
 - **WHEN** the runner's write answers `Stale`
 - **THEN** the stream sends nothing for it, and sends `changed` after the newer state's write
 
+#### Scenario: A first build
+
+- **WHEN** no version is complete and the node's runner replaces a source's rows
+- **THEN** the stream sends `changed` with that address
+
+#### Scenario: Another node completes the version
+
+- **WHEN** another node completes the version this node's runner builds
+- **THEN** the stream sends `resync` after this node's next scan, within 60 seconds
+
+#### Scenario: A store error
+
+- **WHEN** a store error ends a scan and the scan after it finds nothing behind
+- **THEN** the stream sends `resync`
+
+#### Scenario: A newer version takes over
+
+- **WHEN** a newer version completes and this node's runner stops
+- **THEN** the stream sends `resync` and ends
+
 #### Scenario: No runner
 
 - **WHEN** a client asks for the stream while the node is not started or its runner has stopped
-- **THEN** the answer is 200 and the stream ends at once
+- **THEN** the answer is 200 and the stream ends at once without an event
+
+#### Scenario: Hints in a test
+
+- **WHEN** a test follows a projection's changes and `run_until_idle` replaces a source's rows
+- **THEN** the stream sends `changed` with that address
 
 #### Scenario: The node stops
 
