@@ -11,8 +11,8 @@ moves: a correction is a new version.
 
 Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
 having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. The network holds
-the agent and, for a Claude Code run, its door; the agent does not use the door yet, so it still reaches no host
-outside its run. A container job can now own networks: the container actor ensures them
+the agent and, for a Claude Code run, its door, the agent's only route to the LLM, so it reaches no other host outside
+its run. A container job can now own networks: the container actor ensures them
 before it creates the container and removes them after it, the last container of a shared network removing it, through
 the new required `ContainerRuntime::remove_network`.
 
@@ -22,7 +22,9 @@ image, the upstream, the models' prices, the betas and the budget), checked by t
 loads and carried to the run; the real key comes from a new `SecretStore`, such as `FolderSecrets` for Docker's and
 Kubernetes' secret folders. Each Claude Code run now starts its door in a container of its own before its agent, on the
 run's network as `door` and on the catalog's egress network, with its config and the real key as secret files, and
-stops and removes it after the agent; the agent does not use it yet.
+stops and removes it after the agent. The runner in the agent's container waits for the door's `GET /ready`, at most 5
+minutes, and starts Claude Code with the door as its `ANTHROPIC_BASE_URL` and the run token as its `ANTHROPIC_API_KEY`,
+so the agent never holds the real key.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -33,7 +35,9 @@ rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over
 its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`. A host of Claude Code runs hosts
 `runs.door()` beside `runs.containers()`, and gives every node that hosts either the run or the door type its secret
 store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
-without the door type each such run waits 2 minutes for a door that never ends.
+without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0:
+the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
+`badInput`.
 
 ### Changed
 
@@ -152,6 +156,32 @@ without the door type each such run waits 2 minutes for a door that never ends.
   `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` makes the egress network with the
   suite's label, runs a Claude Code run of the fake, finds the door on the run's network as `door` and on the egress
   network, not answering on its address there, and the door's `204` in the run's outputs, and nothing of the run left.
+- `cicada-sandbox`: the run file's optional `door` (`RunFile.door`, a `DoorAccess` with `url` and `token`; `format`
+  stays 1). Its URL is `http://<host>:<port>` with no path (`DoorAccess::authority`), any other ends the run
+  `badInput`. With a door, after every `badInput` check and whatever the harness, the runner asks the door `GET /ready`
+  over plain HTTP/1.1 every 500 ms, each try at most 2 seconds with the host looked up again, until a `204`; past 5
+  minutes the run ends `runnerFailed` with "the door did not answer GET /ready within 5 minutes" on stderr and in
+  `end.json`, and a SIGTERM while it waits ends it `stopped`, the program never started. Claude Code then gets
+  `ANTHROPIC_BASE_URL` set to the door's URL and `ANTHROPIC_API_KEY` to the run token, over any of the image's or the
+  runner's, and no `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`; a `command` program gets none of it.
+  `RunContext` gains `env_remove` (a field and a builder method), the variables the harness takes out of the program's
+  environment. Covered by the unit tests of the wait in `ready.rs` and, in `tests/runner.rs`, by
+  `claude_code_starts_once_the_door_is_ready_with_the_door_as_its_only_key`,
+  `a_command_run_with_a_door_waits_and_gets_none_of_it`, `without_a_door_claude_code_keeps_the_runners_environment`,
+  `a_stop_while_waiting_for_the_door_ends_stopped` and `a_bad_door_url_is_bad_input`.
+- `cicada-agents`: a Claude Code run's agent reaches the LLM through its door. `ContainerRequest` gains `door_token:
+  Option<String>` (`doorToken`, written only when set), which the run's `start` step fills with the token its `secret`
+  step saved, so every replay sends the same; the agent's `/in/run.json` names the door `http://door:8080` with it. A
+  request saved without one, of a run without a door or saved before, writes no door, and its Claude Code starts as
+  before. The agent gets no part of the real key in its request, environment or files. The container's contract
+  changes; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `the_agents_run_file_names_the_door_and_the_token_not_the_key`, `a_run_replayed_after_its_secret_step_keeps_its_token`
+  and `a_request_saved_without_a_door_token_writes_no_door`.
+- `e2e`: the fake `claude` image sets `ANTHROPIC_API_KEY=image-key`; the fake asks the door that `ANTHROPIC_BASE_URL`
+  names `GET /v1/models` with the key it got and with another. The step
+  `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds that key to be the run token,
+  the door's `404` to it (the token passed, the path is refused) and `401` to the other, and no part of the test's key
+  in the agent container's environment, Claude Code's or `/in/run.json`.
 
 ## 0.36.3 — 2026-12-12
 

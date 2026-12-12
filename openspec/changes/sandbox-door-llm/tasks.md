@@ -24,7 +24,7 @@ section). Follow `design.md`; the specs are `specs/sandbox-runner` and `specs/ag
   with the key it sees and with another, and writes the statuses and that key to `/out`; `AgentRunDockerTest` finds
   `404`, `401` and the run's token. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's
   filter) on this Mac's Docker.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the agent images' rebuild in the 0.37.0
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; the agent images' rebuild in the 0.37.0
   summary's upgrade notes. `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy
   --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec
   validate sandbox-door-llm --strict`; the E2E class `AgentRunDockerTest`. Commit.
