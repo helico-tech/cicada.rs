@@ -29,7 +29,7 @@ checkout's `CLAUDE.md`; split on 2026-12-12: the MCP server is `sandbox-mcp`, th
 
 ## Order
 
-After `sandbox-events`. Before `sandbox-mcp`.
+After `worker-store-test-timing`. Before `sandbox-mcp`.
 
 ## Impact
 
