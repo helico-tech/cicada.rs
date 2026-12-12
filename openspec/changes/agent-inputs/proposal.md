@@ -8,13 +8,13 @@ bytes out of actor state: the spec holds a reference, and the runner fetches it 
 ## What Changes
 
 - An input in `RunSpec` may be a reference instead of a value.
-- `InputStore`, the node-side trait, with a ready-made one on an `OutputStore`, so one run's outputs can feed the next.
-- The runner fetches each reference through the door into `/in`; the door asks the node.
+- The node copies each referenced file from the output store into `/in` before the container starts, so one run's
+  outputs can feed the next (ADR 0104); no door route and no `InputStore`.
 
-## To decide
+## Decided
 
-- The reference's form, and a size cap per run.
-- Whether the policy checks a reference at save time, at start, or both.
+In the change loop on 2026-12-12, under the owner's standing yes: a reference to an earlier run's outputs key and a
+path; only the author's own outputs; a cap `inputBytes` per author; checked at the run's check step (`design.md`).
 
 ## Out of scope
 
@@ -26,6 +26,6 @@ After `container-follow-fixes`. Before `container-runsc`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-sandbox.
+Crates: cicada-agents, cicada-containers.
 
-A new field in the run spec's contract. A new node route the door calls.
+A new field in the run spec's contract; `AGENTS_VERSION` rises. ADR 0104.
