@@ -7,7 +7,8 @@ Version: 0.36.0. Refresh the dependency pins of `docs/how-to/install.md` once it
 `cicada-sandbox` gets a binary, `cicada-sandbox`, with one command, `run`: the program inside an agent's container
 (ADR 0097, parts 4, 6, 8 and 11). New public items: the module `runner` (Unix only: `run`, `Folders`, `LINE_CAP`),
 `RunFile`, `HarnessSpec`, `Checkout`, `RunnerEnd`, `Outcome`, `AgentEvent::cut`, `ClaudeCode::extra_args` and
-`ClaudeCode::arg`. Two behaviours of the library change: a known event kind whose fields do not match this version
+`ClaudeCode::arg`. The binary needs the default feature `cli` (its command line, `clap`); a library user such as the
+node's crate depends with `default-features = false` and does not build it. Two behaviours of the library change: a known event kind whose fields do not match this version
 now decodes as `EventBody::Unknown` (kept, not refused; an unknown `delta` is still never stored), and a harness kills
 its program's process group as soon as the program exits, so a process left holding stdout or stdin no longer keeps
 the run open. **BREAKING** for code that builds `AgentEvent` by all its fields (add `cut: false`). Proven by
@@ -59,18 +60,22 @@ every other process before it checks the result.
 - Outcomes and exit codes: 0 `completed`, 2 `badInput` (before the program starts), 3 `programFailed` (could not
   start, a non-zero exit, a signal, or a Claude Code reason other than `success` such as `error_max_turns`), 4
   `invalidOutput` (with a schema: `result.json` missing, not JSON or not matching), 5 `stopped`, 6 `runnerFailed` (the
-  runner's own I/O or a panic; the cause on stderr). The first that applies, in the order stopped, bad input, program
-  failed, invalid output.
+  runner's own I/O, a panic, or a usage error of the command line; the cause on stderr). The first that applies, in
+  the order stopped, bad input, program failed, invalid output.
 - Claude Code runs with a config folder of the run's own (`CLAUDE_CONFIG_DIR`): nothing of the image's home counts,
   a repository's `.claude/` settings, skills and agents are not read (`--setting-sources user`), and its `CLAUDE.md`
   is read after the run's instructions. Permission prompts are off (`bypassPermissions`); the container is the
   boundary, and Claude Code needs a user that is not root for it.
-- A stop: the container actor's SIGTERM and 10 seconds before SIGKILL (ADR 0066). The runner sends every process
-  SIGTERM, 3 seconds later SIGKILL, keeps the session and writes `stopped`.
+- A stop: the container actor's SIGTERM and 10 seconds before SIGKILL (ADR 0066). The runner, as process 1, sends every
+  other process SIGTERM, 3 seconds later SIGKILL, keeps the session and writes `stopped`; not as process 1 it drops
+  the run, which kills the program's group at once.
 
 **Caveats.** The runner must be process 1 of the container (the image's entrypoint, without `--init`) for its kill of
 every left process; otherwise only the program's process group is killed, and a process that starts a session of its
-own (`setsid`) survives and, while it holds the program's stdout or stderr, keeps the run open. The import of the
+own (`setsid`) survives. As process 1 too, the kill of every other process comes only once the program's stdout and
+stderr are closed: a process that left the group and holds them keeps the run open until it closes them or the run is
+stopped (its time limit), as the program itself could. The kill still comes before the session copy and the result
+check, so nothing changes `/out` after the check. The import of the
 checkout's `CLAUDE.md` uses the work folder's path, which must have no spaces (`/work` has none). The image and its
 Dockerfile stage come with `agent-image`.
 
@@ -80,7 +85,7 @@ None.
 
 ## Status
 
-Ran, on the final head: `cargo test -p cicada-sandbox --all-features` (5 runs: 36 unit, 6 + 20 integration and 8 doc
+Ran, on the final head: `cargo test -p cicada-sandbox --all-features` (5 runs: 36 unit, 6 + 21 integration and 8 doc
 tests each, all passed), `cargo clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`, `cargo clippy
 --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`, `cargo check -p cicada-sandbox --all-targets
 --target aarch64-linux-android` (the Linux-only wait), `bash scripts/ci/dependency-trees.sh`, `cargo deny check

@@ -101,8 +101,9 @@ group otherwise) before it copies the session, checks the result and writes `end
 
 ### Requirement: A stop ends the run cleanly
 
-On SIGTERM the runner SHALL stop the program's group (SIGTERM, then SIGKILL after 3 seconds), keep the session, and
-write `end.json` with `stopped`, within 10 seconds.
+On SIGTERM the runner SHALL stop the program: as process 1 of its container, with SIGTERM to every other process,
+then SIGKILL after 3 seconds; otherwise by dropping the program's run, which kills the program's group at once. It
+SHALL keep the session and write `end.json` with `stopped`, within 10 seconds.
 
 #### Scenario: A stopped run
 

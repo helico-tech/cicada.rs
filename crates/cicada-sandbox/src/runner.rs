@@ -42,9 +42,12 @@ pub struct Folders {
 /// Runs the run of `folders` to its end and writes `end.json`; the runner's exit code is the returned outcome's
 /// [`Outcome::exit_code`]. A panic ends it as `runnerFailed`.
 ///
-/// When the runner is process 1 of its container, it kills every other process once the program has exited, and on
-/// SIGTERM sends every other process SIGTERM and, 3 seconds later, SIGKILL. Otherwise it relies on the harness, which
-/// kills the program's process group, and a SIGTERM drops the program's run.
+/// The harness kills the program's process group once the program has exited, and returns once the program's stdout
+/// and stderr are closed. When the runner is process 1 of its container, it then kills every other process, before it
+/// copies the session and checks the result, so nothing changes `<out>` after the check; on SIGTERM it sends every
+/// other process SIGTERM and, 3 seconds later, SIGKILL. Otherwise a SIGTERM drops the program's run, which kills its
+/// group at once. A process that left the group (`setsid`) and holds the program's stdout or stderr keeps the run
+/// open, as process 1 too, until it closes them or the run is stopped, as the program itself could.
 pub async fn run(folders: Folders) -> RunnerEnd {
     let output = folders.output.clone();
     let end = match tokio::spawn(execute(folders)).await {

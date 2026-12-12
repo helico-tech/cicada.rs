@@ -52,12 +52,16 @@ with `..` from another event. Code that reads events, or gets them from `Sequenc
   (`runner::LINE_CAP`), and every event but `delta` is whole in `/out/transcript.jsonl`. Claude Code's session files
   are copied to `/out/session/<session>.jsonl`. `/out/end.json` (`RunnerEnd`: `outcome`, `exitCode`, `reason`,
   `session`, `model`, `usage`, `lastSeq`, `message`) is written last, over anything there; the exit code is 0
-  `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5 `stopped` or 6 `runnerFailed`. As process 1 of
-  its container the runner kills every other process once the program has exited, and on SIGTERM sends them SIGTERM
-  and 3 seconds later SIGKILL; otherwise a SIGTERM drops the program's run, which kills its group. `RunFile`,
+  `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5 `stopped` or 6 `runnerFailed`; a usage error of
+  the command line exits 6 too, with the cause on stderr and no `end.json`. As process 1 of its container the runner
+  kills every other process once the program has exited and its stdout and stderr are closed, before it copies the
+  session and checks the result, and on SIGTERM sends them SIGTERM and 3 seconds later SIGKILL; otherwise a SIGTERM
+  drops the program's run, which kills its group at once. A process that left the program's group (`setsid`) and holds
+  its stdout or stderr keeps the run open, as process 1 too, until it closes them or the run is stopped. `RunFile`,
   `HarnessSpec`, `Checkout`, `RunnerEnd` and `Outcome` are public for the node that writes the run's file and reads
-  its end. `ClaudeCode` gains `extra_args` and `arg`. `clap`, `jsonschema` and `tempfile` become dependencies of the
-  crate, and `nix` gets its `process` feature. Covered by `tests/runner.rs`, which runs the binary through every
+  its end. `ClaudeCode` gains `extra_args` and `arg`. `jsonschema` and `tempfile` become dependencies of the crate,
+  and `clap` too behind the default feature `cli`, which the binary requires: a library user turns it off with
+  `default-features = false`. `nix` gets its `process` feature. Covered by `tests/runner.rs`, which runs the binary through every
   scenario of the change's spec, and the unit tests of `src/runner.rs` and `src/run_file.rs`.
 - `scripts/ci/dependency-trees.sh` checks that `cicada-sandbox` has no other Cicada crate in its tree.
 

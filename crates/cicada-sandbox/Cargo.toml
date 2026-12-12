@@ -12,8 +12,8 @@ publish.workspace = true
 async-trait.workspace = true
 # The event's time, RFC 3339 in UTC with milliseconds.
 chrono.workspace = true
-# The binary's command line.
-clap.workspace = true
+# The binary's command line (feature `cli`).
+clap = { workspace = true, optional = true }
 # The run's output schema, compiled before the program starts and checked against `/out/result.json` after it.
 jsonschema.workspace = true
 serde.workspace = true
@@ -28,6 +28,20 @@ tokio.workspace = true
 # The kill of the program's whole process group, the wait that leaves it unreaped, and the kill and reaping of every
 # other process when the runner is process 1 of its container.
 nix = { workspace = true, features = ["process"] }
+
+[features]
+default = ["cli"]
+# The binary `cicada-sandbox` and its command line; a library user turns it off with `default-features = false`.
+cli = ["dep:clap"]
+
+[[bin]]
+name = "cicada-sandbox"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "runner"
+required-features = ["cli"]
 
 [lints]
 workspace = true

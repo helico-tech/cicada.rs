@@ -234,6 +234,22 @@ fn an_output_folder_that_is_missing_is_bad_input_on_stderr() {
     assert!(run.stderr().contains("not a writable folder"), "{}", run.stderr());
 }
 
+#[test]
+fn a_usage_error_is_the_runner_own_failure_and_help_is_not() {
+    let run = Run::new();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"))
+        .args(["run", "--out", run.out().to_str().unwrap(), "--egress", "all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--egress"), "{output:?}");
+    assert!(!run.out().join("end.json").exists());
+    let help =
+        std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox")).args(["run", "--help"]).output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--work"), "{help:?}");
+}
+
 // The runner prepares the work folder.
 
 #[test]

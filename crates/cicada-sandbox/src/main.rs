@@ -31,7 +31,16 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
-    let Commands::Run { input, out, work } = Cli::parse().command;
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Help and the version go to stdout and exit 0; a usage error is the runner's own failure (6), not the run's
+        // bad input (2): it writes no end.json.
+        Err(error) => {
+            let _ = error.print();
+            return if error.use_stderr() { ExitCode::from(6) } else { ExitCode::SUCCESS };
+        }
+    };
+    let Commands::Run { input, out, work } = cli.command;
     #[cfg(unix)]
     return run(cicada_sandbox::runner::Folders { input, output: out, work });
     #[cfg(not(unix))]
