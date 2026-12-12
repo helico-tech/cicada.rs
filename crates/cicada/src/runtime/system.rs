@@ -30,7 +30,8 @@ use crate::contract::Contract;
 use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
 use crate::projection::{
-    self, Declared, DeclaredProjection, Projection, ProjectionStatus, RemoveProjectionResult, RowsQuery, Runner, Work,
+    self, Declared, DeclaredProjection, Hub, Projection, ProjectionStatus, RemoveProjectionResult, RowsQuery, Runner,
+    Work,
 };
 use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
@@ -490,6 +491,7 @@ impl ActorSystemBuilder {
                 hostname,
                 hosted: self.hosted,
                 observers: self.observers,
+                hubs: self.projections.iter().map(|_| Arc::default()).collect(),
                 projections: self.projections,
                 resolver,
                 initialized: OnceCell::new(),
@@ -535,6 +537,8 @@ struct Inner {
     hosted: Vec<Arc<dyn HostedActor>>,
     observers: Observers,
     projections: Vec<Arc<dyn Declared>>,
+    /// The hints of each declared projection, in the same order.
+    hubs: Vec<Arc<Hub>>,
     resolver: Arc<TypeResolver>,
     initialized: OnceCell<Arc<Initialized>>,
     lifecycle: Mutex<Lifecycle>,
@@ -708,8 +712,9 @@ impl ActorSystem {
             wake: inner.wake.clone(),
             owner: inner.config.node_id.clone(),
         });
-        let projections =
-            inner.projections.iter().map(|p| Arc::new(Work::new(p.clone(), inner.store.clone()))).collect();
+        let projections = (inner.projections.iter().zip(&inner.hubs))
+            .map(|(p, hub)| Arc::new(Work::new(p.clone(), inner.store.clone(), hub.clone())))
+            .collect();
         Ok(Arc::new(Initialized { executor, types: names, hashes, projections }))
     }
 
@@ -736,6 +741,9 @@ impl ActorSystem {
                 #[cfg(test)]
                 POOL_WARNINGS.with(|warnings| warnings.borrow_mut().push(warning));
             }
+        }
+        for hub in &self.inner.hubs {
+            hub.open();
         }
         for work in &init.projections {
             let runner = Runner::new(work.clone(), Some(self.changes("")));
@@ -808,6 +816,10 @@ impl ActorSystem {
     /// cancel timeout after its cancellation is left behind: its lease is not released but expires. Idempotent.
     pub async fn stop_with_grace(&self, grace: Duration) {
         let mut lifecycle = self.inner.lifecycle.lock().await;
+        // A projection's hints end when the node stops, and are empty while it stops.
+        for hub in &self.inner.hubs {
+            hub.close();
+        }
         match self.state() {
             NodeState::New => {
                 self.inner.state.store(NodeState::Stopped as u8, Ordering::SeqCst);
@@ -1542,8 +1554,9 @@ impl ActorSystem {
     /// The projection named `name` that this node declares, read without its types, as the HTTP API serves it; `None`
     /// when this node declares none of that name.
     pub fn projection(&self, name: &str) -> Option<DeclaredProjection> {
-        let declared = self.inner.projections.iter().find(|p| p.name() == name)?;
-        Some(DeclaredProjection::new(self.clone(), self.inner.store.clone(), declared.clone()))
+        let index = self.inner.projections.iter().position(|p| p.name() == name)?;
+        let (declared, hub) = (self.inner.projections[index].clone(), self.inner.hubs[index].clone());
+        Some(DeclaredProjection::new(self.clone(), self.inner.store.clone(), declared, hub))
     }
 
     /// Removes every version of the projection `name` from the store (`DELETE /projections/{name}`): its rows, the
@@ -1572,6 +1585,17 @@ impl ActorSystem {
         let work = init.projections.iter().find(|work| work.name() == name);
         let work = work.ok_or_else(|| OpError::Invalid(format!("This node declares no projection {name}")))?;
         Ok(work.status().await?)
+    }
+
+    /// Opens the hints of each declared projection while no runner runs, as `TestActors` drives them; the node's stop
+    /// closes them.
+    #[cfg(feature = "testing")]
+    pub(crate) fn open_projection_hints(&self) {
+        if self.state() == NodeState::New {
+            for hub in &self.inner.hubs {
+                hub.open();
+            }
+        }
     }
 
     /// Runs one scan of each declared projection that is not stopped, in the caller's task and without hints, as

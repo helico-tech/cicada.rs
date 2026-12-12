@@ -18,6 +18,7 @@ mod operations;
 mod operator;
 mod overrun;
 mod placement;
+mod projection_changes;
 mod projections;
 mod remote_claim_limit;
 mod remote_completion;

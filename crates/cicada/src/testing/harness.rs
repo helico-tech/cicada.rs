@@ -72,6 +72,7 @@ impl TestActorsBuilder {
         }
         let system = builder.build();
         system.initialize().await?;
+        system.open_projection_hints();
         let mut problems = Vec::new();
         for (actor, contract) in self.registered {
             match contract {

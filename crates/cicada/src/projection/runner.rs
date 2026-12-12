@@ -1,9 +1,15 @@
 //! The runner of a projection on a node (ADR 0102): the scan, the hints and the failing actors.
 //!
 //! One [`Runner`] per declared projection and started node works on its own version, one actor at a time: a scan at
-//! start, after every `Resync` and every 60 seconds; between its pages and while idle, the hints already received,
-//! each address once. A failing actor keeps its old rows and is tried again after a back-off, in memory, in [`Work`],
-//! which `TestActors` drives without a runner.
+//! start, after every `Resync` and every 60 seconds, after a store error's back-off, and after a try outside a scan
+//! fixed the last failing actor; between its pages and while idle, the hints already received, each address once. A
+//! failing actor keeps its old rows and is tried again after a back-off, in memory, in [`Work`], which `TestActors`
+//! drives without a runner.
+//!
+//! [`Work`] also sends the projection's own hints to its [`Hub`]: `changed` after a write of the version reads serve,
+//! after a source found gone, and for a failing actor a scan no longer finds behind; `resync` when a scan, or its own
+//! completion, finds the version reads serve or its completeness changed, and at the end of the scan that follows a
+//! store error or a `Resync` of the actor feed.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
@@ -15,7 +21,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Declared, FailingActor, ProjectionState, ProjectionStatus, STATUS_FAILING, SourceActor};
+use super::{
+    Declared, FailingActor, Hub, ProjectionChange, ProjectionState, ProjectionStatus, STATUS_FAILING, SourceActor,
+};
 use crate::actor::panic_message;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ActorChange, ActorChanges};
@@ -71,6 +79,10 @@ struct WorkState {
     scans: u64,
     /// Set when a try outside a scan fixed the last failing actor: a scan may complete the version now.
     rescan: bool,
+    /// The version reads serve and whether it is complete, as the last scan or completion found it.
+    served: Option<(u32, bool)>,
+    /// Set by a store error and a `Resync` of the actor feed: the next scan ends with a `resync`.
+    resync: bool,
 }
 
 /// A declared projection on a node: what its runner and `TestActors` share, and what its status reads.
@@ -79,13 +91,14 @@ pub(crate) struct Work {
     store: Store,
     types: BTreeSet<TypeName>,
     state: Mutex<WorkState>,
+    hub: Arc<Hub>,
 }
 
 impl Work {
-    /// The work of `declared`, whose sources were checked, on `store`.
-    pub(crate) fn new(declared: Arc<dyn Declared>, store: Store) -> Self {
+    /// The work of `declared`, whose sources were checked, on `store`, with its hints sent to `hub`.
+    pub(crate) fn new(declared: Arc<dyn Declared>, store: Store, hub: Arc<Hub>) -> Self {
         let types = declared.sources().iter().filter_map(|s| TypeName::parse(s).ok()).collect();
-        Self { declared, store, types, state: Mutex::default() }
+        Self { declared, store, types, state: Mutex::default(), hub }
     }
 
     pub(crate) fn name(&self) -> &'static str {
@@ -106,17 +119,39 @@ impl Work {
         self.state().stopped
     }
 
-    /// Stops it, and logs that once.
+    /// Stops it, and logs that once: its hints end with a `resync`, as reads serve the higher version now.
     pub(crate) fn stop(&self) {
         let mut state = self.state();
         if !state.stopped {
             state.stopped = true;
+            drop(state);
             tracing::warn!(
                 "Projection {} version {} stops: a higher version is complete, so a newer node owns it now",
                 self.name(),
                 self.version()
             );
+            self.hub.send(ProjectionChange::Resync);
+            self.hub.close();
         }
+    }
+
+    /// True while its own version is the one reads serve, as last found.
+    fn serving(&self) -> bool {
+        self.state().served.is_some_and(|(version, _)| version == self.version())
+    }
+
+    /// Notes the version reads serve and whether it is complete; true when that differs from the last note.
+    fn note(&self, served: (u32, bool)) -> bool {
+        self.state().served.replace(served) != Some(served)
+    }
+
+    /// Asks the next scan to end with a `resync`.
+    fn resync_after_scan(&self) {
+        self.state().resync = true;
+    }
+
+    fn changed(&self, address: &ActorAddress) {
+        self.hub.send(ProjectionChange::changed(address.clone()));
     }
 
     fn clear(&self, address: &ActorAddress) {
@@ -166,7 +201,9 @@ impl Work {
         let record = match self.store.get(address).await {
             Ok(Some(record)) => record,
             Ok(None) => {
+                // Its delete took its rows from every version, the one reads serve too.
                 self.clear(address);
+                self.changed(address);
                 return Ok(false);
             }
             Err(e @ StoreError::Corrupt(_)) => {
@@ -186,11 +223,19 @@ impl Work {
         match self.store.replace_rows(self.name(), self.version(), address, created_at, version, rows).await {
             Ok(ReplaceResult::Replaced) => {
                 self.clear(address);
+                if self.serving() {
+                    self.changed(address);
+                }
                 Ok(true)
             }
-            // Gone: nothing to make. Stale: a newer result of its life is written, or a new life that its hint or the
-            // next scan does.
-            Ok(ReplaceResult::Gone | ReplaceResult::Stale) => {
+            // Nothing to make, and its delete took its rows from every version.
+            Ok(ReplaceResult::Gone) => {
+                self.clear(address);
+                self.changed(address);
+                Ok(false)
+            }
+            // A newer result of its life is written, or a new life that its hint or the next scan does.
+            Ok(ReplaceResult::Stale) => {
                 self.clear(address);
                 Ok(false)
             }
@@ -300,8 +345,14 @@ impl Runner {
         Self { work, hints, pending: Vec::new(), queued: HashSet::new(), scan_due: true }
     }
 
-    /// Runs until `cancel` or until a higher version is complete.
-    pub(crate) async fn run(mut self, cancel: CancellationToken) {
+    /// Runs until `cancel` or until a higher version is complete, then closes the hints.
+    pub(crate) async fn run(self, cancel: CancellationToken) {
+        let work = self.work.clone();
+        self.work(cancel).await;
+        work.hub.close();
+    }
+
+    async fn work(mut self, cancel: CancellationToken) {
         let work = self.work.clone();
         // Before it, nothing is done: the back-off after a store error.
         let mut ready_at = Instant::now();
@@ -353,6 +404,7 @@ impl Runner {
                         work.version()
                     );
                     self.scan_due = true;
+                    work.resync_after_scan();
                     ready_at = Instant::now() + delay;
                 }
                 Err(Halt::Superseded) => {
@@ -407,7 +459,10 @@ impl Runner {
                     self.push(address);
                 }
             }
-            ActorChange::Resync => self.scan_due = true,
+            ActorChange::Resync => {
+                self.scan_due = true;
+                self.work.resync_after_scan();
+            }
         }
     }
 
@@ -432,16 +487,21 @@ impl Runner {
     pub(crate) async fn scan(&mut self, cancel: &CancellationToken) -> Result<bool, Halt> {
         let work = self.work.clone();
         let (name, version) = (work.name(), work.version());
-        let number = {
+        let (number, mut resync) = {
             let mut state = work.state();
             state.scans += 1;
-            state.scans
+            (state.scans, std::mem::take(&mut state.resync))
         };
         let versions = work.store.projection_versions(name).await.map_err(Halt::Store)?;
         if versions.iter().any(|v| v.complete && v.version > version) {
             return Err(Halt::Superseded);
         }
         let complete = versions.iter().any(|v| v.complete && v.version == version);
+        // Reads serve the highest complete version, or this one while none is complete.
+        let served = versions.iter().filter(|v| v.complete).map(|v| v.version).max();
+        if work.note(served.map_or((version, false), |served| (served, true))) {
+            work.hub.send(ProjectionChange::Resync);
+        }
         let mut cursor: Option<PageCursor> = None;
         let mut found = HashSet::new();
         let mut wrote = false;
@@ -464,26 +524,43 @@ impl Runner {
                 None => break,
             }
         }
-        let failing = {
+        let (failing, written) = {
             let mut state = work.state();
-            // An actor no longer behind has its rows, unless it failed during this scan, after its page.
-            state.failing.retain(|address, f| found.contains(address) || f.scan >= number);
+            // An actor no longer behind has its rows, unless it failed during this scan, after its page: another node
+            // wrote them.
+            let mut written = Vec::new();
+            state.failing.retain(|address, f| {
+                let keep = found.contains(address) || f.scan >= number;
+                if !keep {
+                    written.push(address.clone());
+                }
+                keep
+            });
             // This scan completes the version itself when it can.
             state.rescan = false;
             state.behind = found.len() as u64;
             state.last_scan = Some(Instant::now());
-            state.failing.len()
+            (state.failing.len(), written)
         };
-        if complete || failing > 0 {
-            return Ok(wrote);
-        }
-        match work.store.complete_projection(name, version).await.map_err(Halt::Store)? {
-            CompleteResult::Completed => {
-                tracing::info!("Projection {name} version {version} is complete");
-                Ok(true)
+        if work.serving() {
+            for address in &written {
+                work.changed(address);
             }
-            CompleteResult::Superseded => Err(Halt::Superseded),
         }
+        if !complete && failing == 0 {
+            match work.store.complete_projection(name, version).await.map_err(Halt::Store)? {
+                CompleteResult::Completed => {
+                    tracing::info!("Projection {name} version {version} is complete");
+                    resync |= work.note((version, true));
+                    wrote = true;
+                }
+                CompleteResult::Superseded => return Err(Halt::Superseded),
+            }
+        }
+        if resync {
+            work.hub.send(ProjectionChange::Resync);
+        }
+        Ok(wrote)
     }
 }
 

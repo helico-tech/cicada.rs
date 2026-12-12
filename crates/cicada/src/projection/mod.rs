@@ -57,9 +57,11 @@
 //! }
 //! ```
 //!
-//! An app reads the rows with [`ActorSystem::rows`](crate::ActorSystem::rows) and sees how each projection is doing
-//! with [`ActorSystem::projections`](crate::ActorSystem::projections).
+//! An app reads the rows with [`ActorSystem::rows`](crate::ActorSystem::rows), sees how each projection is doing
+//! with [`ActorSystem::projections`](crate::ActorSystem::projections), and hears when to read again from
+//! [`DeclaredProjection::changes`].
 
+mod changes;
 mod read;
 mod runner;
 
@@ -81,6 +83,8 @@ use crate::store::{ActorRecord, Store};
 use crate::time::Timestamp;
 use crate::turn::HandlerError;
 
+pub(crate) use changes::Hub;
+pub use changes::{ProjectionChange, ProjectionChanges};
 pub use read::{ProjectedRow, RowsError, RowsPage, RowsQuery};
 #[cfg(feature = "testing")]
 pub(crate) use runner::Halt;
@@ -309,6 +313,7 @@ pub struct DeclaredProjection {
     system: ActorSystem,
     store: Store,
     declared: Arc<dyn Declared>,
+    hub: Arc<Hub>,
 }
 
 impl fmt::Debug for DeclaredProjection {
@@ -322,8 +327,8 @@ impl fmt::Debug for DeclaredProjection {
 }
 
 impl DeclaredProjection {
-    pub(crate) fn new(system: ActorSystem, store: Store, declared: Arc<dyn Declared>) -> Self {
-        Self { system, store, declared }
+    pub(crate) fn new(system: ActorSystem, store: Store, declared: Arc<dyn Declared>, hub: Arc<Hub>) -> Self {
+        Self { system, store, declared, hub }
     }
 
     /// Its [`Projection::NAME`].
@@ -355,6 +360,24 @@ impl DeclaredProjection {
     pub fn rows(&self) -> RowsQuery<Value> {
         let declared = &self.declared;
         RowsQuery::of(self.store.clone(), declared.name(), declared.version(), declared.filters())
+    }
+
+    /// Hints of when to read its rows again (`GET /projections/{name}/changes`), sent by this node's own runner: first
+    /// [`ProjectionChange::Resync`]; [`ProjectionChange::Changed`] after the rows of a source in the version reads
+    /// serve changed, which also a deleted source sends, whatever version this node builds; and `Resync` when a scan
+    /// finds that the version reads serve or its completeness changed (this node's own completion at once, another
+    /// node's or an operator's removal at the start of this node's next scan), after the scan that follows a store
+    /// error or a [`Resync`](crate::ActorChange::Resync) of the actor feed, and to a reader that lags. While this node
+    /// builds a version beside a complete older one, its writes send nothing, as reads do not return them. No history
+    /// or replay: one commit can send several hints, so read again after a short pause.
+    ///
+    /// The stream ends when the runner stops because a newer version completed (after a last `Resync`), and when the
+    /// node stops. While no runner runs (the node not started, stopping or stopped, or its runner stopped) it ends at
+    /// once without an item. Under `TestActors` the scans of `run_until_idle` send the hints as the runner does, and a
+    /// stream lasts until the node stops; as they have no change feed and a scan finds no deleted actor, a deleted
+    /// source sends no `Changed` there.
+    pub fn changes(&self) -> ProjectionChanges {
+        self.hub.subscribe()
     }
 
     /// Its status on this node, as [`ActorSystem::projections`] gives it.

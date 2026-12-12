@@ -5,7 +5,7 @@ section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `a
 `projection-remove`, which must be on `main` first; "An operator removes the projection" uses the latter's
 `ActorSystem::remove_projection`.
 
-- [ ] 1. **The hub and the hints.** Decisions 1 and 2: a hub per declared projection, `changes()` giving
+- [x] 1. **The hub and the hints.** Decisions 1 and 2: a hub per declared projection, `changes()` giving
   `ProjectionChanges` of `#[non_exhaustive]` `ProjectionChange`, `changed` after a `Replaced` of the served version, a
   deleted source whatever the version, a failing actor dropped by a full scan; `resync` first, when a scan finds the
   served version or its completeness changed, after the feed's `Resync` and after a store error, to a reader that
@@ -14,7 +14,7 @@ section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `a
   actor (`app-projections`' code review 2). Verify: "A change after the write", "A deleted source", "A version that builds beside the served one", "A
   stale result", "A first build", "Another node completes the version", "Another version becomes the served one",
   "Another node writes a failing actor", "An operator removes the projection", "A store error".
-- [ ] 2. **Streams that end, and tests.** Decision 3: a runner stopped by a newer version sends `resync` and ends its
+- [x] 2. **Streams that end, and tests.** Decision 3: a runner stopped by a newer version sends `resync` and ends its
   streams; streams end when the node stops; an empty stream while no runner runs; `TestActors`' scans publish to the
   hub, with the rustdoc on deleted sources. Verify: "A newer version takes over", "No runner", "Hints in a test", "The
   node stops".
