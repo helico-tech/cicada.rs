@@ -175,6 +175,17 @@
       "ContainerRequest": {
         "description": "What one agent container runs: the run's spec and what the policy resolved it into. It is the request of\n[`AgentContainer`], kept in the container actor's state, from which each create builds the container.",
         "properties": {
+          "network": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunNetwork"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run's own network, which the container joins; none for a request saved before 0.37.0, whose container\nkeeps no network."
+          },
           "resolved": {
             "$ref": "#/$defs/Resolved",
             "description": "The policy's answer for it: the image, the mounts, the checkout and the limits."
@@ -671,6 +682,24 @@
         ],
         "type": "object"
       },
+      "RunNetwork": {
+        "description": "The own network of a run, which its agent container joins: `internal` and `isolated`, so it has no route out and\ncannot reach the Docker host, with the label [`RUN_LABEL`] set to the run's address.",
+        "properties": {
+          "name": {
+            "description": "The network's name: the run's container's name with `-net`, so no two runs share one.",
+            "type": "string"
+          },
+          "run": {
+            "description": "The run's address, the value of its label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "run"
+        ],
+        "type": "object"
+      },
       "RunSpec": {
         "additionalProperties": false,
         "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
@@ -902,5 +931,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 3
+  "version": 4
 }

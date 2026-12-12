@@ -1,5 +1,6 @@
 //! The agent run of the agent sandbox (ADR 0097): its spec, the check of that spec, and the run itself, a flow that runs
-//! one agent container on no network and answers once. The only library crate that depends on `cicada-containers`.
+//! one agent container on a network of its own, with no route out, and answers once. The only library crate that
+//! depends on `cicada-containers`.
 //!
 //! - [`RunSpec`]: the fixed spec of one run, plain camelCase JSON an author writes: the harness, the image and mounts
 //!   by their catalog names, the prompt, the instructions, skills and inputs as text, the Git checkout, the limits and
@@ -10,9 +11,9 @@
 //!   authors.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
 //!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
-//!   ([`AgentContainer`]) as its child on no network, and answers once with a [`RunEnd`]. [`AgentRuns`] gives a host
-//!   both actor types, the archiver of their containers' logs, and a reader of a run's [`Transcript`] (ADR 0103),
-//!   also as Server-Sent Events from a router the host merges.
+//!   ([`AgentContainer`]) as its child on its own internal, isolated network ([`RunNetwork`]), and answers once with a
+//!   [`RunEnd`]. [`AgentRuns`] gives a host both actor types, the archiver of their containers' logs, and a reader of
+//!   a run's [`Transcript`] (ADR 0103), also as Server-Sent Events from a router the host merges.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -44,7 +45,7 @@ mod spec;
 mod transcript;
 
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
-pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT};
+pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,

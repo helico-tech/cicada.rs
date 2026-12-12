@@ -1134,5 +1134,5 @@
     "type": "object"
   },
   "type": "test.agent-run",
-  "version": 3
+  "version": 4
 }

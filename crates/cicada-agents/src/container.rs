@@ -1,4 +1,5 @@
-//! The agent container: a container job whose actors each run one agent container on no network, [`AgentContainer`].
+//! The agent container: a container job whose actors each run one agent container on its run's own network,
+//! [`AgentContainer`].
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -7,8 +8,8 @@ use std::time::Duration;
 
 use cicada::prelude::JsonSchema;
 use cicada_containers::{
-    ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, Mount, MountKind as ContainerMountKind, Networking,
-    Outputs, PullPolicy,
+    ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, Mount, MountKind as ContainerMountKind,
+    NetworkAttachment, NetworkSpec, Networking, Outputs, PullPolicy,
 };
 use cicada_sandbox::{HarnessSpec as SandboxHarness, RunFile};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,13 @@ pub const PIDS_LIMIT: u64 = 512;
 
 /// The longest turn of an agent container's actor: 35 minutes, for the pull of a large image in its create step.
 pub const CONTAINER_MAX_TURN: Duration = Duration::from_secs(35 * 60);
+
+/// The label of a run's network, set to the run's address, by which an operator finds and prunes one left behind:
+/// `docker network prune --filter label=cicada.agent-run`.
+pub const RUN_LABEL: &str = "cicada.agent-run";
+
+/// The name of an agent container on its run's network.
+const AGENT_ALIAS: &str = "agent";
 
 /// The most entries of an agent container's `/out` that its copy keeps.
 const OUTPUT_FILES: u32 = 1000;
@@ -44,12 +52,35 @@ pub struct ContainerRequest {
     pub spec: RunSpec,
     /// The policy's answer for it: the image, the mounts, the checkout and the limits.
     pub resolved: Resolved,
+    /// The run's own network, which the container joins; none for a request saved before 0.37.0, whose container
+    /// keeps no network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<RunNetwork>,
 }
 
 impl ContainerRequest {
-    /// The container of `spec`, resolved as `resolved`.
+    /// The container of `spec`, resolved as `resolved`, on no network.
     pub fn new(spec: RunSpec, resolved: Resolved) -> Self {
-        ContainerRequest { spec, resolved }
+        ContainerRequest { spec, resolved, network: None }
+    }
+}
+
+/// The own network of a run, which its agent container joins: `internal` and `isolated`, so it has no route out and
+/// cannot reach the Docker host, with the label [`RUN_LABEL`] set to the run's address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunNetwork {
+    /// The network's name: the run's container's name with `-net`, so no two runs share one.
+    pub name: String,
+    /// The run's address, the value of its label.
+    pub run: String,
+}
+
+impl RunNetwork {
+    /// The network `name` of the run at the address `run`.
+    pub fn new(name: impl Into<String>, run: impl Into<String>) -> Self {
+        RunNetwork { name: name.into(), run: run.into() }
     }
 }
 
@@ -57,7 +88,10 @@ impl ContainerRequest {
 /// a child of its run, built from a [`ContainerRequest`]. A host gets its actor type from
 /// [`AgentRuns::containers`](crate::AgentRuns::containers).
 ///
-/// The container has the resolved image, pulled as the policy says, under its runtime when it names one; no network;
+/// The container has the resolved image, pulled as the policy says, under its runtime when it names one; its run's own
+/// network ([`RunNetwork`]) and no other, named `agent` there: the job's [`networks`](ContainerJob::networks), which
+/// the container actor ensures before the create and removes after the container, so agent runs need Docker 28 (an
+/// older one ends the container `notStarted` with Docker's message); no network for a request saved without one;
 /// each mount read-only at its target, whatever its `readOnly` says, and a `bind` mount whose source is not an absolute
 /// path refused, so the container ends `failed` as `notStarted`; the limits' CPU and memory, and their time as its
 /// timeout; all capabilities dropped, `no_new_privileges`, at most [`PIDS_LIMIT`] processes, and no init process, as
@@ -111,7 +145,14 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
             Pull::Always => PullPolicy::Always,
         };
         spec.runtime.clone_from(&resolved.image.runtime);
-        spec.network = Networking::None;
+        spec.network = match &request.network {
+            Some(network) => {
+                let mut attachment = NetworkAttachment::new(&network.name);
+                attachment.aliases.push(AGENT_ALIAS.to_owned());
+                Networking::Attach(vec![attachment])
+            }
+            None => Networking::None,
+        };
         for mount in &resolved.mounts {
             let kind = match mount.kind {
                 MountKind::Volume => ContainerMountKind::Volume,
@@ -134,6 +175,15 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         spec.pids_limit = Some(PIDS_LIMIT);
         spec.init = false;
         Ok(spec)
+    }
+
+    fn networks(&self, request: &ContainerRequest) -> Vec<NetworkSpec> {
+        let Some(network) = &request.network else { return Vec::new() };
+        let mut spec = NetworkSpec::new(&network.name);
+        spec.internal = true;
+        spec.isolated = true;
+        spec.labels.insert(RUN_LABEL.to_owned(), network.run.clone());
+        vec![spec]
     }
 
     fn timeout(&self, request: &ContainerRequest, _settings: Option<Duration>) -> Option<Duration> {

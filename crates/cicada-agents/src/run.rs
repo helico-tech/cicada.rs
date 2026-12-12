@@ -20,7 +20,7 @@ use cicada_containers::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
-use crate::container::{AgentContainer, ContainerRequest};
+use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
@@ -31,8 +31,9 @@ use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, Tran
 /// the container's request. Both types' version is the host's [`Runs::VERSION`] plus this number, which Cicada raises in
 /// the release that changes that part, as it raises `FLOW_VERSION` for flows; both only grow, so the sum does. 0 since
 /// the run exists (0.36.0); 1 since 0.36.1, which added the image's [`runtime`](crate::ResolvedImage::runtime) to the
-/// resolved run; 2 since 0.36.3, which added the spec's [`changes`](RunSpec::changes) and [`RunEnd::changes`].
-pub const AGENTS_VERSION: u32 = 2;
+/// resolved run; 2 since 0.36.3, which added the spec's [`changes`](RunSpec::changes) and [`RunEnd::changes`]; 3 since
+/// 0.37.0, which added the container request's [`network`](ContainerRequest::network).
+pub const AGENTS_VERSION: u32 = 3;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -106,6 +107,13 @@ struct Pools {
 ///
 /// The containers' logs go into the output store without the `delta` events, through the container actor and the
 /// archiver alike: each other stdout line, and each stderr line, is kept as it came.
+///
+/// **Docker 28.** Each run's container joins a network of the run's own, `internal` and `isolated`
+/// ([`RunNetwork`](crate::RunNetwork)), so agent runs need Docker 28 or later; the container runtime alone needs 25.
+/// On an older Docker a run ends `notStarted` with Docker's message. Each running run holds one bridge network, so
+/// Docker's default address pools, about 30 networks, bound the runs one daemon runs at once, unless the operator
+/// widens them (`default-address-pools` in `daemon.json`); a run past them ends `notStarted` too. A network left
+/// behind carries the label [`RUN_LABEL`](crate::RUN_LABEL): `docker network prune --filter label=cicada.agent-run`.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -358,10 +366,10 @@ impl<R: Runs> AgentRuns<R> {
 /// the answer: a refusal answers `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a
 /// retry, as the caller retries a run. With pools, `permit` and `place` take a permit and a place; one not granted
 /// answers `notStarted` (`pool`). `start` creates the container as the run's child, pinned to the place's node when
-/// there is one, and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers
-/// `failed` (`noEnd`). `read` reads `/out/end.json` and `/out/result.json` from the output store and decides the
-/// outcome. Then `remove` removes the container, the place and the permit are given back, and the run answers. It never
-/// retries.
+/// there is one, on the run's own network, named after the container with `-net`; and `end` waits for its end, at
+/// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). `read` reads `/out/end.json` and
+/// `/out/result.json` from the output store and decides the outcome. Then `remove` removes the container and its
+/// network, the place and the permit are given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container when the start was sent and its
 /// end had not come, waits for that end as long as the main wait does, so the pools are held while the container runs,
@@ -504,13 +512,16 @@ impl<R: Runs> Flow for AgentRun<R> {
         let container = Self::container(&setup);
         let deadline = end_deadline(&resolved.limits);
         let runtime = resolved.image.runtime.clone();
-        let initial = ContainerState::new(ContainerRequest::new(request.spec.clone(), resolved));
+        // The container's name, also the key of its outputs; its network is named after it, so no two runs share one.
+        let outputs = format!("{}{}", self.prefix, setup.container);
+        let mut container_request = ContainerRequest::new(request.spec.clone(), resolved);
+        container_request.network = Some(RunNetwork::new(format!("{outputs}-net"), step.address().as_str()));
+        let initial = ContainerState::new(container_request);
         let mut target = Target::child(&container, &initial);
         if let Some(node) = node {
             target = target.pinned_to(node);
         }
         let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
-        let outputs = format!("{}{}", self.prefix, setup.container);
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {

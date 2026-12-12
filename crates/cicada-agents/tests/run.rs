@@ -17,12 +17,13 @@ use cicada_actors::{
 };
 use cicada_agents::{
     AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, EndReason, PatchState,
-    PolicyError, Resolved, RunEnd, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
+    PolicyError, RUN_LABEL, Resolved, RunEnd, RunNetwork, RunOutcome, RunPolicy, RunRequest, RunSpec, Runs,
 };
 use cicada_containers::{
-    Call, Container, ContainerActor, ContainerRuntime, ContainerSettings, ContainerState, ContainerStatus, CopyFile,
-    CopyLimits, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind, Networking, OutputError,
-    OutputErrorKind, OutputStore, Phase, PullPolicy, StoredFile, StoredLine,
+    Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerState,
+    ContainerStatus, CopyFile, CopyLimits, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore, MountKind,
+    NetworkAttachment, Networking, OutputError, OutputErrorKind, OutputStore, Phase, PullPolicy, StoredFile,
+    StoredLine,
 };
 use cicada_sandbox::{HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -252,7 +253,10 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
         panic!("{calls:?}")
     };
     assert_eq!((created.name.as_str(), created.image.as_str()), (name.as_str(), "registry.example.com/agents/node:1"));
-    assert_eq!((created.pull, &created.network), (PullPolicy::Never, &Networking::None));
+    assert_eq!(created.pull, PullPolicy::Never);
+    let mut attachment = NetworkAttachment::new(format!("{name}-net"));
+    attachment.aliases.push("agent".into());
+    assert_eq!(created.network, Networking::Attach(vec![attachment]), "its run's network and no other");
     let mounts: Vec<_> =
         created.mounts.iter().map(|m| (m.kind, m.source.as_str(), m.target.as_str(), m.read_only)).collect();
     assert_eq!(mounts, [(MountKind::Volume, "factory-mirror", "/mnt/mirror", true)]);
@@ -292,10 +296,74 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     assert_eq!(files[4].contents, br#"{"id": 7}"#);
 
     let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    let run_address = run("r1").address().unwrap();
+    assert_eq!(job.request.network, Some(RunNetwork::new(format!("{name}-net"), run_address.as_str())));
     let parent = test.system().get_actor(&container(&test, "r1").await.address().unwrap()).await.unwrap().unwrap();
     assert_eq!(parent.parent, Some(run("r1").address().unwrap()), "a child of the run");
     assert_eq!(job.deadline, Some(cicada::time::add(test.now(), secs(3600)).unwrap()), "the time limit");
     assert_eq!(state(&test, "r1").await.status, FlowStatus::Running);
+}
+
+/// Scenario: The container's spec: its job's network is internal and isolated, labelled with the run's address, and
+/// ensured before the create.
+#[tokio::test(start_paused = true)]
+async fn the_runs_network_is_internal_isolated_labelled_and_ensured_before_the_create() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+    let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
+    let networks = Job::new().networks(&job.request);
+    assert_eq!(networks.len(), 1);
+    let network = &networks[0];
+    assert_eq!((network.name.clone(), network.internal, network.isolated), (format!("{name}-net"), true, true));
+    let run_address = run("r1").address().unwrap();
+    assert_eq!(network.labels, [(RUN_LABEL.to_owned(), run_address.as_str().to_owned())].into());
+    assert_eq!(RUN_LABEL, "cicada.agent-run");
+
+    let calls = fake.calls();
+    let ensured = calls.iter().position(|call| matches!(call, Call::EnsureNetwork(n) if n == network));
+    let created = calls.iter().position(|call| matches!(call, Call::Create(_)));
+    assert!(ensured.unwrap() < created.unwrap(), "{calls:?}");
+    assert!(fake.inspect_network(&network.name).await.unwrap().is_some());
+
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0)]).await;
+    assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+    assert_eq!(fake.inspect_network(&network.name).await.unwrap(), None, "removed with the container");
+}
+
+/// Scenario: A run saved before the upgrade: a container request without a network keeps no network, and no network
+/// is ensured or removed.
+#[tokio::test(start_paused = true)]
+async fn a_request_saved_without_a_network_keeps_none() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let saved = spec(json!({}));
+    let resolved = catalog().resolve(&saved, &author()).unwrap();
+    let mut request = serde_json::to_value(ContainerRequest::new(saved, resolved)).unwrap();
+    assert_eq!(request.as_object_mut().unwrap().remove("network"), None, "as 0.36 saved it");
+    let request: ContainerRequest = serde_json::from_value(request).unwrap();
+    assert_eq!(request.network, None);
+    assert!(Job::new().networks(&request).is_empty());
+
+    let job = Container::<Job>::named("old");
+    test.create(&job, &ContainerState::new(request)).await;
+    let to = ActorAddress::parse("nobody.home/x").unwrap();
+    test.send(&job, ContainerMsg::Start { to, message_type: "Ended".into(), progress_type: None }).await;
+    test.run_until_idle().await;
+    fake.exit_with("agent-old", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(secs(30)).await;
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+
+    let calls = fake.calls();
+    let Some(Call::Create(created)) = calls.iter().find(|call| matches!(call, Call::Create(_))) else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(created.network, Networking::None);
+    assert!(!calls.iter().any(|call| matches!(call, Call::EnsureNetwork(_) | Call::RemoveNetwork(_))), "{calls:?}");
+    let state: ContainerState<ContainerRequest> = test.state(&job).await;
+    assert_eq!(state.phase, Phase::Removed);
 }
 
 /// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it.
@@ -747,10 +815,10 @@ impl Runs for RaisedRuns {
 fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 2);
-    assert_eq!((flow.version(), job.version()), (3, 3));
+    assert_eq!(AGENTS_VERSION, 3);
+    assert_eq!((flow.version(), job.version()), (4, 4));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version()), (4, 4));
+    assert_eq!((raised.version(), raised_job.version()), (5, 5));
     cicada_test::assert_contracts_match(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"), &[flow, job]);
 }
