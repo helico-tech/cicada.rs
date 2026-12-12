@@ -831,7 +831,8 @@ async fn a_database_of_schema_version_12_is_opened_and_its_types_are_at_version_
 async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection_rows() {
     let db = Db::at_version(13).await;
     db.exec(
-        "INSERT INTO actors (address, type, state, version, epoch, created_at) VALUES ('notes/a', 'notes', '{}', 2, 1, 7)",
+        "INSERT INTO actors (address, type, state, version, epoch, created_at) \
+         VALUES ('notes/a', 'notes', '{}', 2, 1, 7)",
         &[],
     )
     .await

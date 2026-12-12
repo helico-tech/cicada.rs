@@ -501,12 +501,12 @@ fn held_lease<'a>(s: &'a mut State, address: &ActorAddress, epoch: i64) -> Optio
     s.actors.get_mut(address.as_str()).filter(|r| r.epoch == epoch && r.lease_owner.is_some())
 }
 
-/// True when `types` gives `name` the hash it is registered with (ADR 0100).
 /// Whether a version of projection `name` above `version` is complete.
 fn superseded(s: &State, name: &str, version: u32) -> bool {
     s.projections.iter().any(|((n, v), complete)| n == name && *v > version && *complete)
 }
 
+/// True when `types` gives `name` the hash it is registered with (ADR 0100).
 fn admitted(s: &State, types: &BTreeMap<TypeName, String>, name: &TypeName) -> bool {
     types.get(name).is_some_and(|hash| s.types.get(name.as_str()).is_some_and(|d| &d.contract_hash == hash))
 }

@@ -134,9 +134,10 @@ pub(crate) fn check_version(version: u32) -> StoreResult<()> {
     Ok(())
 }
 
-/// Checks the rows of one source actor: at most 10,000 with unique keys of 1 to 256 bytes without NUL, each of at
-/// most 64 KiB of canonical JSON nested at most [`MAX_DEPTH`](limits::MAX_DEPTH) without NUL, and at most 16 MiB
-/// together; at most 8 filter fields per row, each a [`check_filter`] field with a string value.
+/// Checks the rows of one source actor: at most 10,000 with unique keys of 1 to 256 bytes without NUL, each of at most
+/// 64 KiB of canonical JSON nested at most [`MAX_DEPTH`](limits::MAX_DEPTH) without NUL, and at most 16 MiB together,
+/// their keys and filter fields counted; at most 8 filter fields per row, each a [`check_filter`] field with a string
+/// value.
 pub(crate) fn check_rows(rows: &[ProjectionRow]) -> StoreResult<()> {
     let invalid = |text: String| Err(StoreError::Invalid(text));
     if rows.len() > MAX_ROWS {
@@ -169,7 +170,7 @@ pub(crate) fn check_rows(rows: &[ProjectionRow]) -> StoreResult<()> {
         if bytes > MAX_ROW_BYTES {
             return invalid(format!("Row '{key}' is {bytes} bytes of JSON, more than {MAX_ROW_BYTES}"));
         }
-        total += bytes + key.len();
+        total += bytes + key.len() + canonical_json(&Value::Object(row.filters.clone())).len();
         if total > MAX_SOURCE_BYTES {
             return invalid(format!("The rows of one actor are more than {MAX_SOURCE_BYTES} bytes"));
         }
@@ -273,6 +274,15 @@ mod tests {
         let big = json!("x".repeat(60 * 1024));
         let rows: Vec<_> = (0..300).map(|i| ProjectionRow { row: big.clone(), ..row(&i.to_string()) }).collect();
         refused(check_rows(&rows), "more than 16777216 bytes");
+        // 10,000 rows of 800 bytes are 8 MB; with 8 filter fields of 256 bytes each they pass 16 MiB.
+        let row_of = |i: usize, filters: Map<String, Value>| ProjectionRow {
+            row: json!("x".repeat(800)),
+            filters,
+            ..row(&i.to_string())
+        };
+        let full: Map<String, Value> = (0..8).map(|f| (format!("f{f}"), json!("v".repeat(256)))).collect();
+        check_rows(&(0..10_000).map(|i| row_of(i, Map::new())).collect::<Vec<_>>()).unwrap();
+        refused(check_rows(&(0..10_000).map(|i| row_of(i, full.clone())).collect::<Vec<_>>()), "more than 16777216");
     }
 
     #[test]

@@ -291,6 +291,7 @@ impl PostgresStore {
             changes: ChangeCollector::default(),
             retention: self.retention,
             lock_seed: self.lock_seed,
+            stripes: BTreeSet::new(),
             open: true,
         };
         let begin = if read_only {
@@ -449,6 +450,8 @@ struct Tx {
     retention: Duration,
     /// The store's [`PostgresStore::lock_seed`].
     lock_seed: u64,
+    /// The stripes of sources whose advisory lock this transaction holds ([`source_stripe`]).
+    stripes: BTreeSet<u64>,
     /// A transaction is open on `c` that was neither committed nor rolled back yet.
     open: bool,
 }
@@ -466,23 +469,43 @@ impl Tx {
         Ok(now)
     }
 
-    /// Takes the transaction's advisory lock on `value` of `kind` (ADR 0102): shared or exclusive.
-    async fn lock_projection(&mut self, kind: LockKind, value: &str, shared: bool) -> Result<(), TxError> {
+    /// Takes the transaction's advisory lock on the projection `name` (ADR 0102): shared or exclusive.
+    async fn lock_name(&mut self, name: &str, shared: bool) -> Result<(), TxError> {
         let sql = if shared { "SELECT pg_advisory_xact_lock_shared($1)" } else { "SELECT pg_advisory_xact_lock($1)" };
-        sqlx::query(sql).bind(projection_lock(self.lock_seed, kind, value)).execute(&mut *self.c).await?;
+        sqlx::query(sql).bind(projection_lock(self.lock_seed, LockKind::Name, name)).execute(&mut *self.c).await?;
         Ok(())
     }
 
-    /// Removes the projection data of the actors at `sources` (ADR 0102): takes each source's exclusive advisory lock,
-    /// in the order given, so a write of its rows in progress ends first or sees the removal; then deletes their rows
-    /// and then their handled snapshots, the order of a completion.
+    /// Takes the exclusive advisory locks of the stripes of `sources` that the transaction does not hold yet, in
+    /// ascending order, in one statement: at most [`STRIPES`] locks, however many the sources (ADR 0102). A transaction
+    /// that removes actors in several steps takes the stripes of all of them first, so it never takes a lower stripe
+    /// after a higher one.
+    async fn lock_sources<S: AsRef<str>>(&mut self, sources: &[S]) -> Result<(), TxError> {
+        let stripes: BTreeSet<u64> = sources.iter().map(|s| source_stripe(s.as_ref())).collect();
+        let keys: Vec<i64> = stripes
+            .iter()
+            .filter(|stripe| !self.stripes.contains(stripe))
+            .map(|stripe| projection_lock(self.lock_seed, LockKind::Source, &stripe.to_string()))
+            .collect();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(k) FROM unnest($1::bigint[]) WITH ORDINALITY AS t(k, n) ORDER BY n")
+            .bind(&keys)
+            .execute(&mut *self.c)
+            .await?;
+        self.stripes.extend(stripes);
+        Ok(())
+    }
+
+    /// Removes the projection data of the actors at `sources` (ADR 0102): takes their stripes' exclusive advisory
+    /// locks, so a write of their rows in progress ends first or sees the removal; then deletes their rows and then
+    /// their handled snapshots, the order of a completion.
     async fn remove_projection_data(&mut self, sources: &[String]) -> Result<(), TxError> {
         if sources.is_empty() {
             return Ok(());
         }
-        for source in sources {
-            self.lock_projection(LockKind::Source, source, false).await?;
-        }
+        self.lock_sources(sources).await?;
         sqlx::query("DELETE FROM projection_rows WHERE source = ANY ($1)").bind(sources).execute(&mut *self.c).await?;
         sqlx::query("DELETE FROM projection_sources WHERE source = ANY ($1)")
             .bind(sources)
@@ -513,7 +536,16 @@ impl Tx {
     }
 }
 
-/// What an advisory lock of projections is on: a projection's name, or a source actor's address.
+/// How many advisory locks the sources of projections share: a source's lock is that of its stripe, so a removal of
+/// any number of actors takes at most this many (ADR 0102).
+const STRIPES: u64 = 256;
+
+/// The stripe of the source actor at `source`: the FNV-1a hash of its address modulo [`STRIPES`]. It must not change.
+fn source_stripe(source: &str) -> u64 {
+    fnv64(0xcbf2_9ce4_8422_2325, source.as_bytes()) % STRIPES
+}
+
+/// What an advisory lock of projections is on: a projection's name, or a stripe of source actors (its number).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LockKind {
     Name,
@@ -2187,8 +2219,8 @@ impl Backend for PostgresStore {
         transaction!(self, false, |tx| -> ReplaceResult {
             // The name's shared lock, then the source's exclusive one, always in this order (ADR 0102). The actor's
             // row is not locked: claims skip locked rows, and a commit would wait for this write.
-            tx.lock_projection(LockKind::Name, name, true).await?;
-            tx.lock_projection(LockKind::Source, source.as_str(), false).await?;
+            tx.lock_name(name, true).await?;
+            tx.lock_sources(&[source.as_str()]).await?;
             if projection_superseded(tx, name, version).await? {
                 return commit(ReplaceResult::Superseded);
             }
@@ -2232,7 +2264,8 @@ impl Backend for PostgresStore {
                 "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (name, version, source)
-                 DO UPDATE SET source_created_at = excluded.source_created_at, source_version = excluded.source_version",
+                 DO UPDATE SET source_created_at = excluded.source_created_at,
+                     source_version = excluded.source_version",
             )
             .bind(name)
             .bind(v)
@@ -2307,7 +2340,7 @@ impl Backend for PostgresStore {
 
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
         transaction!(self, false, |tx| -> CompleteResult {
-            tx.lock_projection(LockKind::Name, name, false).await?;
+            tx.lock_name(name, false).await?;
             if projection_superseded(tx, name, version).await? {
                 return commit(CompleteResult::Superseded);
             }
@@ -2371,24 +2404,31 @@ impl Backend for PostgresStore {
         let wanted = serde_json::to_value(filters).expect("a map of strings is JSON");
         // One statement: the version's record and its rows are of one snapshot. A version without a record gives no
         // row at all; one with a record and no matching rows gives one row of nulls.
-        let sql = if descending {
-            "SELECT r.source, r.key, r.ord, r.row FROM projections p
-             LEFT JOIN LATERAL (
-                 SELECT source, key, ord, row FROM projection_rows
-                 WHERE name = $1 AND version = $2 AND filters @> $3::jsonb
-                     AND ($4::bigint IS NULL OR (ord, source, key) < ($4, $5, $6))
-                 ORDER BY ord DESC, source DESC, key DESC LIMIT $7
-             ) r ON true
-             WHERE p.name = $1 AND p.version = $2"
-        } else {
-            "SELECT r.source, r.key, r.ord, r.row FROM projections p
-             LEFT JOIN LATERAL (
-                 SELECT source, key, ord, row FROM projection_rows
-                 WHERE name = $1 AND version = $2 AND filters @> $3::jsonb
-                     AND ($4::bigint IS NULL OR (ord, source, key) > ($4, $5, $6))
-                 ORDER BY ord, source, key LIMIT $7
-             ) r ON true
-             WHERE p.name = $1 AND p.version = $2"
+        // One statement per order and per first or later page: a cursor condition behind `$4 IS NULL OR` is no index
+        // condition under a generic plan, and a later page would filter from the start (code review 1, note 4).
+        macro_rules! read_rows_sql {
+            ($after:literal, $order:literal) => {
+                concat!(
+                    "SELECT r.source, r.key, r.ord, r.row FROM projections p
+                     LEFT JOIN LATERAL (
+                         SELECT source, key, ord, row FROM projection_rows
+                         WHERE name = $1 AND version = $2 AND filters @> $3::jsonb",
+                    $after,
+                    " ORDER BY ",
+                    $order,
+                    " LIMIT $7
+                     ) r ON true
+                     WHERE p.name = $1 AND p.version = $2"
+                )
+            };
+        }
+        let sql = match (descending, after.is_some()) {
+            (false, false) => read_rows_sql!("", "ord, source, key"),
+            (false, true) => read_rows_sql!(" AND (ord, source, key) > ($4, $5, $6)", "ord, source, key"),
+            (true, false) => read_rows_sql!("", "ord DESC, source DESC, key DESC"),
+            (true, true) => {
+                read_rows_sql!(" AND (ord, source, key) < ($4, $5, $6)", "ord DESC, source DESC, key DESC")
+            }
         };
         let wanted = &wanted;
         transaction!(self, true, |tx| -> ReadRows {
@@ -2839,9 +2879,11 @@ impl Backend for PostgresStore {
                 }
             }
             // 3. deletes, and 4. the creates of what they remove. An instance that is removed and created again keeps
-            // its row, which starts a new life: its mailbox is purged, its watches as a watcher and its projection data
-            // go and every column is set as a create sets it. A transaction that waits for the row's lock then finds the new life, where a
-            // deleted row would be skipped while the inserted one is not yet visible to it.
+            // its row, which starts a new life: its mailbox is purged, its watches as a watcher and its projection
+            // data go and every column is set as a create sets it. A transaction that waits for the row's lock then
+            // finds the new life, where a deleted row would be skipped while the inserted one is not yet visible to it.
+            // The stripes of every actor the commit removes, a stop's included, are locked first, in ascending order.
+            tx.lock_sources(&removed).await?;
             let mut again: Vec<&ActorCreate> = Vec::new();
             for create in r.creates.iter().filter(|c| deleted.contains(c.address.as_str())) {
                 if !again.iter().any(|c| c.address == create.address) {
@@ -3042,7 +3084,9 @@ mod tests {
         // Fixed values: other ones would split the locks between node versions.
         let seed = lock_seed("public");
         assert_eq!(projection_lock(seed, LockKind::Name, "orders.list"), -3_680_585_522_247_069_426);
-        assert_eq!(projection_lock(seed, LockKind::Source, "orders/a"), 5_613_409_030_639_584_699);
+        assert_eq!(source_stripe("orders/a"), 136);
+        assert_eq!(projection_lock(seed, LockKind::Source, "136"), 6_721_497_194_331_526_003);
+        assert!((0..10_000).all(|i| source_stripe(&format!("t/{i}")) < STRIPES));
         for value in ["a", "orders/a", ""] {
             assert_eq!(projection_lock(seed, LockKind::Name, value) & 1, 0, "a name's key is even");
             assert_eq!(projection_lock(seed, LockKind::Source, value) & 1, 1, "a source's key is odd");

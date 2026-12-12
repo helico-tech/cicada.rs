@@ -46,19 +46,19 @@ version deletes an actor without its projection data.
   `docs/openapi.json`. Covered by the `the_route_…` tests and `a_client_that_goes_away_frees_its_follow` in
   `tests/transcript.rs`.
 - `cicada`: migration 14 of SQLite and PostgreSQL adds the tables `projections` (each version of a projection and
-  whether it is complete), `projection_sources` (the creation time and version each projection version handled of
-  each source actor) and `projection_rows` (the rows, by source and key, with an `i64` order and string filter
-  fields; on PostgreSQL a GIN index on the filters). The private store trait gains their operations, on every store
-  and checked by the conformance suite: replacing one actor's rows, written only for a snapshot of the actor's current
-  life not older than the last one written and never for a version below a complete one (on PostgreSQL under
-  advisory locks of the projection's name and the source); listing the actors a version is behind on; completing a
-  version, which removes the older ones; listing the versions; and reading rows by filters, in `(order, source, key)`
-  order ascending or descending, in pages. Every removal of an actor (a delete, a stop, a delete and create in one
-  commit) removes its projection data in the same transaction. The store refuses rows beyond their bounds before any
-  backend: a name of 1 to 128 characters by the rule of a type name (`[a-z][a-z0-9._-]*`); keys of 1 to 256 bytes,
-  unique per call; at most 10,000 rows and 16 MiB per actor, 64 KiB per row; at most 8 string filter fields per row,
-  named `[a-zA-Z][a-zA-Z0-9_]*` (so `endedAt` is one).
-  Rolling upgrade: every node runs schema 14 before any node declares a projection.
+  whether it is complete), `projection_sources` (the creation time and version each projection version handled of each
+  source actor) and `projection_rows` (the rows, by source and key, with an `i64` order and string filter fields; on
+  PostgreSQL a GIN index on the filters). The private store trait gains their operations, on every store and checked by
+  the conformance suite: replacing one actor's rows, written only for a snapshot of the actor's current life not older
+  than the last one written and never for a version below a complete one (on PostgreSQL under advisory locks of the
+  projection's name and of one of 256 stripes of sources, so a removal of any number of actors takes at most 256);
+  listing the actors a version is behind on; completing a version, which removes the older ones; listing the versions;
+  and reading rows by filters, in `(order, source, key)` order ascending or descending, in pages. Every removal of an
+  actor (a delete, a stop, a delete and create in one commit) removes its projection data in the same transaction. The
+  store refuses rows beyond their bounds before any backend: a name of 1 to 128 characters by the rule of a type name
+  (`[a-z][a-z0-9._-]*`); keys of 1 to 256 bytes, unique per call; at most 10,000 rows and 16 MiB per actor (filter
+  fields counted), 64 KiB per row; at most 8 string filter fields per row, named `[a-zA-Z][a-zA-Z0-9_]*` (so `endedAt`
+  is one). Rolling upgrade: every node runs schema 14 before any node declares a projection.
 
 ## 0.36.2 — 2026-12-12
 

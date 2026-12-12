@@ -208,8 +208,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// the whole tree. Any lease is voided, and every epoch issued after a re-create is greater than all earlier ones
     /// for this URI. The walk visits each instance once, so it ends on parent links that form a cycle. The removed
     /// instances' watches as watchers go, and the watchers of each removed instance get a `Stopped` (cause `deleted`
-    /// for the instance, `parent` for a descendant, no `by` and no `causedBy`), named after `event`. The projection data
-    /// of every removed instance (its rows and handled snapshots in every projection version, ADR 0102) goes with it.
+    /// for the instance, `parent` for a descendant, no `by` and no `causedBy`), named after `event`. The projection
+    /// data of every removed instance (its rows and handled snapshots in every projection version, ADR 0102) goes with
+    /// it.
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult>;
 
     // ---- watches ----
@@ -394,10 +395,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// [`Self::delete`]), and nothing to an instance that is absent when it is applied. A purge leaves the message
     /// being handled: of this instance, the turn's own. A delete removes the instance, its descendants and their
     /// mailboxes, every message ending `purged`, and voids their leases, so a turn running on one of them commits
-    /// nothing. Every removal of an instance, by a delete or a stop, also removes its projection data (ADR 0102), and so
-    /// does a delete and create of one address in one commit. Deletes come before creates, so a delete and a create of one address restart it; an address that is
-    /// absent then is only created, and nothing is removed. Creates come before the other effects, so a new instance
-    /// can be paused or purged and sent to in one commit.
+    /// nothing. Every removal of an instance, by a delete or a stop, also removes its projection data (ADR 0102), and
+    /// so does a delete and create of one address in one commit. Deletes come before creates, so a delete and a create
+    /// of one address restart it; an address that is absent then is only created, and nothing is removed. Creates come
+    /// before the other effects, so a new instance can be paused or purged and sent to in one commit.
     ///
     /// An outcome `failed` writes a `Failed` for the watchers of the message's failure (no `causedBy`), unless the
     /// message is a notification; a rescheduled, done or cancelled message writes none. A stop and a delete write a
@@ -422,14 +423,15 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
     /// they were made from a snapshot of the actor's current life not older than the last one written:
-    /// [`ReplaceResult::Superseded`] when a higher version of `name` is complete, [`ReplaceResult::Gone`] when the actor
-    /// is absent, [`ReplaceResult::Stale`] when its creation time is not `created_at`, when `version_of_source` is
-    /// above its version, or below the version handled for that life; nothing is written then. Otherwise records the
+    /// [`ReplaceResult::Superseded`] when a higher version of `name` is complete, [`ReplaceResult::Gone`] when the
+    /// actor is absent, [`ReplaceResult::Stale`] when its creation time is not `created_at`, when `version_of_source`
+    /// is above its version, or below the version handled for that life; nothing is written then. Otherwise records the
     /// version (incomplete) when it is new, records `created_at` and `version_of_source` as handled for the actor, and
-    /// puts `rows` in place of its earlier ones. A result of an older snapshot of the current life is written, so a busy
-    /// actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On PostgreSQL the transaction first takes the name's shared advisory lock,
-    /// then the source's exclusive one, so writes of one source go one at a time and none overlaps a completion or the
-    /// actor's delete. The bounds were checked by the caller ([`projection::check_rows`]).
+    /// puts `rows` in place of its earlier ones. A result of an older snapshot of the current life is written, so a
+    /// busy actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On PostgreSQL
+    /// the transaction first takes the name's shared advisory lock, then the exclusive one of the source's stripe (one
+    /// of 256), so writes of one source go one at a time and none overlaps a completion or the actor's delete. The
+    /// bounds were checked by the caller ([`projection::check_rows`]).
     #[cfg_attr(not(test), allow(dead_code))]
     async fn replace_rows(
         &self,

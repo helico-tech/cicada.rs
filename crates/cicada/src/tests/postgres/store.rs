@@ -418,3 +418,44 @@ async fn a_store_that_is_open_keeps_working_when_a_column_is_added_to_every_tabl
     operations(&*store, "2").await;
     db.cleanup().await;
 }
+
+/// A delete of a tree of 40,000 actors takes the advisory locks of at most 256 stripes of sources (ADR 0102), so it
+/// succeeds where one lock per actor runs PostgreSQL's shared lock table out of memory (`53200`, `out of shared
+/// memory`) on a default server (100 connections; it failed there before the stripes). The compose database's 500
+/// connections hold more locks, so there it is a test of the delete only. It removes the projection data of its actors.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
+    use crate::store::MessageId;
+    use crate::store::projection::{ProjectionRow, ReplaceResult};
+
+    let db = test_db!("tree");
+    let store = db.open().await;
+    let root = addr("pg/root");
+    store.register(crate::tests::conformance::type_def(root.type_name(), "test")).await.unwrap();
+    store.create(&root, json!({}), None).await.unwrap();
+    db.sql(&format!(
+        "INSERT INTO \"{}\".actors (address, type, state, created_at, parent)
+         SELECT 'pg/c' || g, 'pg', '{{}}', now(), 'pg/root' FROM generate_series(1, 40000) AS g",
+        db.schema
+    ))
+    .await;
+    let child = addr("pg/c7");
+    let created_at = store.get(&child).await.unwrap().expect("inserted").created_at;
+    let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
+    let replaced = store.replace_rows("pg.list", 1, &child, created_at, 0, vec![row]).await.unwrap();
+    assert_eq!(replaced, ReplaceResult::Replaced);
+
+    let deleted = store.delete(&root, &MessageId::new("delete-root").unwrap()).await;
+    assert!(matches!(deleted, Ok(crate::store::DeleteResult::Deleted { .. })), "{deleted:?}");
+    let mut c = db.connect().await;
+    let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (SELECT count(*) FROM \"{0}\".actors) + (SELECT count(*) FROM \"{0}\".projection_rows)
+             + (SELECT count(*) FROM \"{0}\".projection_sources)",
+        db.schema
+    )))
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "the actors and their projection data are gone");
+    db.cleanup().await;
+}

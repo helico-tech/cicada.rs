@@ -13,35 +13,35 @@
 //! Migrations are additive so that nodes of the previous version keep working during a rolling deploy, with five
 //! exceptions, after which every old node is stopped before the first new one starts: migration 2 makes `actors.state`
 //! required, so a node of version 1 that writes an actor without a state fails; migration 3 removes every registration
-//! and rewrites `%3A` to `:` in addresses, and the contracts that nodes register again are not those of version 2
-//! (ADR 0021); migration 4 adds `actors.parent`, and a node of version 3 that keeps running deletes or stops a parent
-//! without its children, which then stay behind (ADR 0019); migration 5 adds the watches and the mark on a message,
-//! and a node of version 4 that keeps running writes no notification for a message that fails there and leaves the
-//! watches of an actor it removes behind (ADR 0023); migration 6 adds the count of lost claims, and a node of version
-//! 5 that keeps running counts no lost claim, and its statements that read with `*` fail on the changed table, as a
-//! prepared statement must not change its result type (ADR 0025). A node of the previous version that opens the
-//! migrated database refuses it. From version 6 on the store names the columns it reads, so a later migration that
-//! only adds a column with a default can be additive again. Migration 7 is: it adds the nullable details of a node
-//! (ADR 0048), a node of version 6 that keeps running writes its row without them and leaves another writer's details
-//! in place, and it cannot open the migrated database, so it cannot restart. Migration 8 adds the pin of an actor
-//! (ADR 0052) and is not safe with old nodes: a node of version 7 that keeps running claims pinned actors whatever their
-//! pin, so every old node is stopped before the migration. Migration 9 is additive: it adds the table of workers
-//! (ADR 0084), which a node of version 8 never reads or writes. Migration 10 is additive: it adds the nullable time of
-//! an actor's last turn (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without
-//! setting it, so its turns leave the time as it was, and it cannot open the migrated database. Its restart of an actor
-//! in one commit resets the row in place without this column, so that new life keeps the old life's time. Migration 11
-//! is additive: it adds the labels of an actor (ADR 0098); a node of version 10 that keeps running inserts actors without
-//! labels, so a child it creates inherits none, and it cannot open the migrated database. Its restart of an actor in one
-//! commit resets the row in place without this column, so that new life keeps the old life's labels. Migration 12 is
-//! additive: it adds a GIN index on the labels of an actor, for the listings that filter by labels; a node of version
-//! 11 that keeps running never uses it, and it cannot open the migrated database. `CREATE INDEX` runs inside the
-//! migration's transaction, not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the
-//! table. Migration 13 is additive: it adds the version and the base version of a type (ADR 0100), 1 and 0 for every
-//! registered type; a node of version 12 that keeps running registers and claims as before, as it does not check the
-//! registered hash in its claims, and it cannot open the migrated database. Migration 14 is additive: it adds the tables
-//! of projections (ADR 0102), which a node of version 13 never reads or writes; but it deletes an actor without its
-//! projection data, whose rows then stay until a higher version of the projection completes, so every node runs schema
-//! 14 before any node declares a projection. Start the new nodes before stopping the old ones.
+//! and rewrites `%3A` to `:` in addresses, and the contracts that nodes register again are not those of version 2 (ADR
+//! 0021); migration 4 adds `actors.parent`, and a node of version 3 that keeps running deletes or stops a parent
+//! without its children, which then stay behind (ADR 0019); migration 5 adds the watches and the mark on a message, and
+//! a node of version 4 that keeps running writes no notification for a message that fails there and leaves the watches
+//! of an actor it removes behind (ADR 0023); migration 6 adds the count of lost claims, and a node of version 5 that
+//! keeps running counts no lost claim, and its statements that read with `*` fail on the changed table, as a prepared
+//! statement must not change its result type (ADR 0025). A node of the previous version that opens the migrated
+//! database refuses it. From version 6 on the store names the columns it reads, so a later migration that only adds a
+//! column with a default can be additive again. Migration 7 is: it adds the nullable details of a node (ADR 0048), a
+//! node of version 6 that keeps running writes its row without them and leaves another writer's details in place, and
+//! it cannot open the migrated database, so it cannot restart. Migration 8 adds the pin of an actor (ADR 0052) and is
+//! not safe with old nodes: a node of version 7 that keeps running claims pinned actors whatever their pin, so every
+//! old node is stopped before the migration. Migration 9 is additive: it adds the table of workers (ADR 0084), which a
+//! node of version 8 never reads or writes. Migration 10 is additive: it adds the nullable time of an actor's last turn
+//! (ADR 0094); a node of version 9 that keeps running inserts actors without it and commits without setting it, so its
+//! turns leave the time as it was, and it cannot open the migrated database. Its restart of an actor in one commit
+//! resets the row in place without this column, so that new life keeps the old life's time. Migration 11 is additive:
+//! it adds the labels of an actor (ADR 0098); a node of version 10 that keeps running inserts actors without labels, so
+//! a child it creates inherits none, and it cannot open the migrated database. Its restart of an actor in one commit
+//! resets the row in place without this column, so that new life keeps the old life's labels. Migration 12 is additive:
+//! it adds a GIN index on the labels of an actor, for the listings that filter by labels; a node of version 11 that
+//! keeps running never uses it, and it cannot open the migrated database. `CREATE INDEX` runs inside the migration's
+//! transaction, not `CONCURRENTLY`, so it holds writes to `actors` while it builds, one pass over the table. Migration
+//! 13 is additive: it adds the version and the base version of a type (ADR 0100), 1 and 0 for every registered type; a
+//! node of version 12 that keeps running registers and claims as before, as it does not check the registered hash in
+//! its claims, and it cannot open the migrated database. Migration 14 is additive: it adds the tables of projections
+//! (ADR 0102), which a node of version 13 never reads or writes; but it deletes an actor without its projection data,
+//! whose rows then stay until a higher version of the projection completes, so every node runs schema 14 before any
+//! node declares a projection. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
