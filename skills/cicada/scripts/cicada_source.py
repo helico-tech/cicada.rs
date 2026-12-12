@@ -38,6 +38,7 @@ PACKAGES = (
     "cicada-actors",
     "cicada-app",
     "cicada-containers",
+    "cicada-agents",
 )
 SKILL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT = 120.0

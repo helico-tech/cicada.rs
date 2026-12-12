@@ -242,6 +242,15 @@ class Fixtures(unittest.TestCase):
         self.assertEqual([p["name"] for p in report["packages"]], ["cicada-containers"])
         self.assertEqual(report["groups"][0]["root"], str(tree))
 
+    def test_the_agents_crate_alone_resolves_to_its_source(self):
+        tree = self.dir / "cicada.rs"
+        make_tree(tree, version="0.36.0", names=("cicada", "cicada-agents"))
+        agents = package("cicada-agents", "0.36.0", tree / "crates/cicada-agents/Cargo.toml")
+        report = self.resolve(metadata([agents], self.app))
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual([p["name"] for p in report["packages"]], ["cicada-agents"])
+        self.assertEqual(report["groups"][0]["root"], str(tree))
+
     def test_an_equal_version_with_another_commit_is_no_match(self):
         tree = self.dir / "checkout"
         head = make_tree(tree, commit=True)

@@ -281,6 +281,23 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.36.0
+
+Version 0.36.0 runs agents in containers ([ADR 0097](../adr/0097-an-agent-sandbox.md)): the binary of
+`cicada-sandbox`, the new crate `cicada-agents` and the agent image ([run agents](../guide/agents.md)). The store
+schema, the HTTP API, the guarantees and the contracts of the existing types do not change.
+
+**It breaks Rust code in one place.** `cicada_sandbox::AgentEvent` gains the public field `cut`. A struct literal with
+all its fields adds `cut: false`, or ends with `..` from another event. Code that reads events, or gets them from
+`Sequence::stamp`, compiles unchanged.
+
+**A reader keeps more events.** A known event kind whose fields do not match this version (a new `role`, `stream` or
+`of`, a field of another type, a missing field) now decodes as `EventBody::Unknown` and encodes back as it came,
+instead of failing. Code that treats `Unknown` as an error now sees these events too.
+
+**A library user of `cicada-sandbox`** depends on it with `default-features = false`: the default feature `cli` builds
+the binary's command line with `clap`.
+
 ## Upgrade to 0.35.0
 
 Version 0.35.0 lets a flow run [remove itself](../guide/actors.md#removing-ended-runs) a set time after its end

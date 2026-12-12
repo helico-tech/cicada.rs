@@ -7,11 +7,11 @@
 - **The container actor**, `ContainerActor`: one durable actor per container, which creates, starts, watches, stops
   and removes it, and reports its end once to a target you name.
 
-No other Cicada crate depends on it ([ADR 0056](../adr/0056-shared-external-resource-crates.md)). Add it from the
-same tag as the other crates ([install](../how-to/install.md#choose-the-crates)): `features = ["docker"]` for
-`DockerRuntime`, `features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (from 0.33.2;
-`objects-aws` or `objects-azure` for S3 or Azure Blob), and `features = ["testing"]` in dev-dependencies for
-`FakeRuntime`.
+No other Cicada crate depends on it ([ADR 0056](../adr/0056-shared-external-resource-crates.md)) but
+`cicada-agents`, whose [agent run](agents.md) is a container job. Add it from the same tag as the other crates
+([install](../how-to/install.md#choose-the-crates)): `features = ["docker"]` for `DockerRuntime`,
+`features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (from 0.33.2; `objects-aws` or
+`objects-azure` for S3 or Azure Blob), and `features = ["testing"]` in dev-dependencies for `FakeRuntime`.
 
 The crate's rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
 and [`tests/actor.rs`](../../crates/cicada-containers/tests/actor.rs) tests the container actor end to end.

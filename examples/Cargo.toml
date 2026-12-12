@@ -41,11 +41,15 @@ cicada-containers = { path = "../crates/cicada-containers", features = [
     "objects-aws",
     "objects-azure",
 ] }
+# The guide of agent runs checks a spec with the catalog, hosts the runs and tests one on the fake runtime.
+cicada-agents = { path = "../crates/cicada-agents" }
 cicada-otel.workspace = true
 cicada-test.workspace = true
 # tests/docs.rs writes small trees of Markdown files.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The guide of agent runs reads its catalog from TOML.
+toml.workspace = true
 # Example 20's test connects a websocket client to its axum route.
 tokio-tungstenite.workspace = true
 tracing-subscriber.workspace = true

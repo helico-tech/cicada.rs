@@ -9,8 +9,8 @@ For an app binary backed by SQLite:
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.35.0" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.35.0", features = ["sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.36.0" }
+cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.36.0", features = ["sqlite"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1.2.3"
 ```
@@ -24,6 +24,7 @@ schemars = "1.2.3"
 | Use ready-made actors | Add `cicada-actors` from the same tag |
 | Run containers | Add `cicada-containers` from the same tag with `features = ["docker"]` for `DockerRuntime`; `features = ["testing"]` in dev dependencies for `FakeRuntime` ([guide](../guide/containers.md)) |
 | Share container outputs between nodes | From 0.33.2, enable `objects` on `cicada-containers` for `ObjectOutputStore`, or `objects-aws` or `objects-azure` for S3 or Azure Blob ([guide](../guide/containers.md#share-outputs-between-nodes)) |
+| Run agents in containers | From 0.36.0, add `cicada-agents` from the same tag, with `cicada-containers` for the runtime and the output store ([guide](../guide/agents.md)) |
 | Test actors | Add `cicada-test` as a dev dependency and `tokio` with `test-util` |
 | Use the terminal UI | Enable `tui` on `cicada-app` |
 
@@ -105,8 +106,8 @@ For a **first install** into a project without either skill folder:
 
 ```sh
 staging=$(mktemp -d)
-gh release download v0.35.0 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
-tar -xzf "$staging/cicada-skill-v0.35.0.tar.gz" -C "$staging"
+gh release download v0.36.0 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
+tar -xzf "$staging/cicada-skill-v0.36.0.tar.gz" -C "$staging"
 # Inspect both skills, the helper and the design template before copying them.
 mkdir -p .claude/skills
 cp -R "$staging/cicada" "$staging/actor-design" .claude/skills/

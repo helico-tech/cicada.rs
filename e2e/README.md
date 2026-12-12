@@ -47,6 +47,19 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   then a fresh container; a wrong secret gives `Other`; a file whose header is over 4 KiB is listed, so the backend
   honours `If-Match` on a ranged read. About 20 s on top of the stack. Run only this class with
   `CICADA_E2E_ONLY=ObjectStoreDockerTest`.
+- `AgentRunDockerTest` runs twelfth: `AgentRun` of `cicada-agents` with `DockerRuntime`, in the test process, on a
+  node on a SQLite file with a `FolderOutputStore` in a temporary folder, on real time. The suite builds the `command`
+  and `claude-code` targets of `images/agent/Dockerfile` as `cicada-rs-e2e-agent:command` and
+  `cicada-rs-e2e-agent:claude-code` right after the sample image, outside the 4-minute bound of a test, so it needs
+  Docker Hub and npm, and the first build compiles `cicada-sandbox` in Docker. The class's catalog names them `command`
+  and `claude-code` with `"pull": "never"`. Its tests: a command run whose result reports `id -u`, `/proc/1/cmdline` and
+  the owners of `/work` and `/out` answers `completed` with uid 10001, process 1 `/usr/local/bin/cicada-sandbox run`
+  and both folders owned by 10001; a run whose result the schema refuses answers `invalidOutput`; a `sleep 300` run
+  cancelled once its container runs ends cancelled; and `claude --version` on the `claude-code` image answers
+  `completed`, its transcript showing `2.1.346 (Claude Code)`. Each checks that no container is left. Agent containers
+  carry no label, so everything is named `cicada-rs-e2e-agent-*`: the class's hooks and the suite's teardown remove
+  containers by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack still comes up
+  first).
 
 ## Run the suite
 
@@ -59,23 +72,26 @@ CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 
 Without `CICADA_E2E=1` the suite's one test returns at once, so `cargo test --workspace` needs no Docker.
 
-The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`), removes leftovers of
-an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering under
-load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again, full
-cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores), and always removes every container and volume afterwards:
-at the end of the run, while unwinding from a panic, and on Ctrl-C. Every test is bounded by 4 minutes. A run takes about 3 minutes (170–180 s; plus the
-first image build, which compiles the workspace in Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it
-the output appears only when the suite fails.
+The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
+(the `command` and `claude-code` targets of `images/agent/Dockerfile`), removes leftovers of an aborted run, starts the
+compose stack once, runs the classes in a fixed order (API, examples, ordering under load, kill / pause / stop a node
+mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again, full cluster restart, SQLite node,
+sample HTTP executor, Docker containers, object stores, agent runs), and always removes every container and volume
+afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every test is bounded by 4 minutes. A
+run takes about 3 minutes (170–180 s; plus the first image builds, which compile the workspace and `cicada-sandbox` in
+Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it the output appears only when the suite
+fails.
 
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
 `sqlite-<time>.log`, `executor-<time>.log`).
 
-To remove what an aborted container or object store class left by hand:
+To remove what an aborted container, object store or agent run class left by hand:
 
 ```sh
 docker rm -f -v $(docker ps -aq --filter label=cicada-rs-e2e=containers)
 docker network rm $(docker network ls -q --filter label=cicada-rs-e2e=containers)
 docker volume rm $(docker volume ls -q --filter label=cicada-rs-e2e=containers)
+docker rm -f -v $(docker ps -aq --filter name=^cicada-rs-e2e-agent-)
 ```
 
 Useful variations:

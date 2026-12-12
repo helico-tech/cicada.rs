@@ -47,6 +47,7 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 | A binary with serve, worker and operator commands | `cicada-app` | [App](docs/guide/app.md) |
 | Supervision, scheduling, flows, permit pools, job graphs and message processing | `cicada-actors` | [Ready-made actors](docs/guide/actors.md) |
 | Containers run from an application (optional) | `cicada-containers` | [Containers](docs/guide/containers.md) |
+| Agents run in containers: the spec, its check and the run (optional) | `cicada-agents` | [Agents](docs/guide/agents.md) |
 | Traces and metrics | `cicada-otel` | [Telemetry](docs/guide/core.md#opentelemetry) |
 
 ## Using a release in another project

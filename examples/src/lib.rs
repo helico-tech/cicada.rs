@@ -93,6 +93,11 @@ pub struct DesignGuideDoctests;
 #[doc = include_str!(concat!(env!("OUT_DIR"), "/guide-containers.md"))]
 pub struct ContainersGuideDoctests;
 
+/// The Rust code blocks of the guide of agent runs (`docs/guide/agents.md`), compiled and run like the README's.
+#[cfg(doctest)]
+#[doc = include_str!(concat!(env!("OUT_DIR"), "/guide-agents.md"))]
+pub struct AgentsGuideDoctests;
+
 /// The Rust code blocks of the operations guide, compiled and run like the README's.
 #[cfg(doctest)]
 #[doc = include_str!(concat!(env!("OUT_DIR"), "/operations.md"))]

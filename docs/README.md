@@ -28,6 +28,7 @@ The guides assume you know Rust, serde and async functions.
 | Run a graph of jobs given as data, with cancel and retry | [Job graph](guide/actors.md#job-graph) |
 | Write a durable multi-step job | [Flows](guide/actors.md#flows) |
 | Run containers from actors or host code | [Containers](guide/containers.md) |
+| Run an agent or a command in a container on one task, with a checked spec and result | [Agents](guide/agents.md) |
 | Wait durably for another actor or a human decision | [Flow requests and replies](guide/actors.md#requests-and-reply-waits) |
 | Build a live view of actor state | [Change hints](guide/http.md#follow-changes-over-http) |
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
