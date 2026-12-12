@@ -19,7 +19,7 @@ breaks.
    checked in the core, as `RemoveTypeResult` does for a type with actors (review B1). A name the bounds refuse is
    `Absent` from the core, which checks it before the store: no projection can have it (round 2, note 2).
 
-2. **Who may still declare it** (to decide). The store does not record which nodes declare a projection. So the
+2. **Who may still declare it** (decided in the loop, under the owner's standing yes). The store does not record which nodes declare a projection. So the
    route refuses only while the serving node declares the name (`409`, as `cicada delete type` while actors exist).
    Another node that still declares it is running: its next scan (within 60 seconds) finds every actor behind and
    builds the version again, as its runner reads `projection_versions` at every scan (`app-projections` decision 2),

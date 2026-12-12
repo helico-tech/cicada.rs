@@ -35,7 +35,8 @@ error instead of a 30-second time-out.
 
 ## Order
 
-After `projection-changes`. Before `sandbox-door`.
+After `projection-api`. Before `projection-changes` (moved ahead of it on 2026-12-12, in the change loop: its
+scenario "An operator removes the projection" needs this change's removal).
 
 ## Impact
 

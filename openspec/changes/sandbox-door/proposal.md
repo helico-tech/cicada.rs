@@ -21,7 +21,7 @@ side.
 
 ## Order
 
-After `projection-remove`. Before `sandbox-door-budget`.
+After `projection-changes`. Before `sandbox-door-budget`.
 
 ## Impact
 

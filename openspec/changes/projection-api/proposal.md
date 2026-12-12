@@ -56,7 +56,7 @@ declares is split off into `projection-remove`, and after design review 1 the st
 
 ## Order
 
-After `app-projections`. Before `projection-changes`.
+After `app-projections`. Before `projection-remove`.
 
 ## Impact
 

@@ -1,9 +1,9 @@
 # Tasks
 
 Normal lane. Version: the batch's unreleased version (`python3 scripts/status.py`'s `release:` line names it; add to its
-section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `app-projections` and `projection-api`,
-which must be on `main` first. "An operator removes the projection" needs `projection-remove`'s removal: test it with
-the store's own removal if `projection-remove` is not on `main` yet.
+section). Follow `design.md`; the spec is `specs/projections-http`. Builds on `app-projections`, `projection-api` and
+`projection-remove`, which must be on `main` first; "An operator removes the projection" uses the latter's
+`ActorSystem::remove_projection`.
 
 - [ ] 1. **The hub and the hints.** Decisions 1 and 2: a hub per declared projection, `changes()` giving
   `ProjectionChanges` of `#[non_exhaustive]` `ProjectionChange`, `changed` after a `Replaced` of the served version, a

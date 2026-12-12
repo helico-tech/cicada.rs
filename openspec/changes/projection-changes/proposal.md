@@ -29,7 +29,7 @@ that change to one behaviour.
 
 ## Order
 
-After `projection-api`. Before `projection-remove`.
+After `projection-remove`. Before `sandbox-door`.
 
 ## Impact
 
