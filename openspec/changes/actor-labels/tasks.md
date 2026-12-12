@@ -42,7 +42,7 @@ ADR 0098 is written. The owner agreed the picks on 2026-12-12 (S, L1–L9).
   `crates/cicada-axum/tests/api.rs` (a `PUT` with labels, a bad label is 400, `GET` shows them, a child created through
   `POST /leases/complete` inherits); `crates/cicada-client/tests/client.rs`; `cargo test -p cicada --test fixtures`;
   `cargo test -p cicada-conformance --test app_worker`.
-- [ ] 4. **The command line.** Decision 9: `cicada create actor --label name=value`, repeated, split at the first
+- [x] 4. **The command line.** Decision 9: `cicada create actor --label name=value`, repeated, split at the first
   `=`, a bad one a usage error (exit 2); `ActorView` literals in `crates/cicada-app/src/output.rs` and
   `crates/cicada-app/src/tui/ui.rs` gain `labels`. No new table column or TUI fact. Then
   `CICADA_UPDATE_CLI=true cargo test -p cicada-app --features tui`; commit `docs/reference/cli.md`. Verify: parse

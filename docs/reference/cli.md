@@ -1004,6 +1004,9 @@ Options:
       --pinned-to <ID>
           Pin the actor to the node or worker with this id: only it runs the actor's turns, and its messages wait while no executor with that id polls the type. An existing actor keeps its own pin
 
+      --label <NAME=VALUE>
+          Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16. A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character. The labels are fixed: an existing actor keeps its own
+
   -h, --help
           Print help (see a summary with '-h')
 

@@ -554,6 +554,29 @@ async fn an_actor_created_with_a_pin_shows_it_and_its_messages_wait_in_its_mailb
     }
 }
 
+/// Labels (ADR 0098): `create actor --label` gives the actor its labels, which `get actor -o json` and `describe actor`
+/// show; an existing actor keeps its own; a bad label is a usage error.
+#[tokio::test]
+async fn an_actor_created_with_labels_shows_them_and_a_bad_label_is_a_usage_error() {
+    let s = server().await;
+    let args = ["create", "actor", "account/l1", "--state", "{}", "--label", "repo=monorepo", "--label", "q=a=b"];
+    assert_eq!(cicada(&s, &args).await, "actor account/l1 created\n");
+    let labels = serde_json::json!({"q": "a=b", "repo": "monorepo"});
+    assert_eq!(json(&s, &["get", "actor", "account/l1"]).await["labels"], labels);
+    let again = cicada(&s, &["create", "actor", "account/l1", "--state", "{}", "--label", "repo=other"]).await;
+    assert!(again.contains("left untouched"), "{again}");
+    assert_eq!(json(&s, &["get", "actor", "account/l1"]).await["labels"], labels, "the first labels stay");
+    let described = cicada(&s, &["describe", "actor", "account/l1"]).await;
+    assert!(described.contains("labels:") && described.contains("repo: monorepo"), "{described}");
+    cicada(&s, &["create", "actor", "account/plain", "--state", "{}"]).await;
+    assert_eq!(json(&s, &["get", "actor", "account/plain"]).await["labels"], serde_json::json!({}));
+
+    for bad in ["repo", "Repo=x", "repo="] {
+        let error = usage_error(&["create", "actor", "account/l2", "--state", "{}", "--label", bad]).await;
+        assert!(error.contains("--label"), "{error}");
+    }
+}
+
 /// Scenario: The command line (watches).
 #[tokio::test]
 async fn watches_are_set_listed_and_removed_on_the_command_line() {

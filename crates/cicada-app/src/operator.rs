@@ -52,9 +52,10 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
         Command::Describe(describe) => {
             describe_command(&client, describe, cli.output.unwrap_or(Format::Yaml), out).await
         }
-        Command::Create(Create::Actor { actor, state, pinned_to }) => {
+        Command::Create(Create::Actor { actor, state, pinned_to, labels }) => {
             let mut options = CreateOptions::new();
             options.pinned_to = pinned_to;
+            options.labels = labels.into_iter().collect();
             let created = client.create_actor_with(&actor, state, options).await?;
             let verb = if created.created { "created" } else { "exists, left untouched" };
             done(out, format, &format!("actor {} {verb}", created.address), json!(created))

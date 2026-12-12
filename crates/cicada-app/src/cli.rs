@@ -282,6 +282,11 @@ pub enum Create {
         /// while no executor with that id polls the type. An existing actor keeps its own pin.
         #[arg(long, value_name = "ID", value_parser = pin)]
         pinned_to: Option<NodeId>,
+        /// Give the actor the label `name=value`, split at the first `=`; repeat it for more, at most 16. A name matches
+        /// `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character. The
+        /// labels are fixed: an existing actor keeps its own.
+        #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+        labels: Vec<(String, String)>,
     },
     /// Set a watch: the watcher is told when a message to the target fails, and when a watched actor goes away. The
     /// watcher must exist and declare the messages Failed and Stopped; setting a watch again changes nothing.
@@ -429,6 +434,24 @@ fn pin(text: &str) -> Result<NodeId, String> {
     node_id(text)
 }
 
+/// A label `name=value`, split at the first `=`, with the bounds of a label (ADR 0098).
+fn label(text: &str) -> Result<(String, String), String> {
+    let Some((name, value)) = text.split_once('=') else {
+        return Err("a label is name=value".to_owned());
+    };
+    if TypeName::parse(name).is_err() {
+        return Err(format!("a label name matches [a-z][a-z0-9._-]*, at most {} characters", TypeName::MAX_LENGTH));
+    }
+    let length = value.chars().count();
+    if length == 0 || length > 100 {
+        return Err("a label value has 1 to 100 characters".to_owned());
+    }
+    if value.chars().any(char::is_control) {
+        return Err("a label value must not contain a control character".to_owned());
+    }
+    Ok((name.to_owned(), value.to_owned()))
+}
+
 fn type_name(text: &str) -> Result<TypeName, String> {
     TypeName::parse(text).map_err(|e| e.to_string())
 }
@@ -466,6 +489,32 @@ mod tests {
     #[test]
     fn the_command_tree_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// `--label` repeats, splits at the first `=`, and a label without `=` or with a bad name or value is a usage error.
+    #[test]
+    fn labels_of_a_create_repeat_and_split_at_the_first_equals_sign() {
+        let parse = |labels: &[&str]| {
+            let mut args = vec!["cicada", "create", "actor", "a/b", "--state", "{}"];
+            args.extend(labels.iter().flat_map(|l| ["--label", l]));
+            Cli::try_parse_from(args).map(|cli| match cli.command {
+                Command::Create(Create::Actor { labels, .. }) => labels,
+                other => panic!("{other:?}"),
+            })
+        };
+        let pair = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+        assert_eq!(parse(&[]).unwrap(), []);
+        assert_eq!(
+            parse(&["repo=monorepo", "query=a=b"]).unwrap(),
+            [pair("repo", "monorepo"), pair("query", "a=b")],
+            "repeated, split at the first ="
+        );
+        for bad in ["repo", "=x", "Repo=x", "9=x", "repo=", "repo=a\u{7}b"] {
+            let error = parse(&[bad]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation, "{bad:?}");
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+            assert!(error.to_string().contains("--label"), "{error}");
+        }
     }
 
     #[test]
