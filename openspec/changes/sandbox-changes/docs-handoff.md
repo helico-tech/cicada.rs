@@ -79,7 +79,9 @@ result.
 - A stop (SIGTERM) before or during the step gives back no changes: its git is killed, `/out/changes/` is removed and
   `end.json` has no `changes`.
 
-**Caveats.** The copy of `/out` keeps Docker's archive order: for a run that asks, it keeps 1,002 entries and
+**Caveats.** The step hashes every file of `/work` again, so a file stored with CRLF in the commit under an explicit
+`text eol=lf` attribute shows in the patch though the agent never touched it (git's own rule: `git status` shows it
+modified right after a clone). The copy of `/out` keeps Docker's archive order: for a run that asks, it keeps 1,002 entries and
 `outputBytes` plus `maxBytes` plus 64 KiB, so the patch and `end.json` fit whenever the agent's own files keep within
 `outputBytes` and 1,000 entries. Update the bullet "A large `/out` can lose `end.json`" in `How a run ends` to say so.
 

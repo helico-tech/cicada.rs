@@ -162,7 +162,8 @@ impl RunSpec {
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `changes.checkout` and `schema.invalid`. See the crate's list of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `changes.checkout` and `schema.invalid`. See the crate's list
+    /// of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();

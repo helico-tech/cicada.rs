@@ -360,7 +360,6 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A JSON-RPC error answer.
 /// The `id` of the top-level object of `line`, a string or a number, found without parsing the rest: its keys at the
 /// first level are read, everything inside them is skipped.
 fn top_level_id(line: &[u8]) -> Option<Value> {
@@ -419,6 +418,7 @@ fn value_at(line: &[u8], start: usize) -> Option<Value> {
     serde_json::from_slice(&line[start..end]).ok()
 }
 
+/// A JSON-RPC error answer.
 fn error(id: Value, code: i64, message: String) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
