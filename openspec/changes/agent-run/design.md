@@ -64,7 +64,9 @@ breaks; a new flow contract.
    or `runnerFailed` → `failed` with its outcome as the reason; `invalidOutput` → `invalidOutput`; `completed` →
    the result checked on the node, as the agent can write `/out` (review B1): at most 64 KiB, no NUL in a string or
    key, at most 32 levels deep, and valid against the spec's schema, else `invalidOutput`. Strings taken from
-   `end.json` lose NUL characters and are cut at 1 KiB, so nothing the agent writes can stop the run's commit.
+   `end.json` lose NUL characters and are cut at 1 KiB, so nothing the agent writes can stop the run's commit. Both
+   files are read only when the output store lists them at 64 KiB or less (`MAX_END_BYTES`, `MAX_RESULT_BYTES`; code
+   review note 2): a larger `end.json` is `noEndFile`, a larger `result.json` `invalidOutput`.
 
 7. **Cancel.** A cancel stays a flow's cancel, as for every flow (review Q1, decided in the loop): `RunEnd` is for
    runs that end by themselves. `on_cancel`, when the start was sent: if `main_reply(start)` is still open, it sends

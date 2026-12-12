@@ -27,6 +27,10 @@ From the code review of `sandbox-runner` (2026-12-12), note 3: an event of a kno
 stdout line as it came (after its `seq` check), not a re-encoded `AgentEvent`, so a newer image's fields survive an
 older node.
 
+From the code review of `agent-run` (2026-12-12), round 2 note 4: each read attempt of a run's end lists every file of
+its `/out` (up to 1,000) to check the sizes, which on the object store reads each file's header; when this change
+reads the transcript from the same store, list once per run and share the listing.
+
 From the code review of `container-follow` (2026-12-12), in `cicada-containers`, as this change is the first user of
 `follow_logs`: the Docker follow panics when read again after it ended, while the fake keeps returning the end
 (`.fuse()` makes them alike); the cursor's `Counter` in `logs.rs` keeps an entry for every second with output for as
