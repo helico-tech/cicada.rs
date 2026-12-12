@@ -15,9 +15,10 @@ it exists.
 
 ## Decided
 
-In the change loop on 2026-12-12, under the owner's standing yes: a file over the run's output limit is left out and
-marked `tooLarge`; binary files go into the patch as Git binary patches. After design review 2 the owner chose one
-patch from a clean repository over a bundle of the commits (S1: A). `design.md` holds the rest.
+In the change loop on 2026-12-12, under the owner's standing yes: a patch over a quarter of the run's output limit
+is left out and marked `tooLarge`; binary files go into the patch as Git binary patches. After design review 2 the owner chose one
+patch from a clean repository over a bundle of the commits (S1: A), recorded in ADR 0105. `design.md` holds the
+rest.
 
 ## Out of scope
 
@@ -42,4 +43,4 @@ After `sqlite-open-race`. Before `projection-store`.
 
 Crates: cicada-sandbox, cicada-agents.
 
-The container contract of ADR 0097 (`/out/changes`). The docs handoff covers the spec field.
+The container contract of ADR 0097 (`/out/changes`, `end.json`'s `changes`) and ADR 0105. The docs handoff covers the spec field.

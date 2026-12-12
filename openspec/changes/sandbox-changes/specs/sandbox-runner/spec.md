@@ -3,25 +3,25 @@
 ### Requirement: The runner gives back the changes in the checkout
 
 When the run file asks for changes and the program ended by itself, the runner SHALL write to `/out/changes/` one
-binary patch of the work folder against the checked-out commit, untracked files included, and `changes.json`, after
-every other process has stopped. It SHALL build the patch in a fresh repository of its own, never read the agent's
-`.git`, and refuse the step when the agent could have replaced the git it runs.
+binary patch of the work folder against the checked-out commit, untracked files included, after every other process
+has stopped, built in a fresh repository of its own that never reads the agent's `.git`, and SHALL record the step in
+`end.json`. It SHALL kill every other process again after the step.
 
 #### Scenario: Committed and loose changes
 
 - **WHEN** the program makes one commit, then edits a tracked file and adds an untracked binary file
 - **THEN** `changes.patch`, applied with `git apply` to the checked-out commit, gives all three changes, and
-  `changes.json` says `patch: written`
+  `end.json`'s `changes` says `patch: written` with the commit as `base`
 
 #### Scenario: Nothing changed
 
 - **WHEN** the program changes nothing
-- **THEN** `changes.json` says `patch: none`, and no other file is written
+- **THEN** `end.json`'s `changes` says `patch: none`, and `/out/changes/` does not exist
 
 #### Scenario: Too large
 
 - **WHEN** the patch is over the run file's `maxBytes`
-- **THEN** it is not kept, `changes.json` says `patch: tooLarge`, and the run ends as its program did
+- **THEN** it is not kept, `changes` says `patch: tooLarge`, and the run ends as its program did
 
 #### Scenario: The agent's repository is not read
 
@@ -34,20 +34,15 @@ every other process has stopped. It SHALL build the patch in a fresh repository 
 - **WHEN** the program replaces `/work/.git` with a link, and edits a file
 - **THEN** the patch holds the edit, as the step never reads `/work/.git`
 
-#### Scenario: A nested repository
+#### Scenario: A process started during the step
 
-- **WHEN** the program creates a folder with its own `.git` below `/work`
-- **THEN** `changes.json` holds an `error` and no patch, and the run ends as its program did
-
-#### Scenario: A git the agent could replace
-
-- **WHEN** the runner runs as root, or can write its git's folder
-- **THEN** `changes.json` holds an `error` and no patch, and the run ends as its program did
+- **WHEN** the git the runner runs starts a process that would rewrite `/out/result.json` a second later
+- **THEN** the second kill ends it before the result check, and the result is the program's
 
 #### Scenario: A stopped run
 
-- **WHEN** the run is stopped while the program runs
-- **THEN** no changes are written, and the run ends `stopped`
+- **WHEN** the run is stopped while the program runs, after the program wrote files into `/out/changes/`
+- **THEN** `end.json` has no `changes`, `/out/changes/` is removed, and the run ends `stopped`
 
 #### Scenario: A stop during the step
 
