@@ -22,11 +22,10 @@ The owner chose a tree view on 2026-12-12 (N2).
 
 - It walks `GET /actors/{type}/{key}/children`, which exists. The server does not change.
 
-## To decide
+## Decided
 
-- The limit on what it prints (my proposal: 500 actors, then a line that says it stopped).
-- Whether `-o json` gives a nested or a flat list.
-- Whether it also walks up, so that a run's address shows the work it belongs to.
+In the change loop on 2026-12-12, under the owner's standing yes: a limit of 500 actors by default, `--limit` to
+change it; nested JSON; `--root` walks up first (`design.md`).
 
 ## Findings to take
 
