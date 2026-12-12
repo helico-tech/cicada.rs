@@ -22,6 +22,11 @@ on the run's node, a stored transcript for late viewers and for other nodes, and
 
 ## Findings to take
 
+From the code review of `sandbox-runner` (2026-12-12), note 3: an event of a known kind with a field this version of
+`cicada-sandbox` does not know parses as that kind and loses the field when encoded again. The follower stores each
+stdout line as it came (after its `seq` check), not a re-encoded `AgentEvent`, so a newer image's fields survive an
+older node.
+
 From the code review of `container-follow` (2026-12-12), in `cicada-containers`, as this change is the first user of
 `follow_logs`: the Docker follow panics when read again after it ended, while the fake keeps returning the end
 (`.fuse()` makes them alike); the cursor's `Counter` in `logs.rs` keeps an entry for every second with output for as
