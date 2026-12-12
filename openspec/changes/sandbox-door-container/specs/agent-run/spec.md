@@ -20,7 +20,7 @@ door.
 
 #### Scenario: A missing secret
 
-- **WHEN** the secret store has no secret of the catalog's `keySecret`, or the run has no secret store
+- **WHEN** the secret store has no secret of `Resolved.llm`'s key secret, or the run has no secret store
 - **THEN** the run ends `notStarted` with the reason `door` naming the secret, and no container is created
 
 #### Scenario: The door after the agent
@@ -37,6 +37,11 @@ door.
 
 - **WHEN** a `command` run starts
 - **THEN** no door is created
+
+#### Scenario: The door's own prefix
+
+- **WHEN** a host runs an `OrphanWatch` of the agent type while a `claudeCode` run's door lives
+- **THEN** the watch does not report the door's container
 
 ## MODIFIED Requirements
 

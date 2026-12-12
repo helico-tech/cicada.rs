@@ -22,7 +22,7 @@ and no Docker version check of its own.
 
 ## Order
 
-After `sandbox-door-budget`. Before `sandbox-door-container`.
+After `sandbox-door-budget`. Before `sandbox-door-catalog`.
 
 ## Impact
 
