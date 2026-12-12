@@ -110,6 +110,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0103](0103-transcripts-are-the-archived-container-log.md) | Proposed: a running run's transcript is its container's archived log without `delta` events, and after the run `/out/transcript.jsonl`; a viewer on the run's node reads the store to its cursor and then follows the container's log, others read the store at the archiver's interval; no transcript store, follower or hub (supersedes that part of ADR 0097 part 8). |
 | [0104](0104-stored-inputs-are-copied-in-by-the-node.md) | Proposed: a spec's stored input names a file of an earlier run's `/out`; the container actor copies it from the output store into `/in` before start; a run records itself and its marks under its outputs key, and a stored input brings the marks of the run that made it; no owner, up to `inputBytes` (supersedes the fetch through the door of ADR 0097). |
 | [0105](0105-changes-come-back-as-one-patch.md) | Proposed: a run's changes come back as one binary patch of `/work` against the checked-out commit, built in a fresh bare clone of the read-only mirror that never reads the agent's `.git`, with every other process killed again after the step and the record in `end.json`; no bundle of commits (supersedes that sentence of ADR 0097 part 10). |
+| [0106](0106-a-flow-run-records-its-end.md) | Proposed: a flow run's state gains `endedAt`, the time of the turn that ended it, set once and refused on a run that has not ended; `FLOW_VERSION` becomes 2 (as ADR 0101 raised it to 1). |
 
 ## Design questions
 

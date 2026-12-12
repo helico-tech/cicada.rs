@@ -23,7 +23,7 @@ step (`design.md`). Waits for `sandbox-door-egress`'s marks.
 
 ## Order
 
-After `agent-transcript-route`. Before `flow-runs-projection`.
+After `agent-transcript-route`. Before `flow-ended-at`.
 
 ## Impact
 

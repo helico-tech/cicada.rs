@@ -2,7 +2,7 @@
 
 ### Requirement: A ready-made list of flow runs
 
-`FlowRuns::of(types)` SHALL be a projection with one row per run of the named flow types, holding its type, status,
+`FlowRuns` SHALL be a projection with one row per run of the flow types a host adds to it, holding its type, status,
 failure, start, end, open wait, parent and labels, filtered by type and status and ordered by start.
 
 #### Scenario: A failed run in the list
@@ -15,21 +15,17 @@ failure, start, end, open wait, parent and labels, filtered by type and status a
 - **WHEN** a run is parked in an open wait `approval`
 - **THEN** its row says `waiting` `approval` and status `running`
 
+#### Scenario: A sleep that has ended
+
+- **WHEN** a run's last journal entry is a sleep that has ended and its next step is retrying
+- **THEN** its row's `waiting` is null
+
 #### Scenario: Newest first
 
 - **WHEN** a host reads the rows descending
 - **THEN** the newest run comes first
 
-### Requirement: An ended run records its end
+#### Scenario: A run that ended before the end was recorded
 
-A flow run SHALL record the store time of the turn that ended it as `endedAt`, once.
-
-#### Scenario: A run that ends
-
-- **WHEN** a run is done, cancelled or failed
-- **THEN** its state holds `endedAt`, and a later turn does not change it
-
-#### Scenario: A run that ended before
-
-- **WHEN** a run that ended before this version is read
-- **THEN** it has no `endedAt`, and its row's `endedAt` is null
+- **WHEN** a run ended before `endedAt` existed
+- **THEN** its row's `endedAt` is null
