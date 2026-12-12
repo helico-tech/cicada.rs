@@ -69,6 +69,11 @@ async fn create_send_and_watch_answer_as_on_the_store() {
     let acme = account("acme", 7);
     assert!(api.create(&acme, &AccountState::default()).await.unwrap(), "created");
     assert!(!api.create(&acme, &AccountState::default()).await.unwrap(), "existed");
+    let labelled = account("acme", 8).address().unwrap();
+    let options = CreateOptions::new().label("repo", "monorepo");
+    assert!(api.create_actor_with(&labelled, json!({}), options).await.unwrap(), "created with labels");
+    let snapshot = test.system().get_actor(&labelled).await.unwrap().unwrap();
+    assert_eq!(snapshot.labels, [("repo".to_owned(), "monorepo".to_owned())].into(), "sent as labels");
     let first = api.send_with(&acme, AccountMsg::Deposit { amount: 5 }, with_id("m-1")).await.unwrap();
     assert_eq!(first.id.as_str(), "m-1");
     assert!(!first.duplicate && first.deliver_at.is_some());

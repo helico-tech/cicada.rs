@@ -31,7 +31,7 @@ ADR 0098 is written. The owner agreed the picks on 2026-12-12 (S, L1–L9).
   upgrade tests `a_database_of_schema_version_10_is_opened_and_its_actors_have_no_labels` for SQLite and PostgreSQL;
   the `added_column` tests still pass. Run `cargo test -p cicada --all-features` with
   `CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada`.
-- [ ] 3. **Views, wire, fixtures and the client.** Decisions 6 and 9: `labels` on `ActorSnapshot` and `ActorView`
+- [x] 3. **Views, wire, fixtures and the client.** Decisions 6 and 9: `labels` on `ActorSnapshot` and `ActorView`
   (after `pinned_to`/`pinnedTo`, always written, `#[serde(default)]` so an older view reads `{}`); optional `labels` on
   `CreateActorRequest` and `ActorCreateView` (left out when empty; `{}` and `null` read as none), mapped to and from
   `ActorCreate`; the `PUT` handler and the client's `create_actor_with` carry them. `fixtures/leases.json` gains the

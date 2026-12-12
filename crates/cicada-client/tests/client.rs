@@ -1079,6 +1079,35 @@ async fn a_pinned_create_is_read_back_and_bad_pins_are_bad_requests() {
     assert_eq!(actors.get(&other).await.unwrap().unwrap().pinned_to, None);
 }
 
+/// Labels (ADR 0098): the client sends them as `labels`, reads them back from the view and the state listing, an
+/// existing actor keeps its own, and labels beyond their bounds are `400` and create nothing.
+#[tokio::test]
+async fn a_labelled_create_is_read_back_and_bad_labels_are_bad_requests() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let options = CreateOptions::new().label("repo", "monorepo").label("kind", "account");
+    assert!(actors.create_with(&acme(), &AccountState::default(), options).await.unwrap().created);
+    let labels = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        pairs.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
+    };
+    let expected = labels(&[("kind", "account"), ("repo", "monorepo")]);
+    assert_eq!(actors.get(&acme()).await.unwrap().unwrap().labels, expected);
+    let address = acme().address().unwrap();
+    let again = actors.create_actor_with(&address, json!({}), CreateOptions::new().label("repo", "other")).await;
+    assert!(!again.unwrap().created, "exists");
+    assert_eq!(actors.get(&acme()).await.unwrap().unwrap().labels, expected, "kept");
+    actors.create(&account("acme", 8), &AccountState::default()).await.unwrap();
+    let states = actors.list_actors_with_state("account/", None, None).await.unwrap().items;
+    assert_eq!(states.iter().map(|v| v.labels.clone()).collect::<Vec<_>>(), [expected, labels(&[])]);
+
+    let other = account("acme", 9);
+    let many = (0..17).fold(CreateOptions::new(), |o, i| o.label(format!("l{i}"), "v"));
+    for bad in [CreateOptions::new().label("Repo", "x"), CreateOptions::new().label("repo", ""), many] {
+        let e = actors.create_with(&other, &AccountState::default(), bad).await.unwrap_err();
+        assert_eq!(e.status(), Some(400), "{e:?}");
+    }
+    assert!(actors.get(&other).await.unwrap().is_none(), "nothing was created");
+}
+
 /// Scenario: Local and remote placement share semantics. A worker leasing as `worker-b` through server `server-a` runs
 /// what is pinned to it and what is unpinned, never what is pinned to the server, and needs no node row.
 #[tokio::test]

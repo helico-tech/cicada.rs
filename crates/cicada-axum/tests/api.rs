@@ -159,7 +159,7 @@ async fn get_returns_address_type_state_and_version_and_no_params() {
     let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
         keys,
-        ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo", "lastTurnAt"]
+        ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo", "labels", "lastTurnAt"]
     );
     assert_eq!(body["parent"], Value::Null, "an actor created over HTTP is independent");
     assert_eq!(body["pinnedTo"], Value::Null, "and unpinned unless it asks");
@@ -313,7 +313,18 @@ async fn states_are_listed_with_the_view_of_each_actor_in_the_pages_of_the_addre
         let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            ["address", "type", "state", "version", "createdAt", "paused", "parent", "pinnedTo", "lastTurnAt"]
+            [
+                "address",
+                "type",
+                "state",
+                "version",
+                "createdAt",
+                "paused",
+                "parent",
+                "pinnedTo",
+                "labels",
+                "lastTurnAt"
+            ]
         );
         assert_eq!(row, &get_json(&app, &format!("/actors/{}", row["address"].as_str().unwrap())).await);
     }
@@ -460,6 +471,48 @@ async fn a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_i
     let finished = finished_at(&app, sent["id"].as_str().unwrap()).await;
     assert_eq!(get_json(&app, "/actors/counter/w").await["lastTurnAt"], finished);
     assert_eq!(items(&get_json(&app, "/actors/states?prefix=counter/w").await)[0]["lastTurnAt"], finished);
+}
+
+/// Labels (ADR 0098): `PUT` takes them and `GET` shows them, `{}` for none; labels beyond their bounds are a `400` and
+/// create nothing; a create of an actor that exists keeps its labels; a child a worker's report creates through
+/// `POST /leases/complete` inherits the leased actor's labels.
+#[tokio::test(start_paused = true)]
+async fn put_takes_labels_get_shows_them_and_a_child_created_over_http_inherits() {
+    let system = ActorSystem::builder(memory_store()).build();
+    system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let app = actor_api(system.clone());
+    let created =
+        put(&app, "/actors/counter/w", r#"{"state": {}, "labels": {"repo": "monorepo", "kind": "run"}}"#).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(get_json(&app, "/actors/counter/w").await["labels"], json!({"kind": "run", "repo": "monorepo"}));
+    let again = put(&app, "/actors/counter/w", r#"{"state": {}, "labels": {"repo": "other"}}"#).await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(get_json(&app, "/actors/counter/w").await["labels"]["repo"], "monorepo", "an existing actor keeps them");
+    put(&app, "/actors/counter/plain", r#"{"state": {}, "labels": null}"#).await;
+    assert_eq!(get_json(&app, "/actors/counter/plain").await["labels"], json!({}), "none");
+    for bad in [r#"{"Repo": "x"}"#, r#"{"repo": ""}"#, r#"{"repo": "a\u0007"}"#] {
+        let body = format!(r#"{{"state": {{}}, "labels": {bad}}}"#);
+        assert_problem(&put(&app, "/actors/counter/bad", &body).await, 400, pt::BAD_REQUEST);
+    }
+    let many: serde_json::Map<String, Value> = (0..17).map(|i| (format!("l{i}"), json!("v"))).collect();
+    let body = json!({"state": {}, "labels": many}).to_string();
+    assert_problem(&put(&app, "/actors/counter/bad", &body).await, 400, pt::BAD_REQUEST);
+    assert_problem(&get(&app, "/actors/counter/bad").await, 404, pt::NO_SUCH_INSTANCE);
+
+    post(&app, "/actors/counter/w/messages", r#"{"type": "Add", "payload": {"n": 1}}"#).await;
+    let hash = cicada::actor::contract_of::<CounterActor>().unwrap().hash().to_owned();
+    let lease_body = json!({"owner": "worker-1", "types": {"counter": hash}, "limit": 1}).to_string();
+    let leased = post(&app, "/leases", &lease_body).await.json()["leases"][0].clone();
+    let creates = json!([{"address": "counter/w-child", "state": {}, "child": true, "labels": {"kind": "fetch"}}]);
+    let complete = json!({"actor": leased["actor"], "epoch": leased["epoch"], "messageId": leased["message"]["id"],
+        "report": {"kind": "returned", "state": {"kind": "unchanged"}, "effects": {"creates": creates}}});
+    let reply = post(&app, "/leases/complete", &complete.to_string()).await;
+    assert_eq!(reply.json()["result"], "completed", "{}", reply.text);
+    let child = get_json(&app, "/actors/counter/w-child").await;
+    assert_eq!(
+        (&child["parent"], &child["labels"]),
+        (&json!("counter/w"), &json!({"kind": "fetch", "repo": "monorepo"}))
+    );
 }
 
 // ---- POST /actors/{path}/messages ----

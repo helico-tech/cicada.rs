@@ -252,6 +252,36 @@ fn an_actor_view_writes_its_last_turn_and_reads_an_older_view_without_one() {
     assert_eq!(serde_json::from_value::<ActorView>(written).unwrap(), turned, "read back");
 }
 
+/// Scenarios: Old bytes stay; Labels on the wire (ADR 0098). A create writes its labels and leaves them out without,
+/// with the bytes of 0.33; absent, `null` and `{}` read as none. An actor view always writes them, `{}` for none, and
+/// reads a view of an older server without them as none.
+#[test]
+fn labels_are_optional_on_a_create_and_always_on_a_view() {
+    let labels: BTreeMap<String, String> = [("repo".to_owned(), "monorepo".to_owned())].into();
+    let labelled = CreateActorRequest { state: json!({}), pinned_to: None, labels: labels.clone() };
+    assert_eq!(serde_json::to_string(&labelled).unwrap(), r#"{"state":{},"labels":{"repo":"monorepo"}}"#);
+    let read = |text: &str| serde_json::from_str::<CreateActorRequest>(text).map(|r| r.labels);
+    assert_eq!(read(r#"{"state":{},"labels":{"repo":"monorepo"}}"#).unwrap(), labels);
+    for none in [r#"{"state":{}}"#, r#"{"state":{},"labels":null}"#, r#"{"state":{},"labels":{}}"#] {
+        assert_eq!(read(none).unwrap(), BTreeMap::new(), "{none}");
+    }
+    assert!(read(r#"{"state":{},"labels":["repo"]}"#).is_err());
+    assert!(read(r#"{"state":{},"labels":{"repo":1}}"#).is_err());
+
+    let older = json!({"address": "a/b", "type": "a", "state": {}, "version": 0,
+        "createdAt": "2026-01-01T00:00:00Z", "paused": false, "parent": null, "pinnedTo": null, "lastTurnAt": null});
+    let view: ActorView = serde_json::from_value(older).unwrap();
+    assert_eq!(view.labels, BTreeMap::new(), "an older server's view has none");
+    let written = serde_json::to_value(&view).unwrap();
+    assert_eq!(written["labels"], json!({}), "written as {{}}");
+    let keys: Vec<&str> = written.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys[keys.len() - 3..], ["pinnedTo", "labels", "lastTurnAt"], "after pinnedTo");
+    let labelled = ActorView { labels: labels.clone(), ..view };
+    let written = serde_json::to_value(&labelled).unwrap();
+    assert_eq!(written["labels"], json!({"repo": "monorepo"}));
+    assert_eq!(serde_json::from_value::<ActorView>(written).unwrap(), labelled, "read back");
+}
+
 /// type-registry, Scenarios: A registration request, A malformed request and Client-supplied identity fields.
 #[test]
 fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() {

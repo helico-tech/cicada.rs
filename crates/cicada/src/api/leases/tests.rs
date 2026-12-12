@@ -756,6 +756,45 @@ fn a_returned_create_carries_its_pin_and_a_bad_pin_fails_conversion() {
     assert!(ActorCreate::try_from(longest).is_ok(), "200 characters, not bytes");
 }
 
+/// Scenario: Old bytes stay (ADR 0098). A returned create carries its own labels as `labels` and leaves the field out
+/// without them, so its bytes are those of 0.33; absent, `null` and `{}` read as none, and labels beyond their bounds
+/// fail conversion.
+#[test]
+fn a_returned_create_carries_its_labels_and_bad_labels_fail_conversion() {
+    let labels: BTreeMap<String, String> = [("repo".to_owned(), "monorepo".to_owned())].into();
+    let labelled =
+        ActorCreate { address: addr("c/d"), state: json!({}), child: true, pinned_to: None, labels: labels.clone() };
+    let plain = ActorCreate { labels: BTreeMap::new(), ..labelled.clone() };
+    let view =
+        TurnEffectsView::from(TurnEffects { creates: vec![labelled.clone(), plain.clone()], ..Default::default() });
+    assert_eq!(
+        serde_json::to_string(&view.creates).unwrap(),
+        concat!(
+            r#"[{"address":"c/d","state":{},"child":true,"labels":{"repo":"monorepo"}},"#,
+            r#"{"address":"c/d","state":{},"child":true}]"#
+        )
+    );
+    assert_eq!(TurnEffects::try_from(wire(&view)).unwrap().creates, [labelled, plain]);
+    for none in [
+        json!({"address": "c/d", "state": {}, "child": false}),
+        json!({"address": "c/d", "state": {}, "child": false, "labels": null}),
+        json!({"address": "c/d", "state": {}, "child": false, "labels": {}}),
+    ] {
+        assert_eq!(decode::<ActorCreateView>(none).unwrap().labels, BTreeMap::new());
+    }
+    assert!(decode::<ActorCreateView>(json!({"address": "c/d", "state": {}, "child": false, "labels": []})).is_err());
+    assert!(
+        decode::<ActorCreateView>(json!({"address": "c/d", "state": {}, "child": false, "labels": {"a": 1}})).is_err()
+    );
+    let many: BTreeMap<String, String> = (0..17).map(|i| (format!("l{i}"), "v".to_owned())).collect();
+    for bad in [[("Repo".to_owned(), "x".to_owned())].into(), [("repo".to_owned(), String::new())].into(), many] {
+        let view =
+            ActorCreateView { address: addr("c/d"), state: json!({}), child: false, pinned_to: None, labels: bad };
+        let effects = TurnEffectsView { creates: vec![view], ..Default::default() };
+        assert!(TurnEffects::try_from(effects).unwrap_err().to_string().contains("label"));
+    }
+}
+
 /// Scenarios: A worker over HTTP; An invalid watch change (ADR 0063).
 #[test]
 fn a_watch_change_carries_existing_when_true_and_an_invalid_one_fails_conversion() {

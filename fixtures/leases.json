@@ -241,6 +241,13 @@
       "body": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"pinnedTo\":\"host-a\"},{\"address\":\"free/f\",\"state\":{},\"child\":false}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}"
     },
     {
+      "name": "complete-request-returned-labelled-create",
+      "operation": "complete",
+      "direction": "request",
+      "status": null,
+      "body": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"labels\":{\"finding\":\"f1\",\"repo\":\"monorepo\"}},{\"address\":\"free/f\",\"state\":{},\"child\":false}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}"
+    },
+    {
       "name": "complete-request-returned-watch-existing",
       "operation": "complete",
       "direction": "request",
@@ -338,6 +345,20 @@
       "operation": "complete",
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"pinnedTo\":\"host-a\"},{\"address\":\"free/f\",\"state\":{},\"child\":false,\"pinnedTo\":null}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "expected": "complete-request-returned-pinned-create"
+    },
+    {
+      "name": "complete-request-create-labels-empty",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"pinnedTo\":\"host-a\"},{\"address\":\"free/f\",\"state\":{},\"child\":false,\"labels\":{}}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "expected": "complete-request-returned-pinned-create"
+    },
+    {
+      "name": "complete-request-create-labels-null",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"pinnedTo\":\"host-a\"},{\"address\":\"free/f\",\"state\":{},\"child\":false,\"labels\":null}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
       "expected": "complete-request-returned-pinned-create"
     },
     {
@@ -929,6 +950,34 @@
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"pinnedTo\":7}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
       "stage": "decode"
+    },
+    {
+      "name": "complete-request-create-label-bad-name",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"labels\":{\"Repo\":\"monorepo\"}}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "stage": "conversion"
+    },
+    {
+      "name": "complete-request-create-label-empty-value",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"labels\":{\"repo\":\"\"}}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "stage": "conversion"
+    },
+    {
+      "name": "complete-request-create-label-control-character",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"labels\":{\"repo\":\"a\\nb\"}}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "stage": "conversion"
+    },
+    {
+      "name": "complete-request-create-17-labels",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[{\"address\":\"vm/host-a\",\"state\":{},\"child\":true,\"labels\":{\"l00\":\"v\",\"l01\":\"v\",\"l02\":\"v\",\"l03\":\"v\",\"l04\":\"v\",\"l05\":\"v\",\"l06\":\"v\",\"l07\":\"v\",\"l08\":\"v\",\"l09\":\"v\",\"l10\":\"v\",\"l11\":\"v\",\"l12\":\"v\",\"l13\":\"v\",\"l14\":\"v\",\"l15\":\"v\",\"l16\":\"v\"}}],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "stage": "conversion"
     },
     {
       "name": "complete-request-watch-existing-on-a-type",
