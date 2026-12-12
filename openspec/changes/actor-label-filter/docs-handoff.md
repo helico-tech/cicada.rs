@@ -142,5 +142,10 @@ and `--test skill` pass on this branch (see Status).
 
 ## Status
 
-All prose above is proposed text; none of it is written. No owner-prepared fixes were needed. Checks are listed in the
-builder's report and below once the finishing checks run.
+All prose above is proposed text; none of it is written. No owner-prepared fixes were needed.
+
+Checks on the branch: `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean;
+`cargo test -p cicada-examples --doc` 81 passed; `cargo test -p cicada-examples --test docs` 11 passed;
+`cargo test -p cicada-examples --test skill` 18 passed; `cargo test --workspace` with `CICADA_PG_URL` 4477 passed,
+0 failed; `CICADA_E2E=1 CICADA_E2E_ONLY=ClusterApiTest cargo test -p cicada-e2e` 11 scenarios passed;
+`openspec validate actor-label-filter --strict` valid.
