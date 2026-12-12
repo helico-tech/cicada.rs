@@ -129,6 +129,7 @@ pub(crate) async fn run_program(
     let mut group = Group::of(&child);
     let result = drive(&mut child, &mut group, name, ctx, events, on_line).await;
     group.kill();
+    group.disarm();
     if result.is_err() {
         // Already exited or already killed: nothing more to stop.
         let _ = child.kill().await;
@@ -136,9 +137,10 @@ pub(crate) async fn run_program(
     result
 }
 
-/// The program's process group, killed once: by [`Group::kill`], or when the guard is dropped with the run's future.
+/// The program's process group, killed by [`Group::kill`] until disarmed, and when the guard is dropped with the run's
+/// future.
 struct Group {
-    /// The group's id, the program's process id; none once killed, or where groups are not used.
+    /// The group's id, the program's process id; none once disarmed or gone, or where groups are not used.
     #[cfg(unix)]
     id: Option<nix::unistd::Pid>,
 }
@@ -152,12 +154,29 @@ impl Group {
         }
     }
 
-    /// Sends SIGKILL to every process of the group and disarms the guard, so a later kill cannot reach a group that
-    /// reused the id. A group that is gone already is not an error.
+    /// Sends SIGKILL to every process of the group. A group that is gone is not an error: it disarms the guard.
     fn kill(&mut self) {
         #[cfg(unix)]
-        if let Some(id) = self.id.take() {
-            let _ = nix::sys::signal::killpg(id, nix::sys::signal::Signal::SIGKILL);
+        if let Some(id) = self.id
+            && nix::sys::signal::killpg(id, nix::sys::signal::Signal::SIGKILL) == Err(nix::errno::Errno::ESRCH)
+        {
+            self.id = None;
+        }
+    }
+
+    /// Whether a kill still reaches the group.
+    fn is_armed(&self) -> bool {
+        #[cfg(unix)]
+        return self.id.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Kills no more, before the program is reaped, so a later kill cannot reach a group that reused the id.
+    fn disarm(&mut self) {
+        #[cfg(unix)]
+        {
+            self.id = None;
         }
     }
 }
@@ -215,11 +234,13 @@ async fn drive(
         }
     }
     // The program has exited: drop the prompt's writer, so a process it left that holds stdin without reading cannot
-    // hang the run, and kill what it left before the rest of its output is read.
+    // hang the run, and kill what it left before the rest of its output is read. The kill is repeated while the output
+    // is open: a process that was forking during a kill can miss it (macOS).
     drop(write_prompt);
-    group.kill();
+    let mut again = tokio::time::interval(std::time::Duration::from_millis(50));
     while out.is_some() || err.is_some() {
         tokio::select! {
+            _ = again.tick(), if group.is_armed() => group.kill(),
             line = next_line(&mut out, &mut out_buf), if out.is_some() => match line? {
                 Some(line) => on_line(Line::Out(line), events)?,
                 None => out = None,
@@ -230,6 +251,8 @@ async fn drive(
             },
         }
     }
+    group.kill();
+    group.disarm();
     Ok(child.wait().await?.code())
 }
 

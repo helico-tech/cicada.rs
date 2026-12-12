@@ -10,6 +10,9 @@
 //! - [`Harness`]: runs its agent program to the end in a prepared folder ([`RunContext`]), with the prompt on stdin,
 //!   and emits `started` once the program runs and `ended` last. [`ClaudeCode`] maps Claude Code's `stream-json`
 //!   ([`ClaudeCodeParser`]); [`Command`] runs a program and reports its output lines as `progress`.
+//! - The binary `cicada-sandbox run` ([`runner`], on Unix): one run in the agent's container, from the run's file
+//!   ([`RunFile`], `/in/run.json`) to how it ended ([`RunnerEnd`], `/out/end.json`, and the exit code of its
+//!   [`Outcome`]).
 //!
 //! ```
 //! use cicada_sandbox::{Draft, EventBody, EventSink, Recorder, Role};
@@ -28,9 +31,13 @@ mod command;
 mod error;
 mod event;
 mod harness;
+mod run_file;
+#[cfg(unix)]
+pub mod runner;
 
 pub use claude_code::{ClaudeCode, ClaudeCodeParser};
 pub use command::Command;
 pub use error::HarnessError;
 pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};
 pub use harness::{Harness, HarnessEnd, RunContext};
+pub use run_file::{Checkout, HarnessSpec, Outcome, RunFile, RunnerEnd};

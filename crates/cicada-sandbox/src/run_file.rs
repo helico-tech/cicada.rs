@@ -1,0 +1,276 @@
+//! The run's file, `/in/run.json`, and how the runner's run ended, `/out/end.json`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Usage;
+
+/// What one run of `cicada-sandbox run` does, as the node writes it to `/in/run.json`: the harness, the prompt, and
+/// optionally a Git commit to check out into `/work` and the schema of `/out/result.json`. Paths are those of the
+/// container; the file holds no secret.
+///
+/// The runner refuses another `format` and a field it does not know. A later version that adds an optional field
+/// keeps `format` 1, and the node leaves an unset optional field out, so an older image fails only on a run that uses
+/// something new.
+///
+/// ```
+/// use cicada_sandbox::{HarnessSpec, RunFile};
+///
+/// let file = RunFile::parse(r#"{"format": 1, "harness": {"kind": "claudeCode", "model": "claude-sonnet-5-5",
+///     "maxTurns": 40}, "prompt": "Fix the failing test", "checkout": {"from": "/mnt/repo", "commit": "4f2a"},
+///     "outputSchema": {"type": "object", "required": ["summary"]}}"#).unwrap();
+/// assert!(matches!(file.harness, HarnessSpec::ClaudeCode { max_turns: Some(40), .. }));
+///
+/// let error = RunFile::parse(r#"{"format": 1, "harness": {"kind": "command", "argv": ["true"]}, "prompt": "",
+///     "egress": []}"#).unwrap_err();
+/// assert!(error.contains("egress"), "{error}");
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RunFile {
+    /// The file's format, [`RunFile::FORMAT`].
+    pub format: u32,
+    /// The agent program to run.
+    pub harness: HarnessSpec,
+    /// The prompt, written to the program's stdin.
+    pub prompt: String,
+    /// The Git commit to check out into the work folder; without it the work folder stays empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+    /// The JSON Schema (draft 2020-12) that `/out/result.json` must match; without it the result is not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+}
+
+impl RunFile {
+    /// The only format this version reads and writes.
+    pub const FORMAT: u32 = 1;
+
+    /// A run of `harness` with `prompt`, without a checkout or an output schema.
+    pub fn new(harness: HarnessSpec, prompt: impl Into<String>) -> Self {
+        RunFile { format: RunFile::FORMAT, harness, prompt: prompt.into(), checkout: None, output_schema: None }
+    }
+
+    /// Checks out `commit` of the repository mounted at `from`.
+    pub fn checkout(mut self, from: impl Into<PathBuf>, commit: impl Into<String>) -> Self {
+        self.checkout = Some(Checkout { from: from.into(), commit: commit.into() });
+        self
+    }
+
+    /// Sets the schema of the result.
+    pub fn output_schema(mut self, schema: Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+
+    /// Reads a run's file: `Err` with why, when it is not JSON, has another `format`, or has a field this version
+    /// does not know or a field of the wrong type.
+    pub fn parse(text: &str) -> Result<RunFile, String> {
+        let value: Value = serde_json::from_str(text).map_err(|error| format!("run.json is not JSON: {error}"))?;
+        match value.get("format") {
+            Some(Value::Number(format)) if format.as_u64() == Some(u64::from(RunFile::FORMAT)) => {}
+            Some(format) => {
+                return Err(format!("run.json has format {format}; this runner reads format {}", RunFile::FORMAT));
+            }
+            None => return Err("run.json has no format".to_owned()),
+        }
+        serde_json::from_value(value).map_err(|error| format!("run.json does not match format 1: {error}"))
+    }
+}
+
+/// The agent program of a run, tagged `kind` with the names [`crate::Harness::name`] gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum HarnessSpec {
+    /// Claude Code ([`crate::ClaudeCode`]).
+    ClaudeCode {
+        /// The model, as `--model` takes it; Claude Code's own default without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The most turns; no limit without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_turns: Option<u32>,
+    },
+    /// Any program ([`crate::Command`]).
+    Command {
+        /// The program and its arguments.
+        argv: Vec<String>,
+    },
+}
+
+/// The Git commit a run checks out into its work folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Checkout {
+    /// The repository's folder, a read-only mount the runner clones from and never changes.
+    pub from: PathBuf,
+    /// The commit to check out, detached.
+    pub commit: String,
+}
+
+/// How the runner's run ended, as `/out/end.json` holds it: written last, over anything the agent wrote there.
+///
+/// ```
+/// use cicada_sandbox::{Outcome, RunnerEnd};
+///
+/// let end: RunnerEnd = serde_json::from_str(r#"{"outcome": "programFailed", "exitCode": 1, "lastSeq": 4,
+///     "message": "the program exited with code 1"}"#).unwrap();
+/// assert_eq!(end.outcome, Outcome::ProgramFailed);
+/// assert_eq!(end.outcome.exit_code(), 3);
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunnerEnd {
+    /// How the run ended.
+    pub outcome: Outcome,
+    /// The program's exit code; none when it did not start, or a signal ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Why the program ended, in its own words, such as `success` or `error_max_turns`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The program's session id; its file is `/out/session/<session>.jsonl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The model the program used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The run's usage, when the program reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    /// The `seq` of the last event in `/out/transcript.jsonl`; none when it holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u64>,
+    /// What went wrong, for every outcome but `completed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl RunnerEnd {
+    /// An end with `outcome` and nothing else.
+    pub fn new(outcome: Outcome) -> Self {
+        RunnerEnd {
+            outcome,
+            exit_code: None,
+            reason: None,
+            session: None,
+            model: None,
+            usage: None,
+            last_seq: None,
+            message: None,
+        }
+    }
+
+    /// Sets the message.
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+}
+
+/// How a run ended. When several apply, the first in this order wins: `stopped`, `badInput`, `programFailed`,
+/// `invalidOutput`, `completed`; `runnerFailed` is the runner's own failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Outcome {
+    /// The program exited 0 and, with a schema, wrote a result that matches it. Exit code 0.
+    Completed,
+    /// The run's file, its inputs, its folders, its schema or its checkout are not usable; the program did not start.
+    /// Exit code 2.
+    BadInput,
+    /// The program could not start, failed, exited with another code than 0, was ended by a signal, or ended with a
+    /// reason other than `success`. Exit code 3.
+    ProgramFailed,
+    /// With a schema, `/out/result.json` is missing, not JSON, or does not match it. Exit code 4.
+    InvalidOutput,
+    /// The runner got SIGTERM. Exit code 5.
+    Stopped,
+    /// The runner's own I/O failed, or it panicked; the cause is on stderr. Exit code 6.
+    RunnerFailed,
+}
+
+impl Outcome {
+    /// The runner's exit code for this outcome.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Outcome::Completed => 0,
+            Outcome::BadInput => 2,
+            Outcome::ProgramFailed => 3,
+            Outcome::InvalidOutput => 4,
+            Outcome::Stopped => 5,
+            Outcome::RunnerFailed => 6,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_run_file_round_trips_and_leaves_unset_fields_out() {
+        let file = RunFile::new(HarnessSpec::Command { argv: vec!["true".into()] }, "go");
+        assert_eq!(
+            serde_json::to_value(&file).unwrap(),
+            json!({"format": 1, "harness": {"kind": "command", "argv": ["true"]}, "prompt": "go"})
+        );
+        let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3) }, "go")
+            .checkout("/mnt/repo", "4f2a")
+            .output_schema(json!({"type": "object"}));
+        let json = serde_json::to_string(&file).unwrap();
+        assert_eq!(RunFile::parse(&json).unwrap(), file);
+        assert!(json.contains(r#""harness":{"kind":"claudeCode","maxTurns":3}"#), "{json}");
+    }
+
+    #[test]
+    fn another_format_is_refused_before_its_fields_are_read() {
+        let error = RunFile::parse(r#"{"format": 2, "harness": {"kind": "door"}, "egress": []}"#).unwrap_err();
+        assert!(error.contains("format 2"), "{error}");
+        assert!(RunFile::parse(r#"{"format": "1"}"#).unwrap_err().contains("format \"1\""));
+        assert!(RunFile::parse(r#"{"prompt": ""}"#).unwrap_err().contains("no format"));
+        assert!(RunFile::parse("[1]").unwrap_err().contains("no format"));
+        assert!(RunFile::parse("{").unwrap_err().contains("not JSON"));
+    }
+
+    #[test]
+    fn unknown_fields_are_refused_also_in_the_harness_and_the_checkout() {
+        let file = |harness: &str, checkout: &str| {
+            format!(r#"{{"format": 1, "harness": {harness}, "prompt": "", "checkout": {checkout}}}"#)
+        };
+        let checkout = r#"{"from": "/mnt/repo", "commit": "4f2a"}"#;
+        RunFile::parse(&file(r#"{"kind": "command", "argv": []}"#, checkout)).unwrap();
+        let error = RunFile::parse(&file(r#"{"kind": "command", "argv": [], "env": {}}"#, checkout)).unwrap_err();
+        assert!(error.contains("env"), "{error}");
+        let error = RunFile::parse(&file(r#"{"kind": "codex"}"#, checkout)).unwrap_err();
+        assert!(error.contains("codex"), "{error}");
+        let error =
+            RunFile::parse(&file(r#"{"kind": "command", "argv": []}"#, r#"{"from": "/r", "commit": "a", "depth": 1}"#))
+                .unwrap_err();
+        assert!(error.contains("depth"), "{error}");
+    }
+
+    #[test]
+    fn an_end_leaves_unset_fields_out() {
+        let end = RunnerEnd { exit_code: Some(0), last_seq: Some(9), ..RunnerEnd::new(Outcome::Completed) };
+        assert_eq!(serde_json::to_value(&end).unwrap(), json!({"outcome": "completed", "exitCode": 0, "lastSeq": 9}));
+        let codes: Vec<i32> = [
+            Outcome::Completed,
+            Outcome::BadInput,
+            Outcome::ProgramFailed,
+            Outcome::InvalidOutput,
+            Outcome::Stopped,
+            Outcome::RunnerFailed,
+        ]
+        .map(Outcome::exit_code)
+        .into();
+        assert_eq!(codes, [0, 2, 3, 4, 5, 6]);
+    }
+}

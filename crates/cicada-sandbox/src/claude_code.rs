@@ -10,14 +10,15 @@ use crate::{DeltaOf, Draft, EventBody, EventSink, Harness, HarnessEnd, HarnessEr
 
 /// Runs Claude Code with `stream-json` output and the prompt on stdin, and maps its lines to events
 /// ([`ClaudeCodeParser`]): `program -p --output-format stream-json --verbose --include-partial-messages`, plus
-/// `--model` and `--max-turns` when set. Each stderr line is a `progress` line of `err`.
+/// `--model` and `--max-turns` when set, then the extra arguments. Each stderr line is a `progress` line of `err`.
 ///
 /// ```
 /// use cicada_sandbox::{ClaudeCode, Harness};
 ///
-/// let harness = ClaudeCode::new().model("haiku").max_turns(5);
+/// let harness = ClaudeCode::new().model("haiku").max_turns(5).arg("--setting-sources").arg("user");
 /// assert_eq!(harness.name(), "claudeCode");
 /// assert_eq!(harness.program, "claude");
+/// assert_eq!(harness.extra_args, ["--setting-sources", "user"]);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -28,12 +29,14 @@ pub struct ClaudeCode {
     pub model: Option<String>,
     /// The most turns, as `--max-turns` takes it.
     pub max_turns: Option<u32>,
+    /// Arguments after the harness's own, such as `--setting-sources user`.
+    pub extra_args: Vec<String>,
 }
 
 impl ClaudeCode {
     /// The harness for `claude` with its own default model and no turn limit.
     pub fn new() -> Self {
-        ClaudeCode { program: "claude".into(), model: None, max_turns: None }
+        ClaudeCode { program: "claude".into(), model: None, max_turns: None, extra_args: Vec::new() }
     }
 
     /// Sets the program to run.
@@ -54,6 +57,12 @@ impl ClaudeCode {
         self
     }
 
+    /// Adds an argument after the harness's own.
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.extra_args.push(arg.into());
+        self
+    }
+
     fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
             .map(String::from)
@@ -64,6 +73,7 @@ impl ClaudeCode {
         if let Some(max_turns) = self.max_turns {
             args.extend(["--max-turns".into(), max_turns.to_string()]);
         }
+        args.extend(self.extra_args.iter().cloned());
         args
     }
 }
@@ -414,5 +424,6 @@ mod tests {
             ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         );
         assert_eq!(ClaudeCode::new().model("haiku").max_turns(3).args()[5..], ["--model", "haiku", "--max-turns", "3"]);
+        assert_eq!(ClaudeCode::new().model("haiku").arg("--x").args()[5..], ["--model", "haiku", "--x"]);
     }
 }

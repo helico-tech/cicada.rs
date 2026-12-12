@@ -1,0 +1,621 @@
+//! `cicada-sandbox run`: one run of an agent program inside its container (ADR 0097), on Unix.
+//!
+//! [`run`] reads `<in>/run.json` ([`RunFile`]); checks that `<out>` is a writable folder, creates `<work>`, compiles
+//! the output schema and checks out the commit (`badInput` when any of it fails, before the program starts); for
+//! Claude Code writes a config folder of the run's own; runs the harness with each event as one JSON line of at most
+//! 15 KiB on stdout and every stored event whole in `<out>/transcript.jsonl`; kills what the program left; keeps
+//! Claude Code's session in `<out>/session/`; checks `<out>/result.json` against the schema; and writes
+//! `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::time::Duration;
+
+use jsonschema::{Draft as SchemaDraft, Retrieve, Uri, Validator};
+use serde_json::{Value, json};
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::{
+    AgentEvent, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec, Outcome,
+    RunContext, RunFile, RunnerEnd, Sequence, Stream,
+};
+
+/// The most bytes of one stdout line, its line end included: Docker splits a log line at 16 KiB.
+pub const LINE_CAP: usize = 15 * 1024;
+
+/// How long the program and what it started get after SIGTERM before SIGKILL, when the runner is process 1.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// The folders of a run, `/in`, `/out` and `/work` in its container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    /// Where `run.json`, `instructions/*.md` and `skills/<name>/` are; read only.
+    pub input: PathBuf,
+    /// Where the transcript, the session, the result and `end.json` go.
+    pub output: PathBuf,
+    /// Where the program runs, with the checkout when there is one.
+    pub work: PathBuf,
+}
+
+/// Runs the run of `folders` to its end and writes `end.json`; the runner's exit code is the returned outcome's
+/// [`Outcome::exit_code`]. A panic ends it as `runnerFailed`.
+///
+/// When the runner is process 1 of its container, it kills every other process once the program has exited, and on
+/// SIGTERM sends every other process SIGTERM and, 3 seconds later, SIGKILL. Otherwise it relies on the harness, which
+/// kills the program's process group, and a SIGTERM drops the program's run.
+pub async fn run(folders: Folders) -> RunnerEnd {
+    let output = folders.output.clone();
+    let end = match tokio::spawn(execute(folders)).await {
+        Ok(end) => end,
+        Err(error) => RunnerEnd::new(Outcome::RunnerFailed).message(format!("the runner failed: {error}")),
+    };
+    match write_end(&output, &end) {
+        Ok(()) => end,
+        Err(error) => {
+            eprintln!("cicada-sandbox: cannot write end.json: {error}");
+            if let Some(message) = &end.message {
+                eprintln!("cicada-sandbox: {message}");
+            }
+            // The output folder that is not usable is itself the bad input; any other failure is the runner's.
+            if end.outcome == Outcome::BadInput { end } else { RunnerEnd { outcome: Outcome::RunnerFailed, ..end } }
+        }
+    }
+}
+
+/// Why a run ended before its program started, or the runner's own failure.
+enum Failure {
+    BadInput(String),
+    Runner(String),
+}
+
+impl Failure {
+    fn end(self) -> RunnerEnd {
+        match self {
+            Failure::BadInput(message) => RunnerEnd::new(Outcome::BadInput).message(message),
+            Failure::Runner(message) => RunnerEnd::new(Outcome::RunnerFailed).message(message),
+        }
+    }
+}
+
+/// What the run needs once it is prepared.
+struct Setup {
+    harness: Box<dyn Harness>,
+    ctx: RunContext,
+    schema: Option<Validator>,
+    /// Claude Code's config folder, removed when the run ends.
+    config: Option<tempfile::TempDir>,
+}
+
+async fn execute(folders: Folders) -> RunnerEnd {
+    let mut terms = match signal(SignalKind::terminate()) {
+        Ok(terms) => terms,
+        Err(error) => return Failure::Runner(format!("cannot handle SIGTERM: {error}")).end(),
+    };
+    let transcript = match open_transcript(&folders.output) {
+        Ok(transcript) => transcript,
+        Err(error) => {
+            let message = format!("the output folder {} is not a writable folder: {error}", folders.output.display());
+            return Failure::BadInput(message).end();
+        }
+    };
+    let mut sink = RunnerSink { sequence: Sequence::new(), transcript, last_stored: None };
+    let prepared = tokio::select! {
+        prepared = prepare(&folders, &mut sink) => Some(prepared),
+        _ = terms.recv() => None,
+    };
+    let setup = match prepared {
+        Some(Ok(setup)) => setup,
+        Some(Err(failure)) => return RunnerEnd { last_seq: sink.last_stored, ..failure.end() },
+        None => {
+            let end = RunnerEnd::new(Outcome::Stopped).message("stopped by SIGTERM before the program started");
+            return RunnerEnd { last_seq: sink.last_stored, ..end };
+        }
+    };
+
+    let process_one = std::process::id() == 1;
+    let (result, stopped) = {
+        let mut running = pin!(setup.harness.run(&setup.ctx, &mut sink));
+        tokio::select! {
+            result = &mut running => (Some(result), false),
+            _ = terms.recv() => {
+                if process_one {
+                    signal_every_other_process(nix::sys::signal::Signal::SIGTERM);
+                    let result = match tokio::time::timeout(STOP_GRACE, &mut running).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            signal_every_other_process(nix::sys::signal::Signal::SIGKILL);
+                            running.await
+                        }
+                    };
+                    (Some(result), true)
+                } else {
+                    // Dropping the run kills the program's process group.
+                    (None, true)
+                }
+            }
+        }
+    };
+    if process_one {
+        kill_and_reap_every_other_process().await;
+    }
+
+    let mut end = RunnerEnd::new(Outcome::Completed);
+    let mut failure = None;
+    match result {
+        Some(Ok(harness_end)) => {
+            end.exit_code = harness_end.exit_code;
+            end.reason = harness_end.reason;
+            end.session = harness_end.session;
+            end.model = harness_end.model;
+            end.usage = harness_end.usage;
+        }
+        Some(Err(HarnessError::Sink(error))) => {
+            failure = Some((Outcome::RunnerFailed, format!("cannot write an event: {error}")));
+        }
+        Some(Err(error)) => failure = Some((Outcome::ProgramFailed, error.to_string())),
+        None => {}
+    }
+    if let Some(config) = &setup.config {
+        match copy_sessions(config.path(), &folders.output) {
+            Ok(sessions) => {
+                if let ([session], None) = (sessions.as_slice(), &end.session) {
+                    end.session = Some(session.clone());
+                }
+            }
+            // The runner's own failure wins over the program's.
+            Err(error) if !matches!(failure, Some((Outcome::RunnerFailed, _))) => {
+                failure = Some((Outcome::RunnerFailed, format!("cannot keep the session: {error}")));
+            }
+            Err(_) => {}
+        }
+    }
+    end.last_seq = sink.last_stored;
+
+    let (outcome, message) = if stopped {
+        (Outcome::Stopped, Some("stopped by SIGTERM".to_owned()))
+    } else if let Some((outcome, message)) = failure {
+        (outcome, Some(message))
+    } else if end.exit_code != Some(0) {
+        let message = match end.exit_code {
+            Some(code) => format!("the program exited with code {code}"),
+            None => "a signal ended the program".to_owned(),
+        };
+        (Outcome::ProgramFailed, Some(message))
+    } else if let Some(reason) = end.reason.as_deref().filter(|reason| *reason != "success") {
+        (Outcome::ProgramFailed, Some(format!("the program ended with {reason}")))
+    } else if let Some(schema) = &setup.schema {
+        match check_result(schema, &folders.output.join("result.json")) {
+            Ok(()) => (Outcome::Completed, None),
+            Err(message) => (Outcome::InvalidOutput, Some(message)),
+        }
+    } else {
+        (Outcome::Completed, None)
+    };
+    RunnerEnd { outcome, message, ..end }
+}
+
+/// Checks the output folder by creating `transcript.jsonl` in it, empty.
+fn open_transcript(output: &Path) -> io::Result<File> {
+    if !fs::metadata(output)?.is_dir() {
+        return Err(io::Error::new(ErrorKind::NotADirectory, "not a folder"));
+    }
+    OpenOptions::new().write(true).create(true).truncate(true).open(output.join("transcript.jsonl"))
+}
+
+/// Everything before the program: the work folder, the run's file, the schema, the instructions, the checkout, and
+/// Claude Code's config.
+async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Failure> {
+    fs::create_dir_all(&folders.work).map_err(|error| {
+        Failure::BadInput(format!("cannot create the work folder {}: {error}", folders.work.display()))
+    })?;
+    let path = folders.input.join("run.json");
+    let text = fs::read_to_string(&path)
+        .map_err(|error| Failure::BadInput(format!("cannot read {}: {error}", path.display())))?;
+    let file = RunFile::parse(&text).map_err(Failure::BadInput)?;
+    let schema = match &file.output_schema {
+        Some(schema) => Some(
+            validator(schema).map_err(|why| Failure::BadInput(format!("the output schema does not compile: {why}")))?,
+        ),
+        None => None,
+    };
+    let instructions = read_instructions(&folders.input.join("instructions")).map_err(Failure::BadInput)?;
+    if let Some(checkout) = &file.checkout {
+        check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
+    }
+    let ctx = RunContext::new(&folders.work, file.prompt.as_str());
+    match &file.harness {
+        HarnessSpec::Command { argv } => {
+            Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None })
+        }
+        HarnessSpec::ClaudeCode { model, max_turns } => {
+            let config = claude_config(&instructions, &folders.input.join("skills"), &folders.work)
+                .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
+            let mut harness = ClaudeCode::new()
+                .arg("--setting-sources")
+                .arg("user")
+                .arg("--permission-mode")
+                .arg("bypassPermissions");
+            harness.model = model.clone();
+            harness.max_turns = *max_turns;
+            let ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
+            Ok(Setup { harness: Box::new(harness), ctx, schema, config: Some(config) })
+        }
+    }
+}
+
+/// The texts of `<in>/instructions/*.md`, in the order of their names; none when the folder is missing.
+fn read_instructions(folder: &Path) -> Result<Vec<String>, String> {
+    let cannot = |error: io::Error| format!("cannot read the instructions in {}: {error}", folder.display());
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(cannot(error)),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(cannot)?.path();
+        if path.extension().is_some_and(|extension| extension == "md") && path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    paths.iter().map(|path| fs::read_to_string(path).map_err(cannot)).collect()
+}
+
+/// Clones the repository at `from` into `work` and checks out `commit`, detached; `from` is only read.
+async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink) -> Result<(), Failure> {
+    if commit.is_empty() || commit.starts_with('-') {
+        return Err(Failure::BadInput(format!("the commit `{commit}` is not a commit")));
+    }
+    let text = format!("Checking out {commit} from {}", from.display());
+    sink.emit(Draft::new(EventBody::Progress { text, stream: Stream::Out }))
+        .map_err(|error| Failure::Runner(error.to_string()))?;
+    // The mount may belong to another user: trust it for the clone only.
+    let trust = |path: &Path| format!("safe.directory={}", path.display());
+    let clone = [
+        "-c".into(),
+        trust(from),
+        "-c".into(),
+        trust(&from.join(".git")),
+        "clone".into(),
+        "--quiet".into(),
+        "--no-hardlinks".into(),
+        "--".into(),
+        from.display().to_string(),
+        work.display().to_string(),
+    ];
+    git(&clone).await.map_err(|why| Failure::BadInput(format!("cannot clone {}: {why}", from.display())))?;
+    let checkout = [
+        "-C".into(),
+        work.display().to_string(),
+        "-c".into(),
+        "advice.detachedHead=false".into(),
+        "checkout".into(),
+        "--quiet".into(),
+        "--detach".into(),
+        commit.to_owned(),
+    ];
+    git(&checkout).await.map_err(|why| Failure::BadInput(format!("cannot check out {commit}: {why}")))
+}
+
+/// Runs `git` with `args`; `Err` with its stderr when it fails.
+async fn git(args: &[String]) -> Result<(), String> {
+    let output = tokio::process::Command::new("git")
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(stderr.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json`, `CLAUDE.md` from the
+/// instructions with an import of the checkout's `CLAUDE.md` last, and `skills/` from `<in>/skills`.
+fn claude_config(instructions: &[String], skills: &Path, work: &Path) -> io::Result<tempfile::TempDir> {
+    let config = tempfile::Builder::new().prefix("cicada-sandbox-claude-").tempdir()?;
+    let settings = json!({
+        "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+        "permissions": {"defaultMode": "bypassPermissions"},
+    });
+    fs::write(config.path().join("settings.json"), serde_json::to_string_pretty(&settings)? + "\n")?;
+    let mut parts: Vec<String> = instructions.iter().map(|text| text.trim_end().to_owned()).collect();
+    let checkout_instructions = work.join("CLAUDE.md");
+    if checkout_instructions.is_file() {
+        // Claude Code reads the import with the file's own imports; `--setting-sources user` reads nothing else of
+        // the checkout.
+        parts.push(format!("@{}", checkout_instructions.display()));
+    }
+    let mut text = parts.join("\n\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    fs::write(config.path().join("CLAUDE.md"), text)?;
+    if skills.is_dir() {
+        copy_folder(skills, &config.path().join("skills"))?;
+    }
+    Ok(config)
+}
+
+/// Copies the folders and files of `from` into `to`; links and other kinds are left out.
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies Claude Code's session files, `<config>/projects/*/*.jsonl`, to `<out>/session/`, and returns their ids. The
+/// config folder is the run's own, so every session in it is the run's.
+fn copy_sessions(config: &Path, output: &Path) -> io::Result<Vec<String>> {
+    let projects = config.join("projects");
+    if !projects.is_dir() {
+        return Ok(Vec::new());
+    }
+    let target = output.join("session");
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.is_dir() => fs::remove_file(&target)?,
+        _ => {}
+    }
+    let mut sessions = Vec::new();
+    for project in fs::read_dir(&projects)? {
+        let project = project?;
+        if !project.file_type()?.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(project.path())? {
+            let file = file?;
+            let path = file.path();
+            let Some(session) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+            if file.file_type()?.is_file() && path.extension().is_some_and(|extension| extension == "jsonl") {
+                fs::create_dir_all(&target)?;
+                fs::copy(&path, target.join(file.file_name()))?;
+                sessions.push(session.to_owned());
+            }
+        }
+    }
+    sessions.sort();
+    Ok(sessions)
+}
+
+/// A retriever that refuses every address: the schema loads nothing from outside itself.
+struct NoRetriever;
+
+impl Retrieve for NoRetriever {
+    fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err(format!("{uri} is outside the schema, and the runner loads nothing").into())
+    }
+}
+
+/// The validator of the output schema: draft 2020-12, no format asserted, nothing loaded, as `cicada-axum` checks.
+fn validator(schema: &Value) -> Result<Validator, String> {
+    jsonschema::options()
+        .with_draft(SchemaDraft::Draft202012)
+        .should_validate_formats(false)
+        .with_retriever(NoRetriever)
+        .build(schema)
+        .map_err(|error| error.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The stack of the thread that checks the result: the validator recurses per level of the value.
+const CHECK_STACK: usize = 64 << 20;
+
+/// Checks `<out>/result.json` against the schema; `Err` with why it is missing, not JSON, or the first place that
+/// does not match.
+fn check_result(schema: &Validator, path: &Path) -> Result<(), String> {
+    let name = "result.json";
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(format!("{name} is not a file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(format!("{name} is missing")),
+        Err(error) => return Err(format!("cannot read {name}: {error}")),
+    }
+    let text = fs::read(path).map_err(|error| format!("cannot read {name}: {error}"))?;
+    let value: Value = serde_json::from_slice(&text).map_err(|error| format!("{name} is not JSON: {error}"))?;
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("cicada-sandbox-result-check".into()).stack_size(CHECK_STACK);
+        let check = thread.spawn_scoped(scope, || match schema.validate(&value) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let place = error.instance_path().to_string();
+                let at = if place.is_empty() { "the top level" } else { &place };
+                Err(format!("{name} does not match the output schema at {at}: {error}"))
+            }
+        });
+        match check {
+            Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(error) => Err(format!("cannot start the check of {name}: {error}")),
+        }
+    })
+}
+
+/// Writes `<out>/end.json`, over anything there: a file, a link or a folder of that name is removed first.
+fn write_end(output: &Path, end: &RunnerEnd) -> io::Result<()> {
+    let path = output.join("end.json");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path)?,
+        Ok(_) => fs::remove_file(&path)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+    file.write_all(&(serde_json::to_vec(end)?))?;
+    file.write_all(b"\n")?;
+    file.sync_all()
+}
+
+/// Sends `signal` to every process the runner may signal but itself: as process 1, every other process of its
+/// container. Only called when the runner is process 1.
+fn signal_every_other_process(signal: nix::sys::signal::Signal) {
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(-1), signal);
+}
+
+/// Kills every other process of the container and reaps them all, so none can change `<out>` after the program.
+async fn kill_and_reap_every_other_process() {
+    signal_every_other_process(nix::sys::signal::Signal::SIGKILL);
+    let _ = tokio::task::spawn_blocking(|| {
+        // Until no child is left (`ECHILD`).
+        while let Ok(_) | Err(nix::errno::Errno::EINTR) = nix::sys::wait::waitpid(None::<nix::unistd::Pid>, None) {}
+    })
+    .await;
+}
+
+/// The runner's sink: each event as one line on stdout, cut to [`LINE_CAP`], and each stored one whole in the
+/// transcript first.
+struct RunnerSink {
+    sequence: Sequence,
+    transcript: File,
+    /// The `seq` of the last event in the transcript.
+    last_stored: Option<u64>,
+}
+
+impl EventSink for RunnerSink {
+    fn emit(&mut self, draft: Draft) -> Result<(), HarnessError> {
+        let fail = |error: io::Error| HarnessError::Sink(Box::new(error));
+        let event = self.sequence.stamp(draft);
+        if event.body.is_stored() {
+            let mut whole = serde_json::to_vec(&event).map_err(|error| fail(error.into()))?;
+            whole.push(b'\n');
+            self.transcript.write_all(&whole).map_err(fail)?;
+            self.last_stored = Some(event.seq);
+        }
+        let mut line = stdout_line(&event).map_err(|error| fail(error.into()))?;
+        line.push('\n');
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()).map_err(fail)
+    }
+}
+
+/// The stdout line of `event`, without its line end: whole when it fits [`LINE_CAP`] with the line end, else with
+/// `cut` and its long field cut at a character boundary; `input` and `output` then hold the start of their JSON text.
+/// A kind without a long field is written whole.
+pub(crate) fn stdout_line(event: &AgentEvent) -> serde_json::Result<String> {
+    let line = serde_json::to_string(event)?;
+    if line.len() < LINE_CAP {
+        return Ok(line);
+    }
+    let mut cut = event.clone();
+    cut.cut = true;
+    if let EventBody::ToolCall { input: value, .. } | EventBody::ToolResult { output: value, .. } = &mut cut.body {
+        *value = Value::String(value.to_string());
+    }
+    loop {
+        let line = serde_json::to_string(&cut)?;
+        let over = (line.len() + 1).saturating_sub(LINE_CAP);
+        let Some(text) = long_field(&mut cut.body).filter(|text| over > 0 && !text.is_empty()) else {
+            return Ok(line);
+        };
+        // Each byte of the field is at least one byte of the line, so the cut takes at least `over` off the line.
+        let keep = text.floor_char_boundary(text.len().saturating_sub(over));
+        text.truncate(keep);
+    }
+}
+
+/// The field of `body` that a cut shortens.
+fn long_field(body: &mut EventBody) -> Option<&mut String> {
+    match body {
+        EventBody::Message { text, .. }
+        | EventBody::Thought { text }
+        | EventBody::Progress { text, .. }
+        | EventBody::Delta { text, .. } => Some(text),
+        EventBody::ToolCall { input: Value::String(text), .. }
+        | EventBody::ToolResult { output: Value::String(text), .. } => Some(text),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DeltaOf, Role};
+
+    fn event(body: EventBody) -> AgentEvent {
+        Sequence::new().stamp(Draft::new(body).item("toolu_01"))
+    }
+
+    fn line_of(event: &AgentEvent) -> (String, AgentEvent) {
+        let line = stdout_line(event).unwrap();
+        assert!(line.len() < LINE_CAP, "{} bytes", line.len());
+        let back: AgentEvent = serde_json::from_str(&line).unwrap();
+        assert_eq!((back.seq, &back.item), (event.seq, &event.item));
+        (line, back)
+    }
+
+    #[test]
+    fn a_small_event_is_written_whole_without_a_cut_mark() {
+        let event = event(EventBody::Message { role: Role::Assistant, text: "Done.".into() });
+        let (line, back) = line_of(&event);
+        assert_eq!(back, event);
+        assert!(!line.contains("cut"), "{line}");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_a_character_boundary() {
+        let text = "é".repeat(20_000) + "end";
+        for body in [
+            EventBody::Message { role: Role::User, text: text.clone() },
+            EventBody::Thought { text: text.clone() },
+            EventBody::Progress { text: text.clone(), stream: Stream::Err },
+            EventBody::Delta { text: text.clone(), of: DeltaOf::Message },
+        ] {
+            let (line, back) = line_of(&event(body));
+            assert!(line.contains(r#""cut":true"#), "{line}");
+            assert!(back.cut);
+            let (EventBody::Message { text: cut, .. }
+            | EventBody::Thought { text: cut }
+            | EventBody::Progress { text: cut, .. }
+            | EventBody::Delta { text: cut, .. }) = &back.body
+            else {
+                panic!("{:?}", back.body)
+            };
+            assert!(text.starts_with(cut.as_str()));
+            assert!(cut.len() > LINE_CAP - 1024, "{} bytes kept", cut.len());
+        }
+    }
+
+    #[test]
+    fn a_large_tool_result_becomes_the_start_of_its_json_text() {
+        let output = json!([{"type": "text", "text": "\"quoted\"\n".repeat(12_000)}]);
+        let (_, back) = line_of(&event(EventBody::ToolResult { output: output.clone(), is_error: false }));
+        let EventBody::ToolResult { output: Value::String(start), .. } = &back.body else { panic!("{:?}", back.body) };
+        assert!(output.to_string().starts_with(start.as_str()));
+        assert!(back.cut);
+        let input = json!({"content": "x".repeat(100_000)});
+        let (_, back) = line_of(&event(EventBody::ToolCall { name: "Write".into(), input: input.clone() }));
+        let EventBody::ToolCall { input: Value::String(start), name } = &back.body else { panic!("{:?}", back.body) };
+        assert_eq!(name, "Write");
+        assert!(input.to_string().starts_with(start.as_str()));
+    }
+
+    #[test]
+    fn a_line_that_fits_with_its_line_end_is_not_cut() {
+        let mut text = String::new();
+        let mut fits = event(EventBody::Thought { text: text.clone() });
+        while serde_json::to_string(&fits).unwrap().len() + 1 < LINE_CAP {
+            text.push('a');
+            fits = event(EventBody::Thought { text: text.clone() });
+        }
+        assert_eq!(serde_json::to_string(&fits).unwrap().len() + 1, LINE_CAP);
+        assert_eq!(stdout_line(&fits).unwrap(), serde_json::to_string(&fits).unwrap());
+        text.push('b');
+        let over = event(EventBody::Thought { text });
+        let line = stdout_line(&over).unwrap();
+        assert!(line.contains(r#""cut":true"#), "{line}");
+        assert!(line.len() < LINE_CAP);
+    }
+}
