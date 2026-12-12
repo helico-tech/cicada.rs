@@ -235,6 +235,20 @@ pub struct FailingActor {
     pub next_try: Timestamp,
 }
 
+/// The answer of [`ActorSystem::remove_projection`](crate::ActorSystem::remove_projection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveProjectionResult {
+    /// Every stored version is removed, with its rows.
+    Removed {
+        /// How many versions were stored.
+        versions: u64,
+    },
+    /// No version of the name is stored, or the name breaks the rule of [`Projection::NAME`].
+    Absent,
+    /// This node declares the projection; nothing is removed.
+    Declared,
+}
+
 /// The most failing actors a status lists.
 const STATUS_FAILING: usize = 10;
 

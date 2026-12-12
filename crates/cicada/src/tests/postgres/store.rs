@@ -455,24 +455,18 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     .execute(&mut probe)
     .await
     .unwrap();
-    let deleting = {
+    let mut deleting = {
         let store = store.clone();
         let root = root.clone();
         tokio::spawn(async move { store.delete(&root, &MessageId::new("delete-root").unwrap()).await })
     };
-    let blocked = "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))";
-    let mut waiting: Vec<i32> = Vec::new();
-    for _ in 0..600 {
-        waiting = sqlx::query_scalar(blocked).fetch_all(&mut probe).await.unwrap();
-        if !waiting.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(waiting.len(), 1, "the delete waits on the probe");
+    // A fresh read of `pg_stat_activity` at each poll, inside the probe's transaction, so the delete may run on any
+    // connection of the pool (projection-store, code review 3).
+    let probe_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+    let waiting = wait_blocked(&mut probe, probe_pid, &mut deleting).await;
     let locks: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = $1")
-            .bind(waiting[0])
+            .bind(waiting)
             .fetch_one(&mut probe)
             .await
             .unwrap();
@@ -490,5 +484,128 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     .await
     .unwrap();
     assert_eq!(left, 0, "the actors and their projection data are gone");
+    db.cleanup().await;
+}
+
+/// The backends that `pid` blocks now, read by `probe`: `pg_stat_activity` keeps one snapshot per transaction, so the
+/// snapshot is cleared first.
+async fn blocked_by(probe: &mut sqlx::PgConnection, pid: i32) -> Vec<i32> {
+    sqlx::query("SELECT pg_stat_clear_snapshot()").execute(&mut *probe).await.unwrap();
+    sqlx::query_scalar("SELECT pid FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))")
+        .bind(pid)
+        .fetch_all(probe)
+        .await
+        .unwrap()
+}
+
+/// Polls until `pid` blocks one backend, for at most 30 seconds, and returns that backend; fails with the answer of
+/// `task` when it ends before it waits.
+async fn wait_blocked<T: std::fmt::Debug>(
+    probe: &mut sqlx::PgConnection,
+    pid: i32,
+    task: &mut tokio::task::JoinHandle<T>,
+) -> i32 {
+    for _ in 0..600 {
+        if let [waiting] = blocked_by(probe, pid).await[..] {
+            return waiting;
+        }
+        if task.is_finished() {
+            let ended = task.await;
+            panic!("it ended before it waited on {pid}: {ended:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nothing waited on {pid} within 30 seconds");
+}
+
+/// A store with the actors `pg/a` and `pg/b`, the rows of both in version 1 of `pg.list`, and a probe that holds the
+/// lock of `pg/b`'s row, so a removal of `pg.list` waits on it holding the name's exclusive lock; and the probe's pid.
+async fn removal_waiting_on_a_probe(
+    db: &super::common::TestDb,
+) -> (std::sync::Arc<PostgresStore>, sqlx::PgConnection, i32, ActorAddress) {
+    use crate::store::projection::{ProjectionRow, ReplaceResult};
+
+    let store = db.open().await;
+    store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
+    let a = addr("pg/a");
+    for actor in [&a, &addr("pg/b")] {
+        store.create(actor, json!({}), None).await.unwrap();
+        let created_at = store.get(actor).await.unwrap().expect("created").created_at;
+        let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
+        let replaced = store.replace_rows("pg.list", 1, actor, created_at, 0, vec![row]).await.unwrap();
+        assert_eq!(replaced, ReplaceResult::Replaced);
+    }
+    let mut probe = db.connect().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; SELECT 1 FROM \"{}\".projection_rows WHERE source = 'pg/b' FOR UPDATE",
+        db.schema
+    )))
+    .execute(&mut probe)
+    .await
+    .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+    (store, probe, pid, a)
+}
+
+/// Scenario: A write that waited on the removal. The write waits on the name's lock that the removal holds, and runs
+/// after it: the version exists again, not complete, with only that actor's rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_waited_on_a_removal_records_the_version_again_with_its_rows() {
+    use crate::store::projection::{ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult};
+
+    let db = test_db!("remove_write");
+    let (store, mut probe, probe_pid, a) = removal_waiting_on_a_probe(&db).await;
+    let mut removing = {
+        let store = store.clone();
+        tokio::spawn(async move { store.remove_projection("pg.list").await })
+    };
+    let removal = wait_blocked(&mut probe, probe_pid, &mut removing).await;
+    let created_at = store.get(&a).await.unwrap().expect("created").created_at;
+    let mut writing = {
+        let (store, a) = (store.clone(), a.clone());
+        let row = ProjectionRow { key: "new".into(), ord: 1, filters: Default::default(), row: json!({}) };
+        tokio::spawn(async move { store.replace_rows("pg.list", 1, &a, created_at, 0, vec![row]).await })
+    };
+    wait_blocked(&mut probe, removal, &mut writing).await;
+    sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+
+    assert_eq!(removing.await.unwrap().unwrap(), RemoveResult::Removed { versions: 1 });
+    assert_eq!(writing.await.unwrap().unwrap(), ReplaceResult::Replaced);
+    let versions = store.projection_versions("pg.list").await.unwrap();
+    assert_eq!(versions, [ProjectionVersion { version: 1, complete: false }]);
+    let ReadRows::Rows(page) = store.read_rows("pg.list", 1, &BTreeMap::new(), false, None, 10).await.unwrap() else {
+        panic!("version 1 is recorded");
+    };
+    let rows: Vec<_> = page.items.iter().map(|r| (r.source.as_str(), r.key.as_str())).collect();
+    assert_eq!(rows, [("pg/a", "new")], "only the writer's rows");
+    db.cleanup().await;
+}
+
+/// Scenario: A removal during a completion. The completion waits on the removal, then completes the version without
+/// the rows the removal took.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completion_that_waited_on_a_removal_completes_without_the_removed_rows() {
+    use crate::store::projection::{CompleteResult, ProjectionVersion, ReadRows, RemoveResult};
+
+    let db = test_db!("remove_complete");
+    let (store, mut probe, probe_pid, _) = removal_waiting_on_a_probe(&db).await;
+    let mut removing = {
+        let store = store.clone();
+        tokio::spawn(async move { store.remove_projection("pg.list").await })
+    };
+    let removal = wait_blocked(&mut probe, probe_pid, &mut removing).await;
+    let mut completing = {
+        let store = store.clone();
+        tokio::spawn(async move { store.complete_projection("pg.list", 1).await })
+    };
+    wait_blocked(&mut probe, removal, &mut completing).await;
+    sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+
+    assert_eq!(removing.await.unwrap().unwrap(), RemoveResult::Removed { versions: 1 });
+    assert_eq!(completing.await.unwrap().unwrap(), CompleteResult::Completed);
+    let versions = store.projection_versions("pg.list").await.unwrap();
+    assert_eq!(versions, [ProjectionVersion { version: 1, complete: true }]);
+    let read = store.read_rows("pg.list", 1, &BTreeMap::new(), false, None, 10).await.unwrap();
+    assert!(matches!(&read, ReadRows::Rows(page) if page.items.is_empty()), "{read:?}");
     db.cleanup().await;
 }

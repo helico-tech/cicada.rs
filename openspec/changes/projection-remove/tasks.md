@@ -5,14 +5,14 @@ section). Follow `design.md`; the specs are `specs/projections` and `specs/proje
 `app-projections` and `projection-api`, which must be on `main` first (the problem type `no-such-projection` and the
 projection routes are theirs).
 
-- [ ] 1. **The store's removal.** Decision 1: `remove_projection(name)` on the private `Backend` for SQLite,
+- [x] 1. **The store's removal.** Decision 1: `remove_projection(name)` on the private `Backend` for SQLite,
   PostgreSQL (under the name's exclusive advisory lock) and the in-memory store, in `Store` with the name check,
   answering `Removed { versions }` or `Absent`; the conformance suite on the three stores, a writer that waits on the
   lock included. Take the proposal's "Findings to take" in the 40,000-actor test of
   `crates/cicada/src/tests/postgres/store.rs` (`pg_stat_clear_snapshot()` before each poll, or `pg_locks`; and
   `deleting.is_finished()` in the loop). Verify: "A removal during a completion", "A write that waited on the removal",
   "A scan across the removal".
-- [ ] 2. **The core.** Decision 1: `ActorSystem::remove_projection(name)` in `cicada::projection`, answering
+- [x] 2. **The core.** Decision 1: `ActorSystem::remove_projection(name)` in `cicada::projection`, answering
   `RemoveProjectionResult` (`Removed { versions }`, `Absent`, `Declared` while this node declares the name, a bad name
   `Absent` before the store). Verify: "A projection the node declares" and "Removed while another node declares it"
   on `TestActors`.

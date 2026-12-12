@@ -941,6 +941,10 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.projection_versions(&self.inner, name).await
     }
 
+    async fn remove_projection(&self, name: &str) -> StoreResult<crate::store::projection::RemoveResult> {
+        self.inner.remove_projection(name).await
+    }
+
     async fn read_rows(
         &self,
         name: &str,

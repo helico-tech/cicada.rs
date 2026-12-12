@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use cicada::ActorSystem;
 use cicada::prelude::*;
-use cicada::projection::{Projection, ProjectionState, Rows, SourceActor};
+use cicada::projection::{Projection, ProjectionState, RemoveProjectionResult, Rows, SourceActor};
 use cicada::testing::TestActors;
 use serde::{Deserialize, Serialize};
 
@@ -164,4 +165,41 @@ async fn a_declared_projection_is_read_by_name_with_its_rows_as_json() {
 
     let error = totals.rows().filter("colour", "red").page().await.unwrap_err();
     assert_eq!(error.to_string(), "totals declares no filter 'colour': it declares none");
+}
+
+/// Scenario: A projection the node declares (in the core). The node refuses to remove what it declares, and keeps its
+/// rows.
+#[tokio::test(start_paused = true)]
+async fn a_node_does_not_remove_a_projection_it_declares() {
+    let test = test_with(&Arc::default()).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.run_until_idle().await;
+    assert_eq!(test.system().remove_projection("totals").await.unwrap(), RemoveProjectionResult::Declared);
+    assert_eq!(rows(&test).await, [("counter/c1".to_owned(), 0)]);
+}
+
+/// Scenario: Removed while another node declares it. A node that does not declare it removes every version, and the
+/// node that runs it builds the version again at its next scan; a second removal, and a name no projection can have,
+/// find nothing.
+#[tokio::test(start_paused = true)]
+async fn a_projection_removed_through_another_node_is_built_again_by_the_node_that_runs_it() {
+    let test = test_with(&Arc::default()).await;
+    let counter = Counter { id: "c1".into() };
+    test.create(&counter, &CounterState::default()).await;
+    test.send(&counter, CounterMsg::Add { amount: 7 }).await;
+    test.run_until_idle().await;
+    assert_eq!(rows(&test).await, [("counter/c1".to_owned(), 7)]);
+
+    let other = ActorSystem::builder(test.store().clone()).build();
+    assert_eq!(other.remove_projection("totals").await.unwrap(), RemoveProjectionResult::Removed { versions: 1 });
+    let page = test.system().rows::<Totals>().page().await.unwrap();
+    assert_eq!((page.items.len(), page.complete), (0, false), "every row and version is gone");
+    assert_eq!(other.remove_projection("totals").await.unwrap(), RemoveProjectionResult::Absent);
+    assert_eq!(other.remove_projection("Not A Name").await.unwrap(), RemoveProjectionResult::Absent);
+
+    test.run_until_idle().await;
+    assert_eq!(rows(&test).await, [("counter/c1".to_owned(), 7)], "built again");
+    let status = test.system().projections().await.unwrap().remove(0);
+    assert_eq!((status.state, status.served_version), (ProjectionState::Complete, Some(1)));
 }

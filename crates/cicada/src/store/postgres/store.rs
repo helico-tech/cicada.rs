@@ -11,7 +11,7 @@ use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -2383,6 +2383,21 @@ impl Backend for PostgresStore {
                 })
                 .collect::<Result<Vec<_>, TxError>>()?;
             commit(versions)
+        })
+    }
+
+    async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {
+        transaction!(self, false, |tx| -> RemoveResult {
+            tx.lock_name(name, false).await?;
+            // The rows, then the handled snapshots, as a completion and an actor's delete remove them; a deadlock with
+            // the latter, which takes the source stripes instead, is re-run.
+            for sql in ["DELETE FROM projection_rows WHERE name = $1", "DELETE FROM projection_sources WHERE name = $1"]
+            {
+                sqlx::query(sql).bind(name).execute(&mut *tx.c).await?;
+            }
+            let removed = sqlx::query("DELETE FROM projections WHERE name = $1").bind(name).execute(&mut *tx.c).await?;
+            let versions = removed.rows_affected();
+            commit(if versions == 0 { RemoveResult::Absent } else { RemoveResult::Removed { versions } })
         })
     }
 

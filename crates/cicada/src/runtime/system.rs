@@ -29,8 +29,11 @@ use crate::change::ActorChanges;
 use crate::contract::Contract;
 use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
-use crate::projection::{self, Declared, DeclaredProjection, Projection, ProjectionStatus, RowsQuery, Runner, Work};
+use crate::projection::{
+    self, Declared, DeclaredProjection, Projection, ProjectionStatus, RemoveProjectionResult, RowsQuery, Runner, Work,
+};
 use crate::schema::SchemaCheck;
+use crate::store::projection::RemoveResult;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
@@ -1541,6 +1544,26 @@ impl ActorSystem {
     pub fn projection(&self, name: &str) -> Option<DeclaredProjection> {
         let declared = self.inner.projections.iter().find(|p| p.name() == name)?;
         Some(DeclaredProjection::new(self.clone(), self.inner.store.clone(), declared.clone()))
+    }
+
+    /// Removes every version of the projection `name` from the store (`DELETE /projections/{name}`): its rows, the
+    /// snapshots each version handled and its versions, in one transaction. [`RemoveProjectionResult::Declared`],
+    /// removing nothing, while this node declares it; [`RemoveProjectionResult::Absent`] when no version is stored, or
+    /// the name breaks the rule of [`Projection::NAME`]. The store does not know which other nodes declare it: one that
+    /// still runs it builds it again at its next scan, within 60 seconds, so remove a projection once every node runs
+    /// without it.
+    pub async fn remove_projection(&self, name: &str) -> Result<RemoveProjectionResult, OpError> {
+        if self.inner.projections.iter().any(|p| p.name() == name) {
+            return Ok(RemoveProjectionResult::Declared);
+        }
+        // No projection can have a name the store refuses.
+        if crate::store::projection::check_name(name).is_err() {
+            return Ok(RemoveProjectionResult::Absent);
+        }
+        Ok(match self.inner.store.remove_projection(name).await? {
+            RemoveResult::Removed { versions } => RemoveProjectionResult::Removed { versions },
+            RemoveResult::Absent => RemoveProjectionResult::Absent,
+        })
     }
 
     /// The status of the declared projection `name`.

@@ -41,7 +41,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
-use projection::{Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use projection::{Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult};
 
 /// A failed store operation.
 #[derive(Debug, thiserror::Error)]
@@ -461,6 +461,12 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// The recorded versions of projection `name`, in ascending order.
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>>;
+
+    /// Removes every version of projection `name`: its rows, then its handled snapshots, then its records, the order
+    /// of a completion, in one transaction; [`RemoveResult::Absent`] when no version is recorded. On PostgreSQL under
+    /// the name's exclusive advisory lock, so a write or a completion of the name in progress ends first, and one that
+    /// waited on it runs after it: a write then records the version again, incomplete, with its actor's rows.
+    async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult>;
 
     /// The rows of version `version` of projection `name` whose filter fields hold every field of `filters` with that
     /// value, by `(ord, source, key)`, ascending or `descending`, after `cursor`, at most `limit` per page, in one

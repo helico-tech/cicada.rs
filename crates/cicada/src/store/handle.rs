@@ -17,7 +17,9 @@ use super::Clock;
 use super::PostgresOptions;
 #[cfg(feature = "sqlite")]
 use super::SqliteOptions;
-use super::projection::{self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use super::projection::{
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+};
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
@@ -430,6 +432,11 @@ impl Backend for Store {
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
         projection::check_name(name)?;
         self.backend.projection_versions(name).await
+    }
+
+    async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {
+        projection::check_name(name)?;
+        self.backend.remove_projection(name).await
     }
 
     async fn read_rows(

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -1276,6 +1276,17 @@ impl Backend for InMemoryStore {
                 .filter(|((n, _), _)| n == name)
                 .map(|((_, version), complete)| ProjectionVersion { version: *version, complete: *complete })
                 .collect())
+        })
+    }
+
+    async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {
+        self.locked(|s, _| {
+            s.projection_rows.retain(|(n, _, _, _), _| n != name);
+            s.projection_sources.retain(|(n, _, _), _| n != name);
+            let before = s.projections.len();
+            s.projections.retain(|(n, _), _| n != name);
+            let versions = (before - s.projections.len()) as u64;
+            Ok(if versions == 0 { RemoveResult::Absent } else { RemoveResult::Removed { versions } })
         })
     }
 

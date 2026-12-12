@@ -79,6 +79,18 @@ pub(crate) enum CompleteResult {
     Superseded,
 }
 
+/// The answer of a removal of every version of a projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoveResult {
+    /// Every version is removed, with its rows and handled snapshots.
+    Removed {
+        /// How many versions were stored.
+        versions: u64,
+    },
+    /// No version is stored.
+    Absent,
+}
+
 /// A stored version of a projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectionVersion {

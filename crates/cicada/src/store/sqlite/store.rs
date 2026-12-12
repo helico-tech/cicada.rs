@@ -11,7 +11,7 @@ use crate::change::{ChangeBatch, ChangeCollector, ChangeHub, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -2369,6 +2369,21 @@ impl Backend for SqliteStore {
                 })
             },
         )
+        .await;
+        tx.end(result).await
+    }
+
+    async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {
+        let mut tx = self.write().await?;
+        let result = async {
+            let c = tx.conn();
+            for table in ["projection_rows", "projection_sources"] {
+                let sql = format!("DELETE FROM {table} WHERE name = ?");
+                execute(c, sqlx::query(AssertSqlSafe(sql)).bind(name)).await?;
+            }
+            let versions = execute(c, sqlx::query("DELETE FROM projections WHERE name = ?").bind(name)).await?;
+            Ok(if versions == 0 { RemoveResult::Absent } else { RemoveResult::Removed { versions } })
+        }
         .await;
         tx.end(result).await
     }

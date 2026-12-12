@@ -360,6 +360,10 @@ macro_rules! for_each_case {
             projections_rows_are_read_by_filters_in_order_and_pages,
             projections_a_removed_version_reads_as_superseded,
             projections_rows_beyond_the_bounds_are_invalid,
+            projections_a_removal_takes_every_version,
+            projections_a_scan_across_the_removal_completes_with_rows_missing,
+            projections_a_removal_against_a_completion_leaves_no_removed_row,
+            projections_a_write_against_a_removal_records_only_its_rows,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,

@@ -1,13 +1,14 @@
 //! Projections (ADR 0102): an actor's rows are replaced only by a result of its current snapshot and never for a
 //! version below a complete one; the store names the actors a version is behind on and removes an actor's projection
-//! data with the actor; a complete version removes the older ones; rows are read by filters, an order and pages.
+//! data with the actor; a complete version removes the older ones; rows are read by filters, an order and pages; a
+//! removal takes every version of a name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::address::ActorAddress;
 use crate::store::projection::{
-    Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, StoredRow,
+    Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
 };
 use crate::store::{
     ActorCreate, Backend, CommitRequest, Control, ControlEffect, MessageId, Page, StateChange, Store, StoreError,
@@ -493,6 +494,136 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
         let ended = BTreeMap::from([("endedAt".to_owned(), "2026-12-12".to_owned())]);
         let read = page(store.read_rows(NAME, 1, &ended, false, None, 10).await.unwrap());
         assert_eq!(read.items.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["k"], "a camelCase filter field");
+    })
+    .await
+}
+
+/// projections - a removal takes every version of the name, with its rows and handled snapshots, and leaves other
+/// names alone; a second one finds nothing
+pub async fn projections_a_removal_takes_every_version<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor_named(&TYPE, "a", json!({})).await;
+        let b = t.new_actor_named(&TYPE, "b", json!({})).await;
+        for actor in [&a, &b] {
+            assert_eq!(write(&*store, 1, actor, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        }
+        assert_eq!(store.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(write(&*store, 2, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        let (created_at, version) = snapshot(&*store, &a).await;
+        let other = "conformance.other";
+        let kept = store.replace_rows(other, 1, &a, created_at, version, vec![row("k", 1, "open")]).await.unwrap();
+        assert_eq!(kept, ReplaceResult::Replaced);
+
+        assert_eq!(store.remove_projection(NAME).await.unwrap(), RemoveResult::Removed { versions: 2 });
+        assert!(store.projection_versions(NAME).await.unwrap().is_empty());
+        assert_eq!((all_rows(&*store, 1).await, all_rows(&*store, 2).await), (None, None));
+        assert_eq!(behind(&*store, 1).await, [a.clone(), b.clone()], "the handled snapshots are gone");
+        assert_eq!(behind(&*store, 2).await, [a.clone(), b], "of every version");
+        assert_eq!(store.projection_versions(other).await.unwrap(), versions(&[(1, false)]), "another name stays");
+        assert_eq!(store.remove_projection(NAME).await.unwrap(), RemoveResult::Absent, "nothing left");
+        assert_eq!(store.remove_projection("conformance.never").await.unwrap(), RemoveResult::Absent);
+
+        let checked = Store::from_backend(store.clone());
+        for name in ["Not A Name", "..", ""] {
+            let result = checked.remove_projection(name).await;
+            assert!(matches!(result, Err(StoreError::Invalid(_))), "{name}: {result:?}");
+        }
+    })
+    .await
+}
+
+/// projections - a scan that runs across a removal completes the version without the rows it wrote before it: the
+/// version is complete with rows missing, and its actors behind, until the next writes
+pub async fn projections_a_scan_across_the_removal_completes_with_rows_missing<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor_named(&TYPE, "a", json!({})).await;
+        let b = t.new_actor_named(&TYPE, "b", json!({})).await;
+        for actor in [&a, &b] {
+            assert_eq!(write(&*store, 1, actor, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        }
+        assert_eq!(store.remove_projection(NAME).await.unwrap(), RemoveResult::Removed { versions: 1 });
+        assert_eq!(store.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Completed);
+        assert_eq!(store.projection_versions(NAME).await.unwrap(), versions(&[(1, true)]));
+        assert_eq!(all_rows(&*store, 1).await, Some(Vec::new()), "complete, with rows missing");
+        assert_eq!(behind(&*store, 1).await, [a.clone(), b], "until the next scan writes them");
+        assert_eq!(write(&*store, 1, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(keys_of(&*store, 1, &a).await, ["k"]);
+    })
+    .await
+}
+
+/// projections - a removal and a completion of one name at once: one waits for the other, and no row of the removed
+/// version remains
+pub async fn projections_a_removal_against_a_completion_leaves_no_removed_row<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let a = t.new_actor(&TYPE, json!({})).await;
+        for round in 0..5 {
+            let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
+            assert_eq!(write(&*t.store(), 1, &a, rows).await, ReplaceResult::Replaced, "round {round}");
+            let results = t
+                .concurrently(2, move |i, peer| async move {
+                    if i == 0 {
+                        assert_eq!(peer.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Completed);
+                        None
+                    } else {
+                        Some(peer.remove_projection(NAME).await.unwrap())
+                    }
+                })
+                .await;
+            let removed = results.into_iter().flatten().next().expect("the removal answered");
+            assert_eq!(removed, RemoveResult::Removed { versions: 1 }, "round {round}");
+            let left = all_rows(&*t.store(), 1).await.unwrap_or_default();
+            assert!(left.is_empty(), "round {round}: {left:?}");
+            assert_eq!(behind(&*t.store(), 1).await, std::slice::from_ref(&a), "round {round}");
+            t.store().remove_projection(NAME).await.unwrap();
+        }
+    })
+    .await
+}
+
+/// projections - a write racing a removal of its name is removed with it, or runs after it and records the version
+/// again, incomplete, with only that actor's rows
+pub async fn projections_a_write_against_a_removal_records_only_its_rows<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let a = t.new_actor_named(&TYPE, "a", json!({})).await;
+        let b = t.new_actor_named(&TYPE, "b", json!({})).await;
+        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        for round in 0..5 {
+            assert_eq!(write(&*t.store(), 1, &b, vec![row("b", 1, "open")]).await, ReplaceResult::Replaced);
+            let target = a.clone();
+            let results = t
+                .concurrently(2, move |i, peer| {
+                    let a = target.clone();
+                    async move {
+                        if i == 0 {
+                            Err(peer.remove_projection(NAME).await.unwrap())
+                        } else {
+                            let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
+                            Ok(peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap())
+                        }
+                    }
+                })
+                .await;
+            for result in results {
+                match result {
+                    Err(removed) => assert_eq!(removed, RemoveResult::Removed { versions: 1 }, "round {round}"),
+                    Ok(written) => assert_eq!(written, ReplaceResult::Replaced, "round {round}"),
+                }
+            }
+            let store = t.store();
+            match store.projection_versions(NAME).await.unwrap().as_slice() {
+                [] => assert!(keys_of(&*store, 1, &a).await.is_empty(), "round {round}"),
+                [only] => {
+                    assert_eq!(*only, ProjectionVersion { version: 1, complete: false }, "round {round}");
+                    assert_eq!(keys_of(&*store, 1, &a).await.len(), 20, "round {round}");
+                    assert!(keys_of(&*store, 1, &b).await.is_empty(), "round {round}: only the writer's rows");
+                }
+                more => panic!("round {round}: {more:?}"),
+            }
+            store.remove_projection(NAME).await.unwrap();
+        }
     })
     .await
 }
