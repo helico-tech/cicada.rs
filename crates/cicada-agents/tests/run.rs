@@ -66,10 +66,11 @@ fn llm_section() -> Value {
     })
 }
 
-/// The test catalog, with its LLM section.
+/// The test catalog, with its LLM section and its server tool `web_search`.
 fn catalog() -> Arc<Catalog> {
     let mut config = catalog_config();
     config["llm"] = llm_section();
+    config["llm"]["serverTools"] = json!({"web_search": {}});
     Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
 }
 
@@ -1316,6 +1317,54 @@ async fn a_host_policys_bad_profile_is_refused_with_the_cause() {
     let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
     start(&test, "r1", claude_code(json!({}))).await;
     assert_eq!(door_json(&test, &fake, "r1").await["egress"], json!([{"host": "docs.rs", "port": 443}]));
+}
+
+/// Scenario: A server tool the catalog names. A Claude Code run that asks for `web_search` gives its door the type
+/// prefix in `door.json`'s `serverTools`; a run that asks none gives no `serverTools`.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_runs_server_tools() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let harness = json!({"kind": "claudeCode", "serverTools": ["web_search", "web_search"]});
+    start(&test, "r1", claude_code(json!({"harness": harness}))).await;
+    assert_eq!(door_json(&test, &fake, "r1").await["serverTools"], json!(["web_search"]));
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert_eq!(state.request.llm.server_tools, ["web_search"]);
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    assert_eq!(door_json(&test, &fake, "r2").await.get("serverTools"), None);
+}
+
+/// A host's own policy that answers the catalog's resolution with `tools` as its LLM section's server tools.
+struct WithServerTools(Value);
+
+#[async_trait]
+impl RunPolicy for WithServerTools {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog().resolve(spec, author)?).unwrap();
+        resolved["llm"]["serverTools"] = self.0.clone();
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// Scenario: A host's policy gives a bad server tool. A name the key rule refuses is refused by the run's check
+/// (`llm.invalid`) with the cause, before its door starts.
+#[tokio::test(start_paused = true)]
+async fn a_host_policys_bad_server_tool_is_refused_with_the_cause() {
+    for name in ["Web_search", "", "web-search"] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithServerTools(json!(["web_search", name])));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!(end.outcome, RunOutcome::Refused);
+        let refusal = end.refusal.unwrap();
+        assert_eq!(refusal.rule, "llm.invalid");
+        let message = format!("serverTools: {name:?}: not a server tool's type prefix");
+        assert!(refusal.message.starts_with(&message), "{refusal:?}");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+        assert_eq!(creates(&fake), 0);
+    }
 }
 
 /// Scenario: The run file names the door. A `claudeCode` run's agent gets the door's URL and the token its `secret`

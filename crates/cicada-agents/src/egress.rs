@@ -141,14 +141,14 @@ impl ResolvedEgress {
 pub enum Mark {
     /// Private data: a mount's by default, and a profile's that reaches private addresses.
     Private,
-    /// Content from others, which may hold instructions: a profile's by default.
+    /// Content from others, which may hold instructions: a profile's and a server tool's by default.
     Untrusted,
-    /// A way to send data out: every profile's.
+    /// A way to send data out: every profile's and every server tool's.
     Exit,
 }
 
-/// The marks of a run, each the list of the parts that brought it, such as `mount mirror` or `egress registries`, in
-/// the order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are
+/// The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or
+/// `serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are
 /// the author's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -190,7 +190,8 @@ impl Marks {
     }
 
     /// The trifecta rule: refuses with `trifecta`, naming the parts, when all three marks are there. The catalog runs
-    /// it on a spec's mounts and profile; a run runs it again when its inputs by reference add their marks.
+    /// it last, on a spec's mounts, profile and server tools; a run runs it again when its inputs by reference add
+    /// their marks.
     pub fn check(&self) -> Result<(), Refusal> {
         if self.private.is_empty() || self.untrusted.is_empty() || self.exit.is_empty() {
             return Ok(());

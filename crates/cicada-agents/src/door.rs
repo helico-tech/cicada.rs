@@ -94,7 +94,8 @@ impl DoorRequest {
 /// `/out/usage.json`, so an operator's own image needs both.
 ///
 /// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
-/// `/in/door.json`, the door's config with the run token, `keyFile` `key` and the request's egress hosts, and
+/// `/in/door.json`, the door's config with the run token, `keyFile` `key`, the section's server tools as its
+/// `serverTools` and the request's egress hosts, and
 /// `/in/key`, the real key, read from the host's secret store at each create. Without a store, or without the secret,
 /// the container ends `failed` as `notStarted`. Its outputs: `/out`, copied into the host's output store at its end
 /// under its container's name, at most 16 entries and 2 MiB, from which the run reads `usage.json`

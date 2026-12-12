@@ -160,7 +160,7 @@ fn a_bad_profile_fails_to_load() {
 }
 
 /// Scenario: Private data and a way out. A mount and a profile with their default marks, for every author and
-/// harness, after the limits and before `llm.*`.
+/// harness, after the limits and `llm.*`: the catalog's last rule.
 #[test]
 fn private_data_and_a_way_out_are_refused() {
     let catalog = catalog(sample());
@@ -181,7 +181,7 @@ fn private_data_and_a_way_out_are_refused() {
     assert_eq!(refused(&catalog, &over).0, "limits.time", "after the limits");
     let model =
         spec(json!({"harness": {"kind": "claudeCode", "model": "gpt"}, "mounts": ["mirror"], "egress": "registries"}));
-    assert_eq!(refused(&catalog, &model).0, "trifecta", "before llm.model");
+    assert_eq!(refused(&catalog, &model).0, "llm.model", "after llm.model");
 }
 
 /// Scenario: A mount marked public. And a profile marked `exit` alone.

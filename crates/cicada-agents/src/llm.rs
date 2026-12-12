@@ -1,7 +1,7 @@
 //! The LLM of a Claude Code run (ADR 0097, part 7): the catalog's section, [`LlmConfig`], and what a run gets of it,
 //! [`ResolvedLlm`], checked by the rules of the run's door.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use cicada_sandbox::door::{DoorFile, PRICE_PLACES, Price, decimal, upstream_base};
@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::ImageConfig;
+use crate::egress::Mark;
 use crate::policy::ResolvedImage;
 use crate::secret::check_secret_name;
 use crate::spec::quoted;
@@ -34,6 +35,10 @@ const CHECK_TOKEN: &str = "check";
 /// them), and kept in Rust as whole micro-dollars. Give each model its highest price tier, long context included, so
 /// that the cost the door counts is not lower than the bill. Name models by their full IDs, as the API does
 /// (`claude-opus-5-5`), never by an alias such as `opus`, which the door refuses.
+///
+/// A server tool a run asks for ([`server_tools`](Self::server_tools)) has no cap of its own: the door counts each
+/// request at the model's `serverToolRequest` price against the run's budget, an estimate that can be lower than the
+/// bill.
 ///
 /// The pinned Claude Code runs the model a spec names, else `defaultModel`; its subagents may ask for
 /// `claude-haiku-5-5`, so price that one too. It sends the ten betas below, and every request asks `max_tokens`
@@ -80,11 +85,13 @@ const CHECK_TOKEN: &str = "check";
 ///     cacheRead = 0.01
 ///     serverToolRequest = 0.01
 ///     contextTokens = 1000000
+///     [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
 /// "#)?;
 /// let catalog = Catalog::new(config)?;
 /// let llm = catalog.config().llm.as_ref().unwrap();
 /// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 6_250_000, "micro-dollars");
 /// assert_eq!(llm.budget.default, 20_000_000);
+/// assert!(llm.server_tools.contains_key("web_search"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +123,14 @@ pub struct LlmConfig {
     /// The door's container's CPU and memory.
     #[serde(default)]
     pub door_limits: DoorLimits,
+    /// The API's server tools a `claudeCode` spec may ask for by name
+    /// ([`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools)), each keyed by the type prefix the door lets
+    /// through, such as `web_search` for Claude Code's WebSearch (`web_search_20250305`): lowercase letters, digits and
+    /// `_`, and no key the start of another (`web` and `web_search`), as the door would let the longer one through
+    /// under the shorter one's marks. Claude Code's WebFetch is no server tool: it fetches through the run's egress
+    /// profile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_tools: BTreeMap<String, ServerToolConfig>,
 }
 
 impl LlmConfig {
@@ -140,7 +155,59 @@ impl LlmConfig {
             betas: Vec::new(),
             budget,
             door_limits: DoorLimits::default(),
+            server_tools: BTreeMap::new(),
         }
+    }
+}
+
+/// A server tool of an [`LlmConfig`]: its trifecta marks.
+///
+/// Its marks are [`Mark::Untrusted`] and [`Mark::Exit`] by default, as a search reads the world and its query goes
+/// out. It counts as an `exit` whatever its `marks` say, as an egress profile does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ServerToolConfig {
+    /// The marks; `["untrusted", "exit"]` by default.
+    #[serde(default = "untrusted_exit", skip_serializing_if = "is_untrusted_exit")]
+    pub marks: BTreeSet<Mark>,
+}
+
+impl ServerToolConfig {
+    /// A server tool with the default marks.
+    pub fn new() -> Self {
+        ServerToolConfig { marks: untrusted_exit() }
+    }
+
+    /// The marks it counts with: its own, and always [`Mark::Exit`].
+    pub fn counted_marks(&self) -> BTreeSet<Mark> {
+        let mut marks = self.marks.clone();
+        marks.insert(Mark::Exit);
+        marks
+    }
+}
+
+impl Default for ServerToolConfig {
+    fn default() -> Self {
+        ServerToolConfig::new()
+    }
+}
+
+/// A server tool's default marks.
+fn untrusted_exit() -> BTreeSet<Mark> {
+    [Mark::Untrusted, Mark::Exit].into()
+}
+
+fn is_untrusted_exit(marks: &BTreeSet<Mark>) -> bool {
+    *marks == untrusted_exit()
+}
+
+/// The key rule of a server tool: lowercase letters, digits and `_`, not empty.
+pub(crate) fn check_server_tool_name(name: &str) -> Result<(), String> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        Ok(())
+    } else {
+        Err(format!("{}: not a server tool's type prefix, lowercase letters, digits and _", quoted(name)))
     }
 }
 
@@ -273,8 +340,8 @@ impl Default for DoorLimits {
 
 /// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the
 /// egress network, the prices of every model of the section (the door lets through only priced models, and a
-/// subagent may ask for another model than the main one), the betas, the budget, the door's limits, and `model`, the
-/// model the agent runs. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run
+/// subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
+/// model the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run
 /// keeps the section it started with.
 ///
 /// Built checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a
@@ -304,6 +371,10 @@ pub struct ResolvedLlm {
     pub door_limits: DoorLimits,
     /// The model the agent runs, one of `models`: the spec's, or the section's default.
     pub model: String,
+    /// The type prefixes of the server tools the door lets through, each one of the section's
+    /// [`server_tools`](LlmConfig::server_tools); none by default, and in a run saved before 0.37.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<String>,
 }
 
 impl ResolvedLlm {
@@ -327,15 +398,41 @@ impl ResolvedLlm {
             budget,
             door_limits: config.door_limits,
             model: model.to_owned(),
+            server_tools: Vec::new(),
         };
         llm.check()?;
         Ok(llm)
     }
 
+    /// The same with the server tools `names` of `config`, as a spec's
+    /// [`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools) asks them; a name given twice is used once. It
+    /// refuses a name `config` does not hold, as the catalog refuses it (`llm.serverTool`), and checks the result as
+    /// [`check`](Self::check) does. A host's own [`RunPolicy`](crate::RunPolicy) gives a spec's server tools with it,
+    /// as the catalog does.
+    pub fn server_tools<S: AsRef<str>>(
+        mut self,
+        config: &LlmConfig,
+        names: impl IntoIterator<Item = S>,
+    ) -> Result<ResolvedLlm, LlmError> {
+        let mut tools: Vec<String> = Vec::new();
+        for name in names {
+            let name = name.as_ref();
+            if !config.server_tools.contains_key(name) {
+                return Err(LlmError::new(format!("server tool {}: not one of the section's", quoted(name))));
+            }
+            if !tools.iter().any(|tool| tool == name) {
+                tools.push(name.to_owned());
+            }
+        }
+        self.server_tools = tools;
+        self.check()?;
+        Ok(self)
+    }
+
     /// Checks it: the image's `reference` not empty and its `runtime` well formed, the key's secret and the egress
-    /// network well named, the door's limits at their floors or above; then the door's own check of the `door.json`
-    /// it gives (a budget above 0, at least one model, each with a `contextTokens` above 0, no empty beta) and of its
-    /// upstream's URL; and `model` one of the priced models.
+    /// network well named, the door's limits at their floors or above, each server tool lowercase letters, digits and
+    /// `_`; then the door's own check of the `door.json` it gives (a budget above 0, at least one model, each with a
+    /// `contextTokens` above 0, no empty beta) and of its upstream's URL; and `model` one of the priced models.
     pub fn check(&self) -> Result<(), LlmError> {
         if self.image.reference.is_empty() {
             return Err(LlmError::new("image: the door's image has an empty reference"));
@@ -357,6 +454,9 @@ impl ResolvedLlm {
                 format!("doorLimits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}", limits.memory_bytes);
             return Err(LlmError::new(why));
         }
+        for name in &self.server_tools {
+            check_server_tool_name(name).map_err(|why| LlmError::new(format!("serverTools: {why}")))?;
+        }
         self.door_file(CHECK_TOKEN, &self.key_secret)
             .check()
             .map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
@@ -376,6 +476,9 @@ impl ResolvedLlm {
         }
         for beta in &self.betas {
             file = file.beta(beta);
+        }
+        for tool in &self.server_tools {
+            file = file.server_tool(tool);
         }
         file
     }

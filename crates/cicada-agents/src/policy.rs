@@ -81,9 +81,10 @@ impl From<Refusal> for PolicyError {
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
-/// | `trifecta` | a spec whose mounts and egress profile bring private data, untrusted content and a way out together, for every author and harness ([`Marks::check`](crate::Marks::check)) |
 /// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
+/// | `llm.serverTool` | a `claudeCode` spec's server tool that the catalog's LLM section does not name |
 /// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
+/// | `trifecta` | a spec whose mounts, egress profile and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
 ///
 /// Then the run's own, in its `check` step, whatever the policy:
 ///

@@ -369,6 +369,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "serverTools": {
+                "description": "The API's server tools the run may use, by their names in the policy's LLM section, such as\n`web_search`; a name given twice is used once. None by default.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -436,7 +443,7 @@
         "type": "object"
       },
       "Marks": {
-        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror` or `egress registries`, in\nthe order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are\nthe author's own.",
+        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are\nthe author's own.",
         "properties": {
           "exit": {
             "description": "The parts that are a way out.",
@@ -838,7 +845,7 @@
         "type": "object"
       },
       "ResolvedLlm": {
-        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a\nsubagent may ask for another model than the main one), the betas, the budget, the door's limits, and `model`, the\nmodel the agent runs. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run\nkeeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
+        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a\nsubagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the\nmodel the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run\nkeeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
         "properties": {
           "betas": {
             "description": "The `anthropic-beta` names the run may send.",
@@ -878,6 +885,13 @@
             },
             "description": "The price of each model the run may use.",
             "type": "object"
+          },
+          "serverTools": {
+            "description": "The type prefixes of the server tools the door lets through, each one of the section's\n[`server_tools`](LlmConfig::server_tools); none by default, and in a run saved before 0.37.0.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "upstream": {
             "description": "The LLM's base URL.",

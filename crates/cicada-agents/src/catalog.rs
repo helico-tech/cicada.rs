@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +10,7 @@ use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
 use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
-use crate::llm::{LlmConfig, ResolvedLlm, dollars};
+use crate::llm::{LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
@@ -207,7 +208,7 @@ impl std::error::Error for CatalogError {}
 /// group of authors.
 ///
 /// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`, the
-/// limits, `trifecta`, `llm.model` and `llm.budget`. A limit the spec sets is refused over the author's maximum, or
+/// limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is refused over the author's maximum, or
 /// under its floor, as Docker reads 0 as no limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at
 /// least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`, `limits.output`). An author's maximum per limit is the
 /// largest of their groups' that set it, else the catalog's; a limit the spec does not set takes the lower of the
@@ -215,13 +216,15 @@ impl std::error::Error for CatalogError {}
 /// that sets the limit. A host that keeps an image, a mount or an egress profile for some authors wraps the catalog in
 /// its own policy.
 ///
-/// The trifecta rule refuses a spec whose mounts and egress profile together bring private data, untrusted content and
-/// a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`]), for every author and harness
-/// (`trifecta`); [`Resolved::marks`] names the parts that brought each mark, and [`Resolved::egress`] holds the
+/// The trifecta rule refuses a spec whose mounts, egress profile and server tools together bring private data,
+/// untrusted content and a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`],
+/// [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)), for every author and harness (`trifecta`), once every
+/// part is looked up; [`Resolved::marks`] names the parts that brought each mark, and [`Resolved::egress`] holds the
 /// profile's hosts.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
-/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`). The run's
+/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
+/// server tool it does not name (`llm.serverTool`). The run's
 /// budget is the spec's, or the section's `default` when it asks none; a budget of 0, over the section's `max`, or
 /// over its `default` when it has no `max`, is refused (`llm.budget`). One cap for every author: a host that wants one
 /// per group wraps the catalog in its own policy. Without a section it answers a `claudeCode` spec without one, and
@@ -236,8 +239,9 @@ impl Catalog {
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
     /// mount's target, an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
-    /// (`llm.budget`), or that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives
-    /// doors that start, and an egress profile without hosts, with a host the door refuses
+    /// (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives
+    /// doors that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the
+    /// start of another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
     /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
     /// upstream's host on any port: the agent would reach the LLM around its door and its budget.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
@@ -288,6 +292,16 @@ impl Catalog {
             }
             ResolvedLlm::new(llm, &llm.default_model, None)
                 .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
+            for name in llm.server_tools.keys() {
+                let error = |message: String| CatalogError { entry: format!("llm.serverTools.{name}"), message };
+                check_server_tool_name(name).map_err(error)?;
+                // In the sorted map, the keys that start with this one come right after it.
+                let next = llm.server_tools.range::<String, _>((Excluded(name), Unbounded)).next();
+                if let Some((longer, _)) = next.filter(|(longer, _)| longer.starts_with(name.as_str())) {
+                    let why = "which the door would let through under its marks";
+                    return Err(error(format!("{}: the start of {}, {why}", quoted(name), quoted(longer))));
+                }
+            }
         }
         let upstream = config.llm.as_ref().and_then(|llm| upstream_host(&llm.upstream));
         for (name, profile) in &config.egress {
@@ -348,22 +362,33 @@ impl Catalog {
                 marks.add(mark, format!("egress {name}"));
             }
         }
-        marks.check()?;
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
         resolved_image.runtime.clone_from(&image.runtime);
         let llm = match (&spec.harness, &self.config.llm) {
-            (HarnessSpec::ClaudeCode { model, budget, .. }, Some(config)) => {
+            (HarnessSpec::ClaudeCode { model, budget, server_tools, .. }, Some(config)) => {
                 let model = model.as_deref().unwrap_or(&config.default_model);
                 if !config.models.contains_key(model) {
                     let message = format!("model {}: not one of the catalog's models", quoted(model));
                     return Err(Refusal::new("llm.model", message));
                 }
+                for name in server_tools {
+                    let Some(tool) = config.server_tools.get(name) else {
+                        let message = format!("server tool {}: not one of the catalog's", quoted(name));
+                        return Err(Refusal::new("llm.serverTool", message));
+                    };
+                    for mark in tool.counted_marks() {
+                        marks.add(mark, format!("serverTool {name}"));
+                    }
+                }
                 config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
-                let llm = ResolvedLlm::new(config, model, *budget);
+                let llm =
+                    ResolvedLlm::new(config, model, *budget).and_then(|llm| llm.server_tools(config, server_tools));
                 Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }
             _ => None,
         };
+        // Last, so that every part is looked up before the marks are judged.
+        marks.check()?;
         let egress = egress.map(|(name, profile)| ResolvedEgress::new(name, profile.hosts.iter().cloned()));
         Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, marks })
     }

@@ -96,6 +96,10 @@ pub enum HarnessSpec {
         #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::llm::usd::option")]
         #[schemars(with = "Option<f64>")]
         budget: Option<u64>,
+        /// The API's server tools the run may use, by their names in the policy's LLM section, such as
+        /// `web_search`; a name given twice is used once. None by default.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        server_tools: Vec<String>,
     },
     /// A plain command.
     Command {
