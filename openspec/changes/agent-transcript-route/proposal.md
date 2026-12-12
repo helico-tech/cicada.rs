@@ -2,8 +2,8 @@
 
 ## Why
 
-`agent-transcripts` gives a reader of a run's events in Rust. A screen in a browser needs it over HTTP, and the route
-should look like `projection-api`'s, so it was split off (2026-12-12, in the change loop).
+`agent-transcripts` gives a reader of a run's events in Rust. A screen in a browser needs it over HTTP, as a stream
+that resumes, written as `GET /changes` writes its events; it was split off (2026-12-12, in the change loop).
 
 ## What Changes
 

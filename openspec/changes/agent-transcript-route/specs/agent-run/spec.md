@@ -41,6 +41,16 @@ transcript's end, or `failed` when the reader or the run's lookup fails.
 - **WHEN** `from` or `Last-Event-ID` is not a whole number
 - **THEN** the answer is 400
 
+#### Scenario: A key the run type refuses
+
+- **WHEN** a client asks for the transcript of the key `.`, or of a key that does not decode such as `%FF`
+- **THEN** the answer is 404 with the problem type `not-found`
+
+#### Scenario: A client that goes away
+
+- **WHEN** a client following a running run's transcript on its node closes the response
+- **THEN** the reader is dropped and its follow place is free for another viewer
+
 #### Scenario: An encoded key
 
 - **WHEN** a run's key holds `/` and the client asks with it percent-encoded once
