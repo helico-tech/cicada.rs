@@ -39,7 +39,7 @@ tunnels it opened.
 
 #### Scenario: A name that does not resolve or answer
 
-- **WHEN** a listed name does not resolve, or none of its allowed addresses answers within 10 seconds
+- **WHEN** a listed name does not resolve, or none of its first 3 allowed addresses answers, each within 10 seconds
 - **THEN** the door answers `502` or `504`, and counts no refusal
 
 #### Scenario: A bad entry

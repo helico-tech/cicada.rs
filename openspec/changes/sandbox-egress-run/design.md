@@ -50,4 +50,6 @@ are refused, and the run's end counts one tunnel and the refused names.
   before this change refuses the run file's new field (`badInput`): images are rebuilt with the release, as the
   changelog's upgrade notes say for 0.37.0.
 - Handoff: the agents guide (a profile in use: the proxy variables, what a tool needs to honour them, the refusals
-  and `RunEnd.egress`), operations (the egress network must route out; a private host needs `private`).
+  and `RunEnd.egress`), operations (the egress network must route out; a private host needs `private`; the door
+  looks names up as absolute names, so a name only in the door's `/etc/hosts` does not resolve: give it in DNS;
+  `sandbox-door-egress`'s code review 2).
