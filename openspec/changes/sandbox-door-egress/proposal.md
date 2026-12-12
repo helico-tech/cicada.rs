@@ -33,6 +33,10 @@ From the recording of the pinned Claude Code (`sandbox-door/recording.md`, 2026-
 so a host that allows web hosts must also let that one through (or set Claude Code's `skipWebFetchPreflight`); with
 nonessential traffic off, as the runner sets it, that check is the only other host Claude Code tries.
 
+From `sandbox-door-llm`'s design review 1: with an `HTTP_PROXY` in the agent's environment (an image's, or this
+change's), Claude Code would send its calls to `http://door:8080` through that proxy: the runner sets `NO_PROXY` to
+the door's host whenever a proxy is set.
+
 ## Order
 
 After `sandbox-door-usage`. Before `sandbox-door-mcp`.

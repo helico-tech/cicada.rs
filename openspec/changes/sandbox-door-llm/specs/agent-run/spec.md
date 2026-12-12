@@ -14,3 +14,8 @@ into the agent's run file, and SHALL put no part of the real key in the agent's 
 
 - **WHEN** the agent asks the door with the run token for a path the door refuses, and with another token
 - **THEN** the door answers `404` to the first and `401` to the second, and the agent has no key of its own
+
+#### Scenario: A request saved before the upgrade
+
+- **WHEN** an agent's request saved without a door token is replayed
+- **THEN** its run file names no door, and Claude Code starts as before
