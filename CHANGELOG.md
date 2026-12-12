@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.35.0 — unreleased
+## 0.35.0 — 2026-12-12
 
 A container's log can be followed as a stream: `ContainerRuntime::follow_logs` gives each line as it is written, with
 the cursor after it, so a live view shows a run's output within a second instead of polling `logs_since`. Nothing
@@ -17,9 +17,10 @@ A flow run can remove itself a set time after its end, as Kubernetes removes a f
 long with `Flow::keep`, the same time for every end; without it a run stays until it is deleted, as before. The time
 starts once the caller has its outcome: the run sends itself a `FlowMsg::Remove` due at that turn's time plus the keep
 and saves the instant as `removesAt`. The run then goes with its children and their mailboxes, and its watchers get
-`Stopped`. A run a flow requested never removes itself, and runs that ended before this release stay: delete them,
-except a run whose saved `reply` route belongs to a flow (`reply.run` is set), whose caller's cleanup may still send it
-`Cancel`; it goes with its caller. The message and the field change the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 0
+`Stopped`. A run a flow requested never removes itself: a child goes with its caller, and one created with
+`Target::create` stays until it is deleted. Runs that ended before this release stay: delete them, except a run whose
+saved `reply` route belongs to a flow (`reply.run` is set), whose caller's cleanup may still send it `Cancel`. The
+message and the field change the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 0
 to 1 and every flow type replaces its registration in a rolling upgrade, with no change in the host's code. **Every
 node runs 0.34 before any node runs 0.35**: a 0.33 node does not check the registered hash in its claims. 0.35 reads
 every flow state saved since 0.17.
@@ -66,14 +67,14 @@ crate, as the sandbox's binary will run inside the agent's container. It breaks 
   which breaks the open follows of a container. `futures-core` becomes a dependency of the crate. Covered by the
   fake's follow tests in `src/fake.rs` and the follow scenarios of the E2E class `ContainerDockerTest`.
 - `cicada-actors`: `Flow::keep(&self) -> Option<Duration>`, `None` by default (ADR 0101). With a keep, the turn that
-  sends the outcome to an actor route, or the turn that ends a run without a route, done, cancelled or failed, sends
-  the run `FlowMsg::Remove` due at the turn's time plus the keep, with the flow's retry policy, and saves that instant
-  as `removes_at`. A run whose route is a flow's (`Step::request_flow`) arms nothing: its caller's cleanup may still
-  send it `Cancel`, and it goes with its caller. A keep that would end after `MAX_INSTANT` arms nothing, and a
-  `Continue` never arms a removal. `Remove` stops the run (`Turn::stop`) with its descendants and their mailboxes,
-  without their cleanup, only when `removes_at` is set and due; otherwise it writes nothing. The saved instant decides,
-  also when the keep changes later, and a lost `Remove` (purged, or failed for good) leaves the run until it is deleted.
-  Covered by `crates/cicada-actors/tests/flow_keep.rs`.
+  sends the outcome to an actor route, or the turn that ends a run without a route, done, cancelled or failed, sends the
+  run `FlowMsg::Remove` due at the turn's time plus the keep, with the flow's retry policy, and saves that instant as
+  `removes_at`. A run whose route is a flow's (`Step::request_flow`) arms nothing: its caller's cleanup may still send
+  it `Cancel`; a child goes with its caller, and one created with `Target::create` stays until it is deleted. A keep
+  that would end after `MAX_INSTANT` arms nothing, and a `Continue` never arms a removal. `Remove` stops the run
+  (`Turn::stop`) with its descendants and their mailboxes, without their cleanup, only when `removes_at` is set and due;
+  otherwise it writes nothing. The saved instant decides, also when the keep changes later, and a lost `Remove` (purged,
+  or failed for good) leaves the run until it is deleted. Covered by `crates/cicada-actors/tests/flow_keep.rs`.
 - `cicada-sandbox`: `AgentEvent`, one JSON object per event with `seq`, `time` (RFC 3339 in UTC with milliseconds),
   `item` and `parent` when set, and a `kind` with its fields (`EventBody`): `started`, `message`, `thought`,
   `toolCall`, `toolResult`, `progress`, `usage` (the run's totals so far, `costUsd` only when the program reports a
