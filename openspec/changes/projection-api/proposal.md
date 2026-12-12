@@ -45,12 +45,12 @@ built a stream of its own for this reason. The owner chose on 2026-12-12 that th
 
 - `ActorClient` reads the rows and the stream. The read-only router has the routes too.
 
-## To decide
+## Decided
 
-- Whether the JSON Schema of a row is served, so that a frontend can generate its types, as Factory does for its routes.
-- A name in a query that is no declared filter: `400` with the names that are (my proposal).
-- The scope of a token that may read projections: as the other reads, `operator` (my proposal).
-- How a store on SQLite tells a second process of a change: not, as for the actor change feed.
+In the change loop on 2026-12-12, under the owner's standing yes (`design.md`): the row's JSON Schema is served
+(decision 3); a query name that is no declared filter is `400` naming those that are; reads take the `operator` scope
+as the other reads; a SQLite store in a second process gives no hints. The removal of a projection the app no longer
+declares is split off into `projection-remove`.
 
 ## Out of scope
 
@@ -60,7 +60,7 @@ built a stream of its own for this reason. The owner chose on 2026-12-12 that th
 
 ## Order
 
-After `app-projections`. Before `sandbox-door`.
+After `app-projections`. Before `projection-remove`.
 
 ## Impact
 

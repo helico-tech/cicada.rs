@@ -20,7 +20,7 @@ side.
 
 ## Order
 
-After `projection-api`. Before `sandbox-door-llm`.
+After `projection-remove`. Before `sandbox-door-llm`.
 
 ## Impact
 
