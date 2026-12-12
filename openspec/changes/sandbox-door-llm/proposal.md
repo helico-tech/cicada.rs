@@ -10,18 +10,16 @@ its own network and a door container that holds the secrets and is the agent's o
 
 - The run makes a network of its own, `internal` and `isolated`, and starts the door before the agent; its cleanup
   removes both and the network.
-- `cicada-sandbox door`: it gets its config and the real key as secret files, and serves the LLM behind a random run
-  token: it swaps in the key, keeps the response streaming, counts the usage, and refuses the next request once the
-  run's cost budget is spent, so the run ends `budgetExceeded`.
-- The door passes only the messages and token-counting endpoints and the catalog's models, and refuses a request with
-  a server-side tool (web search, web fetch, code execution) or an MCP server in it unless the catalog names it.
-- The runner points Claude Code at the door, with the run token as its key.
+- The door program comes from `sandbox-door` (split on 2026-12-12). The run starts it in a container of its own on the
+  run's network and one with a route out, with its config and the real key as files, and a random run token; a spent
+  budget, read from the door's `/out/usage.json`, ends the run `budgetExceeded`, and the usage goes into `RunEnd`.
+- An image target for the door, built as the others are, with the CA certificates the door needs.
+- The runner waits for the door's `GET /ready`, then points Claude Code at the door, with the run token as its key.
+- The catalog's models, prices and budget, which the door's config is made from.
 - `SecretStore`, the node-side trait the run resolves the key from.
 
 ## To decide
 
-- How the run knows the door is ready.
-- How usage is counted from a streamed response, and what a budget spent in the middle of a response does.
 - API keys only at first (no Claude subscription token), as ADR 0097 says.
 
 ## Out of scope
@@ -29,13 +27,19 @@ its own network and a door container that holds the secrets and is the agent's o
 - Other hosts: `sandbox-door-egress`. MCP: `sandbox-door-mcp`.
 - Upstreams other than Anthropic's.
 
+## Findings to take
+
+From the design review of `sandbox-door` (2026-12-12): a catalog that allows the server tools `web_fetch` or
+`web_search` makes the LLM upstream a way out, an `exit` of ADR 0097's rule of three; the catalog marks it so. The
+catalog's prices are the highest tier of each model (long context included), as the door's cost is an upper bound.
+
 ## Order
 
-After `projection-api`. Before `sandbox-door-egress`.
+After `sandbox-door`. Before `sandbox-door-egress`.
 
 ## Impact
 
-Crates: cicada-sandbox, cicada-agents.
+Crates: cicada-sandbox, cicada-agents, cicada-e2e.
 
 Needs Docker 28 or later for isolated networks. Docker tests for the door: a refused endpoint, a token of another run,
 a spent budget. The docs handoff carries the setup for the guide.
