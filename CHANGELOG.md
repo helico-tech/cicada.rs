@@ -10,7 +10,8 @@ moves: a correction is a new version.
 ## 0.36.3 — unreleased
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole
-after the end. The agent containers' logs are stored without `delta` events.
+after the end, and serves it to a browser as Server-Sent Events from a router it merges. The agent containers' logs are
+stored without `delta` events.
 
 ### Added
 
@@ -29,6 +30,19 @@ after the end. The agent containers' logs are stored without `delta` events.
   store the containers' logs without the stdout lines that are `delta` events; stderr lines and every other line stay
   as they came. Covered by `tests/transcript.rs` and the step `a_runs_transcript_is_read_while_it_runs_and_after` of
   `AgentRunDockerTest`.
+- `cicada-agents`: `AgentRuns::transcript_router(system)` gives an axum `Router` with one route,
+  `GET /agent-runs/{R::TYPE}/{key}/transcript`, which serves `AgentRuns::transcript` as Server-Sent Events: each event
+  as `event: event` with `id: <seq>` and its line as `data`, from `?from=<seq>` (1 without it) or after a
+  `Last-Event-ID` header, which wins; `event: end` with `{}` at the transcript's end, or `event: failed` with
+  `{"message"}` for the reader's error, and the response ends. A failed lookup of the run is a `200` with one `failed`
+  event. A key that does not decode, a key the run type refuses and an absent run are `404` `not-found`; a `from` or
+  `Last-Event-ID` that is not a whole number is `400` `bad-request`, both as `application/problem+json`. A keep-alive
+  comment follows each 15 seconds without output, with `Cache-Control: no-cache` and `X-Accel-Buffering: no`. The
+  router has no auth of its own, and `App::tokens` does not cover it (ADR 0087): the host merges it under an auth
+  layer of its own that a browser can pass. It shares the readers' cap of follows, and copies the archiver's interval
+  when it is built. `axum` is now a dependency of `cicada-agents`. The route is the host's, so it is not in
+  `docs/openapi.json`. Covered by the `the_route_…` tests and `a_client_that_goes_away_frees_its_follow` in
+  `tests/transcript.rs`.
 
 ## 0.36.2 — 2026-12-12
 

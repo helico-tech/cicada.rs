@@ -16,7 +16,7 @@ section). Follow `design.md`; the spec is `specs/agent-run`. Builds on `agent-tr
   `bad-request`, both as the core's `Problem` in `application/problem+json`; the lookup's store error is `200` with
   one `failed` event. Verify: "An absent run", "The lookup fails", "Bad numbers", "A key the run type refuses", "An
   encoded key".
-- [ ] 3. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the design's Breakage
+- [x] 3. **Changelog, handoff and finishing checks.** An `Added` entry. `docs-handoff.md` as the design's Breakage
   says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test -p cicada-agents --all-features`; `cargo test --workspace`; `cargo test -p cicada-examples --test docs`
   and `--test skill`; `cargo deny check advisories` if `Cargo.lock` changed; `openspec validate agent-transcript-route
