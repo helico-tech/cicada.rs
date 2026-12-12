@@ -140,6 +140,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `inspect(name)` | `Missing`, `Created`, `Running`, `Exited { code }` or `Failed { code, reason }` |
 | `logs(name, tail_lines)` | The last lines as one string, for a short report |
 | `logs_since(name, cursor, max_lines)` | One page of timed lines; see [Follow a log](#follow-a-log) |
+| `follow_logs(name, cursor)` | A stream of timed lines as they are written; see [Stream a log](#stream-a-log) |
 | `copy_out(name, path, limits)` | The files at or below a path; see [Copy files out](#copy-files-out) |
 | `stop(name, grace)` | Stops a running container; a created one stays `Created`, a missing one is `Ok` |
 | `remove(name)` | Removes it by force, with its anonymous volumes; a missing one is `Ok` |
@@ -349,6 +350,87 @@ errors in a row. On Docker each read scans
 the log from the cursor's second, so poll every few seconds, not in a tight loop. A line over 16 KiB comes back in
 parts. A line stamped before the cursor's second but written after it is missed, log rotation of that second shifts
 the cursor, and a cursor after January 2038 is `Other`.
+
+### Stream a log
+
+From 0.35.0, `follow_logs(name, cursor)` gives a container's log as a stream: the lines after the cursor, then each
+line as it is written. Page with `logs_since` to keep a run's output in a store, as in [Follow a log](#follow-a-log).
+Stream with `follow_logs` to show it within a second, such as in a live view. Never read the stream in a turn: it
+waits as long as the container runs.
+
+The stream is a `LogFollow`, a boxed `Stream` of `FollowedLine`s; read it with the `StreamExt` of `futures` or
+`tokio-stream`. Each `FollowedLine` holds the `line` and `next`, the cursor `logs_since` would give after that line.
+Keep the `next` of the last line you kept: a follow or a `logs_since` from it goes on without a gap or a repeat.
+
+The stream ends by itself after the last line of a container that ended, also one removed during the follow (Docker
+kills it first), and at once, empty, for a created one. An end looks the same in each case, so call `inspect` after it:
+
+- **`Running`**: the read closed, or a created container started since. Call again from the last `next`.
+- **`Created`**: wait until the container runs, as the container actor reports it or by calling `inspect` every few
+  seconds. A follow of a created container ends at once, so calling again at once loops without a pause.
+- **Ended or `Missing`**: done.
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@34
+# use cicada_containers::{ContainerSpec, FakeRuntime};
+# let fake = FakeRuntime::new();
+# fake.create(&ContainerSpec::new("ci-run-7", "rust:1")).await?;
+# fake.start("ci-run-7").await?;
+# fake.set_logs("ci-run-7", "compiling\ntest result: ok\n");
+# fake.exit_with("ci-run-7", ContainerStatus::Exited { code: 0 });
+# let mut shown = Vec::new();
+# let cursor = watch(&fake, "ci-run-7", None, |line| shown.push(line.text.clone())).await?;
+# assert_eq!(shown, ["compiling", "test result: ok"]);
+# let page = fake.logs_since("ci-run-7", cursor, 10).await?;
+# assert!(page.lines.is_empty(), "the cursor is after the last line shown");
+# Ok(())
+# }
+-->
+```rust
+use std::time::Duration;
+
+use cicada_containers::{ContainerError, ContainerRuntime, ContainerStatus, ErrorKind, LogCursor, LogLine};
+use futures::StreamExt;
+
+/// Shows the log of the container `name` from `cursor` as it is written, until the container ended, and returns the
+/// cursor after the last line shown.
+async fn watch(
+    runtime: &dyn ContainerRuntime,
+    name: &str,
+    mut cursor: Option<LogCursor>,
+    mut show: impl FnMut(&LogLine),
+) -> Result<Option<LogCursor>, ContainerError> {
+    let mut errors = 0;
+    loop {
+        let mut follow = runtime.follow_logs(name, cursor).await?;
+        while let Some(item) = follow.next().await {
+            match item {
+                Ok(followed) => {
+                    show(&followed.line);
+                    cursor = Some(followed.next); // go on from here, without a gap or a repeat
+                    errors = 0;
+                }
+                Err(error) if error.kind == ErrorKind::Unsupported || errors == 3 => return Err(error),
+                Err(_) => errors += 1, // a broken read ends the stream: call again from `cursor`
+            }
+        }
+        match runtime.inspect(name).await? {
+            ContainerStatus::Running => {}
+            ContainerStatus::Created => tokio::time::sleep(Duration::from_secs(3)).await,
+            _ => return Ok(cursor), // ended or missing
+        }
+    }
+}
+```
+
+A missing container fails the call with `Conflict`. A log the runtime can never read (Docker's log driver `none`)
+gives `Unsupported` as the first item: stop, as no retry will read it. Any other error is the last item of its stream:
+call again from the last `next`, counting errors in a row. Dropping the stream closes the read. The limits of
+`logs_since` hold: a line stamped before the cursor's second but written after it is missed, log rotation of that
+second shifts the cursor, a line over 16 KiB comes in parts, and a cursor after January 2038 is `Other` on Docker.
+`DockerRuntime` follows the log without bollard's 120-second request timeout.
 
 ### Copy files out
 
@@ -752,8 +834,11 @@ let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
 Mind these limits:
 
 - An actor deleted before its due time leaves its outputs: call `OutputStore::remove` with the container's name
-  (prefix plus key) when you delete it. The actor does not list outputs whose actor is gone; `FolderOutputStore` and,
-  from 0.33.3, `ObjectOutputStore` expire them, as below, and a store of your own lists them itself.
+  (prefix plus key) when you delete it. A container actor that a flow run created as its child goes with the run once
+  the run's [keep](actors.md#removing-ended-runs) passed: give the flow a keep at least as long as `output_retention`,
+  or its outputs stay as a deleted actor's do. The actor does not list outputs whose actor is gone;
+  `FolderOutputStore` and, from 0.33.3, `ObjectOutputStore` expire them, as below, and a store of your own lists them
+  itself.
 - A container removed before 0.23.0, or by an actor without a store or a retention, gets no due time.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
 
@@ -806,7 +891,8 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   `spec`; a job's own labels stay, and a job that sets this label is overruled. The log archiver finds containers by
   it.
 - **Never reuse a key**, also after a delete: a new actor under an old key adopts the old container and reports its
-  old end.
+  old end. This holds for a flow run's key too: once a run [removed itself](actors.md#removing-ended-runs), its key
+  starts a new run, whose child keys repeat the old ones.
 - **Send `Remove` before you delete the actor**, or the container stays. Use the spec's labels and `sweep` for
   leftovers. With a store, also remove its stored outputs, or wait for its [retention](#retention) first.
 - **Keep the target until the end.** A target deleted before it makes the poll's commit fail, which blocks the actor
@@ -816,9 +902,9 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   Their error says "one caller".
 - **Keep the flow run until its container is removed.** A reply to a deleted run rejects every commit that records
   the end, so the container's end is blocked for good. Create the container with `Target::child`, so the run outlives
-  it, and send `ContainerMsg::Remove` from the flow, also from its `on_cancel`. A run deleted before that `Remove`
-  deletes the child actor with it and leaves the Docker container behind; the
-  [orphan watch](#find-containers-without-their-actor) finds it.
+  it, and send `ContainerMsg::Remove` from the flow, also from its `on_cancel`. A run deleted before that `Remove`, or
+  one that ends without it and [removes itself](actors.md#removing-ended-runs) after its keep, deletes the child actor
+  with it and leaves the Docker container behind; the [orphan watch](#find-containers-without-their-actor) finds it.
 - **Set the job's `MAX_TURN` above an image pull and the stop grace**, which run inside one turn; without it the
   node's default applies. A step past the limit ends `failed` (`timeout`) and does not count as a runtime error: the
   poll's retry policy runs it again up to 7 times (1 to 32 s apart), finding by name what the cut-off step made. Then
@@ -1269,18 +1355,18 @@ limits:
 
 ## Write or wrap a runtime
 
-Implement `ContainerRuntime` for another engine. `logs_since`, `copy_out`, `make_dirs`, `info` and `inspect_network`
-have defaults that fail with `Unsupported`, so a runtime written for an older version compiles unchanged;
-`start_with_files` has a default that calls `start` when there are no files and fails with `Unsupported` otherwise.
-The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or `start_with_files` for a
-container with secret files. Report a container killed for lack of memory as `ContainerStatus::Failed` with the reason
-`OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make `ensure_network` honour
-`NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag and create a weaker
-network.
+Implement `ContainerRuntime` for another engine. `logs_since`, `follow_logs`, `copy_out`, `make_dirs`, `info` and
+`inspect_network` have defaults that fail with `Unsupported`, so a runtime written for an older version compiles
+unchanged; `start_with_files` has a default that calls `start` when there are no files and fails with `Unsupported`
+otherwise. The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or
+`start_with_files` for a container with secret files. Report a container killed for lack of memory as
+`ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
+`ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the
+flag and create a weaker network.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
-forward `info`, `logs_since`, `copy_out`, `make_dirs`, `inspect_network` and `start_with_files` too; otherwise the
-trait's defaults answer `Unsupported`.
+forward `info`, `logs_since`, `follow_logs`, `copy_out`, `make_dirs`, `inspect_network` and `start_with_files` too;
+otherwise the trait's defaults answer `Unsupported`.
 
 ## Test with the fake
 
@@ -1294,6 +1380,7 @@ sysctls and ulimits as the Docker backend.
 | `exit_with(name, status)` | Ends a container with that status |
 | `set_logs(name, text)` | Replaces its log with `Out` lines at the Unix epoch |
 | `push_log(name, LogLine::new(time, stream, text))` | Adds one timed line |
+| `fail_follows(name, kind)` | Breaks the open follows of a container with an error item of `kind` |
 | `put_file(name, CopyFile)` | Adds a file as if the program wrote it |
 | `set_info(RuntimeInfo)` | Changes the machine; `amd64` on `linux` before |
 | `fail_next(Method, kind)`, `fail_always(Method, kind)`, `clear_failures()` | Scripts failures per call |
@@ -1302,6 +1389,10 @@ sysctls and ulimits as the Docker backend.
 
 `inspect_network` answers from the networks given to `ensure_network`; script its failures with
 `Method::InspectNetwork`.
+
+A follow streams the log's lines, then each `push_log` line, until `exit_with`, `stop`, `remove` or a `sweep` ends the
+container; `set_logs` changes only later follows. `fail_follows` gives the open follows the error in place of their
+unread lines, then the end, so a test can make a follower call again. Script a failed call with `Method::FollowLogs`.
 
 This test hosts the container actor on the fake, with a target that keeps the ends, and drives one container to its
 exit on virtual time (the `Tests` job of [Define a job](#define-a-job)):

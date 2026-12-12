@@ -166,6 +166,9 @@ Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`,
 maintenance window; follow the [0.31.0 procedure](how-to/upgrading.md#upgrade-to-0310).
 Version 0.32.0 changes the contract of every flow type once; move each type to a new type name or through a
 maintenance window, following the [0.32.0 procedure](how-to/upgrading.md#upgrade-to-0320).
+Version 0.35.0 has no migration. It raises Cicada's base version of flows, so the first 0.35 node replaces the
+registration of every flow type in a rolling upgrade; every node and worker runs 0.34 first. Give a flow a keep only
+once every node runs 0.35; follow the [0.35.0 procedure](how-to/upgrading.md#upgrade-to-0350).
 
 ## Releasing
 

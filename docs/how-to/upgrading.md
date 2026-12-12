@@ -281,6 +281,50 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.35.0
+
+Version 0.35.0 lets a flow run [remove itself](../guide/actors.md#removing-ended-runs) a set time after its end
+([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)), lets a host
+[stream a container's log](../guide/containers.md#stream-a-log), and adds the crate `cicada-sandbox`. The store
+schema, the HTTP API and the guarantees do not change.
+
+**Every node and worker runs 0.34 before any runs 0.35.** A 0.33 node does not check the registered contract in its
+claims ([ADR 0100](../adr/0100-a-version-per-type.md)), so it would keep claiming a flow type that 0.35 replaced.
+
+**Every flow's contract changes once, in a rolling upgrade.** Cicada's base version of flows
+(`cicada_actors::flow::FLOW_VERSION`) goes from 0 to 1, as the flow state gains `removesAt` and the messages gain
+`Remove`. The first 0.35 node to start replaces each flow type's registration; the host raises no `VERSION`. From then
+on, 0.34 nodes claim no more turns of the type, and a 0.34 worker over HTTP leases nothing until it restarts with 0.35
+([changing a contract](../operations.md#changing-a-contract)). 0.35 reads every flow state saved since 0.17. A message
+of 0.17 still in a mailbox fails its turn; a host `Continue` recovers the run.
+
+**Record the contract snapshots of flows again** with `CICADA_UPDATE_CONTRACTS=true`
+([contract snapshots](../guide/core.md#contract-snapshots)): they gain `"baseVersion": 1`, the message `Remove` and
+the field `removesAt`.
+
+**It breaks Rust code in two places.**
+
+- A `FlowState` literal with all its fields adds `removes_at: None`, or `..`, and a pattern that names every field
+  adds `..`.
+- An exhaustive `match` on `FlowMsg` adds `FlowMsg::Remove`.
+
+**Give a flow a keep only once every node runs 0.35.** A 0.34 host or worker does not know `Remove`. Runs that ended
+before do not remove themselves: delete them once with the steps under
+[removing ended runs](../guide/actors.md#removing-ended-runs), which skip every run whose saved `reply` route belongs
+to a flow (`reply.run` is set).
+
+**Older flow registrations need no new type name.** The base version takes over a flow registration of any earlier
+release, also one of 0.17, so a flow type that moves to 0.35 needs neither the new type name nor the maintenance window
+of the [0.18.0](#upgrade-flows-to-0180) and [0.32.0](#upgrade-to-0320) sections. Stop every node older than 0.34
+before the first 0.35 node starts, as those do not check the registered contract in their claims, and read the
+sections of every version you cross for the other types.
+[The onboarding upgrade test](../../examples/tests/flow_onboarding.rs) takes over registrations of 0.17 and 0.34 and
+finishes their runs.
+
+**Container runtimes.** `ContainerRuntime::follow_logs` has a default that fails with `Unsupported`, so a runtime of
+your own compiles unchanged; a wrapper around `DockerRuntime` forwards it
+([write or wrap a runtime](../guide/containers.md#write-or-wrap-a-runtime)).
+
 ## Upgrade to 0.34.0
 
 Version 0.34.0 gives actors [labels](../guide/core.md#label-an-actor)
@@ -420,7 +464,8 @@ A node requires the exact registered hash ([changing a contract](../operations.m
 - An old node on the store checks the hash when it starts, not at each claim: one still running keeps claiming runs of
   the type until it stops. Stop it before 0.32 registers the type, or `may_have_run()` cannot keep its promise.
 
-For each flow type, choose one:
+For each flow type, choose one, or move it to 0.35.0, which takes the old registration over and needs neither
+([upgrade to 0.35.0](#upgrade-to-0350)):
 
 1. **A new type name.** Host the new code under a new name, such as `flows.onboarding-v2`, on 0.32 binaries, and start
    new runs there. Old binaries keep hosting the old name on the same store until its runs finish; 0.32 clients still
@@ -690,12 +735,12 @@ choose placement. No actor contract hash changes.
 **Every flow contract changes; the store schema and other types' contracts, including the event, do not**
 ([ADR 0044](../adr/0044-flow-requests-waits-and-cancellation.md)). A 0.18.0 host refuses a flow registration from
 0.17 with `ContractConflict`; a 0.17 worker leasing the new type is refused with `ContractMismatch`.
-Choose one deployment:
+Choose one deployment, or move the type to 0.35.0, which takes the 0.17 registration over
+([upgrade to 0.35.0](#upgrade-to-0350)):
 
 1. **New type names.** Keep pinned 0.17 binaries hosting the old flow names until their runs finish. Host new code
    under new names, such as `flows.onboarding-v2`, on 0.18.0 binaries sharing the store. Every co-hosted type must
    still match its registration. Renaming inside an upgraded binary alone does not keep the old runs working.
-   [The onboarding upgrade test](../../examples/tests/flow_onboarding.rs) demonstrates the two registrations.
 2. **Drain and reset.** Stop starting runs; let existing runs finish and archive what you need. Stop all hosts and
    workers of the type, delete its runs, delete its registration, then start 0.18.0 hosts. Deleted journals are gone.
 

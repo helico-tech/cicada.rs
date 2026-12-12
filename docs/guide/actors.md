@@ -1201,13 +1201,15 @@ Use a `Flow` for a job whose durable progress is an ordered sequence of results.
 Host it with `FlowActor::new(flow)` under the type name chosen by the flow.
 From 0.30.1 start a run with one call: `FlowRun::<F>::named(key).start(api, input).await?` from start-up code or a
 client of the node, or `run.start_in(turn, input)?` in an actor's turn. Both create the run and send
-`FlowMsg::Continue`, and both are safe to repeat: the create keeps an existing run and its first input, and an ended
-run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed attempts from zero
-again, so a host that calls `start` at every boot of a crash loop restarts that count each time. `start_in` creates an
-independent run, not a child: it outlives the actor that starts it, and the turn cannot tell whether the run existed.
-From 0.32.0 `run.start_child_in(turn, input)?` starts the run as a child of the actor instead, with the actor as its
-caller: deleting the actor deletes the run, and the run's outcome comes to the actor as a message ([waiting for another
-run](#waiting-for-another-run)). `FlowMsg::start(route)` is the start that also asks for the outcome.
+`FlowMsg::Continue`, and both are safe to repeat while the run exists: the create keeps an existing run and its first
+input, and an ended run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed
+attempts from zero again, so a host that calls `start` at every boot of a crash loop restarts that count each time.
+Once the run is deleted or [removed](#removing-ended-runs), its key starts a new run, whose step keys repeat the old
+ones. `start_in` creates an independent run, not a child: it outlives the actor that starts it, and the turn cannot
+tell whether the run existed. From 0.32.0 `run.start_child_in(turn, input)?` starts the run as a child of the actor
+instead, with the actor as its caller: deleting the actor deletes the run, and the run's outcome comes to the actor as
+a message ([waiting for another run](#waiting-for-another-run)). `FlowMsg::start(route)` is the start that also asks
+for the outcome.
 
 From 0.27.0 a flow names its result type with `type Output`: `run` returns it once every step is done, and the run
 saves it in `FlowState::output`. Use `type Output = ();` for a flow without a result. Where you create a run yourself,
@@ -1271,8 +1273,8 @@ makes the next replay miss the journal, and the run fails for good. In `on_cance
 
 Each closure receives `<run address>/<step id>` as an idempotency key. It can run again after an uncommitted turn;
 external effects remain at least once. `step.address()` (from 0.30.1) is the run's address, also in a cleanup: use it
-instead of parsing a key. Never reuse a run key for a different job, even after deletion. A step that finds or creates
-something in another system can ask whether it may have run before: see [find or
+instead of parsing a key. Never reuse a run key for a different job, even after deletion or removal. A step that finds
+or creates something in another system can ask whether it may have run before: see [find or
 create](#find-or-create-in-another-system).
 
 | Concern | Rule |
@@ -1284,7 +1286,7 @@ create](#find-or-create-in-another-system).
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion |
+| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once and a due `Remove` removes the run; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
 | Available in 0.18.5 | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
@@ -1299,7 +1301,10 @@ From 0.34.0 a flow has `const VERSION: u32` (default 1), its type's [version](co
 `Input` or `Output` changes, so a node with the new code takes the type over
 ([ADR 0100](../adr/0100-a-version-per-type.md)). Cicada's own part of the contract, the messages and the journal in
 the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
-that part changes; a host never does. A flow written before keeps its hash. The test flow `RaisedSignUpFlow` in
+that part changes; a host never does. 0.34.0 kept every flow's hash (`FLOW_VERSION` 0); 0.35.0 raised `FLOW_VERSION`
+to 1 ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)), so every flow's hash changes once and its
+contract replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow
+snapshots again after the upgrade: they show `"baseVersion": 1`. The test flow `RaisedSignUpFlow` in
 [wire_formats.rs](../../crates/cicada-actors/tests/wire_formats.rs) sets `VERSION`. A version does not help a changed
 step order or id: running runs still fail their replay, so drain them or use a new type name.
 
@@ -1803,6 +1808,125 @@ From 0.30.1 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route 
 run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
 Output>` to get a typed output.
 
+An ended run keeps its state until it is deleted, or, from 0.35.0, until its flow's keep passed
+([removing ended runs](#removing-ended-runs)).
+
+### Removing ended runs
+
+From 0.35.0 a flow can make its ended runs remove themselves
+([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)). `Flow::keep` is `None` by default: an ended run
+stays in the store until it is deleted. It takes `&self`, so read the time from the host's settings. One time holds for
+every end: done, cancelled or failed.
+
+<!-- doctest
+@@22
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() {
+# use cicada_actors::{FlowActor, FlowRun, FlowState};
+# let day = Duration::from_secs(86_400);
+# let test = cicada_test::TestActors::builder()
+#     .with(move |node| node.host(FlowActor::new(Report { keep: 30 * day })))
+#     .build()
+#     .await
+#     .unwrap();
+# let run = FlowRun::<Report>::named("2026-12-12");
+# let api: &dyn cicada::runtime::ActorApi = test.system();
+# assert!(run.start(api, "2026-12-12".to_owned()).await.unwrap(), "created");
+# test.run_until_idle().await;
+# let state: FlowState<String> = test.state(&run).await;
+# assert!(state.removes_at.is_some(), "the end armed the removal");
+# test.advance_time_by(31 * day).await;
+# test.run_until_idle().await;
+# assert!(!test.exists(&run).await, "removed after its keep");
+# }
+-->
+```rust
+use std::time::Duration;
+
+use cicada::prelude::*;
+use cicada_actors::{Flow, Step};
+
+struct Report {
+    keep: Duration, // from the host's settings, such as 30 days
+}
+
+impl Flow for Report {
+    const TYPE: &'static str = "report";
+    type Input = String;
+    type Output = ();
+
+    fn keep(&self) -> Option<Duration> {
+        Some(self.keep)
+    }
+
+    async fn run(&self, step: &mut Step, _day: String) -> HandlerResult {
+        step.run("render", |_key| async { Ok(()) }).await
+    }
+}
+```
+
+The time starts once the caller has the outcome, or, for a run without a caller, when it ends. The turn that sends the
+outcome to an actor route, or the turn that ends a run without a route, sends the run `FlowMsg::Remove` due at that
+turn's time plus the keep, and saves that instant as `FlowState::removes_at` (`removesAt` on the wire). At that time
+the run goes with its children and their mailboxes, in one commit, and its watchers get `Stopped` (cause `stopped`).
+The tests are in [flow_keep.rs](../../crates/cicada-actors/tests/flow_keep.rs).
+
+| Run | With a keep |
+| --- | --- |
+| Started by a host: `FlowRun::start`, or a create and a plain `Continue` | Removes itself after its end |
+| Started in an actor's turn with `FlowRun::start_in`, independent and without a caller | Removes itself after its end |
+| With an actor caller: `FlowMsg::start(ReplyRoute::actor(..))`, or `FlowRun::start_child_in` | Removes itself once the outcome is sent |
+| A child a flow started with a plain `step.send(id, Target::child(..), ..)`, without a reply route | Removes itself after its end |
+| Requested by a flow (`Step::request_flow`, a flow's reply route) | Never: as a child it goes with its caller; created with `Target::create` it stays until deleted |
+
+A run a flow requested arms nothing because its caller's cleanup may still send it `Cancel` through
+[`cancel_flow`](#cleaning-up-after-a-cancel), and a send to a removed run would reject the caller's commit.
+
+- **After the removal.** A send without a create to the run fails: in a turn it fails the sender's commit, and a
+  host's `send` gets `NoSuchInstance`. A send with a create (`FlowRun::start`, `start_in`, a flow's `Target::child` or
+  `Target::create`) makes a new run under the key, which starts from its first step and whose step keys repeat the old
+  ones. A caller that may ask twice with one key after the keep remembers what it asked, or never repeats a key.
+- **Children go without their cleanup.** The run's children are removed at once and run no cleanup: a run cancels or
+  waits for what it started before it ends. A [container actor](containers.md#rules-for-hosts) that the run created
+  goes too.
+- **The saved instant decides.** A changed keep affects only runs that end afterwards. A `Remove` sent by hand does
+  nothing before the saved time, on a running or cancelling run, or on a run that never armed one, whose outcome is then
+  still sent. A keep that would end after `MAX_INSTANT` arms nothing.
+- **A lost removal stays lost.** A run whose `Remove` was purged by an operator, or failed for good, keeps its
+  `removes_at` and stays until it is deleted: nothing arms it again, as a `Continue` never arms a removal.
+- **Upgrade first.** A host or a worker of 0.34 does not know `Remove`: give a flow a keep only once every node of its
+  type runs 0.35 ([upgrade to 0.35.0](../how-to/upgrading.md#upgrade-to-0350)).
+
+**Delete the runs that will not remove themselves.** Runs that ended before 0.35.0, and runs whose `Remove` was lost,
+stay. Delete them once: list the type's runs with their state, keep those whose `status` is `done`, `cancelled` or
+`failed`, skip every run whose saved `reply` route belongs to a flow (`reply.run` is set), and delete the rest with
+`delete_actor` (or `cicada delete actor`). Never delete a run that a flow requested: its caller's cleanup may still send
+it `Cancel`, and a send to a deleted child fails the caller's commit, so the caller stays cancelling for good.
+
+<!-- doctest
+# async fn clean(system: &cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+@@15
+# Ok(())
+# }
+-->
+```rust
+let mut cursor = None;
+loop {
+    let page = system.list_actors_with_state("report/", cursor.as_ref(), 100).await?;
+    for run in &page.items {
+        let ended = matches!(run.state["status"].as_str(), Some("done" | "cancelled" | "failed"));
+        let requested = !run.state["reply"]["run"].is_null(); // a flow's route: its caller may still cancel it
+        if ended && !requested {
+            system.delete_actor(&run.address).await?;
+        }
+    }
+    match page.next {
+        Some(next) => cursor = Some(next),
+        None => break,
+    }
+}
+```
+
 ### Read a run's progress
 
 From 0.32.0 each journal entry keeps the time of the turn that saved it
@@ -1903,9 +2027,10 @@ commit effects first. Earlier effects and reply/timeout decisions stay saved, bu
 Cancel commits. Cancel itself stops no target or child: release resources in `Flow::on_cancel` below, and cancel a
 child run with [`cleanup.cancel_flow`](#cleaning-up-after-a-cancel).
 
-A cancelled run is terminal and readable until deletion; use a new key for a new job. Done and failed runs ignore Cancel.
-Any sender allowed to message the run can cancel it. Success is an ordinary done turn, with no watcher notification;
-the cancelled Continue has no turn. Change hints are best effort: reread status, even when using hints to refresh it.
+A cancelled run is terminal and readable until deletion or its [keep](#removing-ended-runs); use a new key for a new
+job. Done and failed runs ignore Cancel. Any sender allowed to message the run can cancel it. Success is an ordinary
+done turn, with no watcher notification; the cancelled Continue has no turn. Change hints are best effort: reread
+status, even when using hints to refresh it.
 
 | Control | Effect on a flow |
 | --- | --- |
@@ -1916,6 +2041,7 @@ the cancelled Continue has no turn. Change hints are best effort: reread status,
 | Delete | Removes the run, descendants and mailbox; a queued Cancel never runs |
 | `FlowMsg::Start { reply }` | Starts like Continue and saves the caller's route; the outcome goes there when the run ends |
 | `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs, except sending an outcome not sent yet |
+| `FlowMsg::Remove` | From 0.35.0, removes an ended run with its descendants once its saved `removes_at` passed; does nothing otherwise ([removing ended runs](#removing-ended-runs)) |
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.
 [Upgrade all hosts and workers](../how-to/upgrading.md#enable-flow-cleanup-in-0185) before relying on cleanup.
