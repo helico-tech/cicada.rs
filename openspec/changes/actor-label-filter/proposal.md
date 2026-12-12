@@ -26,12 +26,9 @@ one finding or one repository, across types and levels, without cutting keys apa
 - `ActorSystem` and the client take the filter on both listings.
 - An appended migration adds the index the filter needs on PostgreSQL.
 
-## To decide
+## Decided
 
-- The query form: `label=name=value`, repeated (my proposal), or one `labels=` with a separator.
-- The index on PostgreSQL, and whether SQLite needs one or scans the prefix range.
-- The Rust shape of the filter: a new parameter on `list_actors` and `list_actors_with_state`, or a filter struct.
-- Whether `GET /actors/{type}/{key}/children` and `stats` take it too.
+In the change loop on 2026-12-12, under the owner's standing yes; `design.md` holds the decisions.
 
 ## Out of scope
 
@@ -46,5 +43,5 @@ After `actor-labels`. Before `actor-child-key`.
 
 Crates: cicada, cicada-axum, cicada-client, cicada-app.
 
-A schema change (an appended migration), new query parameters, the CLI reference and the OpenAPI document. The core
-and HTTP guides through the handoff.
+A schema change (an appended migration), a new query parameter and response header, the CLI reference and the OpenAPI
+document. The core, HTTP and app guides through the handoff.
