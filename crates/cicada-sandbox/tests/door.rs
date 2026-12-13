@@ -377,7 +377,8 @@ async fn passes(body: &Value) -> Seen {
     last.unwrap()
 }
 
-/// A main turn as recording.md shows the pinned Claude Code's.
+/// A main turn as recording.md shows the pinned Claude Code's, its `system` message with the `output_config` that
+/// Claude Code 2.1.346 adds to every one.
 fn claude_code_request() -> Value {
     json!({
         "model": OPUS,
@@ -398,7 +399,8 @@ fn claude_code_request() -> Value {
                 "defer_loading": true},
         ],
         "messages": [
-            {"role": "system", "content": "Deferred tools: mcp__cicada__submit_result"},
+            {"role": "system", "content": "Deferred tools: mcp__cicada__submit_result",
+                "output_config": {"effort": "medium"}},
             {"role": "user", "content": [{"type": "text", "text": "Fix the test"}]},
             {"role": "assistant", "content": [
                 {"type": "thinking", "thinking": "Load the tool.", "signature": "sig"},
@@ -661,6 +663,37 @@ async fn a_message_with_another_key_or_role_is_refused() {
     let mut body = request();
     body["messages"][0]["role"] = json!("tool");
     refused(&body, "tool").await;
+}
+
+/// `request()` with a message of `role` holding `output_config` before the user's.
+fn with_message_output_config(role: &str, config: Value) -> Value {
+    let mut body = request();
+    let user = body["messages"][0].clone();
+    body["messages"] = json!([{"role": role, "content": "Environment", "output_config": config}, user]);
+    body
+}
+
+#[tokio::test]
+async fn a_system_messages_effort_or_empty_output_config_passes() {
+    for config in [json!({"effort": "medium"}), json!({"effort": "max"}), json!({})] {
+        passes(&with_message_output_config("system", config)).await;
+    }
+}
+
+#[tokio::test]
+async fn another_output_config_on_a_message_is_refused_naming_it() {
+    for (role, config) in [
+        ("system", json!({"effort": "medium", "format": {"type": "json_schema"}})),
+        ("system", json!({"task_budget": {"type": "tokens", "total": 1000}})),
+        ("system", json!({"effort": 3})),
+        ("system", json!({"effort": null})),
+        ("system", json!("medium")),
+        ("system", json!(null)),
+        ("user", json!({"effort": "medium"})),
+        ("assistant", json!({"effort": "medium"})),
+    ] {
+        refused(&with_message_output_config(role, config), "output_config").await;
+    }
 }
 
 #[tokio::test]
