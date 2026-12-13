@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.39.0 — unreleased
+## 0.39.0 — 2026-12-13
 
 A `command` run can use an egress profile: it gets a door without the LLM, which serves only its `CONNECT` proxy for
 the profile's hosts, so a setup run such as `npm ci`, or a scanner that asks `api.osv.dev`, reaches the hosts it needs
@@ -26,25 +26,25 @@ machine, not for a node that runs other people's specs; the budget counts at the
 not a bill. It is checked by tests before a fake upstream, not yet by a run against the API.
 
 **BREAKING** for hosts' agent contract snapshots: a `command` run's saved setup can now ask for a door without the LLM
-part, which a node of 0.38 would not replay, so the agent run, container and door types' version rises
-(`AGENTS_VERSION` 5). Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade
-the nodes of 0.39.0 take the three types over once one of them has registered, and the older nodes stop claiming them.
-The rule `egress.harness` is gone: a `command` spec with a profile now gets a door, or, when the policy answered it
-without an LLM section, the new rule `egress.door`; a host's own policy answers such a spec with a section, as it does
-a `claudeCode` spec's. A catalog that still names a door image older than 0.39.0 makes such a run end `failed` with
-the reason `door`, and only after the runner's 5-minute wait for the door, as the old door refuses a `door.json` without the LLM part: move
-`llm.image` to this release's door image before a host gives a `command` spec a profile. In `cicada-sandbox`,
-`DoorFile`'s `upstream`, `keyFile`, `budget` and `prices` are `Option`s, and `DoorFile::key_path` answers an `Option`.
-The spec's `effort` is under the same raise. Both `HarnessSpec::ClaudeCode` variants, the spec's in `cicada-agents` and
-the run file's in `cicada-sandbox`, have the field `effort`: a struct literal or a pattern without `..` no longer
-compiles. A spec with `effort` needs this release's agent image, as an older runner refuses a run file that names it
-(`badInput`); a spec without it runs on an older image as before. The door refuses a top-level `output_config` that is
-not an object or holds another key than a string `effort`, which it forwarded before; the pinned Claude Code sends only
-`effort` there. The LLM section's `keyKind` is under the same raise, in `ResolvedLlm` and so in the door's and the
-container's state: a section without it, and a run saved before, reads as `apiKey`. An `oauthToken` run needs this
-release's door image: an older door refuses a `door.json` with `keyKind`, so the run ends `failed` with the reason
-`door` after the runner's wait for the door. A section of an API key writes no `keyKind`, and runs on an older door
-image as before.
+part, which a node of 0.38 would not replay, so the agent run, container and door types' version rises (`AGENTS_VERSION`
+5). Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade the nodes of 0.39.0
+take the three types over once one of them has registered, and the older nodes stop claiming them. The rule
+`egress.harness` is gone: a `command` spec with a profile now gets a door, or, when the policy answered it without an
+LLM section, the new rule `egress.door`; a host's own policy answers such a spec with a section, as it does a
+`claudeCode` spec's. A catalog that still names a door image older than 0.39.0 makes such a run end `failed` with the
+reason `door`, and only after the runner's 5-minute wait for the door, as the old door refuses a `door.json` without the
+LLM part: move `llm.image` to this release's door image before a host gives a `command` spec a profile. In
+`cicada-sandbox`, `DoorFile`'s `upstream`, `keyFile`, `budget` and `prices` are `Option`s, and `DoorFile::key_path`
+answers an `Option`. The spec's `effort` is under the same raise. Both `HarnessSpec::ClaudeCode` variants, the spec's in
+`cicada-agents` and the run file's in `cicada-sandbox`, have the field `effort`: a struct literal or a pattern without
+`..` no longer compiles. A spec with `effort` needs this release's agent image, as an older runner refuses a run file
+that names it (`badInput`); a spec without it runs on an older image as before. The door refuses a top-level
+`output_config` that is not an object or holds another key than a string `effort`, which it forwarded before; the pinned
+Claude Code sends only `effort` there. The LLM section's `keyKind` is under the same raise, in `ResolvedLlm` and so in
+the door's and the container's state: a section without it, and a run saved before, reads as `apiKey`. An `oauthToken`
+run needs this release's door image: an older door refuses a `door.json` with `keyKind`, so the run ends `failed` with
+the reason `door` after the runner's wait for the door. A section of an API key writes no `keyKind`, and runs on an
+older door image as before.
 
 ### Added
 
