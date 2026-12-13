@@ -24,8 +24,12 @@ named hosts (OSV-Scanner's `api.osv.dev`, `registry.npmjs.org`). Version: the un
    section for such a spec; without one the spec is refused with `egress.door`, a rule the guide's table lists after
    `egress.invalid`. `DoorRequest` gains a field that says the door has no LLM part, absent and so false in a request
    an older node saved; with it `door_files` writes no LLM part and reads no key secret, and `secret` saves only the
-   run token. Not taken: a catalog section of its own for the door's settings, which changes every host's config for
-   one rule; a host on a subscription token (`door-subscription-token`) still has an LLM section.
+   run token. A profile resolved for a `command` spec that lists the LLM upstream's host is still refused with
+   `egress.invalid`, though its door has no upstream: one rule for every profile (round 2, note 4). A host without an
+   API key writes an LLM section whose key secret it never fills: its `command` runs' doors read no key, and only a
+   Claude Code run would end `notStarted` (`door`). Not taken: a catalog section of its own for the door's settings,
+   which changes every host's config for one rule; a host on a subscription token (`door-subscription-token`) still has
+   an LLM section.
 
 3. **MCP tools stay with `claudeCode`.** `tool.harness` stays: no host asked for tools in a `command` run, and the
    program would need the door's MCP URL and token besides the proxy.
@@ -38,6 +42,12 @@ named hosts (OSV-Scanner's `api.osv.dev`, `registry.npmjs.org`). Version: the un
 5. **The version.** A run's saved setup and the door's request change (a door without LLM), so `AGENTS_VERSION` goes to
    5 and the agent contract snapshots are recorded again; a node of this version gives a `command` run a door that an
    older node's code would not replay.
+
+6. **The runner.** It already points every harness's program at the door's proxy, with the run token as the proxy's
+   password (`proxy_env`), and gives `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` only to Claude Code. The runner's
+   scenario "A command run with a door" said the program gets nothing of the door's, true only while no `command` run
+   had one; it now says it gets the proxy variables and not the LLM's, and the doc comment of
+   `a_command_run_with_a_door_waits_and_gets_none_of_it` says so (round 2, B1).
 
 ## Tests
 
@@ -54,7 +64,10 @@ the door with the proxy variables, and a host outside the profile is refused.
 
 **BREAKING** through the agent contract snapshots (`AGENTS_VERSION` 5), and in `cicada-sandbox`'s API: `DoorFile`'s
 `upstream`, `keyFile`, `budget` and `prices` become optional (note 2). A host that relied on `egress.harness` gets a
-door, or `egress.door`. Handoff: the agents guide's egress section and its table of rules (`egress.harness` gone,
+door, or `egress.door`. The rule table in `policy.rs`, which the contract snapshot holds, says
+`claudeCode` spec in the rows of `llm.missing`, `llm.invalid` and `egress.invalid`: they name a `command` spec with a
+profile too, and `egress.door` gets its row (note 3). Handoff: the agents guide's egress section, its list of run rules
+(about line 145) and its table of rules (`egress.harness` gone,
 `egress.door` after `egress.invalid`), its line "A `command` spec gets no section" (about line 187), and a `command`
 run's door in "Running a run"; `docs/architecture.md`'s `cicada-sandbox` and `cicada-agents` rows (Claude Code only,
 "4 since 0.38.0"); the upgrade note: snapshots recorded again, and a node's catalog that still names an older door
@@ -69,3 +82,8 @@ door's start and usage, and the version. Notes taken: the end keeps `llm` for th
 `cicada-sandbox` break, the handoff's places, the old door image in the upgrade note, the rule's place in the table.
 The question whether Factory's catalog has an LLM section: it will, as its runs are Claude Code runs too, on a key or,
 with `door-subscription-token`, a subscription's token. Round 2 checks the rewritten decision 2.
+
+Round 2 (`sandbox-door-command.design.2`, not yet): round 1 settled; B1 the runner's scenario of a `command` run with
+a door now gives it the proxy variables (decision 6). Notes taken: the run file names the door for both harnesses, the
+catalog's scenario for a `command` spec, the rule table's rows, the LLM upstream's host still refused. Its question,
+a host without an API key, is answered in decision 2. No third round: each fix is the reviewer's own.
