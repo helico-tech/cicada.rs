@@ -71,8 +71,10 @@ descending).
 **Caveats.** One `FlowRuns` per node; it always names at least one flow. No label filters. `VERSION` is Cicada's: a
 type added later fills in while reads say `complete: true`; a type dropped keeps its rows until the projection is
 removed (deploy without it, `cicada delete projection cicada.flow-runs`, declare again). `endedAt` is null for a run
-that ended before 0.37.0. Rows lag the commit a little, like every projection. The list holds no input, output or
-journal: a host that shows them writes its own projection.
+that ended before 0.37.0. Rows lag the commit a little, like every projection. A run's row goes when the run is
+deleted, a run that removes itself through `Flow::keep` included: a failed run of a flow with a keep is listed only
+until its removal time (`removesAt`). The list holds no input, output or journal: a host that shows them writes its
+own projection.
 
 ## 2. Where failed runs show, in the design guide
 
@@ -83,7 +85,9 @@ letter, so dead letters are the wrong place to look for it (unless a caller with
 `FlowFailed`). List such runs with the ready-made projection `FlowRuns` (`cicada.flow-runs`, link
 `actors.md#list-the-runs`), filtered by `status` `failed`; a host that needs more of the run, such as its input or
 output, writes its own projection.
-**Caveats.** As in 1.
+**Caveats.** As in 1; above all, a run's row goes when the run is deleted, a run that removes itself through
+`Flow::keep` included, so a failed run of a flow with a keep is listed only until its removal time: a host that must
+keep failed runs longer gives the flow no keep, or a longer one.
 
 ## 3. The flow row of the architecture
 
@@ -111,6 +115,8 @@ None.
 Proposed text for 1 to 4; no prose is written yet. Checks run on the branch: `cargo fmt --all --check`; `cargo clippy
 --workspace --all-targets -- -D warnings` and `-p cicada-actors -p cicada-examples --all-features`, clean;
 `cargo test -p cicada-actors --all-features`, 998 passed; `cargo test -p cicada-examples`, 281 passed, its doctests,
-docs and skill tests included; `cargo test --workspace`, 5279 passed, 0 failed (without PostgreSQL); `RUSTDOCFLAGS="-D
-warnings" cargo doc -p cicada-actors --no-deps`; `scripts/ci/feature-builds.sh`; `openspec validate flow-runs-projection
---strict`. No E2E class is affected.
+docs and skill tests included; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`;
+`scripts/ci/feature-builds.sh`; `openspec validate flow-runs-projection --strict`. `cargo test --workspace` ran before
+d3ca152b, 5279 passed and 0 failed (without PostgreSQL), and was not repeated; on d3ca152b and later, after the rebase
+and the `FlowRuns::of` change, the crates' own tests ran (`cicada-actors` 998 passed, `cicada-examples` 281 passed).
+No E2E class is affected.

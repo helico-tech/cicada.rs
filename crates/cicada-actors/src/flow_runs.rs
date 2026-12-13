@@ -41,9 +41,9 @@ const MAX_FAILURE: usize = 1_000;
 /// # }
 /// ```
 ///
-/// A node declares it once: a second is refused at start as a name declared twice. A flow added twice counts once. Each run's state is read as JSON, so the list needs
-/// no input or output type, and a state that is not a flow run's is that run's error, kept from the list and tried
-/// again later.
+/// A node declares it once: a second is refused at start as a name declared twice. A flow added twice counts once.
+/// Each run's state is read as JSON, so the list needs no input or output type, and a state that is not a flow run's
+/// is that run's error, kept from the list and tried again later.
 ///
 /// **Versions.** [`Projection::VERSION`] is Cicada's, raised when the row changes; a host cannot raise it to rebuild
 /// the list. A flow type added later fills in its runs while reads still say `complete: true`, as the version is the
