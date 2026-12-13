@@ -2,11 +2,10 @@
 
 ### Requirement: A run that does not start leaves no record
 
-A run that ends `notStarted` after its check wrote its record, or whose cleanup runs (a cancel, or its main code
-failing for good) before it asked for its agent container, SHALL remove the record from the output store as the last
-step of that path and of its cleanup; when the store fails to remove it, a `notStarted` end SHALL name the outputs' key
-in `outputs`, and the failure SHALL be logged. The agent types' version SHALL rise, so that nodes without the step stop
-claiming their runs.
+A run that ends `notStarted` after its check wrote its record and before it asked for its agent container, or whose
+cleanup runs before it asked for it, SHALL remove the record as the last step of that path and of its cleanup; when
+the store fails to remove it, a `notStarted` end SHALL name the outputs' key in `outputs`, and the failure SHALL be
+logged.
 
 #### Scenario: A pool that does not grant
 
@@ -20,11 +19,10 @@ claiming their runs.
 - **THEN** the run ends `notStarted` with the reason `door`, its outputs' key holds no file, and its end has no
   `outputs`
 
-#### Scenario: A container that is not made
+#### Scenario: Failed for good before its container
 
-- **WHEN** a run's container cannot be created
-- **THEN** the run ends `notStarted` with the reason `container` after it gave its pools back, its outputs' key holds
-  no file, and its end has no `outputs`
+- **WHEN** a run's main code fails for good after its check and before it asked for its container
+- **THEN** its cleanup removes the record, and its outputs' key holds no file
 
 #### Scenario: The store cannot remove it
 
@@ -51,6 +49,17 @@ claiming their runs.
 
 - **WHEN** a run is cancelled after it asked for its agent container
 - **THEN** its cleanup leaves the record, which goes with the container's outputs as today
+
+### Requirement: A container that was not made names its outputs
+
+A `notStarted` end whose agent container was not made SHALL name the outputs' key in `outputs`, and the agent types'
+version SHALL rise with this change, so that nodes without its new step stop claiming their runs.
+
+#### Scenario: A container that is not made
+
+- **WHEN** a run's container cannot be created
+- **THEN** the run ends `notStarted` with the reason `container`, and its end's `outputs` names the key, which still
+  holds the record
 
 #### Scenario: A rolling upgrade
 

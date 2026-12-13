@@ -18,7 +18,14 @@ remove it, and `RunEnd::not_started` gives no `outputs` key, so the host cannot 
 
 ## Decided
 
-- Remove the record, and give `outputs` only when the remove fails (design, decisions 1 and 2).
+- Remove the record before the container, give `outputs` when the remove fails and on a container that was not made
+  (design, decisions 1, 1a and 2).
+
+## Out of scope
+
+- A door's outputs, never named by `RunEnd::outputs`: `door-outputs-end`.
+- Two leaks accepted (design, decision 5): a record write that landed but answered an error, and a `check` step run
+  again after a crash that answers refused.
 
 ## Order
 
