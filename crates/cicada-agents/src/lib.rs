@@ -19,6 +19,8 @@
 //!   ([`AgentContainer`]) as its child on its own internal, isolated network ([`RunNetwork`]), and answers once with a
 //!   [`RunEnd`]. [`AgentRuns`] gives a host both actor types, the archiver of their containers' logs, and a reader of
 //!   a run's [`Transcript`] (ADR 0103), also as Server-Sent Events from a router the host merges.
+//! - [`ToolProvider`]: the app's own tools ([`ToolDef`], [`ToolCall`], [`ToolError`]), which
+//!   [`AgentRuns::tools_router`] serves as MCP over HTTP to the runs' doors, behind a secret.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -52,6 +54,7 @@ mod route;
 mod run;
 mod secret;
 mod spec;
+mod tools;
 mod transcript;
 mod usage;
 
@@ -69,5 +72,6 @@ pub use policy::{
 pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
 pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
 pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};
+pub use tools::{ToolCall, ToolDef, ToolError, ToolProvider};
 pub use transcript::{MAX_FOLLOWS, Transcript, TranscriptError, TranscriptLine};
 pub use usage::{LlmModelUsage, LlmUsage, RunEgress};

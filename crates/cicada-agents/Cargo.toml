@@ -22,11 +22,15 @@ cicada-containers = { path = "../cicada-containers" }
 cicada-sandbox = { path = "../cicada-sandbox", default-features = false }
 # The stream of a run's transcript.
 futures.workspace = true
+# The capped body of a request to the app's tools.
+http-body-util.workspace = true
 # The check that an output schema compiles, as cicada-axum's, and the check of a run's result on the node.
 jsonschema.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The constant-time check of the bearer of the app's tools.
+subtle.workspace = true
 # The error of a transcript.
 thiserror.workspace = true
 # The pause between the reads of a run's outputs and of its transcript, and the cap of the follows.
@@ -52,6 +56,8 @@ toml.workspace = true
 proptest.workspace = true
 # The secret folder of `FolderSecrets`' tests.
 tempfile.workspace = true
+# The log lines of the app's tools' route.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

@@ -30,6 +30,7 @@ use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
 use crate::secret::{SecretStore, read_secret};
 use crate::spec::{HarnessSpec, RunSpec, quoted};
+use crate::tools::{self, ToolProvider};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 use crate::usage::{DoorRead, LlmUsage, RunEgress, read_usage};
 
@@ -431,6 +432,68 @@ impl<R: Runs> AgentRuns<R> {
     /// ```
     pub fn transcript_router(&self, system: &ActorSystem) -> axum::Router {
         route::router::<R>(self.readers(), system.clone())
+    }
+
+    /// The router of the app's own tools for these runs, for the host to merge: one route,
+    /// `POST /agent-runs/{R::TYPE}/{key}/mcp`, which serves `provider`'s tools as MCP over streamable HTTP (versions
+    /// `2025-06-18` and `2025-03-26`) to the door of the run `key`, behind the secret `secret` of the store of
+    /// [`with_secrets`](Self::with_secrets): call that first. The run's door reaches it as one more MCP server, named
+    /// `app`; the router does not use the actor system, and does not look the run up.
+    ///
+    /// **The secret is its auth.** At each request the router reads `secret` from the store and trims it at both ends.
+    /// A store that fails, has no such secret, or holds one under 32 characters makes it answer `503`, logged with the
+    /// cause and never the value; without [`with_secrets`](Self::with_secrets) it answers every request `503` and logs
+    /// an error when built. Otherwise a request needs `Authorization: Bearer <secret>`, compared in constant time, or
+    /// gets `401`. `App::tokens` does not cover a route a host merges (ADR 0087), and the door cannot sign in to the
+    /// host's own auth: merge the router outside that layer. Whoever holds the secret can call any of the provider's
+    /// tools as any run, so give it to the nodes that host the runs and to nobody else; at least 32 random characters,
+    /// such as `openssl rand -hex 32`.
+    ///
+    /// **The wire.** JSON answers only, no session and no stream. `initialize` answers the version asked when it is one
+    /// of the two, else `2025-06-18`; `ping` answers `{}`; `tools/list` lists all of the provider's tools (the door
+    /// lists only the run's); `tools/call` calls a tool of the provider with the run's address from the path, the key
+    /// decoded once, and answers its value as a text content (a string as it is, another value as JSON), with the value
+    /// as `structuredContent` when it is an object, or its error with `isError: true` and the error's text. A tool the
+    /// provider does not have is the JSON-RPC error `-32602`, another method `-32601`, and a notification is `202`. A
+    /// method other than `POST` is `405`, a body over 4 MiB `413`, a key that names no run `404`, and an
+    /// `MCP-Protocol-Version` of another version `400`.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use async_trait::async_trait;
+    /// # use cicada_agents::{AgentRuns, Catalog, CatalogConfig, FolderSecrets, Runs, ToolCall, ToolDef, ToolError,
+    /// #     ToolProvider};
+    /// # use cicada_containers::{ContainerSettings, FakeRuntime, MemoryOutputStore};
+    /// # use serde_json::Value;
+    /// # struct FactoryRuns;
+    /// # impl Runs for FactoryRuns {
+    /// #     const TYPE: &'static str = "factory.agent-run";
+    /// #     const CONTAINER_TYPE: &'static str = "factory.agent-container";
+    /// # }
+    /// # struct Orders;
+    /// # #[async_trait]
+    /// # impl ToolProvider for Orders {
+    /// #     fn tools(&self) -> Vec<ToolDef> { Vec::new() }
+    /// #     async fn call(&self, _: ToolCall) -> Result<Value, ToolError> { Ok(Value::Null) }
+    /// # }
+    /// # fn config() -> CatalogConfig { serde_json::from_value(serde_json::json!({"limits": {
+    /// #     "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
+    /// #     "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}}})).unwrap() }
+    /// let runs = AgentRuns::<FactoryRuns>::new(
+    ///     Arc::new(Catalog::new(config())?),
+    ///     Arc::new(FakeRuntime::new()),
+    ///     ContainerSettings::new("agent-")?,
+    ///     Arc::new(MemoryOutputStore::new()),
+    /// )
+    /// .with_secrets(Arc::new(FolderSecrets::new("/run/secrets")));
+    /// let tools = runs.tools_router(Arc::new(Orders), "app-tools");
+    /// // With an `App`, the provider built with the system and merged outside the host's sign-in layer:
+    /// // `.http(move |router, system| router.merge(runs.tools_router(Arc::new(Orders::new(system)), "app-tools")))`.
+    /// # let _ = tools;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn tools_router(&self, provider: Arc<dyn ToolProvider>, secret: impl Into<String>) -> axum::Router {
+        tools::router::<R>(provider, secret.into(), self.secrets.clone())
     }
 
     /// What the transcript readers share, with the interval of now.
