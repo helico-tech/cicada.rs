@@ -121,7 +121,9 @@ A `RunSpec` with `changes: true` SHALL be refused with `changes.checkout` when i
 The catalog SHALL hold an optional LLM section (the door's own image, upstream, key secret, egress network, models with
 prices, default model, betas, budget and door limits), checked when the catalog is made by the door's own check of the
 `door.json` it gives, and carried to the run in `Resolved.llm` with every model's prices and the model the agent runs; a
-spec whose `model` is not one of its models SHALL be refused, and a spec without a model SHALL run the default model.
+spec whose `model` is not one of its models SHALL be refused, and a spec without a model SHALL run the default model;
+the catalog SHALL answer its section for a `claudeCode` spec and for a `command` spec with an egress profile, resolved
+as for a spec without a model or budget, and none for a `command` spec without one.
 
 #### Scenario: An unlisted model
 
@@ -144,6 +146,12 @@ spec whose `model` is not one of its models SHALL be refused, and a spec without
 
 - **WHEN** a price of the catalog has 6 decimal places, and `Resolved` is written to the journal and read back
 - **THEN** the price is the same number of micro-dollars
+
+#### Scenario: A command spec
+
+- **WHEN** a `command` spec with an egress profile, and one without, are checked by a catalog with an LLM section
+- **THEN** the first's `Resolved.llm` holds the section with the `defaultModel` and the default budget, and the
+  second's has none
 
 ### Requirement: A run's budget
 

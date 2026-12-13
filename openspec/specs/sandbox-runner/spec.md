@@ -245,7 +245,8 @@ door and `ANTHROPIC_API_KEY` set to the run token, and without `ANTHROPIC_AUTH_T
 #### Scenario: A command run with a door
 
 - **WHEN** a `command` run's file names a door
-- **THEN** the runner waits for the door, and starts the program without the door's URL or key in its environment
+- **THEN** the runner waits for the door, and starts the program without `ANTHROPIC_BASE_URL` or `ANTHROPIC_API_KEY`,
+  with the proxy variables pointing at the door with the run token
 
 #### Scenario: A bad door URL
 

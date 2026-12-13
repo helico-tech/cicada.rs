@@ -137,18 +137,19 @@ cannot be reached or fails before its answer's headers.
 
 ### Requirement: The door starts and stops cleanly
 
-The door SHALL answer `GET /ready` only once it listens with its config and key read, SHALL exit 2 before listening on
+The door SHALL answer `GET /ready` only once it listens with its config read, and its key when the config has the
+LLM part, SHALL exit 2 before listening on
 bad input, and SHALL stop on SIGTERM after the requests under way.
 
 #### Scenario: Ready
 
-- **WHEN** the door has read its config and key
+- **WHEN** the door has read its config, and its key when the config has the LLM part
 - **THEN** `GET /ready` answers 204 without a token
 
 #### Scenario: A bad config
 
-- **WHEN** `door.json` has an unknown field, no model in `prices`, a price without `contextTokens`, or an empty
-  token
+- **WHEN** `door.json` has an unknown field, only part of `upstream`, `keyFile`, `budget` and `prices`, `betas` or
+  `serverTools` without them, no model in `prices`, a price without `contextTokens`, or an empty token
 - **THEN** the door exits 2 with the cause on stderr and never listens
 
 #### Scenario: SIGTERM
@@ -267,7 +268,7 @@ and SHALL start no request after SIGTERM.
 
 #### Scenario: A bad budget
 
-- **WHEN** `door.json` has no `budget`, or one of 0 or below
+- **WHEN** `door.json` has the other LLM fields and no `budget`, or a `budget` of 0 or below
 - **THEN** the door exits 2 with the cause on stderr and never listens
 
 ### Requirement: The door listens on a name
@@ -416,3 +417,20 @@ upstream's rule, `https` or `http` to a loopback address, for every other server
 
 - **WHEN** the door's config names the server `github` at `http://example.com/mcp`
 - **THEN** the door exits 2 before it is ready
+
+### Requirement: A door without the LLM
+
+A door whose file has no LLM part SHALL serve `/ready` and its proxy, SHALL answer the LLM endpoints with 404, SHALL
+read no key and SHALL write a usage with no request and cost 0; a file with only part of the LLM fields SHALL refuse to
+start, naming the missing field.
+
+#### Scenario: Only the proxy
+
+- **WHEN** a door's file has hosts and no `upstream`, `keyFile`, `budget` or `prices`
+- **THEN** it tunnels to an allowed host, answers `POST /v1/messages` with 404, and its `usage.json` counts the tunnel
+  and no request
+
+#### Scenario: Part of the LLM
+
+- **WHEN** a door's file has `upstream` and no `keyFile`
+- **THEN** the door does not start, naming `keyFile`
