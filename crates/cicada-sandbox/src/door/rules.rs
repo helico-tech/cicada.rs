@@ -22,7 +22,7 @@ pub(super) fn refused(rule: &'static str, message: impl Into<String>) -> Refused
 pub(super) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// The top-level fields of a request's body; any other, such as `thread`, `fallbacks`, `mcp_servers` or
-/// `container`, is refused by name.
+/// `container`, is refused by name. `output_config` holds only a string `effort` ([`check_output_config`]).
 const FIELDS: [&str; 15] = [
     "model",
     "messages",
@@ -45,7 +45,7 @@ const FIELDS: [&str; 15] = [
 const ROLES: [&str; 3] = ["user", "assistant", "system"];
 
 /// The keys of a message: a beta can add a field to a message that brings a tool or a source. A `system` message
-/// may also hold `output_config` ([`check_message_output_config`]).
+/// may also hold `output_config` ([`check_output_config`]).
 const MESSAGE_KEYS: [&str; 2] = ["role", "content"];
 
 /// The keys each content block type allows, from the API reference with the betas the catalog lists, the keys the
@@ -116,8 +116,8 @@ pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<
     Ok(betas)
 }
 
-/// The body: its top-level fields, the model, `context_management`'s edits, the tools, and the content blocks of
-/// `system` and of each message, walked at every depth.
+/// The body: its top-level fields, the model, `output_config`, `context_management`'s edits, the tools, and the
+/// content blocks of `system` and of each message, walked at every depth.
 pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(), Refused> {
     if let Some(field) = body.keys().find(|key| !FIELDS.contains(&key.as_str())) {
         return Err(refused("field", format!("the top-level field {field:?} is not allowed")));
@@ -127,6 +127,9 @@ pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(
         Some(Value::String(model)) => return Err(refused("model", format!("the model {model:?} is not allowed"))),
         Some(_) => return Err(refused("model", "the model is not a string")),
         None => return Err(refused("model", "the request names no model")),
+    }
+    if let Some(config) = body.get("output_config") {
+        check_output_config(config, "the request's").map_err(|message| refused("field", message))?;
     }
     if let Some(management) = body.get("context_management") {
         check_context_management(management).map_err(|message| refused("contextManagement", message))?;
@@ -186,14 +189,14 @@ fn check_tool(tool: &Value, file: &DoorFile) -> Result<(), String> {
 }
 
 /// A message holds only `role`, one of [`ROLES`], and `content`; a `system` message may also hold `output_config`
-/// ([`check_message_output_config`]).
+/// ([`check_output_config`]).
 fn check_message(message: &Value) -> Result<(), Refused> {
     let message = message.as_object().ok_or_else(|| refused("message", "a message is not an object"))?;
     let role = message.get("role");
     for (key, value) in message.iter().filter(|(key, _)| !MESSAGE_KEYS.contains(&key.as_str())) {
         match (key.as_str(), role) {
             ("output_config", Some(Value::String(role))) if role == "system" => {
-                check_message_output_config(value).map_err(|message| refused("message", message))?;
+                check_output_config(value, "a system message's").map_err(|message| refused("message", message))?;
             }
             ("output_config", _) => {
                 let message = "the message key \"output_config\" is allowed only on a system message";
@@ -215,20 +218,19 @@ fn check_message(message: &Value) -> Result<(), Refused> {
     }
 }
 
-/// A `system` message's `output_config`, as Claude Code sends to change the effort mid-conversation: an object whose
-/// only key is `effort`, a string, or empty (`{}`). Effort changes how many tokens a turn uses, which the door counts
-/// and `max_tokens` caps, not what a token costs; its level is not checked against a list, as the API checks it and a
-/// later level must not end runs. Another key, such as `format` or `task_budget`, could change what a run does or
-/// costs, and is refused.
-fn check_message_output_config(config: &Value) -> Result<(), String> {
-    let config = config.as_object().ok_or("a system message's \"output_config\" is not an object")?;
+/// An `output_config`, the request's or a `system` message's, `of` naming whose: an object whose only key is
+/// `effort`, a string, or empty (`{}`). Claude Code sends the effort at the top level and on a `system` message, to
+/// change it mid-conversation. Effort changes how many tokens a turn uses, which the door counts and `max_tokens`
+/// caps, not what a token costs; its level is not checked against a list, as the API checks it and a later level
+/// must not end runs. Another key, such as `format` or `task_budget`, could change what a run does or costs, and is
+/// refused.
+fn check_output_config(config: &Value, of: &str) -> Result<(), String> {
+    let config = config.as_object().ok_or_else(|| format!("{of} \"output_config\" is not an object"))?;
     for (key, value) in config {
         match (key.as_str(), value) {
             ("effort", Value::String(_)) => {}
-            ("effort", _) => {
-                return Err("the \"effort\" of a system message's \"output_config\" is not a string".into());
-            }
-            _ => return Err(format!("the key {key:?} of a system message's \"output_config\" is not allowed")),
+            ("effort", _) => return Err(format!("the \"effort\" of {of} \"output_config\" is not a string")),
+            _ => return Err(format!("the key {key:?} of {of} \"output_config\" is not allowed")),
         }
     }
     Ok(())

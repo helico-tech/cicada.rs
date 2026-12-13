@@ -7,8 +7,9 @@
 //! run token; 404 on another endpoint; 413 for a body over [`MAX_BODY`] and 400 for one that is not a JSON object;
 //! 403 `permission_error`, naming the rule, for a query other than `beta=true`, another `anthropic-version`, a beta
 //! the config does not list, a model without a price, a top-level field, message key, role, content block type or
-//! block key it does not know, a tool of a server type the config does not name, a server tool's blocks, a `source`
-//! that is not inline, a `file_id` in a block or its source, and a message request without a positive `max_tokens`.
+//! block key it does not know, an `output_config` that holds more than a string `effort`, a tool of a server type the
+//! config does not name, a server tool's blocks, a `source` that is not inline, a `file_id` in a block or its source,
+//! and a message request without a positive `max_tokens`.
 //! Content blocks are walked at every depth: `system`, each message's `content`, and the `content` of a
 //! `tool_result`, of a `document`'s source and of a `search_result`. It forwards the body it checked, encoded again,
 //! so a key that occurs twice reaches the upstream as checked.

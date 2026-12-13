@@ -696,6 +696,34 @@ async fn another_output_config_on_a_message_is_refused_naming_it() {
     }
 }
 
+/// `request()` with the top-level `output_config` `config`.
+fn with_output_config(config: Value) -> Value {
+    let mut body = request();
+    body["output_config"] = config;
+    body
+}
+
+#[tokio::test]
+async fn a_requests_effort_or_empty_output_config_passes() {
+    for config in [json!({"effort": "high"}), json!({"effort": "max"}), json!({})] {
+        passes(&with_output_config(config)).await;
+    }
+}
+
+#[tokio::test]
+async fn another_top_level_output_config_is_refused_naming_it() {
+    for config in [
+        json!({"effort": "high", "format": {"type": "json_schema", "schema": {"type": "object"}}}),
+        json!({"task_budget": {"type": "tokens", "total": 1000}}),
+        json!({"effort": 3}),
+        json!({"effort": null}),
+        json!("high"),
+        json!(null),
+    ] {
+        refused(&with_output_config(config), "output_config").await;
+    }
+}
+
 #[tokio::test]
 async fn a_compaction_edit_is_refused() {
     let mut body = request();

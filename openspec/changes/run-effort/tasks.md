@@ -4,10 +4,10 @@ Normal lane, **BREAKING** (design, Breakage). Version: the unreleased version `p
 line names (0.39.0, opened by `sandbox-door-command`); add to its section and its upgrade note. Follow `design.md`;
 the specs are in `specs/`.
 
-- [ ] 1. **The replay.** Decision 2: replay both recordings' request bodies through the door with the new rule, from a
+- [x] 1. **The replay.** Decision 2: replay both recordings' request bodies through the door with the new rule, from a
   scratch test that is not committed, never copying a raw record into the repository. Any refusal: stop and report.
   Verify: the count of bodies and of refusals by key.
-- [ ] 2. **The door's rule** (`cicada-sandbox`). Decision 2 for the top-level `output_config`. Verify: the door's tests
+- [x] 2. **The door's rule** (`cicada-sandbox`). Decision 2 for the top-level `output_config`. Verify: the door's tests
   of `specs/sandbox-door`; `cargo test -p cicada-sandbox --all-features`.
 - [ ] 3. **The runner's effort** (`cicada-sandbox`). Decision 1: the run file's `Effort`, `ClaudeCode::effort` and
   `--effort`. Verify: the scenarios of `specs/sandbox-runner`.
