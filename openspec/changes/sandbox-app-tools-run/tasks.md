@@ -12,7 +12,7 @@ specs are `specs/agent-spec`, `specs/agent-run` and `specs/sandbox-door`. Builds
   `app` alone (`cicada-sandbox`). Verify: "The app's server" with and without a trailing `/`, "The app over HTTP",
   "Another server over HTTP".
 - [ ] 3. **Docker and the route's loose ends.** Decision 4: the unusable secret logged at most once a minute, the
-  secret's name checked when built; verify both. then decision 3 in `AgentRunDockerTest`. Verify: `CICADA_E2E=1 cargo
+  secret's name checked when built; verify both. Then decision 3 in `AgentRunDockerTest`. Verify: `CICADA_E2E=1 cargo
   test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker: `app__echo` listed and answered, a
   tool outside the list `-32602`, the end's count under `app/echo`.
 - [ ] 4. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the

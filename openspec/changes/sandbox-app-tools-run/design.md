@@ -40,12 +40,12 @@ one.
 ## Tests
 
 `cicada-agents`: a catalog's `app` section reads from TOML, with `http`; one without a secret or tools, or with a bad
-URL, fails to load; `app/<tool>` resolves into `Resolved.app` with its marks counted; an unlisted app tool and a
-catalog without the section are `tool.unknown`; the run's check takes an `http` URL in `Resolved.app` and refuses a
-bad one (`tool.invalid`); the door's inputs hold the server `app` at the run's path, from a URL with and without a
-trailing `/`. The route logs an unusable secret once for many requests within a minute, and a bad secret name when built.
-`cicada-sandbox`: a door file with `app` over `http` to a non-loopback host parses, another server over
-it does not. E2E as decision 3.
+URL, fails to load; `app/<tool>` resolves into `Resolved.app` with its marks counted; an unlisted app tool and a catalog
+without the section are `tool.unknown`; the run's check takes an `http` URL in `Resolved.app` and refuses a bad one
+(`tool.invalid`); the door's inputs hold the server `app` at the run's path, from a URL with and without a trailing `/`.
+The route logs an unusable secret once for many requests within a minute, and a bad secret name when built.
+`cicada-sandbox`: a door file with `app` over `http` to a non-loopback host parses, another server over it does not. E2E
+as decision 3.
 
 ## Breakage
 
