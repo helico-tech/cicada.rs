@@ -15,6 +15,10 @@ and no other. Until now only a Claude Code run had a door, and the spec's own ch
 profile (`egress.harness`). The door takes its image, egress network and limits from the policy's LLM section; it
 reads no key and has no budget. The runner already gave every harness's program the proxy variables at the door.
 
+A `claudeCode` spec can name Claude Code's `effort` (`low`, `medium`, `high`, `xhigh` or `max`), which the runner
+passes as `--effort`; without it, Claude Code's own default, `medium` on Claude Opus 5.5. The door now checks a
+request's top-level `output_config` as it checks a `system` message's: only a string `effort`.
+
 **BREAKING** for hosts' agent contract snapshots: a `command` run's saved setup can now ask for a door without the LLM
 part, which a node of 0.38 would not replay, so the agent run, container and door types' version rises
 (`AGENTS_VERSION` 5). Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade
@@ -25,6 +29,12 @@ a `claudeCode` spec's. A catalog that still names a door image older than 0.39.0
 the reason `door`, and only after the runner's 5-minute wait for the door, as the old door refuses a `door.json` without the LLM part: move
 `llm.image` to this release's door image before a host gives a `command` spec a profile. In `cicada-sandbox`,
 `DoorFile`'s `upstream`, `keyFile`, `budget` and `prices` are `Option`s, and `DoorFile::key_path` answers an `Option`.
+The spec's `effort` is under the same raise. Both `HarnessSpec::ClaudeCode` variants, the spec's in `cicada-agents` and
+the run file's in `cicada-sandbox`, have the field `effort`: a struct literal or a pattern without `..` no longer
+compiles. A spec with `effort` needs this release's agent image, as an older runner refuses a run file that names it
+(`badInput`); a spec without it runs on an older image as before. The door refuses a top-level `output_config` that is
+not an object or holds another key than a string `effort`, which it forwarded before; the pinned Claude Code sends only
+`effort` there.
 
 ### Added
 
@@ -54,12 +64,20 @@ the reason `door`, and only after the runner's 5-minute wait for the door, as th
   file, and writes a usage with no request and cost 0. New: `DoorFile::without_llm`, `DoorFile::has_llm` and
   `DoorFile::has_model`. Covered by `a_door_without_the_llm_tunnels_and_answers_the_llm_endpoints_404`
   (`tests/egress.rs`) and `a_bad_config_exits_2_before_it_listens` (`tests/door.rs`).
+- `cicada-agents`: a `claudeCode` spec's optional `effort`, `Effort` with the levels `low`, `medium`, `high`, `xhigh`
+  and `max` (lowercase in JSON); another level fails to parse, naming them. The run writes it into the run file's
+  harness, only when set. Covered by `a_claude_code_spec_takes_each_effort_level_and_refuses_another_naming_them`
+  (`tests/spec.rs`) and `the_run_file_names_the_specs_effort_and_none_without_it` (`tests/run.rs`).
+- `cicada-sandbox`: the run file's Claude Code harness takes `effort`, `Effort` with the same levels, and the runner
+  starts Claude Code with `--effort <level>` after `--max-turns`; without it, no `--effort`. New: `Effort`,
+  `ClaudeCode::effort` and its field. Covered by `claude_code_gets_the_effort_of_the_run_file`,
+  `a_run_file_with_another_effort_is_bad_input` (`tests/runner.rs`) and `the_arguments_are_the_harness_own`.
 
 ### Changed
 
 - **BREAKING** `cicada-agents`: `AGENTS_VERSION` is 5, so the versions of a host's agent run, container and door types
   rise by one; record their contract snapshots again. The raise covers `DoorRequest::without_llm` and a `command` run's
-  door. Covered by `the_run_and_its_container_have_their_contracts`.
+  door, and the spec's `effort`. Covered by `the_run_and_its_container_have_their_contracts`.
 - **BREAKING** `cicada-agents`: the spec's own check no longer has the rule `egress.harness`; a `command` spec with a
   profile passes it, and the run gives it a door or refuses it with `egress.door`. The message of `tool.harness` now
   says that only a `claudeCode` run's door serves tools. Covered by `a_command_spec_with_a_profile_passes_its_own_check`
@@ -69,6 +87,14 @@ the reason `door`, and only after the runner's 5-minute wait for the door, as th
   with the LLM part, and `DoorFile::price` adds the prices to one without. The runner's scenario of a `command` run
   with a door now says that the program gets the proxy variables at the door, and not the LLM's
   (`a_command_run_with_a_door_waits_and_gets_none_of_it`).
+- **BREAKING** `cicada-agents` and `cicada-sandbox`: both `HarnessSpec::ClaudeCode` variants have the field `effort`;
+  a struct literal or a pattern without `..` needs it.
+- **BREAKING** `cicada-sandbox`: the door checks a request's top-level `output_config`: an object holding only a string
+  `effort`, or empty. Another key, such as `format` or `task_budget`, an `effort` that is not a string, or a value that
+  is not an object is refused with 403 under the rule `field`, naming `output_config`; before, it was forwarded
+  unchecked. A replay of the 122 request bodies of the pinned Claude Code's first recording passed. Covered by
+  `a_requests_effort_or_empty_output_config_passes` and `another_top_level_output_config_is_refused_naming_it`
+  (`tests/door.rs`).
 
 ## 0.38.1 — 2026-12-13
 

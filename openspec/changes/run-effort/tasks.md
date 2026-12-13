@@ -14,7 +14,7 @@ the specs are in `specs/`.
 - [x] 4. **The spec's effort** (`cicada-agents`). Decisions 1 and 3: `HarnessSpec::ClaudeCode`'s `effort`, mapped into
   the run file; the snapshots put back and recorded again. Verify: the scenarios of `specs/agent-spec`; `cargo test -p
   cicada-agents --all-features`.
-- [ ] 5. **Changelog, handoff and finishing checks.** Entries under the version's section and its upgrade note (the
+- [x] 5. **Changelog, handoff and finishing checks.** Entries under the version's section and its upgrade note (the
   three breaks); `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features`; `cargo test -p cicada-sandbox
   --all-features`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents -p cicada-sandbox --no-deps`; `openspec
