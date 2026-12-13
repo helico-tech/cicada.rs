@@ -17,6 +17,12 @@ the node gives the door the servers, tools and credentials, and Claude Code is p
   The catalog takes only `https` URLs (or `http` to loopback), so the fake server needs TLS the door trusts, or the
   test gives the door's image its CA (`sandbox-mcp-catalog`'s design review 1).
 
+## Decided
+
+In `design.md`, in the change loop (2026-12-13): the credentials read by the `secret` step and written as secret
+files; `door` in Claude Code's MCP config for every run with a door, no run-file flag; the end's own `mcp`; the E2E
+checks the wiring against a server that does not resolve, as a fake server would need a certificate the door trusts.
+
 ## Order
 
 After `sandbox-door-mcp`. Before `sandbox-app-tools`.
