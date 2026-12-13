@@ -20,15 +20,19 @@ batch's unreleased version; nothing breaks in Rust; the run's contract changes.
 2. **No owner, but a record of the run** (review B3). ADR 0097 keeps runs without an owner (the owner's decision of
    2026-12-12): any author the host lets in may use any run's outputs, and the host's policy may refuse more. A run
    writes `/cicada/run.json` under its container's key once its check resolves, inside the `check` step (review B1: no
-   new step, so running runs replay unchanged); it holds the run's marks as `sandbox-door-egress` defines them. A store
-   error there ends the run `notStarted` with the new reason `inputUnavailable`, without a retry. `copy_out` stores
-   only paths under `/out`, so an agent cannot write it.
+   new step, so running runs replay unchanged); it holds the run's `Marks` as `sandbox-egress-catalog` defines them
+   (`Resolved.marks`, with those its own stored inputs brought). A store error there ends the run `notStarted` with the
+   new reason `inputUnavailable`, without a retry. `copy_out` stores only paths under `/out`, so an agent cannot write
+   it.
 
 3. **The check, in order** (review B4, B5). (1) The spec's own check. (2) For each referenced key, once: it starts
    with the runs' prefix and holds `/cicada/run.json` (else `input.outputs`: not the outputs of an agent run of this
    version or later), and its listing has the file (`input.missing`). (3) The policy, which gives `inputBytes`. (4) The
    stored inputs' sizes from the listings add up to at most `inputBytes` (`input.size`). (5) A stored input brings the
-   marks of the run that made it into this run's marks, and `sandbox-door-egress`'s rule judges them all (review B2).
+   `private` and `untrusted` marks of the run that made it into this run's marks, each part named
+   `input <name>: <part>`; not its `exit`, which is a way out the producer had, not a property of its data. The run
+   then runs `Marks::check` again, the trifecta rule (`trifecta`), on all of them (review B2; round 2). A producer's
+   record already holds what its own stored inputs brought, so marks pass along a chain of runs.
    The run, not the policy, builds the copies into its `ContainerRequest` (key, path, size, `/in/<name>`), so a host
    policy cannot add files. A store that cannot answer ends the run `notStarted` (`inputUnavailable`).
 
@@ -42,21 +46,17 @@ batch's unreleased version; nothing breaks in Rust; the run's contract changes.
    store, end the container `notStarted` with the reason; a store error that can be retried counts and backs off as a
    runtime error does. It writes them with mode 0o644, whatever mode the producing agent gave them.
 
-6. **Versions and tests.** `RunSpec`, `Limits`, the container's request and `EndReason` are in the run's state:
-   `AGENTS_VERSION` rises by one and the snapshots are recorded again. E2E: a step of `AgentRunDockerTest` runs a
+6. **Versions and tests.** `RunSpec`, `Limits`, the container's request and `EndReason` are in the run's state: the
+   snapshots are recorded again; `AGENTS_VERSION` already rose to 3 in the unreleased 0.37.0 and rises again only if
+   0.37.0 is released before this lands. E2E: a step of `AgentRunDockerTest` runs a
    command that writes `/out/result.json`, then a second run that names it as a stored input and copies it into its
    own result.
-
-## Waits for
-
-`sandbox-door-egress`, which defines the marks that `/cicada/run.json` holds and the rule that judges them (decision 3,
-step 5). Round 2 of the design review and `tasks.md` come after that design.
 
 ## Breakage
 
 - Nothing breaks in Rust: `RunSpec`, `Limits`, `Inputs` and `EndReason` are `non_exhaustive`.
-- Handoff: stored inputs, `inputBytes` and the new refusals in the agents guide; `Inputs::stored` in the containers
-  guide; the upgrade note for `AGENTS_VERSION`.
+- Handoff: stored inputs, `inputBytes`, the marks they bring and the new refusals in the agents guide;
+  `Inputs::stored` in the containers guide; the upgrade note for `AGENTS_VERSION` if it rises.
 
 ## Design review
 
@@ -66,3 +66,7 @@ input brings its producer's marks (Q1, the reviewer's pick, taken in the loop), 
 B4 the check's order, the run builds the copies; B5 the key's form and the runs' prefix. Notes taken: at most 16, mode
 0o644, read before create with the size compared, "rises by one", the missing scenarios. Q2: the record is not a
 format hosts write; an outside document comes as text, or later.
+
+Round 2 (after `sandbox-egress-catalog` landed, 2026-12-13): the marks by their landed names, `Marks` and the rule
+`trifecta`; a stored input brings `private` and `untrusted`, not `exit`; the run checks the marks again after adding
+them; `AGENTS_VERSION` stays at 0.37.0's 3.

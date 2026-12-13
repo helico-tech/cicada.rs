@@ -4,7 +4,8 @@
 
 A run SHALL record itself under its outputs' key once its check resolves, and SHALL start with a stored input only when
 the referenced key has the runs' prefix and that record, lists the file, and the stored inputs fit `inputBytes`; the
-file SHALL be copied to `/in/<name>` before the program starts, and SHALL bring the marks of the run that made it.
+file SHALL be copied to `/in/<name>` before the program starts, and SHALL bring the `private` and `untrusted` marks
+of the run that made it, which the trifecta rule judges with the run's own.
 
 #### Scenario: One run feeds the next
 
@@ -35,3 +36,9 @@ file SHALL be copied to `/in/<name>` before the program starts, and SHALL bring 
 
 - **WHEN** the output store fails while the run checks its stored inputs or writes its record
 - **THEN** the run ends `notStarted` with the reason `inputUnavailable`
+
+#### Scenario: The producer's marks
+
+- **WHEN** a run with a mount marked `private` writes `/out/result.json`, and a second run whose profile is marked
+  `untrusted` and `exit` names it as a stored input
+- **THEN** the second run is refused with `trifecta`, naming the stored input's `private` part
