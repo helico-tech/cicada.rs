@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "cicada"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-actors"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-agents"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-app"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-axum"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "aide",
  "async-trait",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-client"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-conformance"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-containers"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-e2e"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-examples"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-otel"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "cicada",
  "cicada-actors",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-sample-service"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-sandbox"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "cicada-test"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-trait",

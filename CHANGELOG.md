@@ -7,6 +7,60 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.40.0 — unreleased
+
+A model's prices in the catalog's LLM section can step up past a prompt size: `above = { tokens, input, output,
+cacheWrite5m, cacheWrite1h, cacheRead }`. The door counts each answer by its own prompt, its input, cache-write and
+cache-read tokens together: above `tokens`, all its tokens at the step's prices, else at the model's own; a server
+tool's request price and the context window stay the model's own. Claude Haiku 5.5 costs $0.10 input and $0.50 output
+up to 100,000 tokens of prompt and five times that past it (Anthropic's price page, 2026-12-13), so the old rule, to give
+each model its highest tier, counted a Haiku run at five times its bill, and a budget stopped it at a fifth of what it
+allowed. A cut answer that saw no input still counts the model's context window as 1-hour cache writes, and so at the
+step's prices when the window is above the step, the worst case. The door refuses at start a step whose `tokens` is 0
+or not below `contextTokens`, whose price of a kind is lower than the model's own, or whose price has more than 6
+decimal places, and the catalog and `ResolvedLlm::check` refuse it by the same check. The rustdoc example of
+`LlmConfig` and the E2E now price Claude Opus 5.5 at its own prices ($4 input, $20 output, $5 and $8 cache writes,
+$0.20 cache read), not Claude Opus 5's, so that a cut on it counts about $10.56, not $13.
+
+**BREAKING** for hosts' agent contract snapshots: a resolved run's prices can hold `above`, which a node of 0.39 refuses
+as its `ModelPrices` refuses a field it does not know, so the agent run, container and door types' version rises
+(`AGENTS_VERSION` 6). Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade
+the nodes of 0.40.0 take the three types over once one of them has registered, and the older nodes stop claiming them.
+A section without a step, and a run saved before, reads and runs as before, and its `door.json` names no `above`. A
+catalog with a step needs this release's door image: an older door refuses a `door.json` with `above`, so the run ends
+`failed` with the reason `door` after the runner's wait for the door; move `llm.image` to this release's door image
+before giving a model a step. In `cicada-sandbox`, the door's `Price` has the field `above`: a struct literal needs
+`above: None`. `ModelPrices` gains `above` too, but it is `#[non_exhaustive]`, so no host code breaks.
+
+### Added
+
+- `cicada-sandbox`: `Price::above`, an optional `Step` (`tokens` and the five token prices), written in `door.json`
+  only when set. The door counts an answer whose prompt is above `tokens` wholly at the step's prices: its cost so far,
+  its end and a cut answer agree, each judged by the tokens the door counts, so an answer with `iterations` by their
+  sum, which can only count high. The log line's `nanoUsd` and `usage.json` hold that cost. `DoorFile::check` refuses
+  a step whose `tokens` is 0 or not below `contextTokens`, a price lower than the model's own, or one of more than 6
+  decimal places, and the door exits 2 on it. Covered by
+  `an_answer_is_counted_at_the_step_only_when_its_prompt_is_above_it` (`door/usage.rs`),
+  `an_answer_is_counted_at_the_step_only_past_its_size_and_logged_so`, `a_cut_answer_is_counted_by_its_own_prompt`,
+  `a_price_reads_and_writes_its_step_only_when_it_has_one` and `a_bad_config_exits_2_before_it_listens`
+  (`tests/door.rs`).
+- `cicada-agents`: `PriceStep` (`#[non_exhaustive]`, with `PriceStep::new`), set by `ModelPrices::above`; the catalog's
+  `above` of a model, in USD of at most 6 decimal places and whole micro-dollars in Rust, reaches the resolved run and
+  the door's file. Covered by `a_models_step_reaches_the_run`, `a_step_the_door_refuses_fails_the_catalog` and
+  `a_hosts_step_through_resolved_llm_new_has_the_same_rule` (`tests/llm.rs`), and
+  `a_claude_code_run_starts_its_door_before_its_agent` (`tests/run.rs`).
+
+### Changed
+
+- **BREAKING** `cicada-agents`: `AGENTS_VERSION` is 6, so the versions of a host's agent run, container and door types
+  rise by one; record their contract snapshots again. The raise covers `ModelPrices::above`. Covered by
+  `the_run_and_its_container_have_their_contracts`.
+- **BREAKING** `cicada-sandbox`: the door's `Price` has the field `above`; a struct literal needs it. `Price` stays
+  `Copy`.
+- `cicada-agents`: `LlmConfig`'s rule is now to give each model its prices and a step where its price rises past a
+  prompt size, and its highest tier only without one. Its example prices Claude Opus 5.5 at its own prices and Claude
+  Haiku 5.5 with its step; the E2E's LLM section (`AgentRunDockerTest`) does the same, so the suite's door reads a step.
+
 ## 0.39.0 — 2026-12-13
 
 A `command` run can use an egress profile: it gets a door without the LLM, which serves only its `CONNECT` proxy for
