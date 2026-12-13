@@ -51,16 +51,19 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// The catalog's LLM section: two models, the default `claude-opus-5-5`.
+/// The catalog's LLM section: two models, the default `claude-opus-5-5`, and `claude-sonnet-5-5` with a step.
 fn llm_section() -> Value {
     let price = json!({"input": 3, "output": 15, "cacheWrite5m": 3.75, "cacheWrite1h": 6, "cacheRead": 0.3,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000});
+    let mut stepped = price.clone();
+    stepped["above"] = json!({"tokens": 200_000, "input": 6, "output": 22.5, "cacheWrite5m": 7.5, "cacheWrite1h": 12,
+        "cacheRead": 0.6});
     json!({
         "image": {"reference": "registry.example.com/agents/door:1", "pull": "never"},
         "upstream": "https://api.anthropic.com",
         "keySecret": "anthropic-key",
         "egressNetwork": "agents-egress",
-        "models": {"claude-opus-5-5": price, "claude-sonnet-5-5": price},
+        "models": {"claude-opus-5-5": price, "claude-sonnet-5-5": stepped},
         "defaultModel": "claude-opus-5-5",
         "betas": ["claude-code-20250219"],
         "budget": {"default": 20}
@@ -1396,6 +1399,13 @@ async fn a_claude_code_run_starts_its_door_before_its_agent() {
     );
     let models: Vec<&String> = door_json["prices"].as_object().unwrap().keys().collect();
     assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    // A model's step reaches the door's file, and none is written without one.
+    assert_eq!(
+        door_json["prices"]["claude-sonnet-5-5"]["above"],
+        json!({"tokens": 200_000, "input": 6.0, "output": 22.5, "cacheWrite5m": 7.5, "cacheWrite1h": 12.0,
+            "cacheRead": 0.6})
+    );
+    assert_eq!(door_json["prices"]["claude-opus-5-5"].get("above"), None);
     assert_eq!(door_json["betas"], json!(["claude-code-20250219"]));
     assert_eq!(files[1].contents, KEY.as_bytes());
     assert!(!states_json(&test, "r1").await.contains(KEY), "the key is in no state or journal");
@@ -2715,12 +2725,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 5);
-    assert_eq!((flow.version(), job.version(), door.version()), (6, 6, 6));
+    assert_eq!(AGENTS_VERSION, 6);
+    assert_eq!((flow.version(), job.version(), door.version()), (7, 7, 7));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (7, 7, 7));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (8, 8, 8));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

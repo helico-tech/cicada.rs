@@ -541,8 +541,19 @@
       },
       "ModelPrices": {
         "additionalProperties": false,
-        "description": "What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and\nwhole micro-dollars in Rust, and how many tokens its context holds; as the door's [`Price`].",
+        "description": "What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and\nwhole micro-dollars in Rust, how many tokens its context holds, and its step past a prompt size, if any; as the\ndoor's [`Price`].",
         "properties": {
+          "above": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PriceStep"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The prices past a prompt size, or none when the model has one price at every size; not written when none, and\nnone in a run saved before 0.40.0. Set by [`ModelPrices::above`]."
+          },
           "cacheRead": {
             "description": "Per million tokens read from the cache.",
             "format": "double",
@@ -755,6 +766,52 @@
             "type": "string"
           }
         ]
+      },
+      "PriceStep": {
+        "additionalProperties": false,
+        "description": "A model's token prices past a prompt size ([`ModelPrices::above`]), in USD per million tokens: at most 6 decimal\nplaces in JSON and whole micro-dollars in Rust; as the door's [`Step`]. The door counts an answer whose prompt, its\ninput, cache-write and cache-read tokens together, is above `tokens` wholly at these prices; a server tool's request\nprice and the context window stay the model's own. The catalog refuses, by the door's own check, a step whose\n`tokens` is 0 or not below the model's `contextTokens`, or whose price of a kind is lower than the model's own.",
+        "properties": {
+          "cacheRead": {
+            "description": "Per million tokens read from the cache.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite1h": {
+            "description": "Per million tokens written to the cache for 1 hour.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite5m": {
+            "description": "Per million tokens written to the cache for 5 minutes.",
+            "format": "double",
+            "type": "number"
+          },
+          "input": {
+            "description": "Per million input tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "output": {
+            "description": "Per million output tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "tokens": {
+            "description": "The prompt size in tokens: an answer whose prompt has more is counted at these prices.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tokens",
+          "input",
+          "output",
+          "cacheWrite5m",
+          "cacheWrite1h",
+          "cacheRead"
+        ],
+        "type": "object"
       },
       "Pull": {
         "description": "When to pull an image.",
@@ -1396,5 +1453,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 6
+  "version": 7
 }

@@ -3,7 +3,7 @@
 
 use cicada_agents::{
     Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, KeyKind, LlmBudget, LlmConfig, ModelPrices,
-    Pull, Resolved, ResolvedImage, ResolvedLlm, RunSpec,
+    PriceStep, Pull, Resolved, ResolvedImage, ResolvedLlm, RunSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -159,6 +159,93 @@ fn a_bad_section_fails_the_catalog_with_the_cause() {
     for section in cases {
         catalog(section).expect("6 places are read");
     }
+}
+
+/// Claude Haiku 5.5's step (Anthropic's price page, 2026-12-13): five times its price past 100,000 tokens of prompt.
+fn haiku_step() -> Value {
+    json!({"tokens": 100_000, "input": 0.5, "output": 2.5, "cacheWrite5m": 0.625, "cacheWrite1h": 1, "cacheRead": 0.05})
+}
+
+/// Scenario: Haiku's step. It reaches what a run gets, in micro-dollars, and survives the journal; a model without
+/// one has none, which is not written.
+#[test]
+fn a_models_step_reaches_the_run() {
+    let mut section = with(
+        "models.claude-haiku-5-5",
+        json!({"input": 0.1, "output": 0.5, "cacheWrite5m": 0.125,
+        "cacheWrite1h": 0.2, "cacheRead": 0.01, "serverToolRequest": 0.01, "contextTokens": 1_000_000}),
+    );
+    section["models"]["claude-haiku-5-5"]["above"] = haiku_step();
+    let catalog = catalog(section).unwrap();
+    let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5"}));
+    let resolved = catalog.resolve(&haiku, &author()).unwrap();
+    let llm = resolved.llm.as_ref().unwrap();
+    let step = PriceStep::new(100_000, 500_000, 2_500_000, 625_000, 1_000_000, 50_000);
+    let prices = ModelPrices::new(100_000, 500_000, 125_000, 200_000, 10_000, 10_000, 1_000_000).above(step);
+    assert_eq!(llm.models["claude-haiku-5-5"], prices);
+    assert_eq!(llm.models["claude-opus-5-5"].above, None);
+    let saved = serde_json::to_value(llm).unwrap();
+    assert_eq!(saved["models"]["claude-haiku-5-5"]["above"]["tokens"], 100_000);
+    assert_eq!(saved["models"]["claude-opus-5-5"].get("above"), None, "not written");
+    let back: Resolved = serde_json::from_str(&serde_json::to_string(&resolved).unwrap()).unwrap();
+    assert_eq!(back, resolved);
+}
+
+/// Scenario: A step that is no step. The catalog fails, naming the model and `above`.
+#[test]
+fn a_step_the_door_refuses_fails_the_catalog() {
+    // Twice the section's own [`price`], which every model of `section()` has.
+    let step = |field: &str, value: Value| {
+        let mut step = json!({"tokens": 100_000, "input": 10, "output": 50, "cacheWrite5m": 12.5, "cacheWrite1h": 20,
+            "cacheRead": 1});
+        step[field] = value;
+        with("models.claude-haiku-5-5.above", step)
+    };
+    let cases = [
+        (step("tokens", json!(0)), "price of claude-haiku-5-5 has above.tokens 0, which is not above 0"),
+        (
+            step("tokens", json!(1_000_000)),
+            "has above.tokens 1000000, which is not above 0 and below its contextTokens",
+        ),
+        (step("input", json!(4)), "price of claude-haiku-5-5 has above.input 4, lower than its own 5"),
+        (step("cacheRead", json!(0.1)), "price of claude-haiku-5-5 has above.cacheRead 0.1, lower than its own 0.5"),
+    ];
+    for (section, cause) in cases {
+        let error = catalog(section).expect_err(cause);
+        assert!(error.contains("the door would refuse it") && error.contains(cause), "{cause:?} not in {error:?}");
+    }
+    let error = catalog(step("input", json!(5.000_000_1))).unwrap_err();
+    assert!(error.contains("has more than 6 decimal places"), "{error}");
+    // At the model's own prices, a step passes: it never lowers what the door counts.
+    let mut same = price();
+    same.as_object_mut().unwrap().remove("serverToolRequest");
+    same.as_object_mut().unwrap().remove("contextTokens");
+    same["tokens"] = json!(100_000);
+    catalog(with("models.claude-haiku-5-5.above", same)).expect("a step at the model's own prices");
+}
+
+/// A host's own section with a bad step: `ResolvedLlm::new` refuses it by the same check.
+#[test]
+fn a_hosts_step_through_resolved_llm_new_has_the_same_rule() {
+    let mut config = LlmConfig::new(
+        ImageConfig::new("registry.example.com/agents/door:1"),
+        "https://api.anthropic.com",
+        "anthropic-key",
+        "agents-egress",
+        "claude-haiku-5-5",
+        LlmBudget::new(20_000_000),
+    );
+    let prices = ModelPrices::new(100_000, 500_000, 125_000, 200_000, 10_000, 10_000, 1_000_000);
+    config.models.insert(
+        "claude-haiku-5-5".into(),
+        prices.above(PriceStep::new(0, 500_000, 2_500_000, 625_000, 1_000_000, 50_000)),
+    );
+    let error = ResolvedLlm::new(&config, "claude-haiku-5-5", None).unwrap_err();
+    assert!(error.message.contains("above.tokens 0"), "{error}");
+    let step = PriceStep::new(100_000, 50_000, 2_500_000, 625_000, 1_000_000, 50_000);
+    config.models.insert("claude-haiku-5-5".into(), prices.above(step));
+    let error = ResolvedLlm::new(&config, "claude-haiku-5-5", None).unwrap_err();
+    assert!(error.message.contains("above.input 0.05, lower than its own 0.1"), "{error}");
 }
 
 /// TOML has `nan` and `inf`, which JSON has not: an amount of either is not a number, and a negative one is negative.
