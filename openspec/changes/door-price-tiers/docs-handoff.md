@@ -120,6 +120,6 @@ None.
 
 Ran: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p cicada-agents
 --all-features`, `cargo test -p cicada-sandbox --all-features`, `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents
--p cicada-sandbox --no-deps`, `cargo test -p cicada-examples --doc`, `openspec validate door-price-tiers --strict`, and
-the E2E class `AgentRunDockerTest`; results in the builder's report. All prose above is proposed text; none of it is
-written yet.
+-p cicada-sandbox --no-deps`, `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill`, `openspec
+validate door-price-tiers --strict`, and the E2E class `AgentRunDockerTest` (13 passed); all pass. All prose above is
+proposed text; none of it is written yet.

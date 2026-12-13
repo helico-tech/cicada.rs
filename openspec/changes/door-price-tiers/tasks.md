@@ -12,7 +12,7 @@ in `specs/`.
   scenarios of `specs/agent-spec`; `cargo test -p cicada-agents --all-features`.
 - [x] 3. **The examples' prices.** Decision 4: `LlmConfig`'s rustdoc example (Opus 5.5's prices, Haiku's step, the
   cost of a cut) and the E2E's `llm_section`. Verify: the doctest; `cargo clippy -p cicada-e2e --all-targets`.
-- [ ] 4. **Changelog, handoff and finishing checks.** The 0.40.0 section and upgrade note; `docs-handoff.md` as the
+- [x] 4. **Changelog, handoff and finishing checks.** The 0.40.0 section and upgrade note; `docs-handoff.md` as the
   Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo
   test -p cicada-agents --all-features`; `cargo test -p cicada-sandbox --all-features`; `RUSTDOCFLAGS="-D warnings"
   cargo doc -p cicada-agents -p cicada-sandbox --no-deps`; `cargo test -p cicada-examples --doc`; E2E
