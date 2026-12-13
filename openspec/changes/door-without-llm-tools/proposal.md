@@ -14,13 +14,13 @@
 
 ## What Changes
 
-- A `command` run's door gets no MCP servers or app tools: the run refuses a policy that gives them, or drops them.
+- A `command` run's door gets no MCP servers or app tools: the run drops those its policy gives.
 - The `door` subcommand's help names the door without the LLM part.
 - A unit test for `GET /ready` on such a door.
 
-## To decide
+## Decided
 
-- Refuse (a new rule, `tool.harness` for a host's policy too) or drop the tools.
+- Drop the tools of a `command` run, as its LLM section is dropped without a profile: design, decision 1.
 
 ## Order
 
