@@ -8,8 +8,8 @@ from `sandbox-app-tools` on 2026-12-13, which brings `ToolProvider` and the node
 
 ## What Changes
 
-- `ActorTool`, a `ToolProvider` tool: the call's input as a message to an actor the host names, with the run and a
-  reply route; the actor's reply as the tool's result; a tool error after the time limit.
+- `ActorTools` (ADR 0097's `ActorTool`), a `ToolProvider`: the call's input as a message to an actor the host names,
+  with the run and a reply route; the actor's reply as the tool's result; a tool error after the time limit.
 
 ## Decided
 
@@ -19,7 +19,7 @@ after the limit and a minute; a call that arrives twice is two messages, which t
 
 ## Order
 
-After `sandbox-app-tools-run`. Before `agent-inputs`.
+After `sandbox-app-tools-run`. Before `flow-ended-at`.
 
 ## Impact
 
