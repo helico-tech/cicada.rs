@@ -77,4 +77,4 @@ guide's two places in the handoff.
 Round 2 (`run-record-not-started.design.2`, not yet): B1 the rolling upgrade: `AGENTS_VERSION` 4, BREAKING (Q1,
 decided in the loop). Notes taken: the spec's "last step of that path and of its cleanup", a run failed for good before
 its container, `input.outputs` for a not-started run's outputs, the two accepted leaks; note 5, a door's outputs never
-named by `RunEnd::outputs`, went to `sandbox-door-command`.
+named by `RunEnd::outputs`, went to its own proposal, `door-outputs-end`.

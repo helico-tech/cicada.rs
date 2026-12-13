@@ -22,7 +22,7 @@ remove it, and `RunEnd::not_started` gives no `outputs` key, so the host cannot 
 
 ## Order
 
-After `transcript-failed-detail`. Before `sandbox-door-command`.
+After `transcript-failed-detail`. Before `door-outputs-end`.
 
 ## Impact
 
