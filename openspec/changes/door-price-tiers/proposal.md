@@ -11,7 +11,7 @@
   its prices are $4 input, $20 output, $5 and $8 cache writes and $0.20 cache read. The agents guide's example is the
   docs session's, handed off by `sandbox-real-run`.
 - The E2E suite bounds each test at 4 minutes, shorter than a real run's `PT5M`, and `CICADA_E2E_ONLY` matches names
-  by substring (`real_run_c` also runs `real_run_command`); worth a line where this change touches the suite.
+  by substring (`real_run_c` also runs `real_run_command`); a note only, as no real run is in the suite.
 
 ## What Changes
 
@@ -22,8 +22,7 @@
 ## Decided
 
 - The shape (a second set of prices past a size), what counts as the prompt, the catalog's check and the version
-  (`AGENTS_VERSION` 6, 0.40.0): design, decisions 1 to 5. The E2E suite's bound stays a note: no real run is in the
-  suite.
+  (`AGENTS_VERSION` 6, 0.40.0): design, decisions 1 to 5.
 
 ## Order
 

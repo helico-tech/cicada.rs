@@ -3,8 +3,8 @@
 ### Requirement: The catalog's prices name their step
 
 A model's prices in the catalog's LLM section MAY name `above` (`tokens` and the five token prices), which the
-catalog SHALL carry to the run and to the door's file, and SHALL refuse a step whose `tokens` is 0 or not below the
-model's `contextTokens`, or whose price of a kind is lower than the model's own.
+catalog SHALL carry to the run and to the door's file, and SHALL refuse, by the door's own check, a step the door
+refuses.
 
 #### Scenario: Haiku's step
 

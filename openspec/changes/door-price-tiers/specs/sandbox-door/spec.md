@@ -21,9 +21,19 @@ window stay the model's own.
 #### Scenario: A cut answer that saw no input
 
 - **WHEN** an answer of a model whose context window is above the step's size is cut before any usage came
-- **THEN** the door counts its context window as input at the step's prices
+- **THEN** the door counts its context window as 1-hour cache-write tokens at the step's prices
 
 #### Scenario: No step
 
 - **WHEN** a model's price names no `above`
 - **THEN** the door counts every answer at the model's own prices, as before
+
+### Requirement: The door refuses a step that is no step
+
+The door SHALL refuse at start a step whose `tokens` is 0 or not below the model's `contextTokens`, whose price of a
+kind is lower than the model's own, or whose price has more than 6 decimal places.
+
+#### Scenario: A bad step
+
+- **WHEN** a model's `above` has `tokens` 0, or an `input` lower than the model's own
+- **THEN** the door exits 2 with the cause on stderr and never listens
