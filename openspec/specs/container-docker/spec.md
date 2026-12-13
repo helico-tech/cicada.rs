@@ -428,7 +428,8 @@ reads from stdin with its mode, then run the command in its place.
 ### Requirement: Docker writes secret files through the container's stdin
 
 `start_with_files` on Docker SHALL attach to stdin, start the container, write each file's mode, length and path and
-then its bytes, then an end line, and close stdin. When stdin ends before the end line, the container SHALL exit 1
+then its bytes, then an end line, close its side of stdin and return, without waiting for the attach to end, which
+Docker may hold open until the container stops. When stdin ends before the end line, the container SHALL exit 1
 before its command runs. Contents SHALL never be put into the container's config, its command line or its logs.
 
 #### Scenario: A hardened container gets its files on a tmpfs
@@ -447,6 +448,12 @@ before its command runs. Contents SHALL never be put into the container's config
 
 - **WHEN** a container's user cannot write its tmpfs, and it is started with a file there
 - **THEN** the container exits 1, its command does not run, and its logs name the file
+
+#### Scenario: A long-running container
+
+- **WHEN** twenty containers made with `secret_files`, whose command runs for minutes, are started, nineteen with a
+  secret file and one with no files
+- **THEN** each start returns within 10 seconds, each container is running, and each wrote its file and saw stdin end
 
 ### Requirement: Docker reads a network by its exact name and fails closed
 
