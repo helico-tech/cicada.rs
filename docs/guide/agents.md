@@ -3,7 +3,7 @@
 An agent run puts one agent program in a container on one task and answers once
 ([ADR 0097](../adr/0097-an-agent-sandbox.md)). The program is Claude Code or a plain command. Its container is on a
 network of the run's own with no route out, mounts only what the host's catalog names, and runs under the run's
-limits. Three parts make a run, and a fourth a Claude Code run:
+limits. Three parts make a run, and a fourth a run with a door:
 
 - **The spec and its check** (`cicada-agents`): an author writes a `RunSpec` in plain JSON, and the host's
   `RunPolicy` checks it for that author and resolves its names. `Catalog` is the ready-made policy.
@@ -11,14 +11,17 @@ limits. Three parts make a run, and a fourth a Claude Code run:
   container as its child and answers with a `RunEnd`.
 - **The runner** (`cicada-sandbox`): the program inside the container, `cicada-sandbox run`. It runs the agent program,
   writes its events and checks its result. [Build an agent image](#build-an-agent-image) with it.
-- **The door** (`cicada-sandbox door`, from 0.37.0): a container of its own beside each Claude Code run's agent. It
-  holds the real key, passes the agent's requests to the LLM within the run's budget, and is the agent's only way to
-  the hosts and tools the catalog allows ([the run's door](#the-runs-door)).
+- **The door** (`cicada-sandbox door`, from 0.37.0): a container of its own beside each Claude Code run's agent, and
+  from 0.39.0 beside a `command` run's with an egress profile. It holds the real key, passes the agent's requests to
+  the LLM within the run's budget, and is the agent's only way to the hosts and tools the catalog allows
+  ([the run's door](#the-runs-door)). A `command` run's door has no LLM part: it is only the proxy to its hosts.
 
 **Command runs and Claude Code runs work end to end** from 0.37.0. A Claude Code run reaches its model through its
 door; the agent gets only a run token that opens this run's door. Cicada's tests prove the token, the door's rules and
-its refusals with a fake `claude` and a fake upstream; no run against the real API is part of them yet. A Claude Code
-run needs the catalog's [LLM section](#the-llm-section), or it is refused (`llm.missing`).
+its refusals with a fake `claude` and a fake upstream; no run against the real API is part of them. A recording on
+2026-12-13 sent four real runs of the pinned Claude Code through the door to the API: each ended as expected, and the
+door's count equalled Claude Code's own cost and the published prices to the nano-dollar. A Claude Code run needs the
+catalog's [LLM section](#the-llm-section), or it is refused (`llm.missing`).
 
 Add `cicada-agents` from the same tag as the other crates ([install](../how-to/install.md#choose-the-crates)), with
 `cicada-actors` to start runs and `cicada-containers` for the container runtime and the output store:
@@ -41,18 +44,22 @@ An agent run takes one fixed spec. An author writes it as plain camelCase JSON, 
  "outputSchema": {"type": "object", "required": ["summary"]}}
 ```
 
-- `harness` is `{"kind": "claudeCode", "model"?, "maxTurns"?, "budget"?, "serverTools"?}` or
+- `harness` is `{"kind": "claudeCode", "model"?, "maxTurns"?, "budget"?, "serverTools"?, "effort"?}` or
   `{"kind": "command", "argv"}`. From 0.37.0 `budget` is what a Claude Code run may spend on the LLM, in USD with at
   most 6 decimal places (`2.5`); without it the run gets the catalog's default. `serverTools` names the API's
-  [server tools](#server-tools) of the catalog's LLM section that the run may use, such as `web_search`.
+  [server tools](#server-tools) of the catalog's LLM section that the run may use, such as `web_search`. From 0.39.0
+  `effort` is Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`; another level fails to parse,
+  naming them. A higher level thinks longer and spends more of the budget. Without it, Claude Code's own default
+  (`medium` on Claude Opus 5.5). A spec with `effort` needs the agent image of 0.39.0 or later: an older runner ends
+  the run `failed` with `badInput`. The catalog sets no highest level; the budget bounds what a higher level costs.
 - Only `harness`, `image` and `prompt` are required. A field the spec does not know fails to parse.
 - `image`, `mounts` and `egress` are names in the host's catalog. A spec holds no secret, image reference, host, path
   or URL.
 - `instructions` and `inputs` map a file name to its text. `skills` map a skill name to its files. A large or binary
   input comes by reference in `storedInputs` (from 0.37.0): files of an earlier run's `/out`
   ([stored inputs](#stored-inputs)).
-- `egress` (from 0.37.0, Claude Code only) names an [egress profile](#egress-profiles-and-marks) of the catalog: the
-  hosts the run may reach besides the LLM.
+- `egress` (from 0.37.0; for a `command` run from 0.39.0) names an [egress profile](#egress-profiles-and-marks) of the
+  catalog: the hosts the run may reach besides the LLM, through its door.
 - `tools` (from 0.37.0, Claude Code only) names the tools of the catalog's
   [MCP servers](#mcp-servers-and-the-apps-tools) that the run may use, each `<server>/<tool>`, such as
   `github/create_issue`, or `app/<tool>` for the app's own.
@@ -137,13 +144,14 @@ runtime = "runsc"
 The rules, in the order they are checked, are listed on `Refusal` in the rustdoc. The spec's own check
 (`RunSpec::check`) comes first: `spec.size`, `spec.text`, `spec.depth`, `input.name`, `input.reserved`, `input.count`,
 then per stored input `input.name`, `input.reserved`, `input.outputs` and `input.path`, then `instruction.name`,
-`skill.name`, `skill.path`, `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`,
-`tool.name`, `tool.harness`, `changes.checkout` (changes asked without a checkout) and `schema.invalid`. Then the
-catalog's: `image.unknown`, `mount.unknown`, `egress.unknown`, `tool.unknown`, `limits.time`, `limits.cpu`,
-`limits.memory`, `limits.output`, `limits.input`, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta` last, once
-every part is looked up. Then the run's own, in its saved `check` step, whatever the policy: `input.outputs` and
-`input.missing` before the policy, and `llm.missing`, `llm.invalid`, `egress.invalid`, `tool.invalid`, `input.size` and
-`trifecta` after it. A host can match on `rule`; `message` is for the author.
+`skill.name`, `skill.path`, `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `tool.name`,
+`tool.harness`, `changes.checkout` (changes asked without a checkout) and `schema.invalid`. Then the catalog's:
+`image.unknown`, `mount.unknown`, `egress.unknown`, `tool.unknown`, `limits.time`, `limits.cpu`, `limits.memory`,
+`limits.output`, `limits.input`, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta` last, once every part is
+looked up. Then the run's own, in its saved `check` step, whatever the policy: `input.outputs` and `input.missing`
+before the policy, and `llm.missing`, `llm.invalid`, `egress.invalid`, `egress.door`, `tool.invalid`, `input.size` and
+`trifecta` after it. A host can match on `rule`; `message` is for the author. The rule `egress.harness` is gone since
+0.39.0.
 
 - Images and mounts are open to every author. A host that keeps one for a group wraps `Catalog` in its own
   `RunPolicy`.
@@ -156,14 +164,20 @@ every part is looked up. Then the run's own, in its saved `check` step, whatever
 
 ### The LLM section
 
-From 0.37.0 a Claude Code run needs the catalog's `llm` section, what its [door](#the-runs-door) needs; a `claudeCode`
-spec without one is refused with `llm.missing`. Its fields:
+From 0.37.0 a Claude Code run needs the catalog's `llm` section, what its [door](#the-runs-door) needs, and from 0.39.0
+so does a `command` run with an egress profile, whose door takes its `image`, `egressNetwork` and `doorLimits` from it.
+A `claudeCode` spec without one is refused with `llm.missing`, a `command` spec with a profile with `egress.door`. Its
+fields:
 
 - `image`: the door's own image, as an agent image's entry (a `reference`, `pull`, an optional `runtime`); a spec cannot
   name it. Build it from the `door` target ([build an agent image](#build-an-agent-image)).
 - `upstream`: the LLM's base URL, `https`, or `http` only to a loopback address; no user, query or fragment.
-- `keySecret`: the name of the secret that holds the real key in the host's [secret store](#the-secret-store): one or
-  more of `A-Za-z0-9._-`, not `.` or `..`.
+- `keySecret`: the name of the secret that holds the real key, or a subscription's token (`keyKind`), in the host's
+  [secret store](#the-secret-store): one or more of `A-Za-z0-9._-`, not `.` or `..`.
+- `keyKind` (from 0.39.0): what that secret holds. `apiKey`, the default: an API key or a gateway's key, which the door
+  sends as `x-api-key`. Or `oauthToken`: a Claude subscription's OAuth token, such as `claude setup-token` gives, which
+  the door sends as `Authorization: Bearer` with the beta `oauth-2025-04-20`
+  ([ADR 0107](../adr/0107-a-subscription-token-at-the-door.md)). Another value fails the catalog, naming both.
 - `egressNetwork`: an existing Docker network of the operator's with a route out, which each door joins; a letter or
   digit, then `A-Za-z0-9_.-`.
 - `models`: the price of each model a run may use, by its full model ID: `input`, `output`, `cacheWrite5m`,
@@ -184,9 +198,12 @@ reach Docker then. A `max` under `default` fails the catalog (`llm.budget`).
 A `claudeCode` spec gets `Resolved.llm`, a `ResolvedLlm` with every model's prices (a subagent may ask for another
 model than the main one) and `model`, the spec's or the `defaultModel`; its run file names that model. The catalog
 refuses a model it does not price with `llm.model`, and a spec's budget of 0, over `max`, or over `default` without
-`max`, with `llm.budget`. A `command` spec gets no section. A host's own policy builds the section with
+`max`, with `llm.budget`. A `command` spec with an egress profile gets the section as a `claudeCode` spec that names no
+model or budget; one without a profile gets none. A host's own policy builds the section with
 `ResolvedLlm::new(&llm_config, model, budget)`, which applies the same rules; the run checks it again in its saved
-`check` step (`llm.invalid`) and drops a `command` spec's. A catalog like the rustdoc example of `LlmConfig`:
+`check` step (`llm.invalid`), for a `command` spec with a profile too, and drops the section of a `command` spec without
+one. A host without an API key, whose runs with a door are all `command` runs, still writes an LLM section, and may
+leave its key secret unfilled: a `command` run's door reads no key. A catalog like the rustdoc example of `LlmConfig`:
 
 ```toml
 [llm]
@@ -234,6 +251,20 @@ contextTokens = 1000000
 - The budget is one cap for the whole catalog, not one per group of authors as the limits are. A host that wants one
   per group wraps `Catalog` in its own policy.
 
+**A subscription's token.** `keyKind = "oauthToken"` is opt-in, for a developer's own runs on their own machine. A
+subscription is for its holder's own use, and Cicada does not tell that use from another's, so do not set it on a node
+that runs other people's specs. The token stays at the door as a key does: the agent gets only the run token. The
+budget still counts at the section's prices: on a subscription it is a cap on use, not a bill. A token that expires or
+is revoked fails the run's requests as a bad key does (`401` from the upstream). An `oauthToken` run needs the door
+image of 0.39.0 or later. This kind is checked by tests before a fake upstream, not yet by a run against the API.
+
+```toml
+[llm]
+keySecret = "claude-subscription"   # holds the token that `claude setup-token` printed
+keyKind = "oauthToken"
+# … image, upstream, egressNetwork, models and the rest as above
+```
+
 ### The secret store
 
 The real key never comes from the spec, the catalog or the agent: the catalog names the secret (`keySecret`), and a
@@ -247,17 +278,22 @@ answers from memory). The same store holds the [MCP servers'](#mcp-servers-and-t
 
 ### Egress profiles and marks
 
-From 0.37.0 a Claude Code spec may name an egress profile, `egress`: a named list of hosts in the catalog's
-`[egress.<name>]` that the run may reach through its [door's proxy](#egress-through-the-door). Each entry is a DNS name,
-or `*.` and a name for every name below it (not the name itself), a `port` (443 by default) and `private` (false by
-default), which lets the name's private addresses (RFC 1918, `100.64.0.0/10`, `fc00::/7`) be used too and which a `*.`
-entry may not set. Any author may name any profile; a host that keeps one for a group wraps `Catalog`.
+From 0.37.0 a Claude Code spec, and from 0.39.0 a `command` spec, may name an egress profile, `egress`: a named list of
+hosts in the catalog's `[egress.<name>]` that the run may reach through its [door's proxy](#egress-through-the-door).
+Each entry is a DNS name, or `*.` and a name for every name below it (not the name itself), a `port` (443 by default)
+and `private` (false by default), which lets the name's private addresses (RFC 1918, `100.64.0.0/10`, `fc00::/7`) be
+used too and which a `*.` entry may not set. Any author may name any profile; a host that keeps one for a group wraps
+`Catalog`.
 
 - The catalog checks each entry by the door's own rule when it loads: no IP address, no port 0. No profile may list
   the LLM upstream's host on any port, as the agent would then reach the LLM around its door, its budget and its run
-  token. A profile without hosts fails too, with the entry `egress.<name>`.
-- Only a `claudeCode` run can name a profile, as only it has a door: a `command` spec with one is refused with
-  `egress.harness`.
+  token; the run refuses such a profile with `egress.invalid` for a `command` spec too, though its door has no
+  upstream. A profile without hosts fails too, with the entry `egress.<name>`.
+- A `command` run with a profile gets a door without the LLM: it serves only the proxy, reads no key and has no
+  budget. It needs the policy's LLM section for the door's image, network and limits: without one the run refuses it
+  with `egress.door`. Use it for a setup step that needs the network, such as `npm ci`, or a scanner that asks
+  `api.osv.dev`. Its program reaches the hosts through the proxy variables, as an agent's tools do
+  ([egress through the door](#egress-through-the-door)).
 
 **Marks.** Each mount, profile, [server tool](#server-tools) and [tool](#mcp-servers-and-the-apps-tools) brings marks:
 `private` (private data), `untrusted` (content from others, which may carry instructions) and `exit` (a way to send
@@ -424,7 +460,7 @@ the input rules and not also one of `inputs`. Either harness may use them.
 A host names its runs with a type of its own that implements `Runs`. It builds `AgentRuns` from its policy, its
 container runtime, the containers' settings (whose prefix starts each container's name) and its output store (where
 each run's `/out` is kept), and hosts three actor types: `runs.flow()`, the run, `runs.containers()`, its agent
-containers, and, from 0.37.0, `runs.door()`, the Claude Code runs' [doors](#the-runs-door). `with_secrets` gives the
+containers, and, from 0.37.0, `runs.door()`, the runs' [doors](#the-runs-door). `with_secrets` gives the
 runs their [secret store](#the-secret-store), here Docker's or Kubernetes' secret folder:
 
 <!-- doctest
@@ -459,8 +495,10 @@ let node = ActorSystem::builder(store).host(runs.flow()).host(runs.containers())
 ```
 
 Every node that hosts the run type or the door type needs the secret store: the run reads the key's secret on its own
-node, the door's container on the door's. A host that does not host `runs.door()` leaves each Claude Code run waiting
-2 minutes for a door that never ends after its agent. A host of command runs alone may leave both out.
+node, the door's container on the door's. A host that does not host `runs.door()` leaves each run with a door waiting
+2 minutes for a door that never ends after its agent. A host of command runs alone needs the door type when a spec
+names an egress profile, but no secret store, as a `command` run's door reads no key and the catalog gives it no tools;
+without profiles it may leave both out.
 
 A host with more than one node, or that wants the [transcript](#reading-a-transcript) of a running run stored as it
 goes, also runs the archiver of the agent containers' logs as an app task, as for its own container jobs
@@ -513,10 +551,11 @@ flow with [`Step::request_flow`](actors.md#waiting-for-another-run). A run does 
 2. It checks the spec: its own check, its [stored inputs](#stored-inputs), the policy, then its own rules of what the
    policy resolved. It saves the answer, so a replay never asks again, and writes its record `/cicada/run.json` under
    its outputs key.
-3. With a door (a `claudeCode` run with an LLM section): it reads the key's secret and each MCP server's from the
-   secret store once, without keeping them, and saves a random run token, so every replay has the same one. Without a
-   store, without a secret, with an empty one, or on the store's error it answers `notStarted` (`door`), naming the
-   secret, before any pool is asked; so does a door whose input files are over the 1 MiB of its `/in`.
+3. With a door (a `claudeCode` run with an LLM section, or from 0.39.0 a `command` run with an egress profile): it
+   reads the key's secret (not for a `command` run) and each MCP server's from the secret store once, without keeping
+   them, and saves a random run token, so every replay has the same one. Without a store, without a secret, with an
+   empty one, or on the store's error it answers `notStarted` (`door`), naming the secret, before any pool is asked; so
+   does a door whose input files are over the 1 MiB of its `/in`.
 4. With pools, it takes a permit and a place ([pools and cancel](#pools-and-cancel)).
 5. With a door, it creates and starts the door as its child, pinned like the container, and goes on without waiting
    for it to be up.
@@ -540,7 +579,7 @@ end the container actor copies `/out` into the output store ([outputs at the end
 at most 1000 entries and the limits' `outputBytes`.
 
 **The run's network.** From 0.37.0 the container is on its run's own network and no other, named after the container
-with `-net` (`<prefix><random id>-net`), where the container is `agent` and a Claude Code run's door is `door`. The
+with `-net` (`<prefix><random id>-net`), where the container is `agent` and the run's door is `door`. The
 network is `internal` (no route out) and `isolated` (no address on the Docker host, so the host and its published
 ports are out of reach), and carries the label `cicada.agent-run` (`RUN_LABEL`) with the run's address. The container
 actor makes it before it creates the container and removes it after it, at the run's end and on cancel. A run saved
@@ -554,12 +593,12 @@ before 0.37.0 keeps no network.
 - A network left behind (its removal failed `max_errors` times in a row, with a warning naming it) is the operator's:
   `docker network prune --filter label=cicada.agent-run` removes those no container uses.
 
-**The door.** A Claude Code run's door runs the LLM section's `image`, as user 10001 whatever the image says, on the
-run's network as `door` and on the section's `egressNetwork`, both joined at its create, with the section's
-`doorLimits` and the agent's hardening. Its timeout is the run's time limit plus 90 minutes, as long as the agent may
-live. Its inputs are two secret files on a tmpfs at `/in`, owned by 10001: `/in/door.json`, its config with the run
-token, and `/in/key`, the real key read from the secret store at each create, so the key is in no state, journal,
-request or log. Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`.
+**The door.** A run's door runs the LLM section's `image`, as user 10001 whatever the image says, on the run's
+network as `door` and on the section's `egressNetwork`, both joined at its create, with the section's `doorLimits` and
+the agent's hardening. Its timeout is the run's time limit plus 90 minutes, as long as the agent may live. Its inputs
+are two secret files on a tmpfs at `/in`, owned by 10001: `/in/door.json`, its config with the run token, and
+`/in/key`, the real key read from the secret store at each create, so the key is in no state, journal, request or log.
+Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `command` run's door has no `/in/key`.
 
 - Its container is named after the agents' prefix with `door-`: `agent-door-3f2a…` for the agent `agent-3f2a…`, so an
   `OrphanWatch` or a `LogArchiver` of the agents' prefix never takes a door. A host that watches its agents for
@@ -590,12 +629,14 @@ request or log. Each of the run's MCP servers with a secret adds `/in/mcp-<serve
 
 The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The door's
 type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at compile
-time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 4 since 0.38.0, which added the
-run's step `forget` (a node of 0.37 cannot replay a journal that holds it) and `RunEnd`'s `doorOutputs`; 3 since 0.37.0,
+time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 5 since 0.39.0, which gives a
+`command` run with an egress profile a door without the LLM part (`DoorRequest`'s `withoutLlm`, which a node of 0.38
+would not replay) and adds the spec's `effort` and the LLM section's `keyKind`; 4 since 0.38.0, which added the run's
+step `forget` (a node of 0.37 cannot replay a journal that holds it) and `RunEnd`'s `doorOutputs`; 3 since 0.37.0,
 which added the run's network, the door, the spec's `budget`, `egress`, `serverTools`, `tools` and `storedInputs`, and
 `RunEnd`'s `llm`, `egress` and `mcp` (2 since 0.36.3, which added the spec's `changes` and `RunEnd::changes`; 1 since
 0.36.1, which added the image's `runtime` to the resolved run; 0 in 0.36.0) ([upgrade to
-0.38.0](../how-to/upgrading.md#upgrade-to-0380)). Cicada raises `AGENTS_VERSION` when the spec, `RunEnd` or a
+0.39.0](../how-to/upgrading.md#upgrade-to-0390)). Cicada raises `AGENTS_VERSION` when the spec, `RunEnd` or a
 container's request change, as it raises `FLOW_VERSION` for flows. A host raises its `VERSION` only for reasons of its
 own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's base version is `FLOW_VERSION`, and the
 containers' `CONTAINER_VERSION`, as for every flow and container job.
@@ -637,18 +678,21 @@ Every run whose container started also has `outputs` (the output store's key of 
 still holds something to delete: the run's record, and for `container` maybe log lines. Delete by it as for a started
 run; `outputs` is no sign that a container started, so read the outcome.
 
-From 0.38.0 every end of a Claude Code run with a door, after the run asked for its door, also has `doorOutputs`, the
+From 0.38.0 every end of a run with a door, after the run asked for its door, also has `doorOutputs`, the
 output store's key of the door's `/out` (`<prefix>door-<id>`, beside `outputs`): its `usage.json` and its stored log.
 A run without a door, or one that ended before it asked for its door (`refused`, `notStarted` with
 `policyUnavailable`, `outputsUnavailable`, `door` or `pool`), has none. Read the key from `doorOutputs`; do not derive
 it from `outputs`.
 
-From 0.37.0 a Claude Code run with a door also has what its door counted, read from the door's `/out/usage.json` once
-the door ended, also on `noEnd`:
+From 0.37.0 a run with a door also has what its door counted, read from the door's `/out/usage.json` once the door
+ended, also on `noEnd`:
 
 - `llm`: the `requests` per endpoint, the `refusals` per rule (`token`, `path`, `model`, `budget`, `egressHost`,
   `mcpTool`, …), each model's tokens, server-tool requests and cost in nano-dollars, the total `costNanoUsd`, and
-  `budgetExceeded`. `usage` is Claude Code's own report; `llm` is the door's, the one the budget bounds.
+  `budgetExceeded`. `usage` is Claude Code's own report; `llm` is the door's, the one the budget bounds. `usage`'s
+  tokens are Claude Code's main loop only, while its cost is the whole run's: a side request, such as WebSearch's, is
+  in the cost but not in the tokens. `llm` counts every request. A `command` run's `llm` has no request and cost 0,
+  and keeps the proxy's refusals by rule; such a run cannot end `budgetExceeded`.
 - `egress`: `tunnels`, the tunnels the door's proxy opened, and `refusedHosts`, the names it refused by count (at most
   32), so an author sees which hosts the run asked for and its profile lacks. None when the door wrote no `egress`.
 - `mcp`: each tool's `calls` and `errors` by `<server>/<tool>`, the app's as `app/<tool>`. `errors` are the door's own
@@ -723,20 +767,28 @@ after a late cancel holds the pools up to about twice that time from the run's s
 
 ## The run's door
 
-From 0.37.0 each Claude Code run has a door: `cicada-sandbox door` in a container of its own, on the run's network as
-`door` and on the catalog's egress network ([running a run](#running-a-run)). It is the agent's only way out. It holds
-the real key and passes the agent's LLM requests within the run's budget, it is the proxy to the hosts of the run's
-egress profile, and it serves the run's tools of MCP servers. Every request but `GET /ready` needs the run token; the
-token opens only this run's door, and the door listens only on the run's network. A `command` run has no door, nor a
-run set up before 0.37.0.
+From 0.37.0 each Claude Code run has a door, and from 0.39.0 each `command` run with an egress profile:
+`cicada-sandbox door` in a container of its own, on the run's network as `door` and on the catalog's egress network
+([running a run](#running-a-run)). It is the agent's only way out. It holds the real key and passes the agent's LLM
+requests within the run's budget, it is the proxy to the hosts of the run's egress profile, and it serves the run's
+tools of MCP servers. Every request but `GET /ready` needs the run token; the token opens only this run's door, and the
+door listens only on the run's network. A `command` run without a profile has no door, nor a run set up before 0.37.0.
 
 The node writes the door's config, `/in/door.json` (format 1), from the run's `ResolvedLlm`, egress profile and tools:
 `token`, `upstream` (a path in it is kept), `keyFile` (relative, below `/in`; its trailing whitespace trimmed),
-`budget`, `serverTools`, `betas`, `prices` per model, `egress` and `mcp`. A bad file, a `keyFile` outside `/in`, a bad
-URL or a port in use exit 2 before the door listens, with the cause on stderr; so does a `--listen` name that does not
-resolve. `--listen` takes an address or a host name with its port: a name is resolved once at start and every address
-it gives is bound, so the `door` target's `door:8080` answers only on the network where `door` is the container's
-alias. The door logs one line per request on stderr (none for `GET /ready`): method, path, model, status and, for a
+`keyKind` (only `oauthToken`; from 0.39.0), `budget`, `serverTools`, `betas`, `prices` per model, `egress` and `mcp`. A
+bad file, a `keyFile` outside `/in`, a bad URL or a port in use exit 2 before the door listens, with the cause on
+stderr; so does a `--listen` name that does not resolve.
+
+A `command` run's door has no LLM part: its `door.json` has only `token` and `egress`, no `upstream`, `keyFile`,
+`keyKind`, `budget`, `prices`, `betas` or `serverTools`; there is no `/in/key`, and the run's `secret` step reads no key
+secret. The door answers the LLM endpoints with `404`, as any other path, and counts no request. The four fields
+`upstream`, `keyFile`, `budget` and `prices` come all together or not at all: a partial set exits 2, naming the missing
+ones. A door image older than 0.39.0 refuses a file without them and exits 2.
+
+`--listen` takes an address or a host name with its port: a name is resolved once at start and every address it gives
+is bound, so the `door` target's `door:8080` answers only on the network where `door` is the container's alias. The
+door logs one line per request on stderr (none for `GET /ready`): method, path, model, status and, for a
 forwarded request, its counted tokens and cost; never a body, the token or a key. A value the client chose freely is
 escaped and cut to 64 characters, so a request cannot write lines into the log.
 
@@ -745,20 +797,26 @@ escaped and cut to 64 characters, so a request cannot write lines into the log.
 - Endpoints: `POST /v1/messages` and `POST /v1/messages/count_tokens`, with no query or `?beta=true`. Any other path or
   method is `404`, and a request without the token `401`.
 - The token comes as `x-api-key` or `Authorization: Bearer`; every credential header present must carry it. The
-  upstream gets the real key as `x-api-key`, never the token.
+  upstream gets the real key as `x-api-key`, or with `keyKind` `oauthToken` the subscription's token as
+  `Authorization: Bearer` and no `x-api-key`; never the run token.
 - Headers sent on: `accept`, `anthropic-version` (only `2023-06-01`; another one, or none, is `403`), `user-agent`,
-  `x-app`, and one `anthropic-beta` with the betas of every line, each of them in the config's `betas` (else `403`).
+  `x-app`, and one `anthropic-beta` with the betas of every line, each of them in the config's `betas` (else `403`);
+  with `oauthToken` the door adds `oauth-2025-04-20` once, and lets a request name it though `betas` does not list it.
   `content-type` is always `application/json`, as the door encodes the body itself. No other header; no redirect is
   followed, and no proxy of the environment is used.
 - The body: at most 32 MiB (`413`), a JSON object (else `400`). Then `403` `permission_error`, naming the rule, for a
-  top-level field outside the ones Claude Code sends (so `mcp_servers` and `container` are refused), a model without a
-  price, a `/v1/messages` request without a positive integer `max_tokens`, a compaction edit of
+  top-level field outside the ones Claude Code sends (so `mcp_servers` and `container` are refused), a top-level
+  `output_config` that is not an object or holds anything but a string `effort` (from 0.39.0; Claude Code sends the
+  spec's effort there, and `format` or `task_budget` is refused under the rule `field`, naming `output_config`), a model
+  without a price, a `/v1/messages` request without a positive integer `max_tokens`, a compaction edit of
   `context_management`, a tool whose `type` is neither absent, `custom`, nor starts with a prefix of `serverTools`, a
   message key other than `role` and `content` (a `system` message may also hold `output_config` with only a string
   `effort`, as Claude Code sends to change the effort mid-conversation; any other `output_config` on a message is
-  refused naming it) or a role other than `user`, `assistant` and `system`, and a content
-  block, at any depth, whose type or keys the door does not allow. So every server tool's own block, a `url` or `file`
-  source and a `file_id` are refused. A tool's schema and a `tool_use`'s `input` may hold any field.
+  refused naming it) or a role other than `user`, `assistant` and `system`, and a content block, at any depth, whose
+  type or keys the door does not allow. So every server tool's own block, a `url` or `file` source and a `file_id` are
+  refused. A tool's schema and a `tool_use`'s `input` may hold any field. The effort's level is not checked against a
+  list, as the API checks it: effort changes how many tokens a turn uses, which the door counts and `max_tokens` caps,
+  not a token's price.
 - The body sent on is the one checked, encoded again: a key given twice reaches the upstream once, with the value
   checked.
 - The answer: status and body as the upstream sent them, streamed as they come, with only `content-type`,
@@ -1312,7 +1370,7 @@ result.
 - `/in`, which the runner only reads: `run.json` (`{"format": 1, "harness": …, "prompt": …}`, with an optional
   `"checkout": {"from", "commit"}`, `"outputSchema"` and, from 0.36.3, `"changes": {"maxBytes": N}`, only with a
   checkout, and, from 0.37.0, `"door": {"url", "token"}`, the run's door on its network, `http://door:8080`, and the
-  run token, which the node writes for a Claude Code run that has a door), `instructions/*.md` (joined in name order),
+  run token, which the node writes for a run that has a door), `instructions/*.md` (joined in name order),
   `skills/<name>/` and the inputs, stored ones included. Another `format` or an unknown field is refused, and so is
   `changes` without a checkout or a door URL that is not `http://<host>:<port>`: the runner ends `badInput`.
 - `/work`: the checkout of `commit` from the read-only mount `from`, detached; empty without a checkout. The program
@@ -1326,6 +1384,13 @@ result.
   The runner writes `end.json` last, over anything the agent wrote: `outcome`, `exitCode` (the program's), `reason`,
   `session`, `model`, `usage`, `lastSeq`, `message` and, for a run that asks, `changes`
   (`{"base", "patch": "written" | "none" | "tooLarge", "error"?}`).
+
+**The session copy holds what Claude Code sent.** With the pinned Claude Code, `/out/session/<session>.jsonl` holds
+each request as it went to the door (`api-request-blob` records: its messages, the `system` ones included;
+`api-request` records: its parameters) and a `cost-state` record, whose `modelUsage` counts every request, side requests
+and searches included. So a run's outputs hold everything the agent sent the LLM: guard them as you guard its
+transcript. The `cost-state` totals check the door's count without a sum of tokens: in the recorded real runs they
+equalled it.
 
 Each event is also one JSON line on stdout, at most 15 KiB (`runner::LINE_CAP`), as Docker splits a longer log line. A
 longer event is cut, marked `"cut": true` and kept whole, with the same `seq`, in the transcript. These lines are the
@@ -1376,7 +1441,9 @@ after a clone).
 Claude Code runs with a config folder of the run's own (`CLAUDE_CONFIG_DIR`), so nothing in the image's home counts.
 It reads no settings, skills or agents from the repository's `.claude/` (`--setting-sources user`). Its `CLAUDE.md` is
 the run's instructions, then the checkout's own `CLAUDE.md` when there is one. Permission prompts are off
-(`bypassPermissions`): the container is the boundary. Claude Code allows that only for a user that is not root.
+(`bypassPermissions`): the container is the boundary. Claude Code allows that only for a user that is not root. From
+0.39.0, when the run file's harness names an `effort`, the runner starts Claude Code with `--effort <level>` after
+`--max-turns`; without it, no `--effort`. A runner older than 0.39.0 refuses a run file that names it (`badInput`).
 
 From 0.37.0 a Claude Code run reaches the LLM only through its [door](#the-runs-door). With a door in `run.json`,
 after every `badInput` check and whatever the harness, the runner asks the door `GET /ready` every half second, each
@@ -1385,8 +1452,8 @@ try at most 2 seconds with the host looked up again, until a `204`. It then star
 environment sets, and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so a key in the image is never
 used; an operator cannot give the agent a key of its own. It also sets the [proxy variables](#egress-through-the-door),
 adds the door's `/mcp` to Claude Code's MCP config as the server `door`, and turns off WebFetch's preflight
-(`skipWebFetchPreflight`). The runner would make a `command` program with a door wait too and give it the proxy
-variables but no LLM variable; the node gives a command run no door. The wait counts against the run's time limit:
+(`skipWebFetchPreflight`). A `command` program with a door (from 0.39.0, a `command` run with an egress profile) waits
+too and gets the proxy variables, but no LLM variable. The wait counts against the run's time limit:
 
 - Past 5 minutes the runner ends `runnerFailed` with "the door did not answer GET /ready within 5 minutes". A door that
   stopped on its own makes the run `failed` (`door`) with the door's log tail; a door still starting, or running but
@@ -1514,3 +1581,5 @@ assert_eq!(end.outputs, Some(name));
 the [contract snapshots](core.md#contract-snapshots) of a test host's three types. The E2E class `AgentRunDockerTest`
 runs command runs, `claude --version`, and Claude Code runs of a fake `claude` through a real door (its token, its
 proxy, its MCP endpoint and the app's tools) on real Docker in the images above ([E2E tests](../../e2e/README.md)).
+From 0.39.0 it also runs a `command` run whose `curl` reaches a listed host through its door without the LLM, and is
+refused an unlisted one.

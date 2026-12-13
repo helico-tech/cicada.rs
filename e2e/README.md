@@ -72,8 +72,13 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `private` and `public-only.e2e.test` without, both on port 8080: the fake asks for both and `unlisted.e2e.test`
   with `curl -p` through the proxy the runner gives it, the first passes, the second is refused `egressPrivate`, the
   third `egressHost`, and the run's end counts one tunnel and the two refused names. The server,
-  `cicada-rs-e2e-egress-target`, carries the suite's label; and a Claude Code run that asks for the tool `search` of
-  the catalog's MCP server `remote`, at a `.invalid` host, whose door gets the server's secret trimmed as
+  `cicada-rs-e2e-egress-target`, carries the suite's label; and a `command` run of `sh` in the fake's image whose
+  profile lists `private-ok.e2e.test` alone, which gets a door without the LLM: its `secret` step saves the run token
+  only, its program has the proxy variables at the door with that token and no LLM variable, its `curl -p` reaches the
+  listed name and is refused `unlisted.e2e.test`, and the end counts one tunnel, the refused name and an `llm` without
+  requests or cost, and names the door's outputs, while no part of the test's key is in the program's environment; and
+  a Claude Code run that asks for the tool `search` of the catalog's MCP server `remote`, at a `.invalid` host, whose
+  door gets the server's secret trimmed as
   `/in/mcp-remote.key` and whose Claude Code MCP config holds the server `door` with the run token: the fake's
   `tools/list` is empty, as the server cannot be reached, a call of `remote__search` is a tool error naming the cause,
   one of `remote__other` is refused (`-32602`), and the end counts the call, its error and the refusal; and a Claude

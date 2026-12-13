@@ -304,7 +304,8 @@ the archiver's interval (2 s by default), later while it backs off.
 ### Agent runs and their doors
 
 From 0.37.0 each [agent run](guide/agents.md#running-a-run) has a bridge network of its own, and each Claude Code run
-a [door](guide/agents.md#the-runs-door) container beside its agent.
+a [door](guide/agents.md#the-runs-door) container beside its agent; from 0.39.0 so does each `command` run with an
+egress profile, whose door is only a proxy.
 
 - **Docker 28** or later on every daemon that runs agent containers (isolated networks); the container runtime alone
   needs 25. On an older Docker a run ends `notStarted` with Docker's message.
@@ -317,10 +318,11 @@ a [door](guide/agents.md#the-runs-door) container beside its agent.
 - **Left networks.** A network whose removal kept failing is logged as a warning naming it and left: `docker network
   prune --filter label=cicada.agent-run` removes those no container uses.
 - **The secret store.** Every node that hosts the run type or the door type gets the same `SecretStore`, such as
-  `FolderSecrets` on `/run/secrets`, holding the LLM key under the catalog's `keySecret`, each MCP server's secret, and
-  the app tool route's secret. Without the store or a secret, or with an empty one, a run ends `notStarted` (`door`)
-  naming the secret. The door's `/in` holds `door.json` and every key, at most 1 MiB together counted in 4 KiB pages,
-  else the run ends `notStarted` (`door`) naming the size.
+  `FolderSecrets` on `/run/secrets`, holding the LLM key (or, with `keyKind = "oauthToken"`, a subscription's token)
+  under the catalog's `keySecret`, each MCP server's secret, and the app tool route's secret. A `command` run's door
+  reads no key. Without the store or a secret, or with an empty one, a run ends `notStarted` (`door`) naming the
+  secret. The door's `/in` holds `door.json` and every key, at most 1 MiB together counted in 4 KiB pages, else the run
+  ends `notStarted` (`door`) naming the size.
 - **The egress network.** Create the catalog's `egressNetwork` on each Docker host before the first run; a missing one
   fails each door's create until the door ends `failed`. It must route out to the LLM upstream, the hosts of the egress
   profiles and the MCP servers. A host on a private address (a registry in the operator's network, a service on the
@@ -331,7 +333,7 @@ a [door](guide/agents.md#the-runs-door) container beside its agent.
   resolve and connect from there on every node that hosts doors. Where the door and the node are on different machines,
   put the route behind the host's own TLS and name it `https`. Whoever holds the route's secret can call any of the
   app's tools as any run; an unusable secret makes the route answer `503`, logged at most once a minute.
-- **The door's wait.** A Claude Code run's agent waits at most 5 minutes for its door's `GET /ready`, room for the pull
+- **The door's wait.** A run's agent waits at most 5 minutes for its door's `GET /ready`, room for the pull
   of the door's image on a new node; pre-pull it to keep the wait short. A door that stopped on its own (exited,
   failed or timed out) ends the run `failed` with the reason `door`, with the door's exit code, failure kind, message
   and log tail: start from that tail (a bad key file, a config the door refused, an upstream it cannot reach). A door

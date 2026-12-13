@@ -281,6 +281,49 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.39.0
+
+Version 0.39.0 has no migration, and the store schema, the HTTP API and the guarantees do not change. A `command` run
+may name an egress profile and gets a door without the LLM, a Claude Code spec may name its `effort`, and the LLM
+section may hold a Claude subscription's token ([run agents](../guide/agents.md#the-llm-section)). It breaks the agent
+types' contracts and Rust code of agent runs in a few places, below.
+
+**The agent types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 4 to 5, as a `command`
+run's saved request can now ask for a door without the LLM part (`DoorRequest`'s `withoutLlm`), which a node of 0.38
+would not replay. The same raise covers the spec's `effort` and the LLM section's `keyKind` in `ResolvedLlm`. The run,
+container and door types' versions rise, and the nodes of 0.39.0 take them over once one has registered; the older
+nodes stop claiming them. Record the contract snapshots of your agent types again with
+`CICADA_UPDATE_CONTRACTS=true`, once for all three. A rollback below 0.39.0 while runs are under way cannot take the
+raised types back, as for any version raise.
+
+**Move the images before you use what is new** ([build an agent image](../guide/agents.md#build-an-agent-image)):
+
+- Point the catalog's `llm.image` at the door image of 0.39.0 before a host gives a `command` spec an egress profile:
+  an older door refuses a `door.json` without the LLM part and exits 2.
+- Do the same before a section sets `keyKind = "oauthToken"`: an older door refuses a `door.json` with `keyKind`.
+- In both cases the run ends `failed` with the reason `door`, and only after the runner's 5-minute wait for its door.
+- Move the agent images to 0.39.0 before authors use `effort`: an older runner refuses a run file that names it, and
+  the run ends `failed` with `badInput`.
+- A section without `keyKind` writes none, and a spec without `effort` names none, so both run on older images as
+  before.
+
+**The rule `egress.harness` is gone.** A `command` spec with a profile passes the spec's own check. The run gives it a
+door, or refuses it with the new rule `egress.door` when the policy answered without an LLM section; code that matched
+`egress.harness` matches `egress.door`. A host's own `RunPolicy` answers a `command` spec with a profile with a section,
+as the catalog does: `ResolvedLlm::new(&config, &config.default_model, None)`. A host without an API key writes a
+section too, and may leave its key secret unfilled, as a `command` run's door reads no key. A host of such runs hosts
+`runs.door()`.
+
+**The door checks a request's top-level `output_config`.** It refuses one that is not an object or holds another key
+than a string `effort` (`403`, under the rule `field`), which it forwarded before. The pinned Claude Code sends only
+`effort` there ([what passes to the LLM](../guide/agents.md#what-passes-to-the-llm)).
+
+**Rust code of agent runs.** Both `HarnessSpec::ClaudeCode` variants, in `cicada-agents` and in `cicada-sandbox`, have
+the field `effort`: add `effort: None` to a struct literal, or `..` to a pattern. In `cicada-sandbox`, `DoorFile`'s
+`upstream`, `key_file`, `budget` and `prices` are `Option`s, and `DoorFile::key_path` answers an `Option<PathBuf>`;
+`DoorFile::new` still builds a file with the LLM part. `LlmConfig`, `ResolvedLlm`, `DoorRequest` and `DoorFile` are
+`non_exhaustive`, so their new fields break no code.
+
 ## Upgrade to 0.38.1
 
 Version 0.38.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The
@@ -375,8 +418,8 @@ each such run waits 2 minutes for a door that never ends. A host that watches it
 **Rust code of agent runs.** Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and
 `server_tools` (`None` and an empty `Vec` for none). A `match` on `RunOutcome` meets `BudgetExceeded`, and one on
 `EndReason` meets `Door` and `OutputsUnavailable`; both are `non_exhaustive`. Code that matches on `Refusal.rule` meets
-`llm.missing`, `llm.invalid`, `llm.model`, `llm.serverTool`, `llm.budget`, `egress.name`, `egress.harness`,
-`egress.unknown`, `egress.invalid`, `tool.name`, `tool.harness`, `tool.unknown`, `tool.invalid`, `input.count`,
+`llm.missing`, `llm.invalid`, `llm.model`, `llm.serverTool`, `llm.budget`, `egress.name`, `egress.harness` (gone in
+0.39.0), `egress.unknown`, `egress.invalid`, `tool.name`, `tool.harness`, `tool.unknown`, `tool.invalid`, `input.count`,
 `input.outputs`, `input.path`, `input.missing`, `input.size`, `limits.input` and `trifecta`, which is the catalog's
 last rule: a spec with both a bad model and the three marks is refused `llm.model`. A host's own policy that wants
 profiles, server tools or tools sets `Resolved.egress`, `ResolvedLlm::server_tools`, `Resolved.tools` or
