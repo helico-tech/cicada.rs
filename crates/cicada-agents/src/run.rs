@@ -455,8 +455,9 @@ impl<R: Runs> AgentRuns<R> {
     /// decoded once, and answers its value as a text content (a string as it is, another value as JSON), with the value
     /// as `structuredContent` when it is an object, or its error with `isError: true` and the error's text. A tool the
     /// provider does not have is the JSON-RPC error `-32602`, another method `-32601`, and a notification is `202`. A
-    /// method other than `POST` is `405`, a body over 4 MiB `413`, a key that names no run `404`, and an
-    /// `MCP-Protocol-Version` of another version `400`.
+    /// method other than `POST` is `405`, a body over 4 MiB `413`, and an `MCP-Protocol-Version` of another version
+    /// `400`. A key the run type refuses is `404`: one that is not UTF-8 once decoded, is empty, or is `.` or `..`, the
+    /// rules of [`ActorAddress::of`](cicada::ActorAddress::of); the router looks no run up, so any other key is taken.
     ///
     /// ```
     /// # use std::sync::Arc;

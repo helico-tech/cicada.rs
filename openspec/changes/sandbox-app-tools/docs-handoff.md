@@ -58,7 +58,9 @@ A Rust example: the rustdoc example of `ToolProvider` (in `crates/cicada-agents/
 `AgentRuns::tools_router` (in `crates/cicada-agents/src/run.rs`) compile; a guide block can take either. The wire,
 for readers who call the route themselves: `POST /agent-runs/<type>/<key>/mcp`, MCP `2025-06-18` and `2025-03-26`,
 JSON only, no session; `tools/list` gives all of the provider's tools (the door lists only the run's); an unknown tool
-is JSON-RPC `-32602`, another method `-32601`, `GET` `405`, a body over 4 MiB `413`, a key that names no run `404`.
+is JSON-RPC `-32602`, another method `-32601`, `GET` `405`, a body over 4 MiB `413`. A key the run type refuses is
+`404`: one that is not UTF-8 once decoded, is empty, or is `.` or `..` (the rules of `ActorAddress::of`); the route
+looks no run up, so any other key is taken.
 
 **Caveats.** The run's side (the catalog's `app` section, and the door given the route's URL and secret) comes with
 `sandbox-app-tools-run`: until then no run calls the route. The route does not check that the run exists or is
