@@ -44,7 +44,8 @@ const FIELDS: [&str; 15] = [
 /// The roles of a message.
 const ROLES: [&str; 3] = ["user", "assistant", "system"];
 
-/// The keys of a message: a beta can add a field to a message that brings a tool or a source.
+/// The keys of a message: a beta can add a field to a message that brings a tool or a source. A `system` message
+/// may also hold `output_config` ([`check_message_output_config`]).
 const MESSAGE_KEYS: [&str; 2] = ["role", "content"];
 
 /// The keys each content block type allows, from the API reference with the betas the catalog lists, the keys the
@@ -184,13 +185,24 @@ fn check_tool(tool: &Value, file: &DoorFile) -> Result<(), String> {
     }
 }
 
-/// A message holds only `role`, one of [`ROLES`], and `content`.
+/// A message holds only `role`, one of [`ROLES`], and `content`; a `system` message may also hold `output_config`
+/// ([`check_message_output_config`]).
 fn check_message(message: &Value) -> Result<(), Refused> {
     let message = message.as_object().ok_or_else(|| refused("message", "a message is not an object"))?;
-    if let Some(key) = message.keys().find(|key| !MESSAGE_KEYS.contains(&key.as_str())) {
-        return Err(refused("message", format!("the message key {key:?} is not allowed")));
+    let role = message.get("role");
+    for (key, value) in message.iter().filter(|(key, _)| !MESSAGE_KEYS.contains(&key.as_str())) {
+        match (key.as_str(), role) {
+            ("output_config", Some(Value::String(role))) if role == "system" => {
+                check_message_output_config(value).map_err(|message| refused("message", message))?;
+            }
+            ("output_config", _) => {
+                let message = "the message key \"output_config\" is allowed only on a system message";
+                return Err(refused("message", message));
+            }
+            _ => return Err(refused("message", format!("the message key {key:?} is not allowed"))),
+        }
     }
-    match message.get("role") {
+    match role {
         Some(Value::String(role)) if ROLES.contains(&role.as_str()) => {}
         Some(Value::String(role)) => {
             return Err(refused("message", format!("the message role {role:?} is not allowed")));
@@ -201,6 +213,25 @@ fn check_message(message: &Value) -> Result<(), Refused> {
         Some(content) => check_content(content, "a message's content").map_err(|message| refused("content", message)),
         None => Ok(()),
     }
+}
+
+/// A `system` message's `output_config`, as Claude Code sends to change the effort mid-conversation: an object whose
+/// only key is `effort`, a string, or empty (`{}`). Effort changes how many tokens a turn uses, which the door counts
+/// and `max_tokens` caps, not what a token costs; its level is not checked against a list, as the API checks it and a
+/// later level must not end runs. Another key, such as `format` or `task_budget`, could change what a run does or
+/// costs, and is refused.
+fn check_message_output_config(config: &Value) -> Result<(), String> {
+    let config = config.as_object().ok_or("a system message's \"output_config\" is not an object")?;
+    for (key, value) in config {
+        match (key.as_str(), value) {
+            ("effort", Value::String(_)) => {}
+            ("effort", _) => {
+                return Err("the \"effort\" of a system message's \"output_config\" is not a string".into());
+            }
+            _ => return Err(format!("the key {key:?} of a system message's \"output_config\" is not allowed")),
+        }
+    }
+    Ok(())
 }
 
 /// Content is text, or a list of blocks, each checked.

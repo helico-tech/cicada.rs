@@ -25,10 +25,10 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 ### Requirement: The door lets through only what the run may use
 
 The door SHALL answer a path other than messages, token counting, `/ready` and its MCP endpoint `/mcp` with 404, and
-SHALL refuse, on the two LLM endpoints, a model without a price, a top-level field, a message key, a beta, a content
-block type or a block key outside its lists, a tool of a server type its config does not allow, a server tool's blocks,
-an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and SHALL forward the body it
-checked.
+SHALL refuse, on the two LLM endpoints, a model without a price, a top-level field, a message key (a `system` message
+may also hold `output_config` with only a string `effort`), a beta, a content block type or a block key outside its
+lists, a tool of a server type its config does not allow, a server tool's blocks, an MCP server, a `source` that is not
+inline and a `file_id` in a block or its `source`, and SHALL forward the body it checked.
 
 #### Scenario: A server tool
 
@@ -52,8 +52,9 @@ checked.
 
 #### Scenario: A request as Claude Code sends it
 
-- **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message and a `tool_result`
-  holding `tool_reference` blocks, as the recording of the pinned Claude Code shows
+- **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message holding
+  `output_config` `{"effort": "medium"}` and a `tool_result` holding `tool_reference` blocks, as the recordings of the
+  pinned Claude Code show
 - **THEN** the door forwards it, with `user-agent` and `x-app` kept and the other extra headers dropped
 
 #### Scenario: A server tool's result sent back
@@ -73,8 +74,20 @@ checked.
 
 #### Scenario: A message with another key
 
-- **WHEN** a message holds a key other than `role` and `content`
+- **WHEN** a message holds a key other than `role`, `content` and a `system` message's `output_config`
 - **THEN** the door answers 403 naming the key, and sends nothing upstream
+
+#### Scenario: A system message's effort
+
+- **WHEN** a `system` message holds `output_config` `{"effort": "medium"}`, as Claude Code 2.1.346 sends on every
+  request, or an empty `output_config`
+- **THEN** the door forwards it
+
+#### Scenario: Another output_config on a message
+
+- **WHEN** a message's `output_config` holds a key other than `effort`, an `effort` that is not a string, or is not
+  an object, or a `user` or `assistant` message holds `output_config`
+- **THEN** the door answers 403 naming `output_config`, and sends nothing upstream
 
 #### Scenario: A compaction edit
 

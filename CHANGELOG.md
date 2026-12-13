@@ -7,6 +7,27 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.38.1 — 2026-12-13
+
+The door lets Claude Code's `system` messages through again: Claude Code 2.1.346 adds `output_config` with an
+`effort` to them on every request, which the door refused, so every real Claude Code run failed at its first request.
+
+### Fixed
+
+- `cicada-sandbox`: since 0.37.0 every Claude Code run through the door failed at its first request. Claude Code
+  2.1.346 sends `role: "system"` messages holding `output_config` (`{"effort": "medium"}`, the mid-conversation effort
+  change), and the door allowed only `role` and `content` on a message, so it answered 403 and Claude Code reported
+  `authentication_failed`. A `system` message may now hold `output_config` whose only key is `effort`, a string, or
+  that is empty (`{}`); the level is not checked against a list, as the API checks it. Effort changes how many tokens
+  a turn uses, which the door counts and `max_tokens` caps, not what a token costs. Any other `output_config` on a
+  message stays refused with the rule `message`, its 403 naming `output_config`: on a `user` or `assistant` message,
+  one that is not an object, one with another key (such as `format` or `task_budget`), or an `effort` that is not a
+  string. All 122 message requests of a recorded set of Claude Code runs now pass the door's check, against 9 before.
+  Covered by `a_request_as_claude_code_sends_it_passes_whole`,
+  `a_system_messages_effort_or_empty_output_config_passes` and
+  `another_output_config_on_a_message_is_refused_naming_it` (`tests/door.rs`). The door image's tag moves with the
+  release: point the catalog's `llm.image` at the new one.
+
 ## 0.38.0 — 2026-12-13
 
 An agent run that does not start no longer leaves its record, `/cicada/run.json`, in the output store for good. A run
