@@ -45,4 +45,8 @@ None.
 
 ## Status
 
-All proposed text; no protected file edited. Checks: see the change's report.
+All proposed text; no protected file edited. Checks: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+-- -D warnings` and `cargo clippy -p cicada-sandbox --all-targets --all-features -- -D warnings`; `cargo test -p
+cicada-sandbox --all-features` (all pass, `tests/door.rs` 59); `cargo doc -p cicada-sandbox --no-deps` with `-D
+warnings`; `openspec validate door-system-output-config --strict`; `cargo test -p cicada-examples --test skill` (18);
+E2E `AgentRunDockerTest` 12 passed. The replay of the recorded requests ran outside the repository.
