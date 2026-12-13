@@ -4,7 +4,8 @@ Version: none; this change touches no crate and is not released.
 
 ## What changed
 
-None: a recording, with no code, docs or contracts changed. No request reached the API (`recording.md`, finding 1).
+None: a recording, with no code, docs or contracts changed. Four real runs reached the API through the door and its
+count matched the bill (`recording.md`).
 
 ## 1. The example price of Claude Opus 5.5
 

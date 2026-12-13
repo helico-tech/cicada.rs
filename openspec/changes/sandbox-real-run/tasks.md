@@ -7,9 +7,9 @@ Normal lane, no version (`Crates: none`). Follow `design.md`. Never read, print,
   `claude-code` image, `FolderSecrets` on `~/.config/cicada`, `keySecret` `anthropic.key`, the prices from the live
   pricing page (dated), `PT5M`; its source as `recording-step.rs` in this folder. Verify: it builds; a `command` run
   through it completes (no API call).
-- [ ] 2. **Runs a and b.** Decision 3: Haiku, then Opus, the stop rule after each. Verify: each end and the door's
+- [x] 2. **Runs a and b.** Decision 3: Haiku, then Opus, the stop rule after each. Verify: each end and the door's
   `usage.json`, compared as decision 5 says.
-- [ ] 3. **Runs c and d.** Decision 3: the spent budget, then WebSearch. Verify: c's end; d's search, `pause_turn` and
+- [x] 3. **Runs c and d.** Decision 3: the spent budget, then WebSearch. Verify: c's end; d's search, `pause_turn` and
   the server tool's blocks, as decision 6 says.
 - [x] 4. **The key check.** Decision 2: `grep -rlF -f` exits 1 over every kept path, the SQLite file included.
 - [x] 5. **`recording.md` and finishing.** Decision 7: the method, the runs, the numbers, the total, the findings (each
