@@ -18,7 +18,7 @@ an unreleased patch version, or nothing is unreleased, this change opens or rena
   (`CICADA_UPDATE_CONTRACTS=true`), and the replays of a 0.37.0 main and cleanup journal through to `forget`. The tests
   that assert an exact journal and `the_run_and_its_container_have_their_contracts` change with it: a behaviour change.
   Verify: `cargo test -p cicada-agents --all-features`.
-- [ ] 5. **Changelog, handoff and finishing checks.** The version's section as the header says, a **BREAKING** note
+- [x] 5. **Changelog, handoff and finishing checks.** The version's section as the header says, a **BREAKING** note
   with the upgrade (record the agent snapshots again; nodes of 4 take the types over), `Fixed` entries;
   `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
   -- -D warnings`; `cargo test -p cicada-agents --all-features`; `cargo test -p cicada-examples`; `RUSTDOCFLAGS="-D

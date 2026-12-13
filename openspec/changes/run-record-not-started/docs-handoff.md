@@ -111,6 +111,9 @@ None.
 
 ## Status
 
-`cargo test -p cicada-agents --all-features` passes; the contract snapshots in `crates/cicada-agents/tests/contracts`
-are recorded at `AGENTS_VERSION` 4. All prose above is proposed text; nothing protected was edited, and no owner fix is
+`cargo test -p cicada-agents --all-features` (239 passed), `cargo test -p cicada-examples` (284 passed, the doctests,
+docs and skill tests included), `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents --no-deps`, `bash scripts/ci/feature-builds.sh`,
+`openspec validate run-record-not-started --strict` and the E2E class `AgentRunDockerTest` (12 passed) all pass; the
+contract snapshots in `crates/cicada-agents/tests/contracts` are recorded at `AGENTS_VERSION` 4. All prose above is proposed text; nothing protected was edited, and no owner fix is
 needed.
