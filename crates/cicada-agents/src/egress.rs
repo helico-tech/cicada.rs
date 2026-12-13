@@ -149,8 +149,8 @@ pub enum Mark {
 
 /// The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or
 /// `serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by
-/// value bring none: they are the author's own. A stored input brings `input <name>` to the `private` and `untrusted`
-/// marks of the run that made it, never to `exit`.
+/// value bring none: they are the author's own. The run that reads a stored input gains the part `input <name>` for
+/// each of the `private` and `untrusted` marks the record of the run that made the file holds, never for `exit`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

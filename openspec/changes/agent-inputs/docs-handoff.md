@@ -73,8 +73,9 @@ The substance:
   run then applies the trifecta rule again. So a run with a private mount that writes a file, and a second run with an
   open profile that reads it, is refused `trifecta` naming `input <name>`; marks pass along a chain, as each record
   holds what the run's own stored inputs brought.
-- **No owner.** Any author the policy lets in may name any run's outputs (ADR 0097's non-goal). A host that wants
-  more wraps the catalog, or keys its outputs so an author cannot guess them.
+- **No owner.** Any author the policy lets in may name any run's outputs (ADR 0097's non-goal). An author can name
+  only outputs whose key it was given (`RunEnd.outputs`, the prefix and a random id); a host that wants more refuses
+  in its policy.
 
 **Caveats.** A producer's files must still be in the store when the consumer starts: a file gone since the check
 (an `output_retention` past) or of another size ends the run `notStarted` (`container`), naming the file. Outputs of

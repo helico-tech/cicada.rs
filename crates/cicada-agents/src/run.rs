@@ -648,7 +648,7 @@ enum Checked {
 
 /// Where a run's check finds the stored inputs and keeps its record: the output store, the runs' prefix and the run's
 /// own outputs key.
-struct Outputs<'a> {
+struct StoredListing<'a> {
     store: &'a dyn OutputStore,
     prefix: &'a str,
     key: &'a str,
@@ -657,7 +657,7 @@ struct Outputs<'a> {
 impl Checked {
     /// The spec's own check; then its stored inputs' keys and files; then the policy's check and the run's own rules
     /// of what it resolved; then the stored inputs' size and marks; then the run's record, once it resolves.
-    async fn of(policy: &dyn RunPolicy, outputs: Outputs<'_>, spec: &RunSpec, author: &Author) -> Checked {
+    async fn of(policy: &dyn RunPolicy, outputs: StoredListing<'_>, spec: &RunSpec, author: &Author) -> Checked {
         if let Err(refusal) = spec.check() {
             return Checked::Refused { refusal };
         }
@@ -853,7 +853,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let (spec, author, key) = (request.spec.clone(), request.author.clone(), outputs.clone());
         let checked: Checked = step
             .run(CHECK, |_key| async move {
-                let outputs = Outputs { store: &*store, prefix: &prefix, key: &key };
+                let outputs = StoredListing { store: &*store, prefix: &prefix, key: &key };
                 Ok(Checked::of(&*policy, outputs, &spec, &author).await)
             })
             .await?;

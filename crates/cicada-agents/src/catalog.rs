@@ -218,10 +218,11 @@ impl std::error::Error for CatalogError {}
 /// refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0,
 /// `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`,
 /// `limits.output`); `inputBytes`, the most bytes of the spec's stored inputs, may be 0, which refuses any stored input
-/// (`limits.input`), and is 16 MiB in the default and the maximum when the config leaves it out. An author's maximum per limit is the largest of their groups' that set it, else the catalog's; a
-/// limit the spec does not set takes the lower of the default and that maximum. So a group with a lower maximum lowers
-/// it for its members: put guests in no other group that sets the limit. A host that keeps an image, a mount, an
-/// egress profile or a tool for some authors wraps the catalog in its own policy.
+/// (`limits.input`), and is 16 MiB in the default and the maximum when the config leaves it out. An author's maximum
+/// per limit is the largest of their groups' that set it, else the catalog's; a limit the spec does not set takes the
+/// lower of the default and that maximum. So a group with a lower maximum lowers it for its members: put guests in no
+/// other group that sets the limit. A host that keeps an image, a mount, an egress profile or a tool for some authors
+/// wraps the catalog in its own policy.
 ///
 /// The trifecta rule refuses a spec whose mounts, egress profile, tools and server tools together bring private data,
 /// untrusted content and a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`],
