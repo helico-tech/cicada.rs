@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.37.0 — unreleased
+## 0.37.0 — 2026-12-13
 
 Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
 having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. The network holds
