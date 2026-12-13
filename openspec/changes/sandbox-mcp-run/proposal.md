@@ -13,9 +13,10 @@ the node gives the door the servers, tools and credentials, and Claude Code is p
 - The runner adds the server `door` (over HTTP, with the run token) to Claude Code's MCP config, beside `cicada`.
 - The run's end reports the door's MCP usage (`DoorUsage.mcp`: calls and errors per tool), as `RunEnd.egress` does
   the egress (`sandbox-door-mcp`'s design review 1).
-- E2E: a fake remote MCP server; a listed tool works, a tool outside the run's list is refused.
-  The catalog takes only `https` URLs (or `http` to loopback), so the fake server needs TLS the door trusts, or the
-  test gives the door's image its CA (`sandbox-mcp-catalog`'s design review 1).
+- A recording of the pinned Claude Code's MCP client against a local listener, with no key.
+- E2E: the wiring, against a server at a `.invalid` host: the door lists no tool of it, a call of the listed tool is a
+  tool error, a tool outside the run's list is refused. A working call is the door's own tests' (`sandbox-door-mcp`),
+  as a fake server in Docker would need TLS the door trusts.
 
 ## Decided
 

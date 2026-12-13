@@ -20,3 +20,8 @@ credential as a secret file, never in its journal, and SHALL report in its end t
 
 - **WHEN** the door's usage counts two calls of `github/create_issue`, one a tool error
 - **THEN** the run's end holds two calls and one error for that tool
+
+#### Scenario: A server without a secret
+
+- **WHEN** the run's server has no secret in the catalog
+- **THEN** the door's config names it without a credential file, and the run reads no secret for it
