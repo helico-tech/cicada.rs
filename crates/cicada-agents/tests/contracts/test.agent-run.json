@@ -870,7 +870,7 @@
         "type": "object"
       },
       "RunEnd": {
-        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `notStarted` with `outputs` too, the key of the run's record (`/cicada/run.json`) for the host to delete: when the\n  container was not made (`container`), when the store could not answer the check (`outputsUnavailable`), and when\n  the store failed to remove the record of a run that ended before it asked for its container (`door` or `pool`);\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its\n  proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
+        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `notStarted` with `outputs` too, the key of the run's record (`/cicada/run.json`) for the host to delete: when the\n  container was not made (`container`), when the store could not answer the check (`outputsUnavailable`), and when\n  the store failed to remove the record of a run that ended before it asked for its container (`door` or `pool`);\n- every end of a run that asked for its door, after it did: `doorOutputs`, the output store's key of the door's\n  `/out`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its\n  proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
         "properties": {
           "changes": {
             "anyOf": [
@@ -888,6 +888,13 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "doorOutputs": {
+            "description": "The output store's key of the run's door's `/out`, `<prefix>door-<id>` beside `outputs`: its `usage.json` and\nwhat its container actor keeps of it, as its log; for a host that deletes a run's outputs by its end. Set on\nevery end of a run that asked for its door, after it did, `notStarted` (`container`) included; none for a run\nwithout a door or that ended before it asked for it. A run without an end, cancelled or failed for good, names\nneither key: the output retention of the containers removes both. After a `noEnd` end, or when the door's own\nend did not come within 2 minutes of its stop, the door's container actor may still write there: a host that\ndeletes the key at once can meet the door still writing.",
+            "type": [
+              "string",
               "null"
             ]
           },

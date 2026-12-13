@@ -4,7 +4,7 @@ Normal lane, **BREAKING** through the contract snapshot (design, decision 2). Ve
 `python3 scripts/status.py`'s `release:` line names (0.38.0 with `run-record-not-started`); add to its section. Follow
 `design.md`; the spec is `specs/agent-run`.
 
-- [ ] 1. **`doorOutputs` in the end.** Decisions 1 and 3: the field, its rustdoc (a run without an end, the race), set
+- [x] 1. **`doorOutputs` in the end.** Decisions 1 and 3: the field, its rustdoc (a run without an end, the race), set
   from the saved `setup` on every end after the `door` request. Verify: the five scenario tests; the contract snapshot
   recorded again (`CICADA_UPDATE_CONTRACTS=true`); `cargo test -p cicada-agents --all-features`.
 - [ ] 2. **The E2E reads the named key.** `AgentRunDockerTest` reads the door's `usage.json` from the end's

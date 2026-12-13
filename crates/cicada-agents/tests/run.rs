@@ -505,7 +505,7 @@ async fn an_image_under_runsc_runs_its_container_under_runsc() {
     assert!(message.contains("--overlay2=none"), "{message}");
 }
 
-/// Scenario: A completed command run.
+/// Scenarios: A completed command run; and A run without a door, whose end names no door's outputs.
 #[tokio::test(start_paused = true)]
 async fn a_completed_command_run_answers_its_result_and_removes_its_container() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -521,6 +521,7 @@ async fn a_completed_command_run_answers_its_result_and_removes_its_container() 
     assert_eq!((end.session.as_deref(), end.last_seq), (Some("s-1"), Some(12)));
     assert_eq!(end.usage.unwrap().output_tokens, 20);
     assert_eq!(end.outputs.as_deref(), Some(name.as_str()), "the output store's key");
+    assert_eq!(end.door_outputs, None, "A run without a door");
     assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
     assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
@@ -2142,8 +2143,8 @@ async fn a_cancelled_run_stops_and_removes_its_door_too() {
     assert_eq!(held(&test).await, (0, 0));
 }
 
-/// Scenario: The door after the agent, on `noEnd`. The agent's end never comes: the run stops the door, waits for its
-/// end, removes both and answers `noEnd`, also when the door ended by itself.
+/// Scenarios: The door after the agent, on `noEnd`; and No end in time. The agent's end never comes: the run stops the
+/// door, waits for its end, removes both and answers `noEnd`, also when the door ended by itself, naming the door's key.
 #[tokio::test(start_paused = true)]
 async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -2155,6 +2156,7 @@ async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     test.advance_time_by(secs(101 * 60)).await;
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "its own reason");
+    assert_eq!(end.door_outputs.as_deref(), Some(door_name.as_str()), "No end in time: the door's key");
     let ids = journal(&test, "r1").await;
     assert_eq!(&ids[ids.len() - 6..], ["end", "doorStop", "doorEnd", "doorRead", "remove", "doorRemove"]);
     assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
@@ -2278,8 +2280,8 @@ async fn door_read(test: &TestActors, key: &str) -> Value {
     state(test, key).await.result("doorRead").unwrap().unwrap()
 }
 
-/// Scenario: The door's usage in the end. The door's `/out` is kept in the output store under its name, and the run's
-/// end holds what its `usage.json` says.
+/// Scenarios: The door's usage in the end; and A run with a door. The door's `/out` is kept in the output store under
+/// its name, which the run's end names beside its own outputs, and the end holds what its `usage.json` says.
 #[tokio::test(start_paused = true)]
 async fn the_ends_llm_is_what_the_door_counted() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -2296,6 +2298,36 @@ async fn the_ends_llm_is_what_the_door_counted() {
     assert_eq!(door_read(&test, "r1").await["kind"], "read");
     assert!(store.read_file(&door_name, "/out/usage.json").await.unwrap().is_some(), "kept under the door's name");
     assert_eq!(serde_json::to_value(end.usage.unwrap()).unwrap()["outputTokens"], 20, "Claude Code's own stays");
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)), "A run with a door: both keys");
+}
+
+/// Scenario: Not started before the door. A Claude Code run whose permit pool refuses ends before it asks for its
+/// door, so its end names no door's outputs.
+#[tokio::test(start_paused = true)]
+async fn a_run_refused_by_its_pool_names_no_doors_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    pause_permits(&test).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)), "{end:?}");
+    assert_eq!((end.outputs, end.door_outputs), (None, None));
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: A container that was not made. A Claude Code run whose containers the runtime does not create ends
+/// `notStarted` (`container`) after it asked for its door, naming both keys.
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_container_was_not_made_names_its_doors_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)));
+    assert!(journal(&test, "r1").await.contains(&"door".to_owned()));
 }
 
 /// Scenario: The end reports egress. A door that opened a tunnel and refused two names gives the end its `egress`, and

@@ -582,7 +582,8 @@ impl<R: Runs> AgentRuns<R> {
 /// Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]): the tunnels
 /// and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when the usage says
 /// `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every
-/// other field kept but its `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network
+/// other field kept but its `reason`. Every end after the `door` request names the door's outputs key
+/// ([`RunEnd::door_outputs`]). Then `remove` removes the container and `doorRemove` the door; the run's network
 /// goes with the container of a run without a door, else with whichever of the two is removed last. The place and the
 /// permit are given back, and the run answers. It never retries.
 ///
@@ -1022,8 +1023,10 @@ impl<R: Runs> Flow for AgentRun<R> {
             target = target.pinned_to(node);
         }
         let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
-        // The door's container's name, also the key of its outputs.
+        // The door's container's name, also the key of its outputs, which every end from here on names when the run
+        // asked for its door: from the saved `setup`, so a replay names the same.
         let door_outputs = format!("{}door-{}", self.prefix, setup.container);
+        let named_door = door.is_some().then(|| door_outputs.clone());
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {
@@ -1033,9 +1036,12 @@ impl<R: Runs> Flow for AgentRun<R> {
                 Self::remove(step, &setup, door.is_some()).await?;
                 Self::give_back(step, &setup).await?;
                 let why = "the container's end did not come within the time limit plus 90 minutes";
-                return Ok(
-                    RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) }.with_door_counts(counts)
-                );
+                let end = RunEnd {
+                    outputs: Some(outputs),
+                    door_outputs: named_door,
+                    ..RunEnd::failed(EndReason::NoEnd, why)
+                };
+                return Ok(end.with_door_counts(counts));
             }
         };
         let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
@@ -1050,7 +1056,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(run_end.with_door(door_end.as_ref()).with_door_counts(counts))
+        Ok(RunEnd { door_outputs: named_door, ..run_end.with_door(door_end.as_ref()).with_door_counts(counts) })
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {

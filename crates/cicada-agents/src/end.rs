@@ -49,6 +49,8 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `notStarted` with `outputs` too, the key of the run's record (`/cicada/run.json`) for the host to delete: when the
 ///   container was not made (`container`), when the store could not answer the check (`outputsUnavailable`), and when
 ///   the store failed to remove the record of a run that ended before it asked for its container (`door` or `pool`);
+/// - every end of a run that asked for its door, after it did: `doorOutputs`, the output store's key of the door's
+///   `/out`;
 /// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
 ///   `changes`, from the runner's `end.json` once it matched the container's exit;
 /// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
@@ -96,6 +98,15 @@ pub struct RunEnd {
     /// holds the run's record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<String>,
+    /// The output store's key of the run's door's `/out`, `<prefix>door-<id>` beside `outputs`: its `usage.json` and
+    /// what its container actor keeps of it, as its log; for a host that deletes a run's outputs by its end. Set on
+    /// every end of a run that asked for its door, after it did, `notStarted` (`container`) included; none for a run
+    /// without a door or that ended before it asked for it. A run without an end, cancelled or failed for good, names
+    /// neither key: the output retention of the containers removes both. After a `noEnd` end, or when the door's own
+    /// end did not come within 2 minutes of its stop, the door's container actor may still write there: a host that
+    /// deletes the key at once can meet the door still writing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_outputs: Option<String>,
     /// The `seq` of the last event in `/out/transcript.jsonl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
@@ -253,6 +264,7 @@ impl RunEnd {
             session: None,
             model: None,
             outputs: None,
+            door_outputs: None,
             last_seq: None,
             changes: None,
             llm: None,
