@@ -2,7 +2,8 @@
 //! at its start (`AGENT_IMAGES`), and the fake `claude` of `e2e/images/fake-claude` (`FAKE_CLAUDE_IMAGE`): in the test
 //! process, a node on a SQLite file hosts `AgentRuns` and its doors with `DockerRuntime`, a `FolderOutputStore` and a
 //! folder of secrets, on real time, and each test starts one run: a command run, or a Claude Code run of the fake with
-//! its door on an egress network the test makes with the suite's label. An agent container and a door carry no label
+//! its door on an egress network the test makes with the suite's label, or a command run with a profile and its door
+//! there too. An agent container and a door carry no label
 //! of their own, so everything is named `cicada-rs-e2e-agent-*` (a door `cicada-rs-e2e-agent-door-*`), its run's
 //! network too: the hooks remove that, and the suite's teardown too.
 
@@ -47,6 +48,7 @@ pub fn class() -> Class {
                 step!(a_run_gives_back_its_changes_as_a_patch),
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
+                step!(a_command_runs_egress_goes_through_its_door),
                 step!(a_runs_tools_go_through_its_doors_mcp),
                 step!(the_apps_tools_go_through_its_doors_mcp),
                 step!(one_run_feeds_the_next),
@@ -590,6 +592,109 @@ const UNLISTED: &str = "unlisted.e2e.test";
 /// The fake `claude` asks for both and a third name through the proxy the runner gives it: the first passes, the second
 /// is refused `egressPrivate`, the third `egressHost`, and the run's end counts one tunnel and the two refused names.
 async fn a_runs_egress_passes_a_listed_host_only() {
+    start_egress_target();
+    let profile = json!({"e2e": {"marks": ["exit"], "hosts": [
+        {"host": PRIVATE_OK, "port": 8080, "private": true}, {"host": PUBLIC_ONLY, "port": 8080}
+    ]}});
+    let node = Node::with_config(json!({}), Some(llm_section()), json!({"egress": profile})).await;
+    let urls = [PRIVATE_OK, PUBLIC_ONLY, UNLISTED].map(|name| format!("http://{name}:8080/"));
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "egress": "e2e",
+        "prompt": format!("Fetch {}", urls.join(" "))});
+    let run = FlowRun::named("egress");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
+    let token = secret["token"].as_str().unwrap();
+    let env = read("/out/env.txt").await;
+    assert_proxies_at_the_door(&env, token);
+    let asked = read("/out/egress.txt").await;
+    let expected = format!("{} 200 200\n{} 403 000\n{} 403 000\n", urls[0], urls[1], urls[2]);
+    assert_eq!(asked, expected, "the listed private name passes, the others are refused; {end:?}");
+
+    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
+    let door_state = node.door_state(&run).await;
+    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {door_state}; {end:?}"));
+    assert_eq!((llm.refusals.get("egressPrivate"), llm.refusals.get("egressHost")), (Some(&1), Some(&1)), "{llm:?}");
+    let egress = end.egress.as_ref().unwrap_or_else(|| panic!("the door's egress: {door_read:?}; {door_state}"));
+    let refused: Vec<(&str, u64)> = egress.refused_hosts.iter().map(|(host, n)| (host.as_str(), *n)).collect();
+    assert_eq!((egress.tunnels, refused), (1, vec![(PUBLIC_ONLY, 1), (UNLISTED, 1)]));
+    no_container_left().await;
+    remove_egress_target();
+    node.stop().await;
+}
+
+/// Asserts that `env`, a program's environment, has the four proxy variables at the door with `token`, and
+/// `NO_PROXY` and `no_proxy` [`DIRECT`].
+fn assert_proxies_at_the_door(env: &str, token: &str) {
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        let line = format!("{name}=http://run:{token}@door:8080");
+        assert!(env.lines().any(|seen| seen == line), "{line} in {env}");
+    }
+    assert!(
+        ["NO_PROXY", "no_proxy"].iter().all(|name| env.lines().any(|line| line == format!("{name}={DIRECT}"))),
+        "{env}"
+    );
+}
+
+/// Scenario: A command run with a profile, on Docker (sandbox-door-command). A `command` run of `sh` in the fake's
+/// image, with the profile listing [`PRIVATE_OK`] alone, gets a door without the LLM: the runner gives the program the
+/// proxy variables at the door with the run token and none of the LLM's, and `curl` through them reaches the egress
+/// test's server under that name while [`UNLISTED`] is refused. The end counts one tunnel, the refused name, and an
+/// `llm` without requests, and names the door's outputs; the program's environment holds no part of the test's key.
+async fn a_command_runs_egress_goes_through_its_door() {
+    start_egress_target();
+    let profile = json!({"e2e": {"marks": ["exit"], "hosts": [{"host": PRIVATE_OK, "port": 8080, "private": true}]}});
+    let node = Node::with_config(json!({}), Some(llm_section()), json!({"egress": profile})).await;
+    let urls = [PRIVATE_OK, UNLISTED].map(|name| format!("http://{name}:8080/"));
+    let script = format!(
+        "env > /out/env.txt; for url in {}; do printf '%s %s\\n' \"$url\" \"$(curl -s -p -o /dev/null --max-time 20 \
+         -w '%{{http_connect}} %{{http_code}}' \"$url\")\" >> /out/egress.txt; done",
+        urls.join(" ")
+    );
+    let extra = json!({"egress": "e2e"});
+    let run = node.run_with("command-egress", "fake-claude", &["sh", "-c", &script], None, extra).await;
+
+    let end = node.end(&run).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
+    let outputs = end.outputs.as_deref().unwrap();
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
+    assert_eq!(secret.as_object().unwrap().len(), 1, "the token only: {secret}");
+    let token = secret["token"].as_str().unwrap();
+    let env = read("/out/env.txt").await;
+    assert_proxies_at_the_door(&env, token);
+    assert!(!env.lines().any(|line| line.starts_with("ANTHROPIC_BASE_URL=")), "none of the LLM's: {env}");
+    assert!(!env.contains(&format!("ANTHROPIC_API_KEY={token}")), "{env}");
+    assert!(!env.contains(TEST_KEY), "{env}");
+    let asked = read("/out/egress.txt").await;
+    assert_eq!(asked, format!("{} 200 200\n{} 403 000\n", urls[0], urls[1]), "{end:?}");
+
+    let door_state = node.door_state(&run).await;
+    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_state}; {end:?}"));
+    assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
+    assert_eq!((llm.refusals.get("egressHost"), llm.cost_nano_usd), (Some(&1), 0), "{llm:?}");
+    let egress = end.egress.as_ref().unwrap_or_else(|| panic!("the door's egress: {door_state}"));
+    let refused: Vec<(&str, u64)> = egress.refused_hosts.iter().map(|(host, n)| (host.as_str(), *n)).collect();
+    assert_eq!((egress.tunnels, refused), (1, vec![(UNLISTED, 1)]));
+    assert!(end.door_outputs.is_some(), "{end:?}");
+    no_container_left().await;
+    remove_egress_target();
+    node.stop().await;
+}
+
+/// Makes the egress network anew and starts the egress test's server on it, answering `ok` on port 8080 under
+/// [`PRIVATE_OK`] and [`PUBLIC_ONLY`].
+fn start_egress_target() {
     let label = format!("{}={}", CONTAINER_LABEL.0, CONTAINER_LABEL.1);
     create_egress_network();
     let serve = "require('http').createServer((request, response) => response.end('ok')).listen(8080)";
@@ -614,51 +719,14 @@ async fn a_runs_egress_passes_a_listed_host_only() {
         serve,
     ]);
     assert!(started.ok(), "{}", started.text);
-    let profile = json!({"e2e": {"marks": ["exit"], "hosts": [
-        {"host": PRIVATE_OK, "port": 8080, "private": true}, {"host": PUBLIC_ONLY, "port": 8080}
-    ]}});
-    let node = Node::with_config(json!({}), Some(llm_section()), json!({"egress": profile})).await;
-    let urls = [PRIVATE_OK, PUBLIC_ONLY, UNLISTED].map(|name| format!("http://{name}:8080/"));
-    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "egress": "e2e",
-        "prompt": format!("Fetch {}", urls.join(" "))});
-    let run = FlowRun::named("egress");
-    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+}
 
-    let end = node.end(&run).await;
-    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
-    let read = async |path: &str| {
-        let file = node.outputs.read_file(outputs, path).await.unwrap();
-        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
-    };
-    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
-    let token = secret["token"].as_str().unwrap();
-    let env = read("/out/env.txt").await;
-    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
-        let line = format!("{name}=http://run:{token}@door:8080");
-        assert!(env.lines().any(|seen| seen == line), "{line} in {env}");
-    }
-    assert!(
-        ["NO_PROXY", "no_proxy"].iter().all(|name| env.lines().any(|line| line == format!("{name}={DIRECT}"))),
-        "{env}"
-    );
-    let asked = read("/out/egress.txt").await;
-    let expected = format!("{} 200 200\n{} 403 000\n{} 403 000\n", urls[0], urls[1], urls[2]);
-    assert_eq!(asked, expected, "the listed private name passes, the others are refused; {end:?}");
-
-    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
-    let door_state = node.door_state(&run).await;
-    let llm = end.llm.as_ref().unwrap_or_else(|| panic!("the door's usage: {door_read:?}; {door_state}; {end:?}"));
-    assert_eq!((llm.refusals.get("egressPrivate"), llm.refusals.get("egressHost")), (Some(&1), Some(&1)), "{llm:?}");
-    let egress = end.egress.as_ref().unwrap_or_else(|| panic!("the door's egress: {door_read:?}; {door_state}"));
-    let refused: Vec<(&str, u64)> = egress.refused_hosts.iter().map(|(host, n)| (host.as_str(), *n)).collect();
-    assert_eq!((egress.tunnels, refused), (1, vec![(PUBLIC_ONLY, 1), (UNLISTED, 1)]));
-    no_container_left().await;
+/// Removes the egress test's server and the egress network.
+fn remove_egress_target() {
     let removed = docker_blocking(&["rm", "-f", EGRESS_TARGET]);
     assert!(removed.ok(), "{}", removed.text);
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
-    node.stop().await;
 }
 
 /// The value of the MCP server's secret in the node's secret folder, which the folder holds with whitespace at both ends.
