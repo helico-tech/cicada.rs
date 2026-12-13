@@ -1,6 +1,7 @@
 //! `cicada-sandbox`: the agent sandbox's binary (ADR 0097). `run` runs one agent program inside its container; `mcp`
-//! is the MCP server of its built-in tools, which Claude Code starts; `door` is the run's route to the LLM and its
-//! egress hosts, in the door container, or, for a door without the LLM part, to its egress hosts only.
+//! is the MCP server of its built-in tools, which Claude Code starts; `door` is the run's route to the LLM, in the door
+//! container, or, for a door without the LLM part, the `CONNECT` proxy for its egress hosts and `/mcp` from
+//! `door.json`'s `mcp`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -50,7 +51,8 @@ enum Commands {
     /// cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be written, 6 when it cannot start otherwise.
     #[cfg(feature = "door")]
     Door {
-        /// The door's inputs: door.json, the key file of its LLM part, if it has one, and its servers' credential files.
+        /// The door's inputs: door.json, the key file of its LLM part, if it has one, and its servers' credential
+        /// files.
         #[arg(long = "in", value_name = "DIR", default_value = "/in")]
         input: PathBuf,
         /// Where the door's results go.
@@ -102,8 +104,9 @@ fn run(folders: cicada_sandbox::runner::Folders) -> ExitCode {
     ExitCode::from(u8::try_from(end.outcome.exit_code()).unwrap_or(6))
 }
 
-/// Reads the door's config and its key when it has the LLM part, binds every address of its `--listen` and writes its empty usage, each failure
-/// exit 2 before it is ready; then serves until SIGTERM, and exits 0, or 1 when its last usage cannot be written.
+/// Reads the door's config and its key when it has the LLM part, binds every address of its `--listen` and writes its
+/// empty usage, each failure exit 2 before it is ready; then serves until SIGTERM, and exits 0, or 1 when its last
+/// usage cannot be written.
 #[cfg(feature = "door")]
 fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCode {
     let door = match cicada_sandbox::door::Door::open(input) {
