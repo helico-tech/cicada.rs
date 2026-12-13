@@ -48,8 +48,10 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// limits' [`input_bytes`](Limits::input_bytes), the container request's [`stored`](ContainerRequest::stored) and the
 /// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable); 4 since 0.38.0, which added the run's step `forget`
 /// and [`RunEnd::door_outputs`]: a node whose code has no `forget`, and would refuse a journal that holds it, stops
-/// claiming the three types.
-pub const AGENTS_VERSION: u32 = 4;
+/// claiming the three types; 5 since 0.39.0, which gives a `command` run with an egress profile a door without the
+/// LLM part, the door's request's [`without_llm`](DoorRequest::without_llm): a node whose code gives a `command` run
+/// no door, and would not replay one that has it, stops claiming the three types.
+pub const AGENTS_VERSION: u32 = 5;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -562,7 +564,12 @@ impl<R: Runs> AgentRuns<R> {
 /// ([`AgentRuns::with_secrets`]), without keeping them, and saves a random run token; without a store, without a
 /// secret, with one that is empty once trimmed of whitespace, or on the store's error the run answers `notStarted`
 /// (`door`), naming the secret and the error, before any pool is asked, and so it does, naming their size, when the
-/// door's files would be over 1 MiB, each counted in whole 4 KiB pages. A run set up before 0.37.0 has no door.
+/// door's files would be over 1 MiB, each counted in whole 4 KiB pages. A run set up before 0.37.0 has no door. A
+/// `command` run with an egress profile has a door too, without the LLM part ([`DoorRequest::without_llm`]): the
+/// section gives it only its image, egress network and limits, `secret` reads no key secret and saves only the token,
+/// and the door serves only its proxy, which the program reaches by the proxy variables the runner sets; its end has
+/// [`RunEnd::egress`], [`RunEnd::door_outputs`] and an [`RunEnd::llm`] without requests, and cannot be
+/// `budgetExceeded`.
 ///
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`), after the
 /// permit's release when the place is not granted. For a run with a door, `door` creates and starts it as the run's
@@ -820,11 +827,14 @@ impl<R: Runs> AgentRun<R> {
         Container::named(setup.container.clone())
     }
 
-    /// The LLM section of a run that has a door: one set up with doors, of a `claudeCode` spec, with a section.
-    fn door_llm(setup: &Setup, spec: &RunSpec, resolved: &Resolved) -> Option<ResolvedLlm> {
-        match (setup.door, &spec.harness) {
-            (true, HarnessSpec::ClaudeCode { .. }) => resolved.llm.clone(),
-            _ => None,
+    /// The LLM section of a run that has a door, and whether its door has no LLM part: one set up with doors, with a
+    /// section, of a `claudeCode` spec, or of a `command` spec with an egress profile, whose door has no LLM part.
+    fn door_llm(setup: &Setup, spec: &RunSpec, resolved: &Resolved) -> Option<(ResolvedLlm, bool)> {
+        let llm = resolved.llm.clone().filter(|_| setup.door)?;
+        match (&spec.harness, &resolved.egress) {
+            (HarnessSpec::ClaudeCode { .. }, _) => Some((llm, false)),
+            (HarnessSpec::Command { .. }, Some(_)) => Some((llm, true)),
+            (HarnessSpec::Command { .. }, None) => None,
         }
     }
 
@@ -967,8 +977,9 @@ impl<R: Runs> Flow for AgentRun<R> {
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         // From the saved check, so every replay gives the door the same hosts and servers; its token comes next.
         let run_name = step.address().name();
-        let mut door_request = Self::door_llm(&setup, &request.spec, &resolved).map(|llm| {
+        let mut door_request = Self::door_llm(&setup, &request.spec, &resolved).map(|(llm, without_llm)| {
             let mut door = DoorRequest::new(network.clone(), String::new(), llm, resolved.limits.time);
+            door.without_llm = without_llm;
             door.egress = resolved.egress.as_ref().map(|egress| egress.hosts.clone()).unwrap_or_default();
             door.mcp.clone_from(&resolved.tools);
             // The app's tools at the route of this run, beside the remote servers.

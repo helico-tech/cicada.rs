@@ -793,7 +793,7 @@
                 "type": "null"
               }
             ],
-            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with\n[`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model."
+            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`). A `command` spec with an egress profile needs one too, for\nits door's image, egress network and limits only (`egress.door`, `llm.invalid`): its door has no LLM. Dropped\nby the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`]. None in a run checked\nbefore 0.37.0, whose run file names the spec's model."
           },
           "marks": {
             "$ref": "#/$defs/Marks",
@@ -1055,7 +1055,7 @@
             "description": "The Git commit to check out from one of the mounts."
           },
           "egress": {
-            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists. None for no host.",
+            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists, through the run's door. None for no host. A `command` run with one gets a door without the LLM, which\nneeds the policy's LLM section for its settings.",
             "type": [
               "string",
               "null"
@@ -1119,7 +1119,7 @@
             "type": "object"
           },
           "tools": {
-            "description": "The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;\na tool given twice is used once. Only a `claudeCode` run has a door to reach them through.",
+            "description": "The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;\na tool given twice is used once. Only a `claudeCode` run's door serves them.",
             "items": {
               "type": "string"
             },
@@ -1336,5 +1336,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 5
+  "version": 6
 }

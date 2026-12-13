@@ -206,6 +206,10 @@
           "token": {
             "description": "The run token the agent sends as its key.",
             "type": "string"
+          },
+          "withoutLlm": {
+            "description": "Whether the door has no LLM part, as a `command` run's: its `door.json` has no upstream, key, budget or prices,\nand it reads no key secret; only `llm`'s image, egress network and door limits are used. False by default, and\nfor a request saved before 0.39.0.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -810,5 +814,5 @@
     "type": "object"
   },
   "type": "test.agent-run.door",
-  "version": 5
+  "version": 6
 }

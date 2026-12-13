@@ -2406,6 +2406,64 @@ async fn the_ends_egress_is_what_the_doors_proxy_did() {
     assert!(!serde_json::to_value(&end).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
 }
 
+/// Scenarios: A command run's door, A command run with a profile, and A command run's file names the door. A `command`
+/// run with a profile starts its door before its agent with the profile's hosts and no LLM part, reading no key
+/// secret (here the store holds none); its agent's run file names the door and the token; its end has `egress`, the
+/// door's outputs and an `llm` without requests.
+#[tokio::test(start_paused = true)]
+async fn a_command_run_with_a_profile_gets_a_door_without_the_llm() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { secrets: Some(Keys::Empty), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "web"}))).await;
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "door", "start", "end"]);
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    let token = token(&test, "r1").await;
+    let secret: Value = state(&test, "r1").await.result("secret").unwrap().unwrap();
+    assert_eq!(secret, json!({"token": token}), "the token only");
+
+    let spec = created(&fake, &door_name);
+    assert_eq!(spec.image, "registry.example.com/agents/door:1", "the section's image");
+    let mut on_run = NetworkAttachment::new(format!("{name}-net"));
+    on_run.aliases.push("door".into());
+    assert_eq!(spec.network, Networking::Attach(vec![on_run, NetworkAttachment::new("agents-egress")]));
+    let files = fake.secret_files(&door_name);
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["/in/door.json"], "no key");
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    assert_eq!(door_json, json!({"format": 1, "token": token, "egress": web_hosts()}), "no LLM part");
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert!(state.request.without_llm);
+    assert_eq!(run_file(&fake).door, Some(DoorAccess::new("http://door:8080", &token)));
+    assert!(!states_json(&test, "r1").await.contains(KEY));
+
+    let usage = json!({"format": 1, "requests": {}, "refusals": {"egressHost": 1}, "models": {}, "costNanoUsd": 0,
+        "budgetExceeded": false, "egress": {"tunnels": 2, "refusedHosts": {"elsewhere.example.com": 1}}});
+    door_writes(&test, &fake, "r1", usage.to_string()).await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    let egress = serde_json::to_value(end.egress.unwrap()).unwrap();
+    assert_eq!(egress, json!({"tunnels": 2, "refusedHosts": {"elsewhere.example.com": 1}}));
+    let llm = end.llm.unwrap();
+    assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
+    assert_eq!((llm.refusals["egressHost"], llm.cost_nano_usd, llm.budget_exceeded), (1, 0, false));
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)));
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A door's request saved by an older node, without `withoutLlm`, reads as a door with the LLM part; a request
+/// with the LLM part writes no such field.
+#[test]
+fn a_door_request_without_the_field_has_the_llm_part() {
+    let llm = catalog().resolve(&claude_code(json!({})), &author()).unwrap().llm.unwrap();
+    let request = DoorRequest::new(RunNetwork::new("agent-1-net", "test.agent-run/r1"), "token", llm, secs(60));
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!(written.get("withoutLlm"), None, "{written}");
+    let read: DoorRequest = serde_json::from_value(written).unwrap();
+    assert!(!read.without_llm);
+    assert_eq!(read, request);
+}
+
 /// Scenario: The end reports the calls. A door that counted two calls of `github/create_issue`, one an error, gives
 /// the end its `mcp`, and its refusal by rule stays in `llm`; a usage without `mcp` gives none.
 #[tokio::test(start_paused = true)]
@@ -2602,12 +2660,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 4);
-    assert_eq!((flow.version(), job.version(), door.version()), (5, 5, 5));
+    assert_eq!(AGENTS_VERSION, 5);
+    assert_eq!((flow.version(), job.version(), door.version()), (6, 6, 6));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (6, 6, 6));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (7, 7, 7));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }
