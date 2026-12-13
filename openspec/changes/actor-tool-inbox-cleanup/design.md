@@ -8,11 +8,11 @@ Two notes of `sandbox-actor-tool`'s code review 1, in `ActorTools::call` and `Ac
 1. **The inbox's setup runs on a task of its own.** `call` spawns one task (`tokio::spawn`, with a clone of the
    `ActorSystem`) that creates the inbox, sends it `expire` delayed by the limit plus ten minutes, and deletes it when
    that send is refused, as today; `call` awaits the task's handle. A dropped request (axum drops the handler's future
-   when the door's connection closes) no longer stops the task between the create and the send. A node that stops
-   ends the task with its runtime, and a crash between the create and the send still leaves an inbox for good: that
-   gap stays, named in the rustdoc (round 1, note 2 and Q1, decided in the loop). A task that panics or is cancelled
-   answers `the tool <tool> could not create its inbox; see the node's log`, with the cause logged (note 5). Only the setup
-   is spawned: the send to the target and the wait stay on the request, so a dropped call sends nothing more and stops
+   when the door's connection closes) no longer stops the task between the create and the send. A node that stops ends
+   the task with its runtime, and a crash between the create and the send still leaves an inbox for good: that gap
+   stays, named in the rustdoc (round 1, note 2 and Q1, decided in the loop). A task that panics or is cancelled answers
+   `the tool <tool> could not create its inbox; see the node's log`, with the cause logged (note 5). Only the setup is
+   spawned: the send to the target and the wait stay on the request, so a dropped call sends nothing more and stops
    reading; its inbox ends at its expiry. Not taken: spawning the whole call, which would send to the target and read
    the inbox for up to 110 seconds for nobody; sending `expire` before the create, which a send to an absent actor
    refuses; an inbox that schedules its own end in a first turn, which needs a message to have a turn at all.
