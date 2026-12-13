@@ -12,8 +12,8 @@ the most blocking): its `command` runs need named hosts, OSV-Scanner's `api.osv.
 
 - The door's LLM part becomes optional in `DoorFile`: a door with egress only serves the proxy.
 - A `command` run with a profile gets a door with its hosts, and no key or budget.
-- `egress.harness` and `tool.harness` (`sandbox-mcp-catalog`) go away: a `command` run with tools gets them
-  through its door too.
+- `egress.harness` goes away; `tool.harness` stays, as no host asked for tools in a `command` run (design, decision
+  3).
 
 ## Order
 
@@ -21,4 +21,5 @@ After `sandbox-real-run`. Factory asked for it on 2026-12-13, so it no longer wa
 
 ## Impact
 
-Crates: cicada-agents, cicada-sandbox, cicada-e2e.
+Crates: cicada-agents, cicada-sandbox, cicada-e2e. **BREAKING** through the agent contract snapshots (`AGENTS_VERSION`
+5).
