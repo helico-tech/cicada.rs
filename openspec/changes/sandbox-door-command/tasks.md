@@ -15,7 +15,7 @@ version `python3 scripts/status.py`'s `release:` line names, or 0.39.0 when noth
   only; its end with `egress`, `llm` and `doorOutputs`. Verify: the scenarios of `specs/agent-run`.
 - [x] 4. **The version.** Decision 5: `AGENTS_VERSION` 5 with its rustdoc; the agent contract snapshots recorded again
   (`CICADA_UPDATE_CONTRACTS=true`). Verify: `cargo test -p cicada-agents --all-features`.
-- [ ] 5. **E2E, changelog, handoff and finishing checks.** A `command` run with a profile in `AgentRunDockerTest`
+- [x] 5. **E2E, changelog, handoff and finishing checks.** A `command` run with a profile in `AgentRunDockerTest`
   reaches the egress test's server through the door, and a host outside the profile is refused; the changelog entries
   and the upgrade note; `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy
   --workspace --all-targets -- -D warnings`; `cargo test -p cicada-agents --all-features`; `cargo test -p

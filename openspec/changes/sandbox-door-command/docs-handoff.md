@@ -135,7 +135,7 @@ once"; "runs the run's door (a Claude Code run's, or a `command` run's with an e
 ## 8. The upgrade note
 
 **Where.** `docs/how-to/upgrading.md`, a new `Upgrade to 0.39.0` above `Upgrade to 0.38.0`; and in `Upgrade to
-0.37.0`, the list of rules that names `egress.harness` (about line 370) may get "(gone in 0.39.0)".
+0.37.0`, the list of rules that names `egress.harness` (about line 378) may get "(gone in 0.39.0)".
 
 **Text.**
 - Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`): `AGENTS_VERSION` is 5, so the agent run,
@@ -159,5 +159,6 @@ None.
 Ran: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p cicada-agents
 --all-features`, `cargo test -p cicada-sandbox --all-features`, `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents
 -p cicada-sandbox --no-deps`, `openspec validate sandbox-door-command --strict`, and `cargo test -p cicada-examples
---doc`, `--test docs` and `--test skill`; results in the builder's report. All prose above is proposed text; none of it
-is written yet.
+--doc`, `--test docs` and `--test skill` (after the rebase onto main at `ecb74655`), `cargo test --workspace`, and the
+E2E class `AgentRunDockerTest` (13 passed, the new step included); all pass. All prose above is proposed text; none of
+it is written yet.
