@@ -587,7 +587,10 @@ impl<R: Runs> AgentRuns<R> {
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's
-/// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
+/// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit. A run
+/// that had not asked for its agent container, cancelled or whose main code failed for good, then removes its record as
+/// the cleanup's last step, `forget`; a failed remove is logged as below, and the cleanup still ends well. A run that
+/// asked for it leaves the record with the container's outputs.
 ///
 /// **No record of a run that does not start.** A run that ends `notStarted` (`door` or `pool`) before it asks for its
 /// container removes its outputs key, which holds only its record, as the last step of that path: `forget`, whose
@@ -1088,6 +1091,15 @@ impl<R: Runs> Flow for AgentRun<R> {
             }
         }
         cleanup.give_back(PLACE).await?;
-        cleanup.give_back(PERMIT).await
+        cleanup.give_back(PERMIT).await?;
+        // A run that never asked for its agent container leaves no record. A failed remove is logged and the cleanup
+        // still ends well: a cancelled run has no end to name the key in.
+        if start.is_none()
+            && let Some(setup) = cleanup.main_result::<Setup>(SETUP)?
+        {
+            let outputs = format!("{}{}", self.prefix, setup.container);
+            let _left = Self::forget(cleanup, &self.outputs, &outputs).await?;
+        }
+        Ok(())
     }
 }

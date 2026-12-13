@@ -1137,6 +1137,87 @@ async fn a_cancelled_run_stops_its_container_and_gives_the_pools_back_after_its_
     assert!(fake.calls().iter().any(|call| matches!(call, Call::Stop { name: stopped, .. } if *stopped == name)));
     assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing, "removed");
     assert_eq!(held(&test).await, (0, 0));
+    // Scenario: A run that started. The record goes with the container's outputs.
+    assert!(record(&store, &name).await.is_some(), "the record stays");
+    assert!(!cleanup_journal(&test, "r1").await.contains(&"forget".to_owned()));
+}
+
+/// The ids of the cleanup journal of the run `key`.
+async fn cleanup_journal(test: &TestActors, key: &str) -> Vec<String> {
+    state(test, key).await.cleanup.iter().map(|entry| entry.id().to_owned()).collect()
+}
+
+/// Makes the permit pool a paused one with a queue, in which every request waits.
+async fn hold_permits(test: &TestActors) {
+    test.system().delete_actor(&permits().address().unwrap()).await.unwrap();
+    test.create(&permits(), &PermitsState::new(0, 10).unwrap()).await;
+}
+
+/// Scenario: Cancelled while it waits for a permit. The cleanup gives the pools back, then removes the record.
+#[tokio::test(start_paused = true)]
+async fn a_run_cancelled_while_it_waits_for_its_permit_removes_its_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+    assert!(record(&store, &name).await.is_some(), "written by the check");
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+
+    let cancelled = state(&test, "r1").await;
+    assert_eq!((cancelled.status, cancelled.output), (FlowStatus::Cancelled, None));
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    let waiting: PermitsState = test.state(&permits()).await;
+    assert!(waiting.waiting.is_empty() && waiting.holders.is_empty());
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: The store cannot remove it on a cancel. The run still ends cancelled, and the node logs the store's
+/// error with the run's address.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_whose_store_cannot_remove_the_record_still_ends_cancelled() {
+    let (log, _guard) = logging();
+    let (fake, watched) = (FakeRuntime::new(), Watched { remove_down: true, ..Watched::default() });
+    let host = Host { pooled: true, store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) };
+    let test = host.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"));
+    let name = name(&test, "r1").await;
+    assert!(record(&watched.store, &name).await.is_some(), "the record stays");
+    let line = log.forget_line();
+    assert!(line.contains("WARN") && line.contains("test.agent-run/r1") && line.contains(&name), "{line}");
+    assert!(line.contains("the store cannot remove"), "{line}");
+}
+
+/// Scenario: Failed for good before its container. A saved setup whose placement need is empty fails the main code for
+/// good at the take of its place; its cleanup removes the record.
+#[tokio::test(start_paused = true)]
+async fn a_run_failed_for_good_before_its_container_removes_its_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = spec(json!({}));
+    let resolved = catalog().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let name = format!("{PREFIX}{container}");
+    store.put_file(&name, &CopyFile::new(RECORD, r#"{"format": 1, "marks": {}}"#)).await.unwrap();
+    let journal = [
+        ("setup", json!({"container": container, "placement": {"pool": "dockers"}, "needs": [""]})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+    ];
+    create_with(&test, "r1", spec, &journal).await;
+
+    let failed = state(&test, "r1").await;
+    assert_eq!(failed.status, FlowStatus::Failed, "{failed:?}");
+    assert_eq!(cleanup_journal(&test, "r1").await, ["forget"]);
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    assert_eq!(creates(&fake), 0);
 }
 
 /// Scenario: A cancel whose container never ends.
@@ -1960,6 +2041,9 @@ async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     assert!(!fake.calls().iter().any(|call| matches!(call, Call::Create(spec) if spec.name == name)), "no agent");
     assert!(!test.exists(&container(&test, "r1").await).await);
     assert_eq!(held(&test).await, (0, 0));
+    // Scenario: Cancelled between its door and its container.
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"), "last");
 }
 
 /// Scenario: The door after the agent, on cancel. A run cancelled while both run stops both, waits for both ends,

@@ -11,7 +11,7 @@ an unreleased patch version, or nothing is unreleased, this change opens or rena
 - [x] 2. **Ends that name their key.** Decisions 1a and 5: `outputs` on the `container` end inside `decide`, and on
   the `outputsUnavailable` end. Verify: the container-not-made and store-cannot-answer tests; `end.rs`'s
   `the_containers_end_decides_first` changed to the new `outputs`.
-- [ ] 3. **`forget` in the cleanup.** Decision 3: last in `on_cancel` when `setup` is saved and no `start`, a failure
+- [x] 3. **`forget` in the cleanup.** Decision 3: last in `on_cancel` when `setup` is saved and no `start`, a failure
   logged and the cleanup ending well. Verify: the cancel tests (waiting for a permit, between door and start, after the
   start, a failed remove) and the run failed for good before its container.
 - [ ] 4. **`AGENTS_VERSION` 4.** Decision 4: the constant, its rustdoc, the contract snapshots recorded again
