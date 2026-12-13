@@ -172,6 +172,33 @@ after the door's request, so that a host that deletes a run's outputs by its end
 - **WHEN** a run with a door ends `notStarted` with the reason `container`
 - **THEN** its end's `doorOutputs` names the door's key
 
+### Requirement: The agent gets the door, not the key
+
+A run with a door, `claudeCode` or `command`, SHALL write the door's URL `http://door:8080` and the run token its
+`secret` step saved into the agent's run file, and SHALL put no part of the real key in the agent's request,
+environment or files.
+
+#### Scenario: The run file names the door
+
+- **WHEN** a `claudeCode` run with a door starts its agent, and when its flow runs again
+- **THEN** the agent's `/in/run.json` names `http://door:8080` and the same token each time
+
+#### Scenario: Through the door with the token
+
+- **WHEN** the agent asks the door with the run token for a path the door refuses, and with another token
+- **THEN** the door answers `404` to the first and `401` to the second, and the agent has no key of its own
+
+#### Scenario: A command run's file names the door
+
+- **WHEN** a `command` run with an egress profile starts its agent
+- **THEN** the agent's `/in/run.json` names `http://door:8080` and the run token, and no part of the key is in its
+  request, environment or files
+
+#### Scenario: A request saved before the upgrade
+
+- **WHEN** an agent's request saved without a door token is replayed
+- **THEN** its run file names no door, and Claude Code starts as before
+
 ## REMOVED Requirements
 
 ### Requirement: The agent types' version is 4
