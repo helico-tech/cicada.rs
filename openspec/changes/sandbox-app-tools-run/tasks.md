@@ -15,7 +15,10 @@ specs are `specs/agent-spec`, `specs/agent-run` and `specs/sandbox-door`. Builds
   secret's name checked when built; verify both. Then decision 3 in `AgentRunDockerTest`. Verify: `CICADA_E2E=1 cargo
   test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker: `app__echo` listed and answered, a
   tool outside the list `-32602`, the end's count under `app/echo`.
-- [ ] 4. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the
+- [ ] 4. **`sandbox-mcp-run`'s loose ends.** Decision 5 (a) in the door and the route, (b) and (c) in the `secret`
+  step. Verify: `server/discover` with `MCP-Protocol-Version: 2025-11-25` answered `-32601` by both; an empty secret
+  and inputs over `IN_BYTES` by their pages ending `notStarted` (`door`) before the pools.
+- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the
   contract snapshots recorded again (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the
   tool refuses). `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate

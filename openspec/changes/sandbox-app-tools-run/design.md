@@ -38,15 +38,26 @@ one.
    logs an error for a bad one, as it does without `with_secrets`; the `404` for a key the run type refuses says so,
    not "names no run" (`tools.rs`).
 
+5. **Three loose ends of `sandbox-mcp-run`** (its code review 1, notes 1 to 3). (a) The door's `/mcp` and the route
+   (`sandbox-app-tools`) answer a request whose `MCP-Protocol-Version` they do not speak by its method, as if the
+   header were absent, not with `400`: the pinned Claude Code asks `2025-11-25` and sends `server/discover` first,
+   which then gets `-32601`, and its fallback no longer rests on a `400` a later version may not take. (b) The run's
+   bound on the door's inputs, `IN_BYTES`, counts each file as at least 4 KiB, a page of the door's in-memory input
+   folder, so inputs that pass the `secret` step also fit at create. (c) A secret, the LLM key's or a server's, that
+   is empty after the trim ends the run `notStarted` (`door`) naming it in the `secret` step, not later at the door's
+   start.
+
 ## Tests
 
 `cicada-agents`: a catalog's `app` section reads from TOML, with `http`; one without a secret or tools, or with a bad
 URL, fails to load; `app/<tool>` resolves into `Resolved.app` with its marks counted; an unlisted app tool and a catalog
 without the section are `tool.unknown`; the run's check takes an `http` URL in `Resolved.app` and refuses a bad one
 (`tool.invalid`); the door's inputs hold the server `app` at the run's path, from a URL with and without a trailing `/`.
-The route logs an unusable secret once for many requests within a minute, and a bad secret name when built.
-`cicada-sandbox`: a door file with `app` over `http` to a non-loopback host parses, another server over it does not. E2E
-as decision 3.
+The route logs an unusable secret once for many requests within a minute, and a bad secret name when built. The `secret`
+step ends `notStarted` for an empty secret and for inputs over `IN_BYTES` by their pages; the route answers
+`server/discover` with a version it does not speak by `-32601`. `cicada-sandbox`: a door file with `app` over `http` to
+a non-loopback host parses, another server over it does not; the door answers a request with a version it does not speak
+by its method. E2E as decision 3.
 
 ## Breakage
 
