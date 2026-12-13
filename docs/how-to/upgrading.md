@@ -281,6 +281,14 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.38.1
+
+Version 0.38.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The
+door lets a `system` message's effort through ([what passes to the LLM](../guide/agents.md#what-passes-to-the-llm)).
+Point the catalog's `llm.image` at the door image of 0.38.1: with an older door every Claude Code run fails at its
+first request (`authentication_failed`), as Claude Code sends that effort on every request, and the catalog has no
+other way around it. Nothing else changes.
+
 ## Upgrade to 0.38.0
 
 Version 0.38.0 has no migration, and the guarantees do not change. An agent run that does not start no longer leaves

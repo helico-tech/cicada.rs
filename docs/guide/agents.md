@@ -177,7 +177,7 @@ spec without one is refused with `llm.missing`. Its fields:
 - `serverTools`: the API's [server tools](#server-tools) a spec may ask for.
 
 Amounts are USD numbers of at most 6 decimal places; more fail the catalog. In Rust they are whole micro-dollars
-(`ModelPrices.input` is 5,000,000 for $5). `Catalog::new` checks the section as the door checks its `door.json`, so a
+(`ModelPrices.input` is 4,000,000 for $4). `Catalog::new` checks the section as the door checks its `door.json`, so a
 catalog that loads gives doors that start; it does not check that the egress network exists, as the node does not
 reach Docker then. A `max` under `default` fails the catalog (`llm.budget`).
 
@@ -186,7 +186,7 @@ model than the main one) and `model`, the spec's or the `defaultModel`; its run 
 refuses a model it does not price with `llm.model`, and a spec's budget of 0, over `max`, or over `default` without
 `max`, with `llm.budget`. A `command` spec gets no section. A host's own policy builds the section with
 `ResolvedLlm::new(&llm_config, model, budget)`, which applies the same rules; the run checks it again in its saved
-`check` step (`llm.invalid`) and drops a `command` spec's. The catalog from the rustdoc example of `LlmConfig`:
+`check` step (`llm.invalid`) and drops a `command` spec's. A catalog like the rustdoc example of `LlmConfig`:
 
 ```toml
 [llm]
@@ -204,11 +204,11 @@ betas = [
 budget = { default = 20 }
 doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
 [llm.models.claude-opus-5-5]
-input = 5
-output = 25
-cacheWrite5m = 6.25
-cacheWrite1h = 10
-cacheRead = 0.5
+input = 4
+output = 20
+cacheWrite5m = 5
+cacheWrite1h = 8
+cacheRead = 0.2
 serverToolRequest = 0.01
 contextTokens = 1000000
 [llm.models.claude-haiku-5-5]
@@ -223,13 +223,13 @@ contextTokens = 1000000
 ```
 
 - The betas are the ten the pinned Claude Code sends, and the models those it picks: the spec's or the default, and
-  `claude-haiku-5-5` for a subagent. The prices are what the recorded Claude Code reported; check them against the
+  `claude-haiku-5-5` for a subagent. The prices are from Anthropic's price page on 2026-12-13; check them against the
   current price list before you use them.
 - Give each model its highest price tier, long context included, so the door's count is not lower than the bill.
 - Name models by their full IDs (`claude-opus-5-5`), never an alias such as `opus`: the door refuses an alias, and
   the catalog refuses a spec's alias with `llm.model`.
 - Every request of the pinned Claude Code asks `max_tokens` 128,000. An answer cut short counts that as output and,
-  when it saw no input counters, the model's whole context as 1-hour cache writes: about $13 a cut on
+  when it saw no input counters, the model's whole context as 1-hour cache writes: $10.56 a cut on
   `claude-opus-5-5` above. Leave room for that in the budget ([the budget](#the-budget)).
 - The budget is one cap for the whole catalog, not one per group of authors as the limits are. A host that wants one
   per group wraps `Catalog` in its own policy.
@@ -754,7 +754,9 @@ escaped and cut to 64 characters, so a request cannot write lines into the log.
   top-level field outside the ones Claude Code sends (so `mcp_servers` and `container` are refused), a model without a
   price, a `/v1/messages` request without a positive integer `max_tokens`, a compaction edit of
   `context_management`, a tool whose `type` is neither absent, `custom`, nor starts with a prefix of `serverTools`, a
-  message key other than `role` and `content` or a role other than `user`, `assistant` and `system`, and a content
+  message key other than `role` and `content` (a `system` message may also hold `output_config` with only a string
+  `effort`, as Claude Code sends to change the effort mid-conversation; any other `output_config` on a message is
+  refused naming it) or a role other than `user`, `assistant` and `system`, and a content
   block, at any depth, whose type or keys the door does not allow. So every server tool's own block, a `url` or `file`
   source and a `file_id` are refused. A tool's schema and a `tool_use`'s `input` may hold any field.
 - The body sent on is the one checked, encoded again: a key given twice reaches the upstream once, with the value
@@ -779,8 +781,8 @@ rounded up to whole nano-dollars.
   `message_start` (so each mid-stream `overloaded_error`, which Claude Code may retry), or an answer still under way 5
   seconds after the door's stop. A cut counts the request's `max_tokens` as output (at most the model's
   `contextTokens`) and the last input counters it saw, or, when none came, the model's `contextTokens` as 1-hour cache
-  writes. With a context of a million tokens and a `max_tokens` of 128,000, at $10 per million 1-hour cache-write tokens
-  and $25 per million output tokens, a cut costs $10 + $3.20 = $13.20; network errors alone can end a small budget.
+  writes. With a context of a million tokens and a `max_tokens` of 128,000, at $8 per million 1-hour cache-write tokens
+  and $20 per million output tokens, a cut costs $8 + $2.56 = $10.56; network errors alone can end a small budget.
 - **Places**: at most 8 requests under way at once, token counting included; more wait for a place. Each exchange holds
   its place until its answer is read to its end and counted, so a client that hangs up neither escapes the count nor
   frees a place.
@@ -788,7 +790,7 @@ rounded up to whole nano-dollars.
   way at its last input) is compared with the budget. Once it reaches it, the request is refused with `403`
   `permission_error` "the run's budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true.
   The budget never cuts an answer under way, so the cost can pass it by the output of each answer in flight: at worst 8
-  cuts' cost ($105.60 at the rates above), more with server tools.
+  cuts' cost ($84.48 at the rates above), more with server tools.
 - **An upper bound**: while the run uses no server tool, the count is not lower than the bill. With server tools it is
   an estimate that can be low: a server-tool loop's `iterations` may run on another model and are priced at the
   request's.
@@ -1259,15 +1261,15 @@ images together at each release: a door older than the node's config refuses a `
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.38.0 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.38.0
+docker build --target sandbox -t cicada-sandbox:0.38.1 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.38.1
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.38.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.38.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it, and builds the run's changes, ignoring the image's git config.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
