@@ -43,7 +43,9 @@ counts them. The catalog also names MCP servers, each with its URL, the secret t
 tools a run may use, every tool with the marks the host must give it; a Claude Code spec asks for tools as
 `<server>/<tool>` with its new `tools`, and the trifecta rule counts each one's marks. An app can offer its agents
 tools of its own: a host implements the new `ToolProvider` and merges `AgentRuns::tools_router`, which serves them as
-MCP over HTTP to each run's door, behind a secret of the host's.
+MCP over HTTP to each run's door, behind a secret of the host's. The ready-made `ActorTools` is such a provider whose
+tools are actors: each call is a message to the actor the host names, and its reply, within the tool's time limit, is
+the answer.
 The door also serves MCP at `/mcp` behind the run token for the remote MCP servers its config's new `mcp` lists: it
 lists only the run's tools of each, as `<server>__<tool>` with the server's own definition, and sends each call to its
 server with the server's credential, which the agent never sees. A Claude Code run now uses its tools: the node reads
@@ -483,6 +485,24 @@ budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetE
   `host.docker.internal` (Docker Desktop and OrbStack); the catalog's app section names `echo`, and the fake `claude`
   sees only `app__echo`, gets its answer with the run's address, and `-32602` for `app__other`, which never reaches the
   app; the end counts the call under `app/echo`.
+- `cicada-agents`: `ActorTools` (ADR 0097's `ActorTool`), the ready-made `ToolProvider` whose tools are answered by
+  actors. `ActorTools::new(system).tool(def, limit, closure)` adds a tool: the closure gets the `ToolCall` and a
+  `ReplyRoute<ToolReply>`, and gives the target, any `ActorRef`, with its message, or a `ToolError` the agent gets as
+  it is; `.tool` refuses a limit under 1 second or over 110 seconds, below the door's 120 per call, and a name added
+  twice. Per call it creates an inbox of the new ready-made type `cicada.tool-inbox` (`ToolInbox`, `ToolInboxActor`,
+  `ToolInboxMsg`, `ToolInboxState`; hosted with `.host(ActorTools::inbox())`) at a random key, sends it `expire`
+  delayed by the limit and ten minutes, sends the target its message, and reads the inbox every 200 ms: a
+  `ToolReply::Result` (`{"type": "result", "value": …}`) is the tool's value, a `ToolReply::Error`
+  (`{"type": "error", "message": "…"}`) a tool error with its text, and no reply within the limit the tool error "no
+  answer came within 30 seconds". The inbox keeps the first reply, ignores later ones and stops itself at `expire`; a
+  reply after that fails the replying turn, so a target that may reply late replies from a turn of its own. An inbox
+  whose `expire` cannot be sent is deleted. A failing create or send is a tool error naming the step; the cause is
+  logged, never answered. The inbox's contract is `docs/reference/contracts/cicada.tool-inbox.json`, checked for drift
+  by `the_inbox_contract_matches_its_reference`. Covered by `tests/actor_tools.rs` and the rustdoc example of
+  `ActorTools`.
+- `e2e`: the step `the_apps_tools_go_through_its_doors_mcp` serves an `ActorTools` whose `echo`, `lookup` and `other`
+  go to a desk actor: `echo`'s answer is unchanged, and `lookup`'s error reply reaches the agent as a tool error
+  (`no such order`); the end counts both calls under `app/echo` and `app/lookup`.
 
 ## 0.36.3 — 2026-12-12
 
