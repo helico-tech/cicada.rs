@@ -2,9 +2,11 @@
 
 ### Requirement: A run that does not start leaves no record
 
-A run that ends `notStarted` after its check wrote its record, or is cancelled before it asked for its agent container,
-SHALL remove the record from the output store in a step after its last one; when the store fails to remove it, a
-`notStarted` end SHALL name the outputs' key in `outputs`, and the failure SHALL be logged.
+A run that ends `notStarted` after its check wrote its record, or whose cleanup runs (a cancel, or its main code
+failing for good) before it asked for its agent container, SHALL remove the record from the output store as the last
+step of that path and of its cleanup; when the store fails to remove it, a `notStarted` end SHALL name the outputs' key
+in `outputs`, and the failure SHALL be logged. The agent types' version SHALL rise, so that nodes without the step stop
+claiming their runs.
 
 #### Scenario: A pool that does not grant
 
@@ -49,3 +51,9 @@ SHALL remove the record from the output store in a step after its last one; when
 
 - **WHEN** a run is cancelled after it asked for its agent container
 - **THEN** its cleanup leaves the record, which goes with the container's outputs as today
+
+#### Scenario: A rolling upgrade
+
+- **WHEN** nodes of the previous version and of this one run together
+- **THEN** the agent run, container and door types' version is one higher, and only the nodes of this version claim
+  their turns once one has registered

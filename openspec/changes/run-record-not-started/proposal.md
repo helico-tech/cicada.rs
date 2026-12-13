@@ -10,6 +10,9 @@ remove it, and `RunEnd::not_started` gives no `outputs` key, so the host cannot 
 
 ## What Changes
 
+- **BREAKING** for hosts' agent contract snapshots: `AGENTS_VERSION` rises to 4, as a step is added (design,
+  decision 4).
+
 - A run that ends `notStarted` after its record was written removes it, or names its outputs key in its end so the
   host's retention finds it.
 

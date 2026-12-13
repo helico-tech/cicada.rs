@@ -12,6 +12,9 @@ with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with netw
 - A `command` run with a profile gets a door with its hosts, and no key or budget.
 - `egress.harness` and `tool.harness` (`sandbox-mcp-catalog`) go away: a `command` run with tools gets them
   through its door too.
+- A door's outputs (`{prefix}door-<id>`) are never named by `RunEnd::outputs`, so a host that deletes by `outputs`
+  without `output_retention` keeps them for good (from `run-record-not-started`'s design review 2, note 5): name them
+  in the end, or remove them with the door.
 
 ## Order
 
