@@ -27,7 +27,8 @@ stop itself after the limit and ten minutes.
 #### Scenario: A late reply
 
 - **WHEN** the target replies after the limit passed, or replies a second time
-- **THEN** the reply lands in the inbox, which ignores it and stops itself at its expiry
+- **THEN** the call's answer does not change: a second reply is ignored, a late reply that is the inbox's first is
+  kept in its state but not read, as the call has ended, and the inbox stops itself at its expiry
 
 #### Scenario: A reply after the expiry
 

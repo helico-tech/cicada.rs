@@ -24,9 +24,9 @@ Nothing changes for a host that does not use it.
   message to shop.order-desk/desk; see the node's log`; the cause (the runtime's or store's text) is only logged. An
   inbox whose `expire` cannot be sent is deleted, logged, and the call answers `the tool lookup could not start its
   call; see the node's log`.
-- **The inbox's life.** It keeps the first reply and ignores later ones (a second reply, or a reply after the limit
-  that the call no longer reads), and stops itself at `expire`. A reply after that is a send to an absent actor, which
-  fails the replying turn.
+- **The inbox's life.** It keeps the first reply and ignores later ones, and stops itself at `expire`. A reply after
+  the limit does not change the call's answer: when it is the inbox's first it is kept in its state, but nothing reads
+  it, as the call has ended. A reply after `expire` is a send to an absent actor, which fails the replying turn.
 - **Twice.** An agent that asks again after a limit sends a second message with a second inbox.
 
 Proven by `crates/cicada-agents/tests/actor_tools.rs` (`a_reply_is_the_tools_value`,
@@ -104,8 +104,9 @@ None.
 
 ## Status
 
-Base: `main` at `a83dbfea`. Ran, all passing: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
-warnings`; `cargo test --workspace` (5255 passed, 0 failed; PostgreSQL tests skipped, `CICADA_PG_URL` unset);
+Base: `main` at `bbf66653`, onto which the change loop rebased the branch; the checks below ran on the earlier base
+`a83dbfea`. Ran, all passing: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
+`cargo test --workspace` (5255 passed, 0 failed; PostgreSQL tests skipped, `CICADA_PG_URL` unset);
 `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents --no-deps`; `bash scripts/ci/feature-builds.sh`; `openspec
 validate sandbox-actor-tool --strict`; `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e`
 (12 passed, 0 failed, on the second run; the first run failed the known door-start flake in

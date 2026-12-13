@@ -15,7 +15,7 @@ from `sandbox-app-tools` on 2026-12-13, which brings `ToolProvider` and the node
 
 In `design.md`, in the change loop (2026-12-13): the host's closure builds the target's message with a reply route to
 a short-lived inbox actor of the call's own, which the route's handler reads until the limit; the inbox stops itself
-after the limit and a minute; a call that arrives twice is two messages, which the target keeps safe to repeat.
+after the limit and ten minutes; a call that arrives twice is two messages, which the target keeps safe to repeat.
 
 ## Order
 
