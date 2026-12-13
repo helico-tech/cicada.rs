@@ -38,7 +38,7 @@ as a projection's filters are constant.
 
 ## Order
 
-After `flow-ended-at`. The last change of the line.
+After `flow-ended-at`. Before `transcript-failed-detail`.
 
 ## Impact
 

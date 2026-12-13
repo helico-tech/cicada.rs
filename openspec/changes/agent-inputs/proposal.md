@@ -21,21 +21,13 @@ step (`design.md`). Waits for `sandbox-egress-catalog`'s marks.
 
 - Repositories: they come in as mounts (`agent-run`).
 
-## Findings to take
-
-From the build of `sandbox-changes` (2026-12-12): it raised `AGENTS_VERSION` from 1 to 2 for 0.36.3; if this change
-lands in the same unreleased version, it does not raise it again.
-
-From the code review of `agent-transcript-route` (2026-12-12): its `failed` event carries the raw `TranscriptError`
-text, which can hold the actors' store's error text, and `cicada-agents` logs it nowhere; `cicada-axum` logs store
-errors and sends a generic detail (`crates/cicada-axum/src/problem.rs`). Send a generic message and log the real one.
-
 ## Order
 
 After `sandbox-actor-tool`. Before `flow-ended-at`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-containers.
+Crates: cicada-agents, cicada-containers, cicada-e2e.
 
-A new field in the run spec's contract; `AGENTS_VERSION` rises. ADR 0104.
+A new field in the run spec's contract; `AGENTS_VERSION` stays at the unreleased 0.37.0's 3, and rises only if 0.37.0
+is released before this lands. ADR 0104.

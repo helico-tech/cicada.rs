@@ -35,10 +35,26 @@ of the run that made it, which the trifecta rule judges with the run's own.
 #### Scenario: The store cannot answer
 
 - **WHEN** the output store fails while the run checks its stored inputs or writes its record
-- **THEN** the run ends `notStarted` with the reason `inputUnavailable`
+- **THEN** the run ends `notStarted` with the reason `outputsUnavailable`
 
 #### Scenario: The producer's marks
 
 - **WHEN** a run with a mount marked `private` writes `/out/result.json`, and a second run whose profile is marked
   `untrusted` and `exit` names it as a stored input
-- **THEN** the second run is refused with `trifecta`, naming the stored input's `private` part
+- **THEN** the second run is refused with `trifecta`, naming the part `input <name>` of the stored input
+
+#### Scenario: A record it cannot read
+
+- **WHEN** a stored input names a key whose `/cicada/run.json` is over 64 KiB, does not parse, or has another format
+- **THEN** the run is refused with `input.outputs`
+
+#### Scenario: Marks along a chain
+
+- **WHEN** a first run with a mount marked `private` writes a file, a second run names it as the stored input `a`
+  and writes a file, and a third run names that as the stored input `b`
+- **THEN** the third run's `private` mark holds the part `input b`, and the second run's record its own and `input a`
+
+#### Scenario: No way out passes along
+
+- **WHEN** a run whose profile is marked `exit` writes a file and a second run names it as a stored input
+- **THEN** the second run gets no `exit` part from it
