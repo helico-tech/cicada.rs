@@ -12,8 +12,9 @@ its runs onto the agent run now.
 
 - The door lets a `system` message's `output_config` through when it holds only `effort`, a string; any other
   `output_config` on a message stays refused.
-- The door's check runs over every request body the first recording kept, outside the repository, so any other shape
-  Claude Code sends and the door refuses is found now.
+- The door's check runs over every request body the first recording kept, outside the repository, so any other
+  request shape it saw that the door refuses is found before landing; shapes only a real answer brings are left to
+  `sandbox-real-run`.
 
 ## Lane
 

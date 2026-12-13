@@ -17,6 +17,9 @@ default (`medium` on Claude Opus 5.5, as the recording of `sandbox-door` saw in 
   version's `--help`), or a level the API refuses for the run's model left to the API's answer.
 - Whether the policy limits it (a maximum level per catalog), or the budget alone bounds what a higher level costs.
 - The version: a new spec field changes the run's contract snapshot (`AGENTS_VERSION`).
+- The door forwards a request's top-level `output_config` unchecked (`FIELDS` in `door/rules.rs`), though a key in it
+  could change what a run costs or does; check it as `door-system-output-config` checks a `system` message's
+  (`door-system-output-config`'s design review, note 4).
 
 ## Order
 

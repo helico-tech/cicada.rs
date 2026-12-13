@@ -30,8 +30,9 @@ inline and a `file_id` in a block or its `source`, and SHALL forward the body it
 
 #### Scenario: A request as Claude Code sends it
 
-- **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message and a `tool_result`
-  holding `tool_reference` blocks, as the recording of the pinned Claude Code shows
+- **WHEN** a request has the headers, the listed betas, the fields, a `role: "system"` message holding
+  `output_config` `{"effort": "medium"}` and a `tool_result` holding `tool_reference` blocks, as the recordings of the
+  pinned Claude Code show
 - **THEN** the door forwards it, with `user-agent` and `x-app` kept and the other extra headers dropped
 
 #### Scenario: A server tool's result sent back
@@ -51,20 +52,20 @@ inline and a `file_id` in a block or its `source`, and SHALL forward the body it
 
 #### Scenario: A message with another key
 
-- **WHEN** a message holds a key other than `role` and `content`
+- **WHEN** a message holds a key other than `role`, `content` and a `system` message's `output_config`
 - **THEN** the door answers 403 naming the key, and sends nothing upstream
 
 #### Scenario: A system message's effort
 
 - **WHEN** a `system` message holds `output_config` `{"effort": "medium"}`, as Claude Code 2.1.346 sends on every
-  request
+  request, or an empty `output_config`
 - **THEN** the door forwards it
 
 #### Scenario: Another output_config on a message
 
 - **WHEN** a message's `output_config` holds a key other than `effort`, an `effort` that is not a string, or is not
   an object, or a `user` or `assistant` message holds `output_config`
-- **THEN** the door answers 403 naming the message key, and sends nothing upstream
+- **THEN** the door answers 403 naming `output_config`, and sends nothing upstream
 
 #### Scenario: A compaction edit
 
