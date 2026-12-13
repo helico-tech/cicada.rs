@@ -1470,5 +1470,5 @@
     "type": "object"
   },
   "type": "test.agent-run",
-  "version": 6
+  "version": 7
 }

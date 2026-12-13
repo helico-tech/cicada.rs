@@ -53,8 +53,11 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// [`effort`](HarnessSpec::ClaudeCode::effort) and the LLM section's [`key_kind`](crate::ResolvedLlm::key_kind): a node
 /// whose code gives a `command` run no door, and would not replay one that has it, cannot read a spec with `effort`,
 /// and would read a resolved run with `keyKind` but drop the kind, so that its door sent a subscription's token as
-/// `x-api-key` and got 401, stops claiming the three types, which keeps such runs off it.
-pub const AGENTS_VERSION: u32 = 5;
+/// `x-api-key` and got 401, stops claiming the three types, which keeps such runs off it; 6 since 0.40.0, which adds a
+/// model's step past a prompt size, [`ModelPrices::above`](crate::ModelPrices::above), to the resolved run's prices: a
+/// node whose code refuses a resolved run with it, as its `ModelPrices` refuses a field it does not know, stops
+/// claiming the three types, so that such a run's claim does not fail on it.
+pub const AGENTS_VERSION: u32 = 6;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -539,9 +542,10 @@ impl<R: Runs> AgentRuns<R> {
 /// (`llm.missing`), as is a `claudeCode` spec, or a `command` spec with a profile, whose section fails
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
 /// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
-/// takes its settings from it (`egress.door`); then a spec of either harness whose MCP servers
+/// takes its settings from it (`egress.door`); then a `claudeCode` spec whose MCP servers
 /// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
-/// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`). A refusal answers
+/// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`), while a `command` spec
+/// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers
 /// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
 /// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
 /// model.
@@ -726,7 +730,7 @@ impl Checked {
         };
         let mut resolved = match policy.check(spec, author).await {
             Ok(resolved) => match Checked::llm(spec, resolved) {
-                Checked::Resolved { resolved, .. } => match Checked::tools(resolved) {
+                Checked::Resolved { resolved, .. } => match Checked::tools(spec, resolved) {
                     Checked::Resolved { resolved, .. } => resolved,
                     other => return other,
                 },
@@ -747,10 +751,16 @@ impl Checked {
         Checked::Resolved { resolved, stored }
     }
 
-    /// The run's own rule of the policy's MCP servers and app tools, whatever the harness: each server passes the
-    /// catalog's rules, the reserved name `app` included, and is given once, and the app's tools pass the app section's
-    /// (`tool.invalid`), as the door would refuse its config otherwise.
-    fn tools(resolved: Box<Resolved>) -> Checked {
+    /// The run's own rule of the policy's MCP servers and app tools: a `command` spec has both dropped, unchecked, so
+    /// its door serves no tools and its `secret` step reads no tool's secret, the marks kept; for a `claudeCode` spec
+    /// each server passes the catalog's rules, the reserved name `app` included, and is given once, and the app's
+    /// tools pass the app section's (`tool.invalid`), as the door would refuse its config otherwise.
+    fn tools(spec: &RunSpec, mut resolved: Box<Resolved>) -> Checked {
+        if matches!(spec.harness, HarnessSpec::Command { .. }) {
+            resolved.tools.clear();
+            resolved.app = None;
+            return Checked::Resolved { resolved, stored: Vec::new() };
+        }
         let mut names = std::collections::BTreeSet::new();
         for server in &resolved.tools {
             let why = match server.check() {

@@ -453,17 +453,21 @@ fn create_egress_network() {
     assert!(created.ok(), "{}", created.text);
 }
 
-/// The catalog's LLM section of the door test: the suite's door image, one model, and the key in `anthropic-key`.
+/// The catalog's LLM section of the door test: the suite's door image, two models at Anthropic's prices of
+/// 2026-12-13, Claude Haiku 5.5 with its step past 100,000 tokens of prompt, and the key in `anthropic-key`.
 fn llm_section() -> Value {
-    let price = json!({"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
+    let opus = json!({"input": 4, "output": 20, "cacheWrite5m": 5, "cacheWrite1h": 8, "cacheRead": 0.2,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000});
+    let haiku = json!({"input": 0.1, "output": 0.5, "cacheWrite5m": 0.125, "cacheWrite1h": 0.2, "cacheRead": 0.01,
+        "serverToolRequest": 0.01, "contextTokens": 1_000_000, "above": {"tokens": 100_000, "input": 0.5,
+        "output": 2.5, "cacheWrite5m": 0.625, "cacheWrite1h": 1, "cacheRead": 0.05}});
     let door = AGENT_IMAGES.iter().find(|(target, _)| *target == "door").unwrap().1;
     json!({
         "image": {"reference": door, "pull": "never"},
         "upstream": "https://api.anthropic.com",
         "keySecret": "anthropic-key",
         "egressNetwork": EGRESS,
-        "models": {"claude-opus-5-5": price},
+        "models": {"claude-opus-5-5": opus, "claude-haiku-5-5": haiku},
         "defaultModel": "claude-opus-5-5",
         "budget": {"default": 1}
     })

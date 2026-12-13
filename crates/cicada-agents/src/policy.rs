@@ -185,13 +185,15 @@ pub struct Resolved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<ResolvedEgress>,
     /// The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.
-    /// The run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.
+    /// A `claudeCode` run checks them again by the catalog's rules (`tool.invalid`); a `command` run drops them,
+    /// unchecked. Empty when the spec asks none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ResolvedServer>,
     /// The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,
-    /// with the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks
-    /// it again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,
-    /// and the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none.
+    /// with the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. A `claudeCode`
+    /// run checks it again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or
+    /// fragment, a secret, and the tools by the catalog's rules; its door gets it at the run's own path. A `command`
+    /// run drops it, unchecked. None when the spec asks none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<ResolvedServer>,
     /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets

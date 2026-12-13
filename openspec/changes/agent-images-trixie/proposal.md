@@ -20,7 +20,7 @@ no run of Factory's can check out (Factory, 2026-12-13).
 
 ## Order
 
-After `door-subscription-token`.
+After `door-without-llm-tools` (moved to the end until the owner answers F3; back to the front on a yes).
 
 ## Impact
 

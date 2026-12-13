@@ -13,11 +13,10 @@ the same cost. A host that reads the counts sees less than the run used; the doo
 - The parser takes the counts of the whole run when Claude Code's result gives them (its per-model usage), and the
   result's `usage` otherwise, so the counts and the cost cover the same requests.
 
-## To decide
+## Decided
 
-- The source: the result's per-model usage summed, or the door's usage written beside it and the parser's counts left
-  as Claude Code's main loop (named so).
-- Whether the transcript names the models of a run's side requests.
+- The sum of the result's per-model usage, checked against the recording first; no models in the transcript: design,
+  decisions 1 to 3.
 
 ## Order
 

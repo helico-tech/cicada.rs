@@ -127,7 +127,8 @@ impl Harness for ClaudeCode {
 /// - Each `tool_result` block of a `user` line gives `toolResult` with the tool use id as item, and each text block a
 ///   `message` with role `user`.
 /// - A text or thinking delta of a `stream_event` gives `delta`, with the message id of its `message_start` as item.
-/// - `result` gives `usage`, the run's totals with its cost, and its subtype is the end's reason.
+/// - `result` gives `usage`, the run's totals with its cost, and its subtype is the end's reason. The counts are the
+///   sum over its `modelUsage`, which covers the side requests too, or its `usage` when that has no model.
 /// - `parent_tool_use_id` becomes `parent`. A line of another type gives no event; a line that is not JSON gives
 ///   `progress` of `out`. An empty line gives nothing.
 ///
@@ -220,13 +221,28 @@ impl ClaudeCodeParser {
     }
 
     fn result(&mut self, result: &serde_json::Map<String, Value>) -> Draft {
-        let tokens = |name: &str| result.get("usage").and_then(|usage| usage.get(name)).and_then(Value::as_u64);
-        let usage = Usage {
-            input_tokens: tokens("input_tokens").unwrap_or(0),
-            output_tokens: tokens("output_tokens").unwrap_or(0),
-            cache_read_tokens: tokens("cache_read_input_tokens").unwrap_or(0),
-            cache_write_tokens: tokens("cache_creation_input_tokens").unwrap_or(0),
-            cost_usd: result.get("total_cost_usd").and_then(Value::as_f64),
+        let cost_usd = result.get("total_cost_usd").and_then(Value::as_f64);
+        let usage = match result.get("modelUsage") {
+            Some(Value::Object(models)) if !models.is_empty() => {
+                let sum = |name: &str| models.values().filter_map(|model| model.get(name)?.as_u64()).sum();
+                Usage {
+                    input_tokens: sum("inputTokens"),
+                    output_tokens: sum("outputTokens"),
+                    cache_read_tokens: sum("cacheReadInputTokens"),
+                    cache_write_tokens: sum("cacheCreationInputTokens"),
+                    cost_usd,
+                }
+            }
+            _ => {
+                let tokens = |name: &str| result.get("usage").and_then(|usage| usage.get(name)).and_then(Value::as_u64);
+                Usage {
+                    input_tokens: tokens("input_tokens").unwrap_or(0),
+                    output_tokens: tokens("output_tokens").unwrap_or(0),
+                    cache_read_tokens: tokens("cache_read_input_tokens").unwrap_or(0),
+                    cache_write_tokens: tokens("cache_creation_input_tokens").unwrap_or(0),
+                    cost_usd,
+                }
+            }
         };
         self.usage = Some(usage.clone());
         self.reason = text(result.get("subtype"));
@@ -416,6 +432,75 @@ mod tests {
         assert_eq!(end.reason.as_deref(), Some("error_max_turns"));
         assert_eq!(end.usage, Some(usage));
         assert_eq!(end.exit_code, Some(1));
+    }
+
+    /// The `usage` event of `result`, which must equal the end's usage.
+    fn result_usage(result: Value) -> Usage {
+        let mut parser = ClaudeCodeParser::new();
+        let drafts = one(&mut parser, result);
+        let [Draft { body: EventBody::Usage(usage), .. }] = drafts.as_slice() else { panic!("{drafts:?}") };
+        assert_eq!(parser.end(Some(0)).usage.as_ref(), Some(usage));
+        usage.clone()
+    }
+
+    /// The main loop's `usage` of the WebSearch run of `sandbox-real-run`.
+    fn main_loop() -> Value {
+        json!({"input_tokens": 13693, "output_tokens": 443, "cache_read_input_tokens": 68475,
+            "cache_creation_input_tokens": 8540})
+    }
+
+    #[test]
+    fn the_counts_of_one_model_cover_the_side_requests() {
+        let usage = result_usage(json!({"type": "result", "subtype": "success", "total_cost_usd": 0.01351955,
+            "usage": main_loop(),
+            "modelUsage": {"claude-haiku-5-5": {"inputTokens": 13693, "outputTokens": 796,
+                "cacheReadInputTokens": 68475, "cacheCreationInputTokens": 8540, "webSearchRequests": 1,
+                "costUSD": 0.01351955}}}));
+        let whole = Usage {
+            input_tokens: 13693,
+            output_tokens: 796,
+            cache_read_tokens: 68475,
+            cache_write_tokens: 8540,
+            cost_usd: Some(0.01351955),
+        };
+        assert_eq!(usage, whole);
+    }
+
+    #[test]
+    fn the_counts_of_two_models_are_summed() {
+        let usage = result_usage(json!({"type": "result", "subtype": "success", "total_cost_usd": 0.5,
+            "usage": main_loop(),
+            "modelUsage": {
+                "claude-opus-5-5": {"inputTokens": 13693, "outputTokens": 443, "cacheReadInputTokens": 68475,
+                    "cacheCreationInputTokens": 8540},
+                "claude-haiku-5-5": {"inputTokens": 7, "outputTokens": 353, "cacheReadInputTokens": 25}}}));
+        let whole = Usage {
+            input_tokens: 13700,
+            output_tokens: 796,
+            cache_read_tokens: 68500,
+            cache_write_tokens: 8540,
+            cost_usd: Some(0.5),
+        };
+        assert_eq!(usage, whole);
+    }
+
+    #[test]
+    fn without_model_usage_the_counts_are_the_main_loop() {
+        let main = Usage {
+            input_tokens: 13693,
+            output_tokens: 443,
+            cache_read_tokens: 68475,
+            cache_write_tokens: 8540,
+            cost_usd: Some(0.25),
+        };
+        for model_usage in [None, Some(Value::Null), Some(json!({}))] {
+            let mut result =
+                json!({"type": "result", "subtype": "success", "total_cost_usd": 0.25, "usage": main_loop()});
+            if let Some(model_usage) = model_usage {
+                result["modelUsage"] = model_usage;
+            }
+            assert_eq!(result_usage(result.clone()), main, "{result}");
+        }
     }
 
     #[test]

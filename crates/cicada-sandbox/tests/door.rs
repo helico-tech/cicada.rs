@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use cicada_sandbox::door::{Door, DoorUsage, ModelUsage, ServeError};
+use cicada_sandbox::door::{Door, DoorFile, DoorUsage, ModelUsage, ServeError};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
@@ -1308,6 +1308,147 @@ async fn a_huge_max_tokens_is_counted_at_the_context_window() {
     assert_eq!(opus(&door.end().await).output_tokens, 200_000);
 }
 
+// ---- A step past a prompt size ----
+
+const HAIKU: &str = "claude-haiku-5-5";
+
+/// Claude Haiku 5.5's price (Anthropic's price page, 2026-12-13): $0.10 input and $0.50 output up to 100,000 tokens
+/// of prompt, five times that past it.
+fn haiku_price() -> Value {
+    json!({"input": 0.1, "output": 0.5, "cacheWrite5m": 0.125, "cacheWrite1h": 0.2, "cacheRead": 0.01,
+        "serverToolRequest": 0.01, "contextTokens": 1000000, "above": {"tokens": 100000, "input": 0.5, "output": 2.5,
+        "cacheWrite5m": 0.625, "cacheWrite1h": 1, "cacheRead": 0.05}})
+}
+
+/// `config` with Haiku at [`haiku_price`].
+fn stepped(upstream: &str) -> Value {
+    let mut config = config(upstream);
+    config["prices"][HAIKU] = haiku_price();
+    config
+}
+
+/// `request()` of Haiku.
+fn haiku_request() -> Value {
+    let mut body = request();
+    body["model"] = json!(HAIKU);
+    body
+}
+
+/// The usage of Haiku, or none.
+fn haiku(usage: &DoorUsage) -> ModelUsage {
+    usage.models.get(HAIKU).copied().unwrap_or_default()
+}
+
+#[test]
+fn a_price_reads_and_writes_its_step_only_when_it_has_one() {
+    let file = DoorFile::parse(&stepped("https://api.anthropic.com").to_string()).unwrap();
+    let prices = file.prices.as_ref().unwrap();
+    let step = prices[HAIKU].above.unwrap();
+    assert_eq!((step.tokens, step.input, step.cache_read), (100_000, 0.5, 0.05));
+    assert_eq!(prices[OPUS].above, None);
+    let written = serde_json::to_value(&file).unwrap();
+    assert_eq!(written["prices"][HAIKU]["above"]["tokens"], 100_000, "{written}");
+    assert_eq!(DoorFile::parse(&written.to_string()).unwrap(), file);
+    assert!(written["prices"][OPUS].get("above").is_none(), "not written without a step: {written}");
+    // Scenario: No step; a file without one reads as before 0.40.0.
+    let file = DoorFile::parse(&config("https://api.anthropic.com").to_string()).unwrap();
+    assert!(file.prices.unwrap().values().all(|price| price.above.is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_counted_at_the_step_only_past_its_size_and_logged_so() {
+    // 95,000 tokens of prompt: within; then 112,000: past.
+    const WITHIN: &str = r#"{"type":"message","content":[],"usage":{"input_tokens":90000,
+        "cache_read_input_tokens":5000,"output_tokens":1000}}"#;
+    const PAST: &str = r#"{"type":"message","content":[],"usage":{"input_tokens":2000,
+        "cache_creation_input_tokens":60000,"cache_creation":{"ephemeral_5m_input_tokens":60000,
+        "ephemeral_1h_input_tokens":0},"cache_read_input_tokens":50000,"output_tokens":1000}}"#;
+    let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let upstream = Upstream::start(move || {
+        let body = match answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => WITHIN,
+            _ => PAST,
+        };
+        Response::builder().status(200).header("content-type", "application/json").body(Body::from(body)).unwrap()
+    })
+    .await;
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &stepped(&upstream.url));
+    let address = free_address();
+    let child = start_door(input.path(), &address.to_string());
+    wait_ready(address).await;
+    assert_eq!(post_model(address, HAIKU).await, StatusCode::OK);
+    assert_eq!(post_model(address, HAIKU).await, StatusCode::OK);
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    // Scenario: A prompt within the size: 90,000 × 100 + 5,000 × 10 + 1,000 × 500 nano-dollars.
+    let within = 90_000 * 100 + 5_000 * 10 + 1_000 * 500;
+    assert!(
+        stderr.contains(&format!(
+            "POST /v1/messages {HAIKU} 200 in=90000 out=1000 cw5m=0 cw1h=0 cr=5000 tools=0 nanoUsd={within}\n"
+        )),
+        "{stderr}"
+    );
+    // Scenario: A prompt past the size: every token at the step's prices.
+    let past = 2_000 * 500 + 60_000 * 625 + 50_000 * 50 + 1_000 * 2_500;
+    assert!(
+        stderr.contains(&format!(
+            "POST /v1/messages {HAIKU} 200 in=2000 out=1000 cw5m=60000 cw1h=0 cr=50000 tools=0 nanoUsd={past}\n"
+        )),
+        "{stderr}"
+    );
+    let usage = usage_when(input.path(), |_| true).await;
+    assert_eq!((haiku(&usage).cost_nano_usd, usage.cost_nano_usd), (within + past, within + past));
+}
+
+#[tokio::test]
+async fn a_cut_answer_is_counted_by_its_own_prompt() {
+    // Scenario: A cut answer that saw no input: the context window, 1,000,000 tokens, as 1-hour cache writes at the
+    // step's $1, and 1,024 of output at its $2.50.
+    let upstream = Upstream::resetting().await;
+    let door = serve(stepped(&upstream.url)).await;
+    assert_eq!(post(&door, "/v1/messages", &haiku_request()).await.status, StatusCode::BAD_GATEWAY);
+    let usage = haiku(&door.end().await);
+    assert_eq!((usage.cache_write_1h_tokens, usage.output_tokens), (1_000_000, 1024));
+    assert_eq!(usage.cost_nano_usd, 1_000_000 * 1_000 + 1024 * 2_500);
+    // A cut stream with its last input: within the size at the model's own prices, past it at the step's.
+    for (input, cost) in [(1_000u64, 1_000 * 100 + 1024 * 500), (150_000, 150_000 * 500 + 1024 * 2_500)] {
+        let (upstream, pieces) = Upstream::streaming().await;
+        let door = serve(stepped(&upstream.url)).await;
+        let mut body = haiku_request();
+        body["stream"] = json!(true);
+        let response = open(&door.url, &body).await;
+        pieces.send(message_start(json!({"input_tokens": input, "output_tokens": 1}))).unwrap();
+        drop(pieces);
+        response.text().await.unwrap();
+        let usage = haiku(&door.end().await);
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cost_nano_usd), (input, 1024, cost), "{input}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_under_way_past_the_step_counts_its_input_at_the_step_for_the_budget() {
+    // 150,000 tokens of input under way: $0.015 at Haiku's own price, $0.075 at the step's; the budget, $0.05, sits
+    // between, so only the step's price spends it.
+    let (upstream, pieces) = Upstream::streaming().await;
+    let mut config = stepped(&upstream.url);
+    config["budget"] = json!(0.05);
+    let door = serve(config).await;
+    let mut body = haiku_request();
+    body["stream"] = json!(true);
+    let mut response = open(&door.url, &body).await;
+    pieces.send(message_start(json!({"input_tokens": 150_000, "output_tokens": 1}))).unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    assert_eq!(post(&door, "/v1/messages", &haiku_request()).await.status, StatusCode::FORBIDDEN);
+    pieces.send(message_stop()).unwrap();
+    drop(pieces);
+    while response.chunk().await.unwrap().is_some() {}
+    let usage = door.end().await;
+    assert_eq!((usage.refusals["budget"], usage.requests["/v1/messages"]), (1, 1));
+    assert_eq!(haiku(&usage).cost_nano_usd, 150_000 * 500 + 2_500);
+}
+
 #[tokio::test]
 async fn the_budget_is_spent_and_the_next_request_refused_but_token_counting() {
     let upstream = Upstream::json().await;
@@ -1642,6 +1783,32 @@ fn a_bad_config_exits_2_before_it_listens() {
             config
         }),
         ("contextTokens", without_context),
+        // Scenario: A bad step.
+        ("has above.tokens 0, which is not above 0 and below its contextTokens 1000000", {
+            let mut config = stepped("https://api.anthropic.com");
+            config["prices"][HAIKU]["above"]["tokens"] = json!(0);
+            config
+        }),
+        ("has above.tokens 1000000, which is not above 0 and below its contextTokens 1000000", {
+            let mut config = stepped("https://api.anthropic.com");
+            config["prices"][HAIKU]["above"]["tokens"] = json!(1_000_000);
+            config
+        }),
+        ("has above.input 0.05, lower than its own 0.1", {
+            let mut config = stepped("https://api.anthropic.com");
+            config["prices"][HAIKU]["above"]["input"] = json!(0.05);
+            config
+        }),
+        ("has above.cacheRead 0.0500001, which has more than 6 decimal places", {
+            let mut config = stepped("https://api.anthropic.com");
+            config["prices"][HAIKU]["above"]["cacheRead"] = json!(0.050_000_1);
+            config
+        }),
+        ("unknown field `serverToolRequest`", {
+            let mut config = stepped("https://api.anthropic.com");
+            config["prices"][HAIKU]["above"]["serverToolRequest"] = json!(0.01);
+            config
+        }),
         ("empty token", {
             let mut config = config("https://api.anthropic.com");
             config["token"] = json!("");

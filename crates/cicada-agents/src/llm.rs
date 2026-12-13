@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use cicada_sandbox::door::{DoorFile, KeyKind as DoorKeyKind, PRICE_PLACES, Price, decimal, upstream_base};
+use cicada_sandbox::door::{DoorFile, KeyKind as DoorKeyKind, PRICE_PLACES, Price, Step, decimal, upstream_base};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,9 +32,10 @@ const CHECK_TOKEN: &str = "check";
 /// exists, as the node does not reach Docker then.
 ///
 /// Amounts are JSON numbers in USD, read exactly to the micro-dollar (at most 6 decimal places, as the door reads
-/// them), and kept in Rust as whole micro-dollars. Give each model its highest price tier, long context included, so
-/// that the cost the door counts is not lower than the bill. Name models by their full IDs, as the API does
-/// (`claude-opus-5-5`), never by an alias such as `opus`, which the door refuses.
+/// them), and kept in Rust as whole micro-dollars. Give each model its prices, and a step (`above`, [`PriceStep`])
+/// where its price rises past a prompt size; without a step, its highest tier, long context included, so that the cost
+/// the door counts is not lower than the bill. Name models by their full IDs, as the API does (`claude-opus-5-5`),
+/// never by an alias such as `opus`, which the door refuses.
 ///
 /// A server tool a run asks for ([`server_tools`](Self::server_tools)) has no cap of its own: the door counts each
 /// request at the model's `serverToolRequest` price against the run's budget, an estimate that can be lower than the
@@ -42,8 +43,12 @@ const CHECK_TOKEN: &str = "check";
 ///
 /// The pinned Claude Code runs the model a spec names, else `defaultModel`; its subagents may ask for
 /// `claude-haiku-5-5`, so price that one too. It sends the ten betas below, and every request asks `max_tokens`
-/// 128,000: an answer cut short costs up to that output and the model's whole context as input, so one cut on
-/// `claude-opus-5-5` below counts up to about $13, which the budget must leave room for.
+/// 128,000: an answer cut short costs up to that output and the model's whole context as input, at the 1-hour cache
+/// write's price, so one cut on `claude-opus-5-5` below counts up to about $10.56, which the budget must leave room
+/// for; one on `claude-haiku-5-5`, whose context is above its step, counts at the step's prices, about $1.32.
+///
+/// The prices below are Anthropic's of 2026-12-13: Claude Haiku 5.5 costs five times as much past 100,000 tokens of
+/// prompt, its step.
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -70,11 +75,11 @@ const CHECK_TOKEN: &str = "check";
 ///     budget = { default = 20 }
 ///     doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
 ///     [llm.models.claude-opus-5-5]
-///     input = 5
-///     output = 25
-///     cacheWrite5m = 6.25
-///     cacheWrite1h = 10
-///     cacheRead = 0.5
+///     input = 4
+///     output = 20
+///     cacheWrite5m = 5
+///     cacheWrite1h = 8
+///     cacheRead = 0.2
 ///     serverToolRequest = 0.01
 ///     contextTokens = 1000000
 ///     [llm.models.claude-haiku-5-5]
@@ -85,11 +90,13 @@ const CHECK_TOKEN: &str = "check";
 ///     cacheRead = 0.01
 ///     serverToolRequest = 0.01
 ///     contextTokens = 1000000
+///     above = { tokens = 100000, input = 0.5, output = 2.5, cacheWrite5m = 0.625, cacheWrite1h = 1, cacheRead = 0.05 }
 ///     [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
 /// "#)?;
 /// let catalog = Catalog::new(config)?;
 /// let llm = catalog.config().llm.as_ref().unwrap();
-/// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 6_250_000, "micro-dollars");
+/// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 5_000_000, "micro-dollars");
+/// assert_eq!(llm.models["claude-haiku-5-5"].above.unwrap().tokens, 100_000);
 /// assert_eq!(llm.budget.default, 20_000_000);
 /// assert!(llm.server_tools.contains_key("web_search"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -249,7 +256,8 @@ pub(crate) fn check_server_tool_name(name: &str) -> Result<(), String> {
 }
 
 /// What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and
-/// whole micro-dollars in Rust, and how many tokens its context holds; as the door's [`Price`].
+/// whole micro-dollars in Rust, how many tokens its context holds, and its step past a prompt size, if any; as the
+/// door's [`Price`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
@@ -280,10 +288,14 @@ pub struct ModelPrices {
     pub server_tool_request: u64,
     /// The tokens of the model's context window; above 0.
     pub context_tokens: u64,
+    /// The prices past a prompt size, or none when the model has one price at every size; not written when none, and
+    /// none in a run saved before 0.40.0. Set by [`ModelPrices::above`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<PriceStep>,
 }
 
 impl ModelPrices {
-    /// The prices, each in micro-dollars, and the context window of `context_tokens`.
+    /// The prices, each in micro-dollars, and the context window of `context_tokens`, with no step.
     pub fn new(
         input: u64,
         output: u64,
@@ -293,7 +305,22 @@ impl ModelPrices {
         server_tool_request: u64,
         context_tokens: u64,
     ) -> Self {
-        ModelPrices { input, output, cache_write_5m, cache_write_1h, cache_read, server_tool_request, context_tokens }
+        ModelPrices {
+            input,
+            output,
+            cache_write_5m,
+            cache_write_1h,
+            cache_read,
+            server_tool_request,
+            context_tokens,
+            above: None,
+        }
+    }
+
+    /// The same with the prices `step` past its prompt size.
+    pub fn above(mut self, step: PriceStep) -> Self {
+        self.above = Some(step);
+        self
     }
 
     /// The door's price of these, in USD.
@@ -306,7 +333,62 @@ impl ModelPrices {
             cache_read: dollars(self.cache_read),
             server_tool_request: dollars(self.server_tool_request),
             context_tokens: self.context_tokens,
+            above: self.above.map(|step| Step {
+                tokens: step.tokens,
+                input: dollars(step.input),
+                output: dollars(step.output),
+                cache_write_5m: dollars(step.cache_write_5m),
+                cache_write_1h: dollars(step.cache_write_1h),
+                cache_read: dollars(step.cache_read),
+            }),
         }
+    }
+}
+
+/// A model's token prices past a prompt size ([`ModelPrices::above`]), in USD per million tokens: at most 6 decimal
+/// places in JSON and whole micro-dollars in Rust; as the door's [`Step`]. The door counts an answer whose prompt, its
+/// input, cache-write and cache-read tokens together, is above `tokens` wholly at these prices; a server tool's request
+/// price and the context window stay the model's own. The catalog refuses, by the door's own check, a step whose
+/// `tokens` is 0 or not below the model's `contextTokens`, or whose price of a kind is lower than the model's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PriceStep {
+    /// The prompt size in tokens: an answer whose prompt has more is counted at these prices.
+    pub tokens: u64,
+    /// Per million input tokens.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub input: u64,
+    /// Per million output tokens.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub output: u64,
+    /// Per million tokens written to the cache for 5 minutes.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_write_5m: u64,
+    /// Per million tokens written to the cache for 1 hour.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_write_1h: u64,
+    /// Per million tokens read from the cache.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_read: u64,
+}
+
+impl PriceStep {
+    /// The prices past `tokens` of prompt, each in micro-dollars.
+    pub fn new(
+        tokens: u64,
+        input: u64,
+        output: u64,
+        cache_write_5m: u64,
+        cache_write_1h: u64,
+        cache_read: u64,
+    ) -> Self {
+        PriceStep { tokens, input, output, cache_write_5m, cache_write_1h, cache_read }
     }
 }
 
@@ -475,7 +557,8 @@ impl ResolvedLlm {
     /// Checks it: the image's `reference` not empty and its `runtime` well formed, the key's secret and the egress
     /// network well named, the door's limits at their floors or above, each server tool lowercase letters, digits and
     /// `_`; then the door's own check of the `door.json` it gives (a budget above 0, at least one model, each with a
-    /// `contextTokens` above 0, no empty beta) and of its upstream's URL; and `model` one of the priced models.
+    /// `contextTokens` above 0 and a step that the door takes, no empty beta) and of its upstream's URL; and `model`
+    /// one of the priced models.
     pub fn check(&self) -> Result<(), LlmError> {
         if self.image.reference.is_empty() {
             return Err(LlmError::new("image: the door's image has an empty reference"));
