@@ -10,7 +10,7 @@ and `app-projections` (the projection API), landed before this.
   `crates/cicada-actors/tests/contracts/cicada.flow-runs.json` with its check; the rustdoc on a new type filling in and
   on dropping a type. Verify, with `TestActors` on virtual time: every scenario of the spec, the `type` filter, a type
   that is not named, the schema snapshot.
-- [ ] 2. **The worked example.** `examples/src/flow_runs.rs`: hosts a flow, fails a run and reads it from the
+- [x] 2. **The worked example.** `examples/src/flow_runs.rs`: hosts a flow, fails a run and reads it from the
   projection, run as a test of `cicada-examples`. Verify: `cargo test -p cicada-examples`; if the skill test needs a
   route for the new example, report `Docs: blocked` with the route in the handoff.
 - [ ] 3. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
