@@ -7,7 +7,7 @@ version `python3 scripts/status.py`'s `release:` line names, or 0.39.0 when noth
 - [x] 1. **A door without the LLM** (`cicada-sandbox`). Decisions 1 and 6: `DoorFile`'s LLM fields all or none, the
   door without them (404 on the LLM endpoints, no key, a zero usage), the runner's test's doc comment. Verify: the
   door's tests of `specs/sandbox-door`; `cargo test -p cicada-sandbox --all-features`.
-- [ ] 2. **The catalog and the check** (`cicada-agents`). Decision 2: the catalog answers its section for a `command`
+- [x] 2. **The catalog and the check** (`cicada-agents`). Decision 2: the catalog answers its section for a `command`
   spec with a profile; `Checked::llm` keeps and checks it; `egress.harness` gone, `egress.door` new; the rule table's
   rows. Verify: the scenarios of `specs/agent-spec` and "A Claude Code run needs a good LLM".
 - [ ] 3. **The run's door** (`cicada-agents`). Decisions 2 and 4: the `DoorRequest` field (absent reads as false), a

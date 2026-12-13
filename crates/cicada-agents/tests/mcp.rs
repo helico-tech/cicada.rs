@@ -235,7 +235,7 @@ fn the_specs_json_with_and_without_tools() {
     );
 }
 
-/// Scenario: A bad tool name. Refused with `tool.name` by the spec's own check, after `egress.harness` and before
+/// Scenario: A bad tool name. Refused with `tool.name` by the spec's own check, before `tool.harness` and
 /// `changes.checkout`; the reserved `app` is a name, which the catalog does not list.
 #[test]
 fn a_bad_tool_name_is_refused() {
@@ -249,7 +249,7 @@ fn a_bad_tool_name_is_refused() {
     }
     let bad = json!(["github"]);
     let egress = spec_of(json!({"kind": "command", "argv": ["true"]}), bad.clone(), json!({"egress": "registries"}));
-    assert_eq!(egress.check().unwrap_err().rule, "egress.harness", "after egress.harness");
+    assert_eq!(egress.check().unwrap_err().rule, "tool.name", "before tool.harness");
     let changes = spec(bad, json!({"changes": true}));
     assert_eq!(changes.check().unwrap_err().rule, "tool.name", "before changes.checkout");
     assert_eq!(refused(&catalog, &spec(json!(["app/run_tests"]), json!({}))).0, "tool.unknown");
@@ -262,7 +262,7 @@ fn a_command_run_with_tools_is_refused() {
     let spec = spec_of(command.clone(), json!(["github/get_issue"]), json!({}));
     let refusal = spec.check().unwrap_err();
     assert_eq!(refusal.rule, "tool.harness");
-    assert_eq!(refusal.message, r#"tool "github/get_issue": only a claudeCode run has a door to reach it through"#);
+    assert_eq!(refusal.message, r#"tool "github/get_issue": only a claudeCode run's door serves tools"#);
     let named = spec_of(command, json!(["github/get_issue", "github"]), json!({}));
     assert_eq!(named.check().unwrap_err().rule, "tool.name", "after tool.name");
 }

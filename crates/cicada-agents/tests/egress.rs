@@ -176,7 +176,7 @@ fn private_data_and_a_way_out_are_refused() {
     assert_eq!(catalog.resolve(&both, &admin).unwrap_err().rule, "trifecta", "for every author");
     let command =
         spec(json!({"harness": {"kind": "command", "argv": ["make"]}, "mounts": ["mirror"], "egress": "registries"}));
-    assert_eq!(refused(&catalog, &command).0, "egress.harness", "a command spec with a profile, by its own check");
+    assert_eq!(refused(&catalog, &command).0, "trifecta", "for a command spec with a profile too");
     let over = spec(json!({"mounts": ["mirror"], "egress": "registries", "limits": {"time": "PT9H"}}));
     assert_eq!(refused(&catalog, &over).0, "limits.time", "after the limits");
     let model =

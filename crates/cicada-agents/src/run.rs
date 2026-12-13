@@ -529,10 +529,12 @@ impl<R: Runs> AgentRuns<R> {
 ///
 /// Its steps: `setup` saves the host's pools and a random container id of 32 hex digits, so a host that changes its
 /// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, then its
-/// own rules of the LLM section, the egress profile and the MCP servers, and saves the answer: a `command` spec's
-/// section is dropped, unchecked, and a `claudeCode` spec without one is refused (`llm.missing`), as is one whose
-/// section fails [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its
-/// door would refuse, or the upstream's host (`egress.invalid`); then a spec of either harness whose MCP servers
+/// own rules of the LLM section, the egress profile and the MCP servers, and saves the answer: the section of a
+/// `command` spec without an egress profile is dropped, unchecked, and a `claudeCode` spec without one is refused
+/// (`llm.missing`), as is a `claudeCode` spec, or a `command` spec with a profile, whose section fails
+/// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
+/// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
+/// takes its settings from it (`egress.door`); then a spec of either harness whose MCP servers
 /// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
 /// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`). A refusal answers
 /// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
@@ -754,34 +756,46 @@ impl Checked {
         Checked::Resolved { resolved, stored: Vec::new() }
     }
 
-    /// The run's own rules of the policy's LLM section and egress profile, whatever the policy: a `command` spec's
-    /// section is dropped, unchecked, so its run gets no door; a `claudeCode` spec needs one (`llm.missing`) that
-    /// passes its check (`llm.invalid`), and a profile whose hosts its door accepts, none the upstream's
-    /// (`egress.invalid`).
+    /// The run's own rules of the policy's LLM section and egress profile, whatever the policy: a `command` spec
+    /// without a profile has its section dropped, unchecked, so its run gets no door; a `claudeCode` spec needs one
+    /// (`llm.missing`); a section of either that has one passes its check (`llm.invalid`); a profile's hosts are ones
+    /// its door accepts, none the upstream's (`egress.invalid`); and a `command` spec with a profile needs a section
+    /// for its door's settings (`egress.door`).
     fn llm(spec: &RunSpec, mut resolved: Resolved) -> Checked {
-        match (&spec.harness, &resolved.llm) {
-            (HarnessSpec::Command { .. }, _) => {
-                resolved.llm = None;
-                Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() }
-            }
-            (HarnessSpec::ClaudeCode { .. }, None) => {
+        let command = matches!(spec.harness, HarnessSpec::Command { .. });
+        if command && resolved.egress.is_none() {
+            resolved.llm = None;
+            return Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() };
+        }
+        match &resolved.llm {
+            None if !command => {
                 let message = "a claudeCode spec needs an LLM section, and the policy answered none";
-                Checked::Refused { refusal: Refusal::new("llm.missing", message) }
+                return Checked::Refused { refusal: Refusal::new("llm.missing", message) };
             }
-            (HarnessSpec::ClaudeCode { .. }, Some(llm)) => {
+            Some(llm) => {
                 if let Err(error) = llm.check() {
                     return Checked::Refused { refusal: Refusal::new("llm.invalid", clean(&error.message)) };
                 }
-                if let Some(egress) = &resolved.egress {
-                    let upstream = upstream_host(&llm.upstream);
-                    if let Err(why) = egress.hosts.iter().try_for_each(|entry| entry.check(upstream.as_deref())) {
-                        let message = format!("egress profile {}: {why}", quoted(&egress.profile));
-                        return Checked::Refused { refusal: Refusal::new("egress.invalid", clean(&message)) };
-                    }
-                }
-                Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() }
+            }
+            None => {}
+        }
+        if let Some(egress) = &resolved.egress {
+            // One rule for every profile: the LLM upstream's host is refused, though a command run's door has none.
+            let upstream = resolved.llm.as_ref().and_then(|llm| upstream_host(&llm.upstream));
+            if let Err(why) = egress.hosts.iter().try_for_each(|entry| entry.check(upstream.as_deref())) {
+                let message = format!("egress profile {}: {why}", quoted(&egress.profile));
+                return Checked::Refused { refusal: Refusal::new("egress.invalid", clean(&message)) };
+            }
+            if resolved.llm.is_none() {
+                let message = format!(
+                    "egress profile {}: a command run reaches it through a door, which takes its image, network and \
+                     limits from the LLM section, and the policy answered none",
+                    quoted(&egress.profile)
+                );
+                return Checked::Refused { refusal: Refusal::new("egress.door", clean(&message)) };
             }
         }
+        Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() }
     }
 }
 

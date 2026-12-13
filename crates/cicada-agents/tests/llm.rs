@@ -92,6 +92,23 @@ fn a_section_loads_into_what_a_claude_code_run_gets() {
     assert_eq!(command.llm, None, "a command spec gets no LLM");
 }
 
+/// Scenario: A command spec. With an egress profile it gets the section for its door, resolved as a `claudeCode` spec
+/// that names no model or budget; without one it gets none.
+#[test]
+fn a_command_spec_with_a_profile_gets_the_section_for_its_door() {
+    let mut config = config(section());
+    config["egress"] = json!({"osv": {"hosts": [{"host": "api.osv.dev"}]}});
+    let catalog = Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
+    let mut with_profile = spec(json!({"kind": "command", "argv": ["osv-scanner"]}));
+    with_profile.egress = Some("osv".into());
+    let llm = catalog.resolve(&with_profile, &author()).unwrap().llm.expect("the section, for the door");
+    let claude_code = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm, claude_code, "as a claudeCode spec without a model or budget");
+    assert_eq!((llm.model.as_str(), llm.budget), ("claude-opus-5-5", 20_000_000), "the defaults");
+    let without = catalog.resolve(&spec(json!({"kind": "command", "argv": ["true"]})), &author()).unwrap();
+    assert_eq!(without.llm, None);
+}
+
 /// Scenario: An unlisted model.
 #[test]
 fn an_unlisted_model_is_refused() {

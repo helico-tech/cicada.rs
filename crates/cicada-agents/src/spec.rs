@@ -72,11 +72,12 @@ pub struct RunSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
     /// The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog
-    /// lists. None for no host.
+    /// lists, through the run's door. None for no host. A `command` run with one gets a door without the LLM, which
+    /// needs the policy's LLM section for its settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<String>,
     /// The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;
-    /// a tool given twice is used once. Only a `claudeCode` run has a door to reach them through.
+    /// a tool given twice is used once. Only a `claudeCode` run's door serves them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
     /// The limits the author asks for; an unset one takes the policy's default.
@@ -214,8 +215,8 @@ impl RunSpec {
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`; `input.count`, then per stored input `input.name`, `input.reserved`, `input.outputs` and
     /// `input.path`; per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`, `tool.name`,
-    /// `tool.harness`, `changes.checkout` and `schema.invalid`. See the crate's list of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `tool.name`, `tool.harness`,
+    /// `changes.checkout` and `schema.invalid`. See the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();
@@ -268,12 +269,6 @@ impl RunSpec {
         }
         if let Some(profile) = &self.egress {
             check_name("egress.name", "egress profile", profile)?;
-            if let HarnessSpec::Command { .. } = &self.harness {
-                return Err(Refusal::new(
-                    "egress.harness",
-                    format!("egress profile {}: only a claudeCode run has a door to reach it through", quoted(profile)),
-                ));
-            }
         }
         for tool in &self.tools {
             if split_tool(tool).is_none() {
@@ -285,7 +280,7 @@ impl RunSpec {
         if let (HarnessSpec::Command { .. }, Some(tool)) = (&self.harness, self.tools.first()) {
             return Err(Refusal::new(
                 "tool.harness",
-                format!("tool {}: only a claudeCode run has a door to reach it through", quoted(tool)),
+                format!("tool {}: only a claudeCode run's door serves tools", quoted(tool)),
             ));
         }
         if self.changes && self.checkout.is_none() {

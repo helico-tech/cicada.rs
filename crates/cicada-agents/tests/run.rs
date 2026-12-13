@@ -754,6 +754,54 @@ async fn a_command_spec_gets_no_llm_section() {
     assert_eq!(creates(&fake), 1);
 }
 
+/// Scenario: A command spec with a profile and a bad section. A host policy's section whose model has no price is
+/// checked as a Claude Code run's, and refused with `llm.invalid`; the catalog's good one is kept.
+#[tokio::test(start_paused = true)]
+async fn a_command_spec_with_a_profile_keeps_and_checks_its_section() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithLlm(Some(resolved_llm("claude-haiku-5-5", 500))));
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "llm.invalid");
+    assert!(refusal.message.contains(r#"model "claude-haiku-5-5": not one of the priced models"#), "{refusal:?}");
+    assert_eq!(creates(&fake), 0);
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let checked = checked(&test, "r1").await;
+    assert_eq!(checked["kind"], "resolved");
+    assert_eq!(checked["resolved"]["llm"]["model"], "claude-opus-5-5", "kept, with the default model");
+}
+
+/// Scenarios: A command run with a profile and no LLM section, refused with `egress.door` by the run's check, before
+/// any container; and A host's policy gives a bad profile: for a command run too, the LLM upstream's host is refused
+/// with `egress.invalid`, though its door has no upstream.
+#[tokio::test(start_paused = true)]
+async fn a_command_spec_with_a_profile_and_no_section_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: catalog_without_llm(), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "egress.door");
+    assert!(refusal.message.starts_with(r#"egress profile "open": a command run reaches it through a door"#));
+    assert_eq!((journal(&test, "r1").await, creates(&fake)), (vec!["setup".to_owned(), "check".to_owned()], 0));
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let bad = json!({"profile": "bad", "hosts": [{"host": "api.anthropic.com"}]});
+    let test = Host { policy: Arc::new(WithEgress(bad)), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let refusal = output(&test, "r1").await.refusal.unwrap();
+    assert_eq!(refusal.rule, "egress.invalid");
+    assert!(refusal.message.contains("the LLM upstream's host"), "{refusal:?}");
+    assert_eq!(creates(&fake), 0);
+}
+
 /// Scenario: A run checked before the upgrade. Its saved check has no LLM section: it is not refused, and its run file
 /// names the spec's model.
 #[tokio::test(start_paused = true)]

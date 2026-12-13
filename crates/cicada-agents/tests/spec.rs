@@ -201,19 +201,17 @@ fn changes_without_a_checkout_are_refused_before_the_schema() {
     assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
 }
 
-/// Scenario: A command run with a profile. Refused by `egress.harness`, after `egress.name` and before
-/// `changes.checkout`; a `claudeCode` spec with the same profile passes.
+/// Scenario: A command run with a profile. The spec's own check lets it pass, as its run gets a door without the LLM
+/// (sandbox-door-command); a bad profile name is still `egress.name`, and a `claudeCode` spec with the profile passes.
 #[test]
-fn a_command_spec_with_a_profile_is_refused() {
-    let (rule, message) = refused(&with("egress", json!("registries")));
-    assert_eq!(rule, "egress.harness");
-    assert_eq!(message, r#"egress profile "registries": only a claudeCode run has a door to reach it through"#);
-    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name", "after egress.name");
+fn a_command_spec_with_a_profile_passes_its_own_check() {
+    assert!(with("egress", json!("registries")).check().is_ok());
+    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name");
     let mut json = full();
     json["egress"] = json!("registries");
     json["changes"] = json!(true);
     json.as_object_mut().unwrap().remove("checkout");
-    assert_eq!(refused(&spec(json)).0, "egress.harness", "before changes.checkout");
+    assert_eq!(refused(&spec(json)).0, "changes.checkout");
     let mut json = full();
     json["harness"] = json!({"kind": "claudeCode"});
     json["egress"] = json!("registries");
