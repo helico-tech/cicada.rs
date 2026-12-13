@@ -16,15 +16,15 @@ Version: the batch's unreleased version; nothing breaks.
    type. A newly added type's runs fill in while reads still say `complete: true`, as the version is the same; the
    rustdoc says so (round 2, notes 3 and 4).
 
-2. **The row**, `FlowRunRow`, public with its field types (`FlowRunStatus`), one per run (key `run`), ordered by its start (`ord` the creation time in milliseconds, so a
-   descending read is newest first): `type`, `status` (`running`, `cancelling`, `done`, `cancelled`, `failed`),
-   `failure` (the state's, at most 1,000 characters), `startedAt` (the creation time), `endedAt` (`flow-ended-at`;
-   null for a run that ended before it), both RFC 3339 strings as Cicada writes times (review note 5); `waiting`, the
-   id of the wait `FlowState::open_wait()` gives, or null, so a sleep that ended while the next step retries is no
-   wait (review B3); `parent` and `labels`. Filters: `type` and `status`. A state that is not a flow run's JSON is
-   that actor's error. The row's JSON Schema is pinned in a snapshot next to `VERSION`
-   (`crates/cicada-actors/tests/contracts/cicada.flow-runs.json`, checked as `tests/wire_formats.rs` checks the
-   contracts), so a change of the row without a raise fails a test (round 2, note 2).
+2. **The row**, `FlowRunRow`, public with its field types (`FlowRunStatus`), one per run (key `run`), ordered by its
+   start (`ord` the creation time in milliseconds, so a descending read is newest first): `type`, `status` (`running`,
+   `cancelling`, `done`, `cancelled`, `failed`), `failure` (the state's, at most 1,000 characters), `startedAt` (the
+   creation time), `endedAt` (`flow-ended-at`; null for a run that ended before it), both RFC 3339 strings as Cicada
+   writes times (review note 5); `waiting`, the id of the wait `FlowState::open_wait()` gives, or null, so a sleep that
+   ended while the next step retries is no wait (review B3); `parent` and `labels`. Filters: `type` and `status`. A
+   state that is not a flow run's JSON is that actor's error. The row's JSON Schema is pinned in a snapshot next to
+   `VERSION` (`crates/cicada-actors/tests/contracts/cicada.flow-runs.json`, checked as `tests/wire_formats.rs` checks
+   the contracts), so a change of the row without a raise fails a test (round 2, note 2).
 
 3. **No label filters** (to decide 3). `FILTERS` is a constant (`app-projections` decision 1), and a host's label names
    are its own: the row carries the labels, and a host that filters on one writes its own projection.
@@ -45,10 +45,9 @@ included, and the snapshot of the row's schema; the worked example besides (roun
 - No E2E step: the sample service hosts no flow with `FlowRuns`. The worked example `examples/src/flow_runs.rs` hosts
   a flow, fails a run and reads it from the projection, run as a test of `cicada-examples`.
 - Handoff: `FlowRuns` in the actors guide (declaring it, the row, the filters, `cicada get rows cicada.flow-runs
-  --filter status=failed`, a type dropped from the list), the design guide's answer to "where do failed runs show", the route
-  of `examples/src/flow_runs.rs` in `skills/cicada/SKILL.md` (the skill test checks it), and the flow row of
-  `docs/architecture.md` (review note 4), and the `crates/cicada-actors` row of the `AGENTS.md` map (round 2,
-  note 5).
+  --filter status=failed`, a type dropped from the list), the design guide's answer to "where do failed runs show", the
+  route of `examples/src/flow_runs.rs` in `skills/cicada/SKILL.md` (the skill test checks it), and the flow row of
+  `docs/architecture.md` (review note 4), and the `crates/cicada-actors` row of the `AGENTS.md` map (round 2, note 5).
 
 ## Design review
 
