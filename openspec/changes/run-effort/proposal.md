@@ -11,6 +11,8 @@ it, a run takes Claude Code's default (`medium` on Claude Opus 5.5, as the recor
 
 - `HarnessSpec::ClaudeCode` gains `effort`, optional, one of the levels the pinned Claude Code takes; the runner passes
   it as `--effort`. Without it, Claude Code's default, as today.
+- The door checks a request's top-level `output_config` as it checks a `system` message's, refusing another key than
+  `effort`, which it forwarded before.
 
 ## Decided
 
@@ -22,5 +24,6 @@ After `sandbox-door-command`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-sandbox, cicada-e2e. **BREAKING** only through the agent contract snapshots, under
-`sandbox-door-command`'s `AGENTS_VERSION` 5.
+Crates: cicada-agents, cicada-sandbox. **BREAKING**: the agent contract snapshots (under `sandbox-door-command`'s
+`AGENTS_VERSION` 5), the Rust API (a field on both `HarnessSpec::ClaudeCode` variants), and the door's refusal of
+another top-level `output_config` key.

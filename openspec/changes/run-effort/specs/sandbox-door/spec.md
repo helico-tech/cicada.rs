@@ -4,10 +4,10 @@
 
 The door SHALL answer a path other than messages, token counting, `/ready` and its MCP endpoint `/mcp` with 404, and
 SHALL refuse, on the two LLM endpoints, a model without a price, a top-level field, a message key (a `system` message
-may also hold `output_config` with only a string `effort`), a top-level `output_config` with a key other than a string
-`effort`, a beta, a content block type or a block key outside its lists, a tool of a server type its config does not
-allow, a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`,
-and SHALL forward the body it checked.
+may also hold `output_config` with only a string `effort`), a top-level `output_config` that is not an object or holds a
+key other than a string `effort`, a beta, a content block type or a block key outside its lists, a tool of a server type
+its config does not allow, a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a
+block or its `source`, and SHALL forward the body it checked.
 
 #### Scenario: A server tool
 
