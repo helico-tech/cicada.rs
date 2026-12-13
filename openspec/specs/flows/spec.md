@@ -30,8 +30,8 @@ DeserializeOwned and Send. The String SHALL be the external idempotency key. Ste
 
 ### Requirement: Run state has a stable journal representation
 
-FlowState SHALL contain input, journal, status, armed, replies, cleanup, output, failure and removes_at. Defaults SHALL
-be empty journals/lists, running, null armed and no output, failure or removal time. The contract SHALL include step/sleep/send/wait entries,
+FlowState SHALL contain input, journal, status, armed, replies, cleanup, output, failure, removes_at and ended_at.
+Defaults SHALL be empty journals/lists, running, null armed and no output, failure, removal time or end time. The contract SHALL include step/sleep/send/wait entries,
 each with an optional `at` (ADR 0093), and running/cancelling/done/cancelled/failed status (ADR 0044, ADR 0080).
 FlowMsg and reply values follow "Flow messages and reply values keep their wire rules".
 
@@ -73,7 +73,7 @@ FlowMsg and reply values follow "Flow messages and reply values keep their wire 
 
 #### Scenario: An upgrade
 
-- **WHEN** a flow type is registered with its contract of an earlier release, with base version 0, and a host of this
+- **WHEN** a flow type is registered with its contract of an earlier release, with base version 0 or 1, and a host of this
   release starts with the same type name
 - **THEN** its contract replaces the registration, and the states saved by that release decode and run on
 
@@ -929,3 +929,28 @@ after it; otherwise it SHALL change nothing. A removal that was lost SHALL leave
 
 - **WHEN** a run armed its removal with a keep of 30 days, and the host's keep becomes 7 days
 - **THEN** the run is removed 30 days after its end
+
+### Requirement: An ended run records its end
+
+A flow run SHALL record the store time of the turn that ended it as `endedAt`, once, and the state check SHALL refuse
+`endedAt` on a run that has not ended.
+
+#### Scenario: A run that ends
+
+- **WHEN** a run is done, cancelled or failed
+- **THEN** its state holds `endedAt`, the time of that turn, and a later turn does not change it
+
+#### Scenario: A run that ended before
+
+- **WHEN** a run ended by an earlier release is read, its last turn on an older node during the upgrade included
+- **THEN** it has no `endedAt` and the state check accepts it
+
+#### Scenario: A running run with an end
+
+- **WHEN** a state says `running` and holds `endedAt`
+- **THEN** the state check refuses it
+
+#### Scenario: An upgrade from base version 1
+
+- **WHEN** a node of this version starts on a store whose flow type was registered with base version 1
+- **THEN** it replaces the registration and reads the saved runs
