@@ -373,7 +373,7 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     );
     let run_file = RunFile::parse(std::str::from_utf8(&files[0].contents).unwrap()).unwrap();
     let expected = RunFile::new(
-        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40) },
+        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40), effort: None },
         "Run the tests",
     )
     .checkout("/mnt/mirror", "4f2a9c1")
@@ -730,7 +730,7 @@ async fn a_spec_without_a_model_runs_the_default_model() {
     assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"], "every model's prices");
     let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
     assert_eq!(job.request.resolved.llm.unwrap().model, "claude-opus-5-5");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None };
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: None };
     assert_eq!(run_file(&fake).harness, expected);
 }
 
@@ -822,7 +822,7 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
     test.send(&run("r1"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "not refused");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None };
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None, effort: None };
     assert_eq!(run_file(&fake).harness, expected);
     let result = ("/out/result.json", json!({"summary": "done"}));
     finish(&test, &fake, &format!("{PREFIX}{container}"), 0, &[end_file("completed", 0), result]).await;

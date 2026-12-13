@@ -9,7 +9,7 @@ the specs are in `specs/`.
   Verify: the count of bodies and of refusals by key.
 - [x] 2. **The door's rule** (`cicada-sandbox`). Decision 2 for the top-level `output_config`. Verify: the door's tests
   of `specs/sandbox-door`; `cargo test -p cicada-sandbox --all-features`.
-- [ ] 3. **The runner's effort** (`cicada-sandbox`). Decision 1: the run file's `Effort`, `ClaudeCode::effort` and
+- [x] 3. **The runner's effort** (`cicada-sandbox`). Decision 1: the run file's `Effort`, `ClaudeCode::effort` and
   `--effort`. Verify: the scenarios of `specs/sandbox-runner`.
 - [ ] 4. **The spec's effort** (`cicada-agents`). Decisions 1 and 3: `HarnessSpec::ClaudeCode`'s `effort`, mapped into
   the run file; the snapshots put back and recorded again. Verify: the scenarios of `specs/agent-spec`; `cargo test -p

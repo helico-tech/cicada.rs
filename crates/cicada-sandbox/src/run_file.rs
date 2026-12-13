@@ -122,12 +122,47 @@ pub enum HarnessSpec {
         /// The most turns; no limit without it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_turns: Option<u32>,
+        /// The effort, as `--effort` takes it; Claude Code's own default without it. A runner older than 0.39.0
+        /// refuses a run file that names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
     },
     /// Any program ([`crate::Command`]).
     Command {
         /// The program and its arguments.
         argv: Vec<String>,
     },
+}
+
+/// How much effort Claude Code spends on a turn, as its `--effort` takes it and sends it in the API's
+/// `output_config.effort`: a higher level thinks longer and uses more tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Effort {
+    /// `low`.
+    Low,
+    /// `medium`, Claude Code's default on Claude Opus 5.5.
+    Medium,
+    /// `high`.
+    High,
+    /// `xhigh`.
+    Xhigh,
+    /// `max`.
+    Max,
+}
+
+impl Effort {
+    /// The level's name, as `--effort` takes it and the run file writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
 }
 
 /// The Git commit a run checks out into its work folder.
@@ -339,7 +374,7 @@ mod tests {
             serde_json::to_value(&file).unwrap(),
             json!({"format": 1, "harness": {"kind": "command", "argv": ["true"]}, "prompt": "go"})
         );
-        let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3) }, "go")
+        let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3), effort: None }, "go")
             .checkout("/mnt/repo", "4f2a")
             .output_schema(json!({"type": "object"}))
             .changes(1024)
@@ -353,6 +388,25 @@ mod tests {
         assert!(error.contains("key"), "{error}");
         let error = RunFile::parse(&json.replace(r#""maxBytes":1024"#, r#""maxBytes":1,"bundle":true"#)).unwrap_err();
         assert!(error.contains("bundle"), "{error}");
+    }
+
+    #[test]
+    fn a_claude_code_harness_names_its_effort_in_lowercase() {
+        for (effort, name) in [
+            (Effort::Low, "low"),
+            (Effort::Medium, "medium"),
+            (Effort::High, "high"),
+            (Effort::Xhigh, "xhigh"),
+            (Effort::Max, "max"),
+        ] {
+            let harness = HarnessSpec::ClaudeCode { model: None, max_turns: None, effort: Some(effort) };
+            assert_eq!(serde_json::to_value(&harness).unwrap(), json!({"kind": "claudeCode", "effort": name}));
+            assert_eq!(effort.as_str(), name);
+        }
+        let error =
+            RunFile::parse(r#"{"format": 1, "harness": {"kind": "claudeCode", "effort": "High"}, "prompt": ""}"#)
+                .unwrap_err();
+        assert!(error.contains("High"), "{error}");
     }
 
     #[test]

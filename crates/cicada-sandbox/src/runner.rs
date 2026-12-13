@@ -342,7 +342,7 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
         HarnessSpec::Command { argv } => {
             Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
         }
-        HarnessSpec::ClaudeCode { model, max_turns } => {
+        HarnessSpec::ClaudeCode { model, max_turns, effort } => {
             let config = claude_config(&instructions, folders, schema.is_some(), door.as_ref().map(|(_, door)| *door))
                 .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
             let mcp_config = config.path().join("mcp.json");
@@ -356,6 +356,7 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
                 .arg("--strict-mcp-config");
             harness.model = model.clone();
             harness.max_turns = *max_turns;
+            harness.effort = *effort;
             let mut ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
             if let Some((_, door)) = &door {
                 // The door's key only: no key of the image's or the runner's environment reaches Claude Code.

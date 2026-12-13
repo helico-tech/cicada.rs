@@ -6,17 +6,21 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::harness::{Line, run_program};
-use crate::{DeltaOf, Draft, EventBody, EventSink, Harness, HarnessEnd, HarnessError, Role, RunContext, Stream, Usage};
+use crate::{
+    DeltaOf, Draft, Effort, EventBody, EventSink, Harness, HarnessEnd, HarnessError, Role, RunContext, Stream, Usage,
+};
 
 /// Runs Claude Code with `stream-json` output and the prompt on stdin, and maps its lines to events
 /// ([`ClaudeCodeParser`]): `program -p --output-format stream-json --verbose --include-partial-messages`, plus
-/// `--model` and `--max-turns` when set, then the extra arguments. Each stderr line is a `progress` line of `err`.
+/// `--model`, `--max-turns` and `--effort` when set, then the extra arguments. Each stderr line is a `progress` line of `err`.
 ///
 /// ```
-/// use cicada_sandbox::{ClaudeCode, Harness};
+/// use cicada_sandbox::{ClaudeCode, Effort, Harness};
 ///
-/// let harness = ClaudeCode::new().model("haiku").max_turns(5).arg("--setting-sources").arg("user");
+/// let harness =
+///     ClaudeCode::new().model("haiku").max_turns(5).effort(Effort::High).arg("--setting-sources").arg("user");
 /// assert_eq!(harness.name(), "claudeCode");
+/// assert_eq!(harness.effort, Some(Effort::High));
 /// assert_eq!(harness.program, "claude");
 /// assert_eq!(harness.extra_args, ["--setting-sources", "user"]);
 /// ```
@@ -29,14 +33,16 @@ pub struct ClaudeCode {
     pub model: Option<String>,
     /// The most turns, as `--max-turns` takes it.
     pub max_turns: Option<u32>,
+    /// The effort, as `--effort` takes it.
+    pub effort: Option<Effort>,
     /// Arguments after the harness's own, such as `--setting-sources user`.
     pub extra_args: Vec<String>,
 }
 
 impl ClaudeCode {
-    /// The harness for `claude` with its own default model and no turn limit.
+    /// The harness for `claude` with its own default model and effort, and no turn limit.
     pub fn new() -> Self {
-        ClaudeCode { program: "claude".into(), model: None, max_turns: None, extra_args: Vec::new() }
+        ClaudeCode { program: "claude".into(), model: None, max_turns: None, effort: None, extra_args: Vec::new() }
     }
 
     /// Sets the program to run.
@@ -57,6 +63,12 @@ impl ClaudeCode {
         self
     }
 
+    /// Sets the effort.
+    pub fn effort(mut self, effort: Effort) -> Self {
+        self.effort = Some(effort);
+        self
+    }
+
     /// Adds an argument after the harness's own.
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
         self.extra_args.push(arg.into());
@@ -72,6 +84,9 @@ impl ClaudeCode {
         }
         if let Some(max_turns) = self.max_turns {
             args.extend(["--max-turns".into(), max_turns.to_string()]);
+        }
+        if let Some(effort) = self.effort {
+            args.extend(["--effort".into(), effort.as_str().into()]);
         }
         args.extend(self.extra_args.iter().cloned());
         args
@@ -425,5 +440,10 @@ mod tests {
         );
         assert_eq!(ClaudeCode::new().model("haiku").max_turns(3).args()[5..], ["--model", "haiku", "--max-turns", "3"]);
         assert_eq!(ClaudeCode::new().model("haiku").arg("--x").args()[5..], ["--model", "haiku", "--x"]);
+        assert_eq!(
+            ClaudeCode::new().max_turns(3).effort(Effort::High).arg("--x").args()[5..],
+            ["--max-turns", "3", "--effort", "high", "--x"]
+        );
+        assert!(!ClaudeCode::new().model("haiku").args().contains(&"--effort".to_owned()));
     }
 }

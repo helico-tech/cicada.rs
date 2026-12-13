@@ -225,7 +225,7 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
                     Some(llm) => Some(llm.model.clone()),
                     None => model.clone(),
                 };
-                SandboxHarness::ClaudeCode { model, max_turns: *max_turns }
+                SandboxHarness::ClaudeCode { model, max_turns: *max_turns, effort: None }
             }
             HarnessSpec::Command { argv } => SandboxHarness::Command { argv: argv.clone() },
         };

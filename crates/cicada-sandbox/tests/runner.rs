@@ -397,6 +397,31 @@ fn claude_code_gets_the_instructions_the_skills_and_settings_of_its_own() {
 }
 
 #[test]
+fn claude_code_gets_the_effort_of_the_run_file() {
+    let run = Run::new();
+    run.claude(KEEPS_ITS_CONFIG)
+        .input_file("skills/review/SKILL.md", "Review.")
+        .file(json!({"format": 1, "harness": {"kind": "claudeCode", "maxTurns": 3, "effort": "high"}, "prompt": ""}));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let args = fs::read_to_string(run.work().join("args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[5..9], ["--max-turns", "3", "--effort", "high"]);
+    assert_eq!(args.iter().filter(|arg| **arg == "--effort").count(), 1);
+}
+
+#[test]
+fn a_run_file_with_another_effort_is_bad_input() {
+    let run = Run::new();
+    run.claude(KEEPS_ITS_CONFIG).file(json!({"format": 1, "harness": {"kind": "claudeCode", "effort": "extreme"},
+        "prompt": ""}));
+    let ended = run.run();
+    assert_eq!((ended.code, ended.outcome()), (Some(2), "badInput"));
+    assert!(ended.message().contains("extreme"), "{}", ended.message());
+    assert!(!run.work().join("started").exists());
+}
+
+#[test]
 fn the_checkout_claude_md_is_imported_after_the_run_instructions() {
     let run = Run::new();
     let (repo, first, _) = repository(&run, &[("CLAUDE.md", "From the checkout.\n")]);
