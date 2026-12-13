@@ -28,8 +28,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use super::count::{Counters, End, Flight, Ledger, Progress, Sse};
 use super::proxy::{self, Seam};
 use super::rules::{self, Refused, refused};
+use super::tools::{self, Remote};
 use super::usage::{BUDGET_PLACES, DoorUsage, Rates, USAGE_FILE, decimal};
-use super::{DOOR_FILE, DoorFile, MAX_BODY, PLACES, TUNNELS, upstream_base};
+use super::{DOOR_FILE, DoorFile, MAX_BODY, MCP_PLACES, PLACES, TUNNELS, upstream_base};
 
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
@@ -70,7 +71,8 @@ const RELAY_PIECES: usize = 16;
 const USAGE_TEMPORARY: &str = ".usage.json.tmp";
 
 /// A door ready to serve: its config, the real key, the upstream's base and the client that reaches it, the prices
-/// and the budget in exact units, and how its proxy resolves a name and connects to an address.
+/// and the budget in exact units, the remote MCP servers with their credentials, and how its proxy resolves a name and
+/// connects to an address.
 #[derive(Clone)]
 pub struct Door {
     inner: Arc<Inner>,
@@ -88,6 +90,10 @@ struct Inner {
     budget: u64,
     /// The requests that wait for a place.
     waiting: AtomicUsize,
+    /// The remote MCP servers, in the config's order.
+    remotes: Vec<Remote>,
+    /// The tool calls that wait for a place.
+    mcp_waiting: AtomicUsize,
 }
 
 impl fmt::Debug for Door {
@@ -98,9 +104,9 @@ impl fmt::Debug for Door {
 }
 
 impl Door {
-    /// Reads `<input>/door.json` and its key file, and checks both: `Err` with why, for bad input. The upstream is
-    /// `https`, or `http` to a loopback address, with no user, query or fragment; the key, its trailing whitespace
-    /// trimmed, is not empty and fits a header.
+    /// Reads `<input>/door.json`, its key file and the credential file of each MCP server, and checks them: `Err` with
+    /// why, for bad input. The upstream is `https`, or `http` to a loopback address, with no user, query or fragment;
+    /// the key and each credential, their trailing whitespace trimmed, are not empty and fit a header.
     pub fn open(input: &Path) -> Result<Door, String> {
         let path = input.join(DOOR_FILE);
         let text =
@@ -132,8 +138,9 @@ impl Door {
             .tcp_keepalive(KEEP_ALIVE)
             .build()
             .map_err(|error| format!("cannot build the upstream's client: {error}"))?;
-        let waiting = AtomicUsize::new(0);
-        let inner = Arc::new(Inner { file, base, key, client, rates, budget, waiting });
+        let remotes = file.mcp.iter().map(|server| Remote::open(server, input)).collect::<Result<_, _>>()?;
+        let (waiting, mcp_waiting) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let inner = Arc::new(Inner { file, base, key, client, rates, budget, waiting, remotes, mcp_waiting });
         Ok(Door { inner, seam: Seam::system() })
     }
 
@@ -167,6 +174,28 @@ impl Door {
     #[doc(hidden)]
     pub fn waiting(&self) -> usize {
         self.inner.waiting.load(Ordering::SeqCst)
+    }
+
+    /// How many tool calls of the MCP endpoint wait for a place now, as all [`MCP_PLACES`](super::MCP_PLACES) are
+    /// taken. For tests, which wait for a call to wait before they act; not part of the door's API.
+    #[doc(hidden)]
+    pub fn mcp_waiting(&self) -> usize {
+        self.inner.mcp_waiting.load(Ordering::SeqCst)
+    }
+
+    /// The count of the tool calls that wait for a place.
+    pub(super) fn mcp_waiting_count(&self) -> &AtomicUsize {
+        &self.inner.mcp_waiting
+    }
+
+    /// The remote MCP servers, in the config's order.
+    pub(super) fn remotes(&self) -> &[Remote] {
+        &self.inner.remotes
+    }
+
+    /// The client of the upstream and the MCP servers: no redirect followed, no proxy from the environment.
+    pub(super) fn client(&self) -> &reqwest::Client {
+        &self.inner.client
     }
 
     /// Whether `headers` carry the run token, as `x-api-key` or `Authorization: Bearer`, on every credential header
@@ -216,12 +245,13 @@ pub enum ServeError {
     },
 }
 
-/// The door at work: its config, its places and its tunnels' places, its account, whether it stops, and whether its
-/// tunnels are cut.
+/// The door at work: its config, its places, its tunnels' and tool calls' places, its account, whether it stops, and
+/// whether its tunnels are cut.
 pub(super) struct Run {
     pub(super) door: Door,
     places: Arc<Semaphore>,
     pub(super) tunnels: Arc<Semaphore>,
+    pub(super) mcp_places: Arc<Semaphore>,
     pub(super) stopping: watch::Receiver<bool>,
     /// True once the grace after the stop is over: the tunnels still open end.
     pub(super) cut: watch::Receiver<bool>,
@@ -256,12 +286,14 @@ impl Run {
 }
 
 /// Serves `door` on `listener` until `shutdown` resolves, and keeps its usage in `<output>/usage.json`: written empty
-/// before the first request is answered, after each counted answer, tunnel and refusal, and at the end. `GET /ready`
-/// answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of [`DoorFile::egress`].
+/// before the first request is answered, after each counted answer, tunnel, tool call and refusal, and at the end.
+/// `GET /ready` answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of [`DoorFile::egress`];
+/// `/mcp` is the MCP endpoint of the servers of [`DoorFile::mcp`].
 ///
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
-/// that waits for a place answers 503. It waits up to 5 seconds for the exchanges under way and the tunnels open,
-/// counts each exchange still under way as cut and cuts each tunnel still open, writes the usage and answers it.
+/// or a tool call that waits for a place answers 503. It waits up to 5 seconds for the exchanges, tool calls and
+/// tunnels under way, counts each exchange still under way as cut and cuts each tunnel still open, writes the usage
+/// and answers it.
 ///
 /// The exchanges counted as cut are not aborted when `serve` returns: their tasks run on in the runtime. In the
 /// binary, the process's exit ends them; a host that runs `serve` in its own process ends them by ending its runtime.
@@ -287,6 +319,9 @@ pub async fn serve_all(
     if !door.inner.file.egress.is_empty() {
         ledger.usage.egress_mut();
     }
+    if !door.inner.file.mcp.is_empty() {
+        ledger.usage.mcp_mut();
+    }
     let usage = ledger.usage.clone();
     write_usage(&output, &usage)
         .await
@@ -296,10 +331,12 @@ pub async fn serve_all(
     let (cut_tunnels, cut) = watch::channel(false);
     let places = Arc::new(Semaphore::new(PLACES));
     let tunnels = Arc::new(Semaphore::new(TUNNELS));
+    let mcp_places = Arc::new(Semaphore::new(MCP_PLACES));
     let run = Arc::new(Run {
         door,
         places: places.clone(),
         tunnels: tunnels.clone(),
+        mcp_places: mcp_places.clone(),
         stopping,
         cut,
         ledger: Mutex::new(ledger),
@@ -322,9 +359,10 @@ pub async fn serve_all(
     if served.is_none() {
         let drained = async {
             let served = (&mut server).await;
-            // Every place free: no exchange is under way, and no tunnel open.
+            // Every place free: no exchange or tool call is under way, and no tunnel open.
             let _ = places.acquire_many(PLACES as u32).await;
             let _ = tunnels.acquire_many(TUNNELS as u32).await;
+            let _ = mcp_places.acquire_many(MCP_PLACES as u32).await;
             served
         };
         served = tokio::time::timeout(GRACE, drained).await.ok();
@@ -454,7 +492,8 @@ impl Refusal {
     }
 }
 
-/// One request: a `CONNECT`, the proxy's; one in absolute form, plain HTTP, refused (403); `/ready`; then the token
+/// One request: a `CONNECT`, the proxy's; one in absolute form, plain HTTP, refused (403); `/ready`; `/mcp`, the MCP
+/// endpoint's; then the token
 /// (401), the endpoint (404), the body (413, 400), the rules (403), a place (503 once the door stops) and the budget
 /// (403), and the upstream's answer, or 502. One line on stderr per request: a refusal's at once, an exchange's at its
 /// end, with what it counted.
@@ -469,6 +508,9 @@ async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
     if method == Method::GET && path == "/ready" {
         return StatusCode::NO_CONTENT.into_response();
+    }
+    if path == tools::PATH {
+        return tools::handle(&run, request).await;
     }
     // A method or a path the client chose freely is escaped and cut, so it cannot write lines or bulk into the log.
     let line = format!(
@@ -505,7 +547,8 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
     let endpoint = match ENDPOINTS.iter().find(|endpoint| **endpoint == request.uri().path()) {
         Some(endpoint) if request.method() == Method::POST => *endpoint,
         _ => {
-            let message = format!("the door serves only POST {}", ENDPOINTS.join(" and POST "));
+            let message =
+                format!("the door serves only POST {}, and MCP at {}", ENDPOINTS.join(" and POST "), tools::PATH);
             return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
         }
     };
@@ -584,15 +627,25 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
 
 /// A place for a request, once one is free; none once the door stops, also while it waits.
 async fn take_place(run: &Run) -> Option<OwnedSemaphorePermit> {
-    if let Ok(place) = run.places.clone().try_acquire_owned() {
+    take_place_in(run, &run.places, &run.door.inner.waiting).await
+}
+
+/// A place of `places`, once one is free, counted in `waiting` while it waits; none once the door stops, also while it
+/// waits.
+pub(super) async fn take_place_in(
+    run: &Run,
+    places: &Arc<Semaphore>,
+    waiting: &AtomicUsize,
+) -> Option<OwnedSemaphorePermit> {
+    if let Ok(place) = places.clone().try_acquire_owned() {
         return (!*run.stopping.borrow()).then_some(place);
     }
-    let _waits = Waiting::new(&run.door.inner.waiting);
+    let _waits = Waiting::new(waiting);
     let mut stopping = run.stopping.clone();
     let place = tokio::select! {
         biased;
         _ = stopping.wait_for(|stopping| *stopping) => return None,
-        place = run.places.clone().acquire_owned() => place.ok()?,
+        place = places.clone().acquire_owned() => place.ok()?,
     };
     (!*run.stopping.borrow()).then_some(place)
 }

@@ -87,5 +87,9 @@ required-features = ["cli", "door"]
 name = "egress"
 required-features = ["door"]
 
+[[test]]
+name = "mcp"
+required-features = ["door"]
+
 [lints]
 workspace = true

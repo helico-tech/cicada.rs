@@ -44,7 +44,8 @@ enum Commands {
         work: PathBuf,
     },
     /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile, within
-    /// its budget, proxies CONNECT to the hosts of its egress, and keeps what it spent in <out>/usage.json. Exits 2
+    /// its budget, proxies CONNECT to the hosts of its egress, serves MCP at /mcp for the run's tools of the servers of
+    /// its mcp, and keeps what it spent in <out>/usage.json. Exits 2
     /// before it is ready on bad input, a --listen it cannot resolve or bind, or an <out> it cannot write, 0 after
     /// SIGTERM, 1 when the last usage.json cannot be written, 6 when it cannot start otherwise.
     #[cfg(feature = "door")]

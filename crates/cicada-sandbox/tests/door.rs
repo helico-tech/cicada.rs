@@ -1435,6 +1435,18 @@ async fn wait_ready(address: SocketAddr) {
     }
 }
 
+/// `config` with the MCP servers `mcp`.
+fn with_mcp(mcp: Value) -> Value {
+    let mut config = config("https://api.anthropic.com");
+    config["mcp"] = mcp;
+    config
+}
+
+/// An MCP server `name` with one tool and no credential.
+fn mcp_server(name: &str) -> Value {
+    json!({"name": name, "url": "https://example.com/mcp", "tools": ["search"]})
+}
+
 #[test]
 fn a_bad_config_exits_2_before_it_listens() {
     let without_context = {
@@ -1489,6 +1501,15 @@ fn a_bad_config_exits_2_before_it_listens() {
             config["egress"] = json!([{"host": "*.example.com", "private": true}]);
             config
         }),
+        ("is not named by 1 to 32", with_mcp(json!([mcp_server("git_hub")]))),
+        ("names the mcp server \"github\" twice", with_mcp(json!([mcp_server("github"), mcp_server("github")]))),
+        ("has no tools", with_mcp(json!([{"name": "github", "url": "https://example.com/mcp", "tools": []}]))),
+        ("is not https", with_mcp(json!([{"name": "github", "url": "http://example.com/mcp", "tools": ["a"]}]))),
+        (
+            "cannot read the credential file",
+            with_mcp(json!([{"name": "github", "url": "https://example.com/mcp", "credentialFile": "none.token",
+                "tools": ["a"]}])),
+        ),
     ];
     for (needle, config) in cases {
         let input = tempfile::tempdir().unwrap();

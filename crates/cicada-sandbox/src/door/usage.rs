@@ -37,7 +37,8 @@ pub struct DoorUsage {
     pub requests: BTreeMap<String, u64>,
     /// The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`
     /// or `maxTokens`), `budget`, and `stopping` after SIGTERM; for its proxy `egressToken`, `egressHost`,
-    /// `egressBusy`, `egressPrivate` and `egressPlainHttp`.
+    /// `egressBusy`, `egressPrivate` and `egressPlainHttp`; for its MCP endpoint `mcpToken` and `mcpTool`, and `body`
+    /// and `stopping` as above.
     pub refusals: BTreeMap<String, u64>,
     /// The tokens and cost of each model, by the model the request named.
     pub models: BTreeMap<String, ModelUsage>,
@@ -48,6 +49,24 @@ pub struct DoorUsage {
     /// What the door's `CONNECT` proxy did: there once the config lists a host or a `CONNECT` came, else not written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<EgressUsage>,
+    /// The tool calls of the door's MCP endpoint, per `<server>/<tool>` by the server's own names: there once the
+    /// config lists an MCP server, else not written. A call outside the run's tools is counted only in
+    /// [`refusals`](DoorUsage::refusals), as `mcpTool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<BTreeMap<String, McpToolUsage>>,
+}
+
+/// The calls of one tool of a remote MCP server through the door.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct McpToolUsage {
+    /// The calls the door sent on, or began to: each one that passed its rules and found a place.
+    pub calls: u64,
+    /// The calls that ended in a tool error of the door's own: a time-out, an answer too large, a redirect, a server
+    /// it cannot reach or whose answer it cannot read. A server's own error, or its result with `isError`, is not
+    /// counted here.
+    pub errors: u64,
 }
 
 /// The most names [`EgressUsage::refused_hosts`] lists; a refusal of another name is counted under its rule only.
@@ -114,6 +133,7 @@ impl DoorUsage {
             cost_nano_usd: 0,
             budget_exceeded: false,
             egress: None,
+            mcp: None,
         }
     }
 
@@ -121,6 +141,12 @@ impl DoorUsage {
     #[cfg(feature = "door")]
     pub(super) fn egress_mut(&mut self) -> &mut EgressUsage {
         self.egress.get_or_insert_with(EgressUsage::default)
+    }
+
+    /// The MCP endpoint's calls per tool, there from now on.
+    #[cfg(feature = "door")]
+    pub(super) fn mcp_mut(&mut self) -> &mut BTreeMap<String, McpToolUsage> {
+        self.mcp.get_or_insert_with(BTreeMap::new)
     }
 
     /// Adds `usage`, its cost included, to its model's and to the total.
