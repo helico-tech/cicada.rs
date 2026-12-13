@@ -591,7 +591,9 @@ impl<R: Runs> AgentRuns<R> {
 /// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit. A run
 /// that had not asked for its agent container, cancelled or whose main code failed for good, then removes its record as
 /// the cleanup's last step, `forget`; a failed remove is logged as below, and the cleanup still ends well. A run that
-/// asked for it leaves the record with the container's outputs.
+/// asked for it leaves the record with the container's outputs. A cancel that comes after the main code saved its own
+/// `forget` and before the run answered runs `forget` again in the cleanup, which is harmless, as a remove of an empty
+/// key succeeds; when the first remove had failed, the key is then only logged, as no end names it.
 ///
 /// **No record of a run that does not start.** A run that ends `notStarted` (`door` or `pool`) before it asks for its
 /// container removes its outputs key, which holds only its record, as the last step of that path: `forget`, whose

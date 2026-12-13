@@ -52,8 +52,8 @@ outputs as a stored input is refused with `input.outputs` (no record) instead of
   (`a_main_journal_of_0_37_waiting_for_its_permit_replays_to_forget`,
   `a_cleanup_journal_of_0_37_parked_at_a_wait_replays_to_forget`).
 - `cicada-agents`: the `notStarted` end of a run whose container was not made (`container`) and the one of a store that
-  could not answer the check (`outputsUnavailable`) named no key, though it holds the record, and for the first maybe
-  log lines the archiver kept. Both now name it in `outputs`; the first is decided inside the saved `read` step, so a
+  could not answer the check (`outputsUnavailable`) named no key, though the first holds the record, and maybe log
+  lines the archiver kept, and the second may hold it, as a write that answered an error may have landed. Both now name it in `outputs`; the first is decided inside the saved `read` step, so a
   0.37.0 journal replays its saved end unchanged, and it removes nothing, as the container actor's removal lets its
   output retention delete the key. One leak stays, named in `AgentRun`'s rustdoc: a `check` step run again after a
   crash, whose earlier attempt wrote the record, that now answers `refused` or `policyUnavailable`. Covered by

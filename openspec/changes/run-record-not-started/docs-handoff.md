@@ -85,8 +85,8 @@ journal that holds it); 3 since 0.37.0, which added …" (the rest of the senten
 **Text.** The bullet gains: "A run that ends `notStarted` before it asked for its container (`door`, `pool`), and the
 cleanup of a run cancelled or failed for good before then, removes the record, so such a run's outputs cannot be named
 (`input.outputs`). A run whose container was not made keeps it, and its end names the key." In `Pools and cancel`,
-after "A run that gets no permit or place answers `notStarted` with the reason `pool`": "and removes its record first,
-its last step; when the store fails the remove, the end names the key in `outputs` and the node logs the error." In the
+after "A run that gets no permit or place answers `notStarted` with the reason `pool`": "Before it answers, it removes
+its record, as the last step of its run; when the store fails the remove, the end names the key in `outputs` and the node logs the error." In the
 cancel paragraph, after the door sentence: "A run cancelled before it asked for its agent container then removes its
 record, after the pools are given back; a failed remove is only logged. A run that asked for it leaves the record with
 the container's outputs."

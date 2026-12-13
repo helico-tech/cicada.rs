@@ -1394,14 +1394,34 @@ async fn a_missing_secret_ends_the_run_before_its_pools() {
     for (secrets, message) in cases {
         let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
         let test = Host { pooled: true, secrets, ..Host::new(&store) }.build(&fake).await;
-        start(&test, "r1", claude_code(json!({}))).await;
+        run_until(&test, "r1", claude_code(json!({})), "secret").await;
+        let name = name(&test, "r1").await;
+        assert!(record(&store, &name).await.is_some(), "written by the check");
+        test.run_until_idle().await;
         let end = output(&test, "r1").await;
         assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Door), None));
+        assert_eq!(state(&test, "r1").await.result::<Value>("forget").unwrap().unwrap(), json!({"removed": true}));
         assert_eq!(end.message.as_deref(), Some(message));
         assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
         assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
-        assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
+        assert_eq!(record(&store, &name).await, None, "the record is removed");
     }
+}
+
+/// Creates the run `key` of `spec` and runs its turns until the last entry of its main journal is `step`.
+async fn run_until(test: &TestActors, key: &str, spec: RunSpec, step: &str) {
+    test.create(&run(key), &FlowRun::<Run>::initial(RunRequest::new(spec, author()))).await;
+    test.send(&run(key), FlowMsg::Continue).await;
+    while journal(test, key).await.last().map(String::as_str) != Some(step) {
+        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(test, key).await);
+    }
+}
+
+/// The saved result of the step `id` of the cleanup journal of the run `key`.
+async fn cleanup_result(test: &TestActors, key: &str, id: &str) -> Value {
+    let cleanup = state(test, key).await.cleanup;
+    let entry = cleanup.iter().find(|entry| entry.id() == id).unwrap_or_else(|| panic!("no {id}: {cleanup:?}"));
+    serde_json::to_value(entry).unwrap()["result"].clone()
 }
 
 /// Scenario: The same token on every turn. A run whose journal holds its `secret` step goes on with that token.
@@ -2022,11 +2042,8 @@ async fn a_command_run_has_no_door() {
 async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
-    test.create(&run("r1"), &FlowRun::<Run>::initial(RunRequest::new(claude_code(json!({})), author()))).await;
-    test.send(&run("r1"), FlowMsg::Continue).await;
-    while journal(&test, "r1").await.last().map(String::as_str) != Some("door") {
-        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(&test, "r1").await);
-    }
+    run_until(&test, "r1", claude_code(json!({})), "door").await;
+    assert!(record(&store, &name(&test, "r1").await).await.is_some(), "written by the check");
     // The armed continuation would start the agent: cancel it, so the run's Cancel comes first.
     let armed = state(&test, "r1").await.armed.unwrap();
     test.system().cancel(&armed).await.unwrap();
@@ -2044,6 +2061,7 @@ async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     // Scenario: Cancelled between its door and its container.
     assert_eq!(record(&store, &name).await, None, "the record is removed");
     assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"), "last");
+    assert_eq!(cleanup_result(&test, "r1", "forget").await, json!({"removed": true}));
 }
 
 /// A main journal as 0.37.0 left it, waiting for its permit, replays through to `forget` once the pool answers
