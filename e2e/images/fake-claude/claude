@@ -5,9 +5,19 @@
 # ANTHROPIC_API_KEY and with another, and writes the two status lines to /out/door-models.txt; writes that key to
 # /out/door-key.txt, its environment to /out/env.txt and a copy of /in/run.json to /out/run.json; asks each `http://`
 # URL of its prompt through the proxy the runner gives it, as a tunnel (`curl -p`), and writes per URL a line
-# `<url> <CONNECT status> <HTTP status>` to /out/egress.txt; and sleeps 10 s while the test inspects the containers. It
-# prints no event, so the runner ends the run without a result.
+# `<url> <CONNECT status> <HTTP status>` to /out/egress.txt; when its prompt has the word `mcp`, copies the MCP config
+# of its `--mcp-config` to /out/mcp-config.json and asks the config's server `door` with `mcp.mjs`, calling each word of
+# the prompt that has `__`, into /out/mcp.json; and sleeps 10 s while the test inspects the containers. It prints no
+# event, so the runner ends the run without a result.
 prompt=$(cat)
+mcp_config=
+previous=
+for arg in "$@"; do
+  if [ "$previous" = --mcp-config ]; then
+    mcp_config=$arg
+  fi
+  previous=$arg
+done
 authority=${ANTHROPIC_BASE_URL#http://}
 host=${authority%:*}
 port=${authority##*:}
@@ -41,4 +51,14 @@ for word in $prompt; do
       ;;
   esac
 done
+case " $prompt " in
+  *" mcp "*)
+    cp "$mcp_config" /out/mcp-config.json
+    tools=()
+    for word in $prompt; do
+      case $word in *__*) tools+=("$word") ;; esac
+    done
+    node /usr/local/lib/fake-claude-mcp.mjs "$mcp_config" "${tools[@]}" > /out/mcp.json 2> /out/mcp.err
+    ;;
+esac
 sleep 10

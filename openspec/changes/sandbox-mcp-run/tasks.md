@@ -15,7 +15,7 @@ specs are `specs/agent-run` and `specs/sandbox-runner`. Builds on `sandbox-mcp-c
   `IN_BYTES`, a replay, a host policy's server or tool given twice refused at the run's check.
 - [x] 3. **Claude Code's config.** Decision 4: the server `door` beside `cicada`. Verify: "A run with a door", "A run
   without a door".
-- [ ] 4. **The end and E2E.** Decisions 5 and 6: `DoorRead::Read.mcp`, `RunEnd.mcp`, `ToolCalls`. Verify: "The end
+- [x] 4. **The end and E2E.** Decisions 5 and 6: `DoorRead::Read.mcp`, `RunEnd.mcp`, `ToolCalls`. Verify: "The end
   reports the calls", an old journal without `mcp`; the E2E of decision 6 in `AgentRunDockerTest`, with
   `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker.
 - [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries, and the images' line of the Breakage section in

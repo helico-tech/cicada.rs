@@ -46,6 +46,7 @@ pub fn class() -> Class {
                 step!(a_run_gives_back_its_changes_as_a_patch),
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
+                step!(a_runs_tools_go_through_its_doors_mcp),
                 step!(one_run_feeds_the_next),
             ],
         )
@@ -95,11 +96,12 @@ impl Node {
     /// A node whose catalog has `mounts` and the LLM section `llm`, with the image `fake-claude` and a secret folder
     /// that holds the door's key.
     async fn with_catalog(mounts: Value, llm: Option<Value>) -> Node {
-        Node::with_egress(mounts, llm, json!({})).await
+        Node::with_config(mounts, llm, json!({})).await
     }
 
-    /// A node as [`Node::with_catalog`] gives, whose catalog has the egress profiles `egress` too.
-    async fn with_egress(mounts: Value, llm: Option<Value>, egress: Value) -> Node {
+    /// A node as [`Node::with_catalog`] gives, whose catalog has the fields of `more` too, such as its egress profiles
+    /// or MCP servers; its secret folder holds [`REMOTE_SECRET`] as `remote-token` too.
+    async fn with_config(mounts: Value, llm: Option<Value>, more: Value) -> Node {
         let dir = tempfile::tempdir().unwrap();
         let mut images: serde_json::Map<String, Value> = AGENT_IMAGES
             .iter()
@@ -107,8 +109,8 @@ impl Node {
             .collect();
         images.insert("fake-claude".into(), json!({"reference": FAKE_CLAUDE_IMAGE, "pull": "never"}));
         let limits = json!({"time": "PT2M", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 10u64 << 20});
-        let mut config = json!({"images": images, "mounts": mounts, "egress": egress,
-            "limits": {"default": limits, "max": limits}});
+        let mut config = json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}});
+        config.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         if let Some(llm) = llm {
             config["llm"] = llm;
         }
@@ -116,6 +118,7 @@ impl Node {
         let secrets = dir.path().join("secrets");
         std::fs::create_dir(&secrets).unwrap();
         std::fs::write(secrets.join("anthropic-key"), format!("{TEST_KEY}\n")).unwrap();
+        std::fs::write(secrets.join("remote-token"), format!("  {REMOTE_SECRET}\n")).unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
         let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
@@ -602,7 +605,7 @@ async fn a_runs_egress_passes_a_listed_host_only() {
     let profile = json!({"e2e": {"marks": ["exit"], "hosts": [
         {"host": PRIVATE_OK, "port": 8080, "private": true}, {"host": PUBLIC_ONLY, "port": 8080}
     ]}});
-    let node = Node::with_egress(json!({}), Some(llm_section()), profile).await;
+    let node = Node::with_config(json!({}), Some(llm_section()), json!({"egress": profile})).await;
     let urls = [PRIVATE_OK, PUBLIC_ONLY, UNLISTED].map(|name| format!("http://{name}:8080/"));
     let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "egress": "e2e",
         "prompt": format!("Fetch {}", urls.join(" "))});
@@ -641,6 +644,79 @@ async fn a_runs_egress_passes_a_listed_host_only() {
     no_container_left().await;
     let removed = docker_blocking(&["rm", "-f", EGRESS_TARGET]);
     assert!(removed.ok(), "{}", removed.text);
+    let removed = docker_blocking(&["network", "rm", EGRESS]);
+    assert!(removed.ok(), "{}", removed.text);
+    node.stop().await;
+}
+
+/// The value of the MCP server's secret in the node's secret folder, which the folder holds with whitespace at both ends.
+const REMOTE_SECRET: &str = "e2e-remote-token";
+
+/// Scenario: The door gets the servers, on Docker. The catalog's MCP server `remote` is at a `.invalid` host, with the
+/// secret `remote-token` and the tool `search`; a run that asks for `remote/search` gives its door the secret, trimmed,
+/// as `/in/mcp-remote.key`, and Claude Code's MCP config the server `door` with the run token. The fake `claude` asks
+/// it as Claude Code would: `tools/list` lists no tool, as the server cannot be reached; a call of `remote__search` is
+/// a tool error naming the cause; one of `remote__other` is refused (`-32602`). The end counts the call, its error and
+/// the refusal. A working call is the door's own tests', as a server in Docker would need a certificate the door trusts.
+async fn a_runs_tools_go_through_its_doors_mcp() {
+    create_egress_network();
+    let mcp = json!({"remote": {"url": "https://mcp.invalid/mcp", "secret": "remote-token",
+        "tools": {"search": {"marks": []}}}});
+    let node = Node::with_config(json!({}), Some(llm_section()), json!({"mcp": mcp})).await;
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "tools": ["remote/search"],
+        "prompt": "Use the tools mcp remote__search remote__other"});
+    let run = FlowRun::named("mcp");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+
+    let filter = format!("name=^{AGENT_PREFIX}door-");
+    let key = eventually("the door's key file", secs(60), async || {
+        let running =
+            docker_blocking(&["ps", "--filter", &filter, "--filter", "status=running", "--format", "{{.Names}}"]);
+        let Some(door) = running.text.split_whitespace().next().filter(|_| running.ok()) else { return Ok(None) };
+        let read = docker_blocking(&["exec", door, "cat", "/in/mcp-remote.key"]);
+        Ok(read.ok().then_some(read.text))
+    })
+    .await;
+    assert_eq!(key, REMOTE_SECRET, "the secret, trimmed at both ends");
+
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let secret: Value = node.state(&run).await.unwrap().result("secret").unwrap().unwrap();
+    let token = secret["token"].as_str().unwrap();
+    let config: Value = serde_json::from_str(&read("/out/mcp-config.json").await).unwrap();
+    let door =
+        json!({"type": "http", "url": "http://door:8080/mcp", "headers": {"Authorization": format!("Bearer {token}")}});
+    assert_eq!(config["mcpServers"]["door"], door, "{config}");
+    assert!(config["mcpServers"]["cicada"].is_object(), "{config}");
+    let mcp_err = read("/out/mcp.err").await;
+    let answers: Value = serde_json::from_str(&read("/out/mcp.json").await)
+        .unwrap_or_else(|e| panic!("the fake's answers: {e}; {mcp_err}; {end:?}"));
+    let methods: Vec<(&str, u64)> = answers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["method"].as_str().unwrap(), a["status"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(methods, [("initialize", 200), ("tools/list", 200), ("tools/call", 200), ("tools/call", 200)]);
+    assert_eq!(answers[1]["body"]["result"]["tools"], json!([]), "the server cannot be reached: {answers}");
+    let called = &answers[2]["body"]["result"];
+    assert_eq!(called["isError"], true, "{answers}");
+    let text = called["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.starts_with("the door could not call remote__search: "), "{text}");
+    assert_eq!(answers[3]["body"]["error"]["code"], -32602, "{answers}");
+
+    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
+    let door_state = node.door_state(&run).await;
+    let calls = end.mcp.as_ref().unwrap_or_else(|| panic!("the door's calls: {door_read:?}; {door_state}; {end:?}"));
+    let search = calls.tools["remote/search"];
+    assert_eq!((calls.tools.len(), search.calls, search.errors), (1, 1, 1), "{calls:?}");
+    assert_eq!(end.llm.as_ref().unwrap().refusals.get("mcpTool"), Some(&1), "{end:?}");
+    no_container_left().await;
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
     node.stop().await;

@@ -10,6 +10,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && rm -f /usr/local/bin/claude
 COPY --chmod=755 claude /usr/local/bin/claude
+COPY --chmod=644 mcp.mjs /usr/local/lib/fake-claude-mcp.mjs
 # A key baked into the image, which the runner must replace with the run token.
 ENV ANTHROPIC_API_KEY=image-key
 USER agent
