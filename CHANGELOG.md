@@ -32,6 +32,11 @@ catalog with a step needs this release's door image: an older door refuses a `do
 before giving a model a step. In `cicada-sandbox`, the door's `Price` has the field `above`: a struct literal needs
 `above: None`. `ModelPrices` gains `above` too, but it is `#[non_exhaustive]`, so no host code breaks.
 
+A Claude Code run's `usage` event and the usage of its end now count the tokens of the whole run, as its cost already
+did: the sum over the result's `modelUsage`, which holds the side requests too, such as WebSearch's. Until now they
+took the result's `usage`, which covers the main loop only: a run with a WebSearch counted 443 output tokens where the
+door counted 796, at the same cost. A run with side requests now counts more tokens; one without counts the same.
+
 ### Added
 
 - `cicada-sandbox`: `Price::above`, an optional `Step` (`tokens` and the five token prices), written in `door.json`
@@ -42,8 +47,8 @@ before giving a model a step. In `cicada-sandbox`, the door's `Price` has the fi
   decimal places, and the door exits 2 on it. Covered by
   `an_answer_is_counted_at_the_step_only_when_its_prompt_is_above_it` (`door/usage.rs`),
   `an_answer_is_counted_at_the_step_only_past_its_size_and_logged_so`, `a_cut_answer_is_counted_by_its_own_prompt`,
-  `a_price_reads_and_writes_its_step_only_when_it_has_one` and `a_bad_config_exits_2_before_it_listens`
-  (`tests/door.rs`).
+  `a_price_reads_and_writes_its_step_only_when_it_has_one`, `a_bad_config_exits_2_before_it_listens` and
+  `an_answer_under_way_past_the_step_counts_its_input_at_the_step_for_the_budget` (`tests/door.rs`).
 - `cicada-agents`: `PriceStep` (`#[non_exhaustive]`, with `PriceStep::new`), set by `ModelPrices::above`; the catalog's
   `above` of a model, in USD of at most 6 decimal places and whole micro-dollars in Rust, reaches the resolved run and
   the door's file. Covered by `a_models_step_reaches_the_run`, `a_step_the_door_refuses_fails_the_catalog` and
@@ -60,6 +65,12 @@ before giving a model a step. In `cicada-sandbox`, the door's `Price` has the fi
 - `cicada-agents`: `LlmConfig`'s rule is now to give each model its prices and a step where its price rises past a
   prompt size, and its highest tier only without one. Its example prices Claude Opus 5.5 at its own prices and Claude
   Haiku 5.5 with its step; the E2E's LLM section (`AgentRunDockerTest`) does the same, so the suite's door reads a step.
+- `cicada-sandbox`: `ClaudeCodeParser` takes a run's token counts from the sum over the result's `modelUsage`, each
+  kind over its models, when it has a model, and from the result's `usage` when it is absent, `null` or `{}`; the cost
+  stays `total_cost_usd`. The `usage` event and `HarnessEnd::usage`, so `end.json` and the run's `RunEnd`, keep their
+  fields. Covered by `the_counts_of_one_model_cover_the_side_requests`, `the_counts_of_two_models_are_summed` and
+  `without_model_usage_the_counts_are_the_main_loop` (`claude_code.rs`), and the recorded streams in
+  `tests/claude_code.rs`.
 
 ## 0.39.0 — 2026-12-13
 
