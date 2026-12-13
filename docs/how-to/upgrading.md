@@ -281,6 +281,30 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.38.0
+
+Version 0.38.0 has no migration, and the guarantees do not change. An agent run that does not start no longer leaves
+its record in the output store, and a run's end names its door's outputs. It breaks no Rust code.
+
+**The agent types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 3 to 4, as the run's
+journal can hold the new step `forget` and `RunEnd` gains `doorOutputs`. The run, container and door types' versions
+rise, and the nodes of 0.38.0 take them over once one has registered; the older nodes stop claiming them. A run in
+flight goes on under the new code. Record the contract snapshots of your agent types again with
+`CICADA_UPDATE_CONTRACTS=true`, once for both changes. A rollback below 0.38.0 while runs are under way cannot take the
+raised types back, as for any version raise, and a node of 0.37 cannot replay a journal that holds `forget`.
+
+**A `notStarted` end may have `outputs`**: for a container that was not made, for a store that could not answer the
+check, and for `door` or `pool` when the record could not be removed
+([how a run ends](../guide/agents.md#how-a-run-ends)). Code that took `outputs` as a sign of a started container reads
+the outcome instead. A host that deletes by `outputs` deletes these keys too.
+
+**A not-started run's outputs** named as a stored input are refused with `input.outputs` (no record), no longer
+`input.missing`.
+
+**Runs that ended before 0.38.0 name no door outputs.** From 0.38.0 `RunEnd.doorOutputs` is the key of the door's
+`/out`. A host that deletes by its ends finds the door of an older Claude Code run at `<prefix>door-<id>`, beside the
+agent's `<prefix><id>` in `outputs`, or leaves them to `output_retention`.
+
 ## Upgrade to 0.37.0
 
 Version 0.37.0 has no migration, and the guarantees do not change. It gives each agent run a network of its own and

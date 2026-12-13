@@ -404,7 +404,10 @@ the input rules and not also one of `inputs`. Either harness may use them.
   memory at each create.
 - **The record.** Each run writes `/cicada/run.json`, `{"format": 1, "marks": {...}}`, under its outputs key in its
   check step, so a host that lists a run's files sees it. The agent cannot write it: only `/out` is copied out. A run
-  checked before 0.37.0 has none, so its outputs cannot be named.
+  checked before 0.37.0 has none, so its outputs cannot be named. From 0.38.0 a run that ends `notStarted` before it
+  asked for its container (`door`, `pool`), and the cleanup of a run cancelled or failed for good before then, removes
+  the record, so such a run's outputs cannot be named either (`input.outputs`). A run whose container was not made
+  keeps it, and its end names the key.
 - **Marks.** A stored input adds `input <name>` to the run's `private` and `untrusted` marks when the producer's record
   holds them, never to `exit` (a way out the producer had is not a property of its data). The run then applies the
   trifecta rule again. So a run with a private mount that writes a file, and a second run with an open profile that
@@ -562,7 +565,8 @@ request or log. Each of the run's MCP servers with a secret adds `/in/mcp-<serve
   `OrphanWatch` or a `LogArchiver` of the agents' prefix never takes a door. A host that watches its agents for
   orphans watches the doors with an `OrphanWatch::<DoorContainer<R>>` of the prefix `<prefix>door-`.
 - Its settings are the agents' with a stop grace of at least 10 seconds. Its `/out` goes to the output store under its
-  own container name (at most 16 entries and 2 MiB), and goes away as the agent's outputs do.
+  own container name (at most 16 entries and 2 MiB), named in the run's end as `doorOutputs` (from 0.38.0); delete it
+  with the agent's `outputs`, or let `output_retention` remove both.
 - An operator's own door image needs `/out` writable by uid 10001, `/bin/sh`, `dd` and `chmod` for the secret files,
   and the `door` target's entry point, `cicada-sandbox door --in /in --out /out --listen door:8080`.
 - A missing egress network fails the door's create like any runtime error the runtime does not class: it is retried
@@ -571,8 +575,12 @@ request or log. Each of the run's MCP servers with a secret adds `/in/mcp-<serve
 - The container's name is the prefix and the random id the run saved, never the run's key. So a key used again after a
   delete reads nothing of the old run.
 - A run stays until it is deleted: `AgentRun` has no [`Flow::keep`](actors.md#removing-ended-runs). Its `/out` stays
-  in the output store until the host deletes it by the `outputs` key of the `RunEnd`, or the containers' settings have
-  an [`output_retention`](containers.md#retention).
+  in the output store until the host deletes it by the `outputs` key of the `RunEnd`, and its door's by `doorOutputs`,
+  or the containers' settings have an [`output_retention`](containers.md#retention). A run without an end (cancelled,
+  or failed for good) names neither key: only an `output_retention` deletes them, and a run cancelled between its door
+  and its container leaves only the door's. After a `noEnd` end, or a door whose end did not come within 2 minutes of
+  its stop, the door's container actor may still write under `doorOutputs`: delete later, or rely on
+  `output_retention`.
 - Without pools the container is not pinned. Use one node, or nodes that reach one Docker, as for any container job
   ([containers and Docker placement](../operations.md#containers-and-docker-placement)).
 - The policy is asked once, in the run's first steps. A host can also call it when an author saves an automation, so
@@ -580,15 +588,16 @@ request or log. Each of the run's MCP servers with a secret adds `/in/mcp-<serve
 
 ### Versions
 
-The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The
-door's type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at
-compile time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 3 since 0.37.0, which
-added the run's network, the door, the spec's `budget`, `egress`, `serverTools`, `tools` and `storedInputs`, and
+The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The door's
+type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at compile
+time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 4 since 0.38.0, which added the
+run's step `forget` (a node of 0.37 cannot replay a journal that holds it) and `RunEnd`'s `doorOutputs`; 3 since 0.37.0,
+which added the run's network, the door, the spec's `budget`, `egress`, `serverTools`, `tools` and `storedInputs`, and
 `RunEnd`'s `llm`, `egress` and `mcp` (2 since 0.36.3, which added the spec's `changes` and `RunEnd::changes`; 1 since
-0.36.1, which added the image's `runtime` to the resolved run; 0 in 0.36.0). Rebuild the images at 0.37.0
-([upgrade to 0.37.0](../how-to/upgrading.md#upgrade-to-0370)). Cicada raises `AGENTS_VERSION` when the spec, `RunEnd`
-or a container's request change, as it raises `FLOW_VERSION` for flows. A host raises its `VERSION` only for reasons of
-its own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's base version is `FLOW_VERSION`, and the
+0.36.1, which added the image's `runtime` to the resolved run; 0 in 0.36.0) ([upgrade to
+0.38.0](../how-to/upgrading.md#upgrade-to-0380)). Cicada raises `AGENTS_VERSION` when the spec, `RunEnd` or a
+container's request change, as it raises `FLOW_VERSION` for flows. A host raises its `VERSION` only for reasons of its
+own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's base version is `FLOW_VERSION`, and the
 containers' `CONTAINER_VERSION`, as for every flow and container job.
 
 ## How a run ends
@@ -599,7 +608,7 @@ A run answers once with `RunEnd`: flat JSON with the fields its `outcome` needs.
 | --- | --- | --- |
 | `completed` | The runner's `end.json` says `completed`, the container exited 0, and the result passed the node's check | `result`, with an output schema |
 | `refused` | The spec's own check or the policy refused it | `refusal` (`rule`, `message`) |
-| `notStarted` | The policy could not answer (`policyUnavailable`), the output store could not answer while the run checked its stored inputs or wrote its record (`outputsUnavailable`), the door's secrets could not be read (`door`), a pool gave no permit or place (`pool`), or the container was not made (`container`) | `reason`, `message`; for `container` also `code` when there is one, `kind` and `logTail` |
+| `notStarted` | The policy could not answer (`policyUnavailable`), the output store could not answer while the run checked its stored inputs or wrote its record (`outputsUnavailable`), the door's secrets could not be read (`door`), a pool gave no permit or place (`pool`), or the container was not made (`container`) | `reason`, `message`; for `container` also `code` when there is one, `kind` and `logTail`; from 0.38.0 `outputs` for `container` and `outputsUnavailable`, and for `door` or `pool` when the record could not be removed; `doorOutputs` for `container` of a run with a door |
 | `timedOut` | The container ran past the time limit | |
 | `invalidOutput` | The runner's or the node's check of `/out/result.json` failed | `message` |
 | `budgetExceeded` | The run's door refused a request for the budget, and the program then failed or gave no valid result | Every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`; `llm` |
@@ -624,7 +633,15 @@ The `reason` of a `failed` run is one of these:
 
 Every run whose container started also has `outputs` (the output store's key of its `/out`) and, from `end.json`,
 `usage` (tokens, and the cost when the program reports one), `session` (the agent program's session id; its file is
-`/out/session/<session>.jsonl`), `model` and `lastSeq`.
+`/out/session/<session>.jsonl`), `model` and `lastSeq`. From 0.38.0 a `notStarted` end has `outputs` only when its key
+still holds something to delete: the run's record, and for `container` maybe log lines. Delete by it as for a started
+run; `outputs` is no sign that a container started, so read the outcome.
+
+From 0.38.0 every end of a Claude Code run with a door, after the run asked for its door, also has `doorOutputs`, the
+output store's key of the door's `/out` (`<prefix>door-<id>`, beside `outputs`): its `usage.json` and its stored log.
+A run without a door, or one that ended before it asked for its door (`refused`, `notStarted` with
+`policyUnavailable`, `outputsUnavailable`, `door` or `pool`), has none. Read the key from `doorOutputs`; do not derive
+it from `outputs`.
 
 From 0.37.0 a Claude Code run with a door also has what its door counted, read from the door's `/out/usage.json` once
 the door ended, also on `noEnd`:
@@ -689,13 +706,17 @@ host decides whether and where to apply it, as the agent has no credential that 
 each run hold a permit and a place while its container lives, and pin the container to the granted node
 ([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md); [permit pool](actors.md#permit-pool),
 [placement pool](actors.md#placement-pool)). A run that gets no permit or place answers `notStarted` with the reason
-`pool`. A run saves the pools at its start, so a host that restarts with other pools changes no run under way.
+`pool`. From 0.38.0 it first removes its record, as the last step of its run (`forget`); when the store fails the
+remove, the end names the key in `outputs` and the node logs the error. A missing secret (`door`) ends the same way. A
+run saves the pools at its start, so a host that restarts with other pools changes no run under way.
 
 A cancel is a flow's [cancel](actors.md#cancelling-a-run): the run ends cancelled, not with a `RunEnd`. Its cleanup
 sends the container `Stop` when the container was started and its end had not come, and waits for that end, so the
 pools stay held while the container runs. Then it sends `Remove` and gives back the place and the permit. A run with a
 door stops it too and waits for its end at most 2 minutes, then removes both; a run cancelled between its door and its
-container stops and removes the door alone. The pools stay taken until both are removed.
+container stops and removes the door alone. The pools stay taken until both are removed. From 0.38.0 a run cancelled
+before it asked for its agent container then removes its record, after the pools are given back; a failed remove is
+only logged. A run that asked for it leaves the record with the container's outputs.
 
 The cleanup's wait starts afresh at the cancel, with its own time limit plus 90 minutes. So a container that never ends
 after a late cancel holds the pools up to about twice that time from the run's start.
@@ -1238,15 +1259,15 @@ images together at each release: a door older than the node's config refuses a `
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.37.1 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.37.1
+docker build --target sandbox -t cicada-sandbox:0.38.0 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.38.0
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.37.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.38.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it, and builds the run's changes, ignoring the image's git config.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
