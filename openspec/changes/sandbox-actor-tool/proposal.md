@@ -19,7 +19,7 @@ after the limit and a minute; a call that arrives twice is two messages, which t
 
 ## Order
 
-After `sandbox-app-tools-run`. Before `flow-ended-at`.
+After `docker-secret-files-start`. Before `flow-ended-at`.
 
 ## Impact
 
