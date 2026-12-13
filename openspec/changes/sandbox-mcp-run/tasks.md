@@ -5,7 +5,7 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
 specs are `specs/agent-run` and `specs/sandbox-runner`. Builds on `sandbox-mcp-catalog` (`Resolved.tools`,
 `ResolvedServer`) and `sandbox-door-mcp` (`/mcp`, `DoorFile.mcp`, `DoorUsage.mcp`), landed before this starts.
 
-- [ ] 1. **The pinned Claude Code, recorded.** Decision 1, first, as the rest relies on it: `recording.md` in this
+- [x] 1. **The pinned Claude Code, recorded.** Decision 1, first, as the rest relies on it: `recording.md` in this
   change's folder, with what was run and seen, no raw system prompt, key or request record. Verify: `initialize` and
   `tools/list` reach the listener's `/mcp` directly with the bearer token; the protocol version, `GET /mcp`, and
   whether it waits for the list are written down. If it does not reach the listener directly, stop and report.
