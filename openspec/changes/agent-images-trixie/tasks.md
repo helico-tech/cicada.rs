@@ -4,11 +4,11 @@ Normal lane, not breaking, `Release: now`. Version: 0.40.1, a new section `## 0.
 brief has every version place). Follow `design.md`; the spec is in `specs/`. No Docker E2E run of anything but
 `AgentRunDockerTest` while you build, and only one at a time.
 
-- [ ] 1. **The images** (`images/agent/Dockerfile`). Decisions 1 and 2: `command` on `debian:trixie-slim`,
+- [x] 1. **The images** (`images/agent/Dockerfile`). Decisions 1 and 2: `command` on `debian:trixie-slim`,
   `claude-code` on `node:24-trixie-slim`, tags alone; nothing else in the stages changes. Verify: `docker build
   --target command` and `--target claude-code -f images/agent/Dockerfile .` from the repository root, and `git
   --version` in each image says 2.45 or later.
-- [ ] 2. **The reftable scenario** (`cicada-e2e`). Decision 3 in `e2e/tests/suite/agent_run_docker.rs`: the bare
+- [x] 2. **The reftable scenario** (`cicada-e2e`). Decision 3 in `e2e/tests/suite/agent_run_docker.rs`: the bare
   reftable mirror with two branches whose names differ only in case, made by the host's git with a panic that names
   git 2.45 when `--ref-format=reftable` fails; one command run on each image with `"changes": true` and the result
   under a schema; registered in the class. The host-git need in `e2e/README.md`, next to the other prerequisites of

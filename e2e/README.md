@@ -88,7 +88,11 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `lookup`, `app__other` is refused and never reaches the app, and the end counts both calls under `app/<tool>` with no
   error. That step needs a Docker that gives containers the name `host.docker.internal` for the host (Docker Desktop,
   OrbStack); on one without it, such as Linux's Docker Engine, it fails, as the door cannot reach the route; and a
-  command run whose `/out/result.json` a second run names as its stored input `prev.json`, which its program reads at
+  command run with changes on the `command` image, and one on `claude-code`, each checking a commit out of a bare
+  mirror made with `--ref-format=reftable` whose two branches differ only in case, as Factory makes its mirrors, and
+  writing `git rev-parse HEAD` as its result: each completes with the commit as its result and as its changes' base.
+  That step needs the host's git 2.45 or later to make the mirror (`git init --ref-format=reftable`); with an older
+  git it fails with a message that names that need; and a command run whose `/out/result.json` a second run names as its stored input `prev.json`, which its program reads at
   `/in/prev.json`, mode 644, and copies into its own result. Each checks that no container and no run network is
   left. Agent containers and doors carry no label, so everything is named
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and

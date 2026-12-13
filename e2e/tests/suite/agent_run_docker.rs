@@ -46,6 +46,7 @@ pub fn class() -> Class {
                 step!(claude_code_runs_in_its_image),
                 step!(a_runs_transcript_is_read_while_it_runs_and_after),
                 step!(a_run_gives_back_its_changes_as_a_patch),
+                step!(a_run_checks_out_of_a_reftable_mirror_on_both_images),
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
                 step!(a_command_runs_egress_goes_through_its_door),
@@ -382,6 +383,11 @@ async fn a_runs_transcript_is_read_while_it_runs_and_after() {
 
 /// Runs git in `dir` without the machine's own config.
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    try_git(dir, args).unwrap_or_else(|stderr| panic!("git {args:?}: {stderr}"))
+}
+
+/// Runs git in `dir` as [`git`] does: its output, or its error output when it fails.
+fn try_git(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .args(["-c", "user.name=E2E", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false"])
         .args(args)
@@ -390,8 +396,10 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8(output.stdout).unwrap().trim().to_owned())
 }
 
 /// Scenarios: Committed and loose changes, and A detached process, on Docker: the image's git, a mirror that belongs
@@ -436,6 +444,52 @@ async fn a_run_gives_back_its_changes_as_a_patch() {
     std::fs::write(&file, &patch.contents).unwrap();
     git(repo.path(), &["apply", "--check", file.to_str().unwrap()]);
     no_container_left().await;
+    node.stop().await;
+}
+
+/// Scenario: A reftable mirror, on Docker. The host's git makes a repository with `--ref-format=reftable`, one commit
+/// and two branches whose names differ only in case, and a bare mirror of it with `--ref-format=reftable`, as Factory
+/// makes its mirrors. A command run with changes on the `command` image, and one on `claude-code`, checks the commit
+/// out of that mirror and writes `git rev-parse HEAD` of `/work` as its result: each completes with the commit as its
+/// result and as its changes' base, so the runner's clone and the changes step's both read reftable.
+async fn a_run_checks_out_of_a_reftable_mirror_on_both_images() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    if let Err(stderr) = try_git(&source, &["init", "--quiet", "--ref-format=reftable"]) {
+        panic!("the host's git makes the reftable mirror, which needs git 2.45 or later: {stderr}");
+    }
+    std::fs::write(source.join("a.txt"), "one\n").unwrap();
+    git(&source, &["add", "a.txt"]);
+    git(&source, &["commit", "--quiet", "-m", "first"]);
+    git(&source, &["branch", "Topic"]);
+    git(&source, &["branch", "topic"]);
+    let commit = git(&source, &["rev-parse", "HEAD"]);
+    let mirror = dir.path().join("mirror.git");
+    git(dir.path(), &["clone", "--quiet", "--mirror", "--ref-format=reftable", "source", "mirror.git"]);
+    assert_eq!(git(&mirror, &["rev-parse", "--show-ref-format"]), "reftable");
+    let branches = git(&mirror, &["for-each-ref", "--format=%(refname)", "refs/heads"]);
+    let branches: Vec<&str> = branches.lines().filter(|name| name.eq_ignore_ascii_case("refs/heads/topic")).collect();
+    assert_eq!(branches, ["refs/heads/Topic", "refs/heads/topic"], "two branches that differ only in case");
+    std::fs::set_permissions(&mirror, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let node = Node::with_mounts(json!({"mirror": {"kind": "bind", "source": mirror, "target": "/mnt/mirror"}})).await;
+
+    let schema = json!({"type": "object", "required": ["head"], "additionalProperties": false,
+        "properties": {"head": {"type": "string"}}});
+    let script = r#"printf '{"head":"%s"}' "$(git -C /work rev-parse HEAD)" > /out/result.json"#;
+    let checkout = json!({"mounts": ["mirror"], "checkout": {"mount": "mirror", "commit": commit}, "changes": true});
+    for image in ["command", "claude-code"] {
+        let key = format!("reftable-{image}");
+        let run = node.run_with(&key, image, &["sh", "-c", script], Some(schema.clone()), checkout.clone()).await;
+        let end = node.end(&run).await;
+        assert_eq!(end.outcome, RunOutcome::Completed, "{image}: {end:?}");
+        assert_eq!(end.result, Some(json!({"head": commit})), "{image}: the commit, checked out");
+        let changes = end.changes.clone().unwrap_or_else(|| panic!("{image}: the changes: {end:?}"));
+        assert_eq!((changes.base.as_str(), &changes.error), (commit.as_str(), &None), "{image}: {end:?}");
+        no_container_left().await;
+    }
     node.stop().await;
 }
 
