@@ -44,7 +44,8 @@ async fn remove_containers() {
     remove_agent_leftovers();
 }
 
-/// Where each step keeps what its run leaves: outside the repository.
+/// Where each step keeps what its run leaves: outside the repository. This is the recording session's scratch folder;
+/// a rerun sets its own scratch folder here.
 const SCRATCH: &str = "/private/tmp/claude-501/s/382925752517/scratchpad/real-run";
 
 /// The egress network of the door, with the suite's label.
