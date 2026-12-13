@@ -77,6 +77,8 @@ const USAGE_TEMPORARY: &str = ".usage.json.tmp";
 pub struct Door {
     inner: Arc<Inner>,
     seam: Seam,
+    /// How long the MCP servers have to list their tools, and a tool call to end.
+    mcp_times: (Duration, Duration),
 }
 
 struct Inner {
@@ -141,7 +143,7 @@ impl Door {
         let remotes = file.mcp.iter().map(|server| Remote::open(server, input)).collect::<Result<_, _>>()?;
         let (waiting, mcp_waiting) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let inner = Arc::new(Inner { file, base, key, client, rates, budget, waiting, remotes, mcp_waiting });
-        Ok(Door { inner, seam: Seam::system() })
+        Ok(Door { inner, seam: Seam::system(), mcp_times: (tools::LIST_TIME, tools::CALL_TIME) })
     }
 
     /// The same door, whose proxy resolves a name with `resolve` and connects to an address with `connect` instead of
@@ -157,6 +159,20 @@ impl Door {
     {
         self.seam = Seam::new(resolve, connect);
         self
+    }
+
+    /// The same door, whose MCP endpoint gives the servers `list` to list their tools and a call `call` to end, instead
+    /// of 30 and 120 seconds. For tests, which wait for these limits in real time, as a paused clock also jumps to the
+    /// time-outs of the connections the test opens; not part of the door's API.
+    #[doc(hidden)]
+    pub fn with_mcp_times(mut self, list: Duration, call: Duration) -> Door {
+        self.mcp_times = (list, call);
+        self
+    }
+
+    /// How long the MCP servers have to list their tools, and a tool call to end.
+    pub(super) fn mcp_times(&self) -> (Duration, Duration) {
+        self.mcp_times
     }
 
     /// How the proxy resolves and connects.

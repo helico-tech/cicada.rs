@@ -13,11 +13,14 @@ at `/mcp` yet (`sandbox-mcp-run`), so nothing a user runs changes; nothing break
 Public items, all in `cicada_sandbox::door`: `DoorFile.mcp: Vec<McpServer>` and `DoorFile::mcp(server)`; `McpServer`
 (`name`, `url`, `credential_file: Option<PathBuf>`, `tools`; `new(name, url)`, `credential_file`, `tool`, `check`,
 `credential_path`), built without the feature `door`; `DoorUsage.mcp: Option<BTreeMap<String, McpToolUsage>>` with
-`McpToolUsage` (`calls`, `errors`); `MCP_PLACES` (8). `Door::mcp_waiting` is `#[doc(hidden)]`, for tests only. The
+`McpToolUsage` (`calls`, `errors`); `MCP_PLACES` (8). `Door::mcp_waiting` and `Door::with_mcp_times` are
+`#[doc(hidden)]`, for tests only. The
 `404` message of another path now names `/mcp` too.
 
 Proven by `crates/cicada-sandbox/tests/mcp.rs` (17 tests, the door in-process on loopback before fake MCP servers
-that record what they get; the 30-second list limit and the 120-second call limit on a paused clock), the unit tests of
+that record what they get; the 30-second list limit and the 120-second call limit shortened through
+`Door::with_mcp_times` and waited for in real time, as a paused clock also jumps to the time-outs of the connections a
+test opens), the unit tests of
 `src/door/mcp.rs` (each bad entry fails `DoorFile::parse`; a file without `mcp` parses and writes as before), the doc
 example of `McpServer`, and in `tests/door.rs` the new cases of `a_bad_config_exits_2_before_it_listens` and
 `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log`. No guarantee
@@ -70,7 +73,7 @@ None.
 
 ## Status
 
-Built on `main` at `1a695575` with the design addendum `cd32c57d` (an optional credential file; an unreachable server
+Built on `main` at `1230f812`, with the design addendum `cd32c57d` (an optional credential file; an unreachable server
 as a tool error). Checks: `cargo fmt --all --check`, `cargo clippy -p cicada-sandbox --all-targets --all-features -- -D
 warnings`, `cargo test -p cicada-sandbox --all-features`, `cargo check -p cicada-sandbox --no-default-features`,
 `bash scripts/ci/feature-builds.sh` and `openspec validate sandbox-door-mcp --strict`; results in the builder's report.

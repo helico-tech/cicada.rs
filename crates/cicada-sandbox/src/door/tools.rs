@@ -38,10 +38,10 @@ const VERSIONS: [&str; 2] = ["2025-06-18", "2025-03-26"];
 const MAX_MESSAGE: usize = 4 << 20;
 
 /// How long a tool call may take, its server's session opened again included.
-const CALL_TIME: Duration = Duration::from_secs(120);
+pub(super) const CALL_TIME: Duration = Duration::from_secs(120);
 
 /// How long the servers whose tools the door does not hold yet have to list them, all at once.
-const LIST_TIME: Duration = Duration::from_secs(30);
+pub(super) const LIST_TIME: Duration = Duration::from_secs(30);
 
 /// The most pages of a server's `tools/list` the door reads.
 const LIST_PAGES: usize = 10;
@@ -473,7 +473,8 @@ fn initialized(params: &Value) -> Value {
 /// The run's tools of every server, in the config's order: the servers whose tools the door does not hold yet are
 /// asked all at once, within [`LIST_TIME`]; one that fails is left out, logged, and asked again at the next list.
 async fn list(run: &Run) -> Vec<Value> {
-    let deadline = tokio::time::Instant::now() + LIST_TIME;
+    let list_time = run.door.mcp_times().0;
+    let deadline = tokio::time::Instant::now() + list_time;
     let count = run.door.remotes().len();
     let mut tasks = JoinSet::new();
     let mut servers = HashMap::new();
@@ -503,7 +504,7 @@ async fn list(run: &Run) -> Vec<Value> {
                 continue;
             }
             Ok(Err(why)) => why,
-            Err(_) => format!("it did not list its tools within {} seconds", LIST_TIME.as_secs()),
+            Err(_) => format!("it did not list its tools within {} seconds", list_time.as_secs_f64()),
         };
         let name = &run.door.remotes()[at].name;
         eprintln!(
@@ -543,8 +544,9 @@ async fn call(run: &Arc<Run>, id: Value, params: &Value, asked: String) -> (Resp
     if let Some(arguments) = params.get("arguments") {
         forwarded.insert("arguments".to_owned(), arguments.clone());
     }
+    let call_time = run.door.mcp_times().1;
     let called =
-        tokio::time::timeout(CALL_TIME, remote.request(run.door.client(), "tools/call", forwarded.into())).await;
+        tokio::time::timeout(call_time, remote.request(run.door.client(), "tools/call", forwarded.into())).await;
     drop(place);
     let why = match called {
         Ok(Ok(Reply::Result(answer))) => {
@@ -557,7 +559,7 @@ async fn call(run: &Arc<Run>, id: Value, params: &Value, asked: String) -> (Resp
             return (rpc_error(&id, error), asked, note);
         }
         Ok(Err(why)) => why,
-        Err(_) => format!("the server did not answer within {} seconds", CALL_TIME.as_secs()),
+        Err(_) => format!("the server did not answer within {} seconds", call_time.as_secs_f64()),
     };
     underway.end(true);
     let text = format!("the door could not call {name}: {why}");
@@ -608,6 +610,12 @@ fn message(status: StatusCode, body: Value) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_are_30_seconds_for_the_list_and_120_for_a_call() {
+        assert_eq!((LIST_TIME, CALL_TIME), (Duration::from_secs(30), Duration::from_secs(120)));
+        assert_eq!(format!("{}", CALL_TIME.as_secs_f64()), "120", "the tool error says 120 seconds");
+    }
 
     #[test]
     fn a_servers_error_is_cut_for_the_log_and_the_tool_error() {

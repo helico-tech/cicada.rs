@@ -276,13 +276,18 @@ impl Served {
 }
 
 async fn serve(config: Value) -> Served {
+    serve_timed(config, |door| door).await
+}
+
+/// [`serve`] with the door `timed` gives: with shorter MCP limits, for the tests of a time-out.
+async fn serve_timed(config: Value, timed: impl FnOnce(Door) -> Door) -> Served {
     let input = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     std::fs::write(input.path().join("door.json"), config.to_string()).unwrap();
     std::fs::write(input.path().join("anthropic.key"), "sk-ant-real-key\n").unwrap();
     std::fs::create_dir(input.path().join("mcp")).unwrap();
     std::fs::write(input.path().join("mcp/github.token"), format!("{GITHUB_TOKEN}\n")).unwrap();
-    let door = Door::open(input.path()).unwrap();
+    let door = timed(Door::open(input.path()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -388,34 +393,28 @@ async fn initialize_answers_the_version_asked_when_the_door_speaks_it() {
     door.end().await;
 }
 
-/// Calls a tool of each server once, so that the door holds a session and an idle connection to each: a paused clock
-/// jumps to the next time-out while a connection is made, which would end a test of another time-out by the connect's.
-async fn warm(door: &Served, names: &[&str]) {
-    for name in names {
-        assert!(call(door, name, json!({})).await["result"]["content"].is_array(), "{name}");
-    }
-}
+/// The limits of the tests of a time-out, for the list and a call, in real time: a paused clock would also jump to the
+/// time-outs of the connections the test opens, and end a call by the connect's.
+const LIST_TIME: Duration = Duration::from_millis(300);
+const CALL_TIME: Duration = Duration::from_millis(400);
 
 #[tokio::test]
 async fn a_server_that_fails_its_list_is_left_out_and_asked_again() {
     let github = Fake::github().await;
     let docs = Fake::docs().await;
-    docs.set(|state| state.lists = Lists::Error);
-    let door = serve(config(json!([github_entry(&github, &["create_issue"]), docs_entry(&docs)]))).await;
-    warm(&door, &["github__create_issue", "docs__search"]).await;
-    // A server that answers its list with an error is left out, the other listed and kept.
+    docs.set(|state| state.lists = Lists::Hang);
+    let config = config(json!([github_entry(&github, &["create_issue"]), docs_entry(&docs)]));
+    let door = serve_timed(config, |door| door.with_mcp_times(LIST_TIME, CALL_TIME)).await;
+    // Both are asked at once, under one limit: the one that does not answer in time is left out.
+    let start = std::time::Instant::now();
     assert_eq!(names(&rpc(&door, "tools/list", json!({})).await), ["github__create_issue"]);
+    assert!(start.elapsed() >= LIST_TIME, "{:?}", start.elapsed());
+    assert!(start.elapsed() < 4 * LIST_TIME, "one limit for all: {:?}", start.elapsed());
     let github_asked = github.seen().len();
 
-    // One that does not answer within 30 seconds is left out too. The paused clock jumps to the next timer whenever
-    // the door waits, so only the server that hangs is asked while it is paused.
-    docs.set(|state| state.lists = Lists::Hang);
-    tokio::time::pause();
-    let start = tokio::time::Instant::now();
+    // One that answers its list with an error is left out too.
+    docs.set(|state| state.lists = Lists::Error);
     assert_eq!(names(&rpc(&door, "tools/list", json!({})).await), ["github__create_issue"]);
-    assert!(start.elapsed() >= Duration::from_secs(30), "{:?}", start.elapsed());
-    // Real time again, as the door connects anew to the server it gave up on.
-    tokio::time::resume();
 
     docs.set(|state| state.lists = Lists::Answer);
     assert_eq!(names(&rpc(&door, "tools/list", json!({})).await), ["github__create_issue", "docs__search"]);
@@ -548,19 +547,17 @@ async fn a_session_the_server_forgot_is_opened_again_once() {
 }
 
 #[tokio::test]
-async fn a_slow_server_ends_the_call_as_a_tool_error_after_120_seconds() {
+async fn a_slow_server_ends_the_call_as_a_tool_error_at_the_limit() {
     let github = Fake::github().await;
-    let door = serve(config(json!([github_entry(&github, &["create_issue"])]))).await;
-    warm(&door, &["github__create_issue"]).await;
     github.set(|state| state.calls = Calls::Hang);
-    tokio::time::pause();
-    let start = tokio::time::Instant::now();
+    let config = config(json!([github_entry(&github, &["create_issue"])]));
+    let door = serve_timed(config, |door| door.with_mcp_times(LIST_TIME, CALL_TIME)).await;
+    let start = std::time::Instant::now();
     let why = tool_error(&call(&door, "github__create_issue", json!({})).await);
-    assert!(start.elapsed() >= Duration::from_secs(120), "{:?}", start.elapsed());
-    assert!(why.contains("did not answer within 120 seconds"), "{why}");
-    tokio::time::resume();
+    assert!(start.elapsed() >= CALL_TIME, "{:?}", start.elapsed());
+    assert!(why.contains("did not answer within 0.4 seconds"), "{why}");
     let usage = door.end().await;
-    assert_eq!(tool_usage(&usage, "github/create_issue"), (2, 1));
+    assert_eq!(tool_usage(&usage, "github/create_issue"), (1, 1));
 }
 
 #[tokio::test]

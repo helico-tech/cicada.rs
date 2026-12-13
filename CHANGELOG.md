@@ -380,9 +380,9 @@ the runner of an older image does not know the run file's `door` and ends every 
   path may hold a key, and a server's own error is cut in the log. `DoorUsage.mcp`, per `<server>/<tool>`, an
   `McpToolUsage` with `calls` and `errors` (the door's own tool errors), is there once the config lists a server, and
   read as none when absent. The `404` of another path names `/mcp` too. Covered by the unit tests of `door/mcp.rs`, by
-  `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the 30-second and 120-second limits on a paused clock),
-  and by `a_bad_config_exits_2_before_it_listens` and `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in
-  `tests/door.rs`.
+  `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the time limits shortened in real time through the
+  door's hidden `Door::with_mcp_times`), and by `a_bad_config_exits_2_before_it_listens` and
+  `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in `tests/door.rs`.
 
 ## 0.36.3 — 2026-12-12
 
