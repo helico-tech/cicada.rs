@@ -190,8 +190,8 @@ impl Marks {
     }
 
     /// The trifecta rule: refuses with `trifecta`, naming the parts, when all three marks are there. The catalog runs
-    /// it last, on a spec's mounts, profile and server tools; a run runs it again when its inputs by reference add
-    /// their marks.
+    /// it last, on a spec's mounts, profile, tools of MCP servers and server tools; a run runs it again when its inputs
+    /// by reference add their marks.
     pub fn check(&self) -> Result<(), Refusal> {
         if self.private.is_empty() || self.untrusted.is_empty() || self.exit.is_empty() {
             return Ok(());
