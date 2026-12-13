@@ -39,7 +39,9 @@ the run's end counts the tunnels and the refused names (`egress`); a `command` s
 (`egress.harness`), as only a Claude Code run has a door. The catalog's LLM section names the API's server tools a
 Claude Code spec may ask for with its new `serverTools`, such as `web_search`, each untrusted and a way out unless the
 catalog marks it otherwise; the door lets through those the run asked, and the trifecta rule, now the catalog's last,
-counts them.
+counts them. The catalog also names MCP servers, each with its URL, the secret that holds its credential and the
+tools a run may use, every tool with the marks the host must give it; a Claude Code spec asks for tools as
+`<server>/<tool>` with its new `tools`, and the trifecta rule counts each one's marks.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -314,6 +316,25 @@ the runner of an older image does not know the run file's `door` and ends every 
   Covered by `tests/server_tools.rs`, `the_door_gets_the_runs_server_tools` and
   `a_host_policys_bad_server_tool_is_refused_with_the_cause` in `tests/run.rs`, and the rustdoc example of
   `LlmConfig`.
+- `cicada-agents`: a run's tools from MCP servers (ADR 0097, parts 1, 2 and 7). `CatalogConfig.mcp` (not written
+  when empty) holds the MCP servers by name, 1 to 32 lowercase letters, digits and `-`, not `app`, which is kept for
+  the app's own tools; no `_`, so the first `__` of the door's `<server>__<tool>` ends the server. Each is an
+  `McpServerConfig` with its `url`, kept as written and checked by the door's `upstream_base` (`https`, or `http` to a
+  loopback address), an optional `secret`, the name of the secret whose value the door will send as `Authorization:
+  Bearer`, and its `tools`, at least one, by the name the server lists, 1 to 64 letters, digits, `_` and `-`, and no
+  longer than Claude Code's `mcp__door__<server>__<tool>` allows within the API's 64 characters. Each tool is an
+  `McpToolConfig` whose `marks` are required, as the catalog cannot see what a server's credential opens; none is
+  forced, and `[]` is allowed. `Catalog::new` fails with the entry `mcp.<server>` or `mcp.<server>.tools.<tool>`, and
+  a tool without marks fails to parse. `RunSpec.tools` (not written when empty) asks for tools as `<server>/<tool>`;
+  the spec's own check refuses a bad one with the new rule `tool.name` and a `command` spec's with `tool.harness`,
+  after `egress.harness`, as only a Claude Code run has a door. The catalog refuses a server or tool it does not list
+  with `tool.unknown`, after `egress.unknown`, uses a tool given twice once, and adds each one's marks as
+  `tool <server>/<tool>`. `Resolved.tools` (not written when empty, so a run saved before has none) holds a
+  `ResolvedServer` (`name`, `url`, `secret`, `tools`) per server, in the catalog's order; `Resolved::new` sets none.
+  The run's check refuses a server that the catalog's rules refuse, `app` included, with `tool.invalid` and the
+  cause, whatever the harness. The run's and the agent container's contracts change; their snapshots are recorded
+  again at the same version. Covered by `tests/mcp.rs`, `a_host_policys_bad_server_is_refused_with_the_cause` in
+  `tests/run.rs`, and the rustdoc example of `McpServerConfig`.
 
 ## 0.36.3 — 2026-12-12
 
