@@ -46,6 +46,7 @@ pub fn class() -> Class {
                 step!(a_run_gives_back_its_changes_as_a_patch),
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
+                step!(one_run_feeds_the_next),
             ],
         )
     }
@@ -135,10 +136,16 @@ impl Node {
 
     /// Starts the run `key` of a command run of `argv` on the image `image`, with `schema` as its output schema.
     async fn run(&self, key: &str, image: &str, argv: &[&str], schema: Option<Value>) -> Run {
+        self.run_with(key, image, argv, schema, json!({})).await
+    }
+
+    /// Starts the run `key` as [`run`](Self::run) does, with the spec's fields `extra` too.
+    async fn run_with(&self, key: &str, image: &str, argv: &[&str], schema: Option<Value>, extra: Value) -> Run {
         let mut spec = json!({"harness": {"kind": "command", "argv": argv}, "image": image, "prompt": "Report"});
         if let Some(schema) = schema {
             spec["outputSchema"] = schema;
         }
+        spec.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let spec: RunSpec = serde_json::from_value(spec).unwrap();
         let run = FlowRun::named(key);
         assert!(run.start(&self.system, RunRequest::new(spec, Author::new("e2e", ["agents"]))).await.unwrap());
@@ -636,5 +643,32 @@ async fn a_runs_egress_passes_a_listed_host_only() {
     assert!(removed.ok(), "{}", removed.text);
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
+    node.stop().await;
+}
+
+/// Scenario: One run feeds the next. A command run writes `/out/result.json`; a second run names it as its stored
+/// input `prev.json`, and its program reads it at `/in/prev.json`, mode 644, and copies it into its own result.
+async fn one_run_feeds_the_next() {
+    let node = Node::start().await;
+    let schema = json!({"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}});
+    let write = r#"printf '{"n":7}' > /out/result.json"#;
+    let first = node.run("producer", "command", &["sh", "-c", write], Some(schema)).await;
+    let end = node.end(&first).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
+    let outputs = end.outputs.clone().expect("the producer's outputs");
+    let record = node.outputs.read_file(&outputs, "/cicada/run.json").await.unwrap().expect("the producer's record");
+    assert_eq!(serde_json::from_slice::<Value>(&record.contents).unwrap(), json!({"format": 1, "marks": {}}));
+
+    let script = r#"printf '{"copied":%s,"mode":"%s"}' "$(cat /in/prev.json)" "$(stat -c %a /in/prev.json)" \
+        > /out/result.json"#;
+    let stored = json!({"storedInputs": {"prev.json": {"outputs": outputs, "path": "result.json"}}});
+    let second = node.run_with("consumer", "command", &["sh", "-c", script], None, stored).await;
+    let end = node.end(&second).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
+    let consumer = end.outputs.as_deref().expect("the consumer's outputs");
+    let result = node.outputs.read_file(consumer, "/out/result.json").await.unwrap().expect("the consumer's result");
+    let result: Value = serde_json::from_slice(&result.contents).unwrap();
+    assert_eq!(result, json!({"copied": {"n": 7}, "mode": "644"}));
+    no_container_left().await;
     node.stop().await;
 }

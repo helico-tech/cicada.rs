@@ -47,6 +47,11 @@ MCP over HTTP to each run's door, behind a secret of the host's.
 The door also serves MCP at `/mcp` behind the run token for the remote MCP servers its config's new `mcp` lists: it
 lists only the run's tools of each, as `<server>__<tool>` with the server's own definition, and sends each call to its
 server with the server's credential, which the agent never sees; no node writes `mcp` into a run's door yet.
+A spec can name stored inputs with its new
+`storedInputs`, files of an earlier agent run's `/out` that the node copies into `/in` before the program starts
+(ADR 0104), up to the catalog's new `inputBytes`: each run records itself under its outputs key as
+`/cicada/run.json`, and a stored input brings the `private` and `untrusted` marks of the run that made it to the
+trifecta rule.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -101,6 +106,10 @@ the runner of an older image does not know the run file's `door` and ends every 
   variant field by field adds it, and `ResolvedLlm::new(config, model, budget)` takes the spec's budget in
   micro-dollars, or `None` for the section's `default`, under the catalog's rule (`llm.budget`). The run's and the
   agent container's contracts change; their snapshots are recorded again at the same version.
+- `cicada-agents`: every agent run writes its record `/cicada/run.json` under its outputs key in its `check` step
+  (ADR 0104), so a host that lists a run's files sees it, and a run whose output store fails that write ends
+  `notStarted` (`outputsUnavailable`) where it ran before. Covered by
+  `a_store_that_cannot_answer_ends_the_run_not_started` in `tests/run.rs`.
 
 ### Added
 
@@ -383,6 +392,34 @@ the runner of an older image does not know the run file's `door` and ends every 
   `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the time limits shortened in real time through the
   door's hidden `Door::with_mcp_times`), and by `a_bad_config_exits_2_before_it_listens` and
   `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in `tests/door.rs`.
+- `cicada-containers`: `Inputs::stored`, a list of `StoredCopy` (`outputs`, `path`, `to`, `bytes`): files of the
+  actor's output store copied into the container. The create step reads each with `read_file` after the spec and the
+  inputs are built and before anything is pulled, ensured or created, and writes it with the other files, mode
+  `0o644` whatever its stored mode. A file the store no longer holds, one of another size than `bytes`, a read the
+  store refuses (`Invalid`) and an actor without a store end the container `failed` as `notStarted`, naming the file
+  (and both sizes) and making nothing; any other store error counts as a runtime error and backs off. The actor's
+  messages and state do not change, so `CONTAINER_VERSION` stays. Covered by the `stored` tests of
+  `tests/outputs.rs` and `a_stored_files_target_follows_the_files_rules`.
+- `cicada-agents`: stored inputs (ADR 0104). `RunSpec.stored_inputs` (`storedInputs`, not written when empty) maps a
+  name in `/in` to a `StoredInput` (`outputs`, an earlier run's `RunEnd.outputs`; `path`, a file under its `/out`).
+  The spec's own check refuses more than 16 (`input.count`), a bad or reserved name (`input.name`,
+  `input.reserved`), a name also in `inputs` (`input.name`), an `outputs` that is not a container name
+  (`input.outputs`) and a path that is not 1 to 8 names joined by `/` (`input.path`). `Limits.input_bytes`
+  (`inputBytes`) and `PartialLimits.input_bytes` cap the stored inputs' bytes: 16 MiB in the catalog's default and
+  maximum when the config leaves it out, and from `Limits::new`; 0 allowed, which refuses any; over the author's
+  maximum `limits.input`. Each run writes its record `/cicada/run.json`, `{"format": 1, "marks": …}`, under its
+  outputs key in its `check` step once the check resolves; the check lists each named key once before the policy, and
+  refuses a key without the runs' prefix or without a record of at most 64 KiB, read capped, that parses with
+  `format` 1 (`input.outputs`), and a file the listing does not have (`input.missing`); after the policy, stored
+  inputs over the run's `inputBytes` (`input.size`). Each stored input adds the part `input <name>` to the
+  `private` and `untrusted` marks its producer's record holds, never to `exit`, and the run checks the trifecta rule
+  again. The copies are saved with the check and given to the container as `ContainerRequest.stored` (not written
+  when empty). A store error while listing, reading a record or writing the run's own ends the run `notStarted` with
+  the new reason `EndReason::OutputsUnavailable` (`outputsUnavailable`), without a retry. A run whose check was saved
+  before keeps it and writes no record, so its outputs cannot be named. The run's and the agent container's
+  contracts change; their snapshots are recorded again at the same version. Covered in `tests/spec.rs`,
+  `tests/catalog.rs` and `tests/run.rs` (`one_run_feeds_the_next` to `no_way_out_passes_along`), and by the step
+  `one_run_feeds_the_next` of `AgentRunDockerTest`.
 
 ## 0.36.3 — 2026-12-12
 
