@@ -10,7 +10,8 @@ moves: a correction is a new version.
 ## 0.37.1 — unreleased
 
 A call of an `ActorTools` tool whose request is dropped no longer leaves its inbox without an end, and a call that
-could not read its inbox says so instead of saying that no answer came.
+could not read its inbox says so instead of saying that no answer came. The `failed` event of a run's transcript over
+HTTP names only the kind of failure, never a store's own error text, and the node logs the error.
 
 ### Fixed
 

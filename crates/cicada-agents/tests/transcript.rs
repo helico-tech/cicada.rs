@@ -788,12 +788,11 @@ async fn the_route_ends_with_failed_on_a_reader_error() {
     let got = read_body(get(&router, &path("r1"), None).await).await;
     assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
     assert!(!got[0].data.as_deref().unwrap().contains("transcripts-secret"), "{got:?}");
-    let log = log.text();
-    assert_eq!(log.matches("a run's transcript failed").count(), 1, "{log}");
-    assert!(log.contains("ERROR"), "{log}");
-    assert!(log.contains(BUCKET), "{log}");
-    assert!(log.contains(r#"runs="test.agent-run""#), "{log}");
-    assert!(log.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{log}");
+    let line = log.route_line();
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(BUCKET), "{line}");
+    assert!(line.contains(r#"runs="test.agent-run""#), "{line}");
+    assert!(line.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{line}");
 }
 
 /// Scenario: A client that goes away. Its reader is dropped, and the viewer past the cap takes its follow place.
@@ -842,10 +841,9 @@ async fn the_route_answers_a_failed_lookup_with_one_failed_event() {
     assert_eq!(response.status(), 200);
     let got = read_body(response).await;
     assert_eq!(got, [named("failed", r#"{"message":"the actors' store failed; see the node's log"}"#)]);
-    let log = log.text();
-    assert_eq!(log.matches("a run's transcript failed").count(), 1, "{log}");
-    assert!(log.contains("WARN") && log.contains("Store is closed"), "{log}");
-    assert!(log.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{log}");
+    let line = log.route_line();
+    assert!(line.contains(" WARN ") && line.contains("Store is closed"), "{line}");
+    assert!(line.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{line}");
 }
 
 /// Scenario: Bad numbers. A `from` or `Last-Event-ID` that is not a whole number is a `400`.
@@ -905,6 +903,14 @@ impl Write for Log {
 impl Log {
     fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The route's one log line, found by its message: the runtime's own lines can carry the same error text.
+    fn route_line(&self) -> String {
+        let text = self.text();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("a run's transcript failed")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        lines[0].to_owned()
     }
 }
 

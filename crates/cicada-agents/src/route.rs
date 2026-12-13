@@ -117,7 +117,12 @@ fn event(line: &TranscriptLine) -> Result<Event, Infallible> {
 /// error's text can name a store's bucket or database; the error itself goes to the log, with the run at `address`.
 fn failed<R: Runs>(address: &ActorAddress, error: &TranscriptError) -> Result<Event, Infallible> {
     if matches!(error, TranscriptError::Actors(OpError::Store(StoreError::Unavailable(_)))) {
-        tracing::warn!(runs = R::TYPE, run = %address, %error, "a run's transcript failed: the actors' store is unavailable");
+        tracing::warn!(
+            runs = R::TYPE,
+            run = %address,
+            %error,
+            "a run's transcript failed: the actors' store is unavailable"
+        );
     } else {
         tracing::error!(runs = R::TYPE, run = %address, %error, "a run's transcript failed");
     }
