@@ -124,8 +124,9 @@ pub trait Flow: Send + Sync + 'static {
     /// keep, and saves that instant as [`FlowState::removes_at`]. The saved instant decides: a later change of the
     /// keep affects only runs that end afterwards. A run that runs or cleans up arms nothing, and neither does a run a
     /// flow requested ([`Step::request_flow`]): its caller may still send it `Cancel`, and a child goes with its
-    /// caller. A keep that would end after `MAX_INSTANT` arms nothing either. A run that ended before 0.35.0 has no
-    /// removal: delete it.
+    /// caller, so a saved run whose route belongs to a flow (`reply.run` set) has no removal either. A keep that would
+    /// end after `MAX_INSTANT` arms nothing. A run that ended before 0.35.0 has no removal: delete it, unless its route
+    /// belongs to a flow.
     ///
     /// The run goes with its children and their mailboxes, at once and without their cleanup: a run cancels or waits
     /// for what it started before it ends. Once it is gone, its key starts a new run, whose step keys repeat the old
@@ -288,10 +289,11 @@ impl<F: Flow> FlowRun<F> {
     /// Starts this run of `input` from start-up code or a client of the node: creates it with [`Self::initial`] and
     /// sends it [`FlowMsg::Continue`]; `true` when this call created it. Safe to repeat while the run exists: a create
     /// keeps an existing run and its input, and an ended run ignores the `Continue`; once the run is gone, after a
-    /// delete or its [`Flow::keep`], a call creates a new run that starts from its first step. But a `Continue` to a running run re-arms it, and the
-    /// fresh `Continue` counts its failed attempts from zero: a host that calls this at every boot of a crash loop
-    /// restarts that count each time. A refusal is the [`ActorApiError`] of the create or the send; when the create
-    /// succeeds and the send fails, the run exists without a `Continue`, and a later call starts it.
+    /// delete or its [`Flow::keep`], a call creates a new run that starts from its first step. But a `Continue` to a
+    /// running run re-arms it, and the fresh `Continue` counts its failed attempts from zero: a host that calls this at
+    /// every boot of a crash loop restarts that count each time. A refusal is the [`ActorApiError`] of the create or
+    /// the send; when the create succeeds and the send fails, the run exists without a `Continue`, and a later call
+    /// starts it.
     ///
     /// [`FlowMsg::start`] is the other start: it also asks for the run's [`FlowOutcome`] through a reply route.
     ///
@@ -333,8 +335,8 @@ impl<F: Flow> FlowRun<F> {
     /// Starts this run of `input` from an actor's turn: buffers its create with [`Self::initial`] and a
     /// [`FlowMsg::Continue`], which commit with the turn, and returns the id of the `Continue`. The run is independent
     /// (a create, not a child create): it outlives the actor that starts it. A turn cannot tell whether the create
-    /// found the run; repeating is safe while the run exists and re-arms a running run, as [`Self::start`] says. [`Self::start_child_in`]
-    /// starts it as the actor's child instead, with the actor as its caller.
+    /// found the run; repeating is safe while the run exists and re-arms a running run, as [`Self::start`] says.
+    /// [`Self::start_child_in`] starts it as the actor's child instead, with the actor as its caller.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -362,9 +364,9 @@ impl<F: Flow> FlowRun<F> {
     /// [`FlowOutcome`] to the actor once it ends, as a message of the actor's family, which holds the variants
     /// `FlowDone`, `FlowCancelled` and `FlowFailed`, checked when the outcome is sent; the outcome carries no
     /// correlation id, so the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe while the run
-    /// exists: a child that exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A run that exists with
-    /// another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of its own sets a
-    /// correlation id.
+    /// exists: a child that exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A
+    /// run that exists with another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of
+    /// its own sets a correlation id.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -454,7 +456,8 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 /// The messages of a [`FlowRun`]. A host or a worker of 0.18.3 or earlier refuses `Cancel` for good, and one of 0.18.4
 /// marks the run cancelled without its cleanup, although the contract is the same (ADR 0044): upgrade every host and
 /// worker of a flow type before sending it. `Reply` is what [`ReplyTo::send`] sends; a host or a worker of 0.18.0
-/// refuses it for good, so upgrade them all before a flow requests.
+/// refuses it for good, so upgrade them all before a flow requests. `Remove` is what a run sends itself after its
+/// [`Flow::keep`] (ADR 0101); a host or a worker of 0.34 or earlier does not know it.
 ///
 /// A host cancels a run by sending it `Cancel`, as any other message, and reads its status to learn that it ended: the
 /// `Cancel` marks it cancelling, and the cleanup's own turns mark it cancelled.

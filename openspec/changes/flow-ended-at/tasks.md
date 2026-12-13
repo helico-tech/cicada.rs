@@ -10,7 +10,7 @@ section, the breaking entry under its `Changed`). Follow `design.md`; the spec i
   its row in `docs/adr/README.md`; the pinned values of `crates/cicada-actors/tests/wire_formats.rs`; the fixture
   `examples/tests/fixtures/flows.onboarding-0.35.json` and the base-version argument of
   `an_upgraded_binary_takes_over`. Verify: "An upgrade from base version 1", "An upgrade" from base 0 still passing.
-- [ ] 3. **`flow-keep`'s notes.** Decision 5, rustdoc only, in `crates/cicada-actors/src/flow.rs`. Verify:
+- [x] 3. **`flow-keep`'s notes.** Decision 5, rustdoc only, in `crates/cicada-actors/src/flow.rs`. Verify:
   `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`.
 - [ ] 4. **Snapshots, changelog, handoff and finishing checks.** The contract snapshots of the Breakage section written
   again (`CICADA_UPDATE_CONTRACTS=true`; an unreleased one the tool refuses deleted and recorded again; the agent
