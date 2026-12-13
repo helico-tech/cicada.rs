@@ -24,4 +24,4 @@ After `door-outputs-end`. It waits for the owner's key and must not hold up the 
 
 Crates: none.
 
-Needs the owner's API key (K1). Spends at most the run's budget.
+Needs the owner's API key (K1, given 2026-12-13). Spends at most $1, by four runs' budgets (design, decision 3).
