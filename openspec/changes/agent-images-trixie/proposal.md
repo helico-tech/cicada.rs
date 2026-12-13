@@ -12,16 +12,21 @@ no run of Factory's can check out (Factory, 2026-12-13).
 
 - Both targets move to Debian trixie (`debian:trixie-slim`, `node:24-trixie-slim`), whose git is 2.47; the agents
   guide names the git version a host's own image needs for the checkout.
+- A new E2E scenario checks a run out of a reftable mirror, as Factory makes it, on both images.
 
-## To decide
+Not in scope: the door's image, whose Alpine base stays pinned by digest; raising Claude Code.
 
-- The owner's yes (F3), and whether it rides in 0.39.0.
-- Whether the images pin their bases by digest, as the door's Alpine base is.
+The owner said yes (F3, 2026-12-13). It is released as 0.40.1, as soon as it lands: Factory cannot check out a run
+without it.
+
+## Lane
+
+Release: now
 
 ## Order
 
-After `door-without-llm-tools` (moved to the end until the owner answers F3; back to the front on a yes).
+After `door-without-llm-tools`.
 
 ## Impact
 
-Crates: none (the images; E2E `AgentRunDockerTest` builds and runs them).
+Crates: cicada-e2e (the images, and E2E `AgentRunDockerTest`, which builds and runs them).
