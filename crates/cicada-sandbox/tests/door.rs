@@ -458,6 +458,90 @@ async fn the_key_is_swapped_and_the_token_never_sent_on() {
     }
 }
 
+/// `config` whose key file holds a subscription's OAuth token, with the beta `prompt-caching-scope-2026-01-05` listed.
+fn oauth_config(upstream: &str) -> Value {
+    let mut config = config(upstream);
+    config["keyKind"] = json!("oauthToken");
+    config["betas"].as_array_mut().unwrap().push(json!("prompt-caching-scope-2026-01-05"));
+    config
+}
+
+/// Scenario: A subscription's token is swapped in. Whether the agent sends the run token as `x-api-key` or as
+/// `Authorization: Bearer`, the upstream gets the token as `Authorization: Bearer`, no `x-api-key` and no run token,
+/// and the request's betas with `oauth-2025-04-20` once, also when the request named it though `betas` does not list
+/// it.
+#[tokio::test]
+async fn a_subscriptions_token_is_swapped_in_with_its_beta() {
+    for path in ENDPOINTS {
+        let upstream = Upstream::json().await;
+        let door = serve(oauth_config(&upstream.url)).await;
+        let beta = [("anthropic-beta", "prompt-caching-scope-2026-01-05")];
+        assert_eq!(post_raw(&door, path, &beta, request().to_string().into()).await.status, StatusCode::OK);
+        let named = [("anthropic-beta", "oauth-2025-04-20, prompt-caching-scope-2026-01-05")];
+        assert_eq!(post_raw(&door, path, &named, request().to_string().into()).await.status, StatusCode::OK);
+        let bearer = reqwest::Client::new()
+            .post(format!("{}{path}", door.url))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("anthropic-version", "2023-06-01")
+            .body(request().to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bearer.status(), StatusCode::OK);
+        let seen = upstream.seen();
+        assert_eq!(seen.len(), 3);
+        let betas: Vec<Vec<_>> =
+            seen.iter().map(|seen| seen.headers.get_all("anthropic-beta").iter().collect()).collect();
+        assert_eq!(
+            betas,
+            [
+                vec!["prompt-caching-scope-2026-01-05,oauth-2025-04-20"],
+                vec!["oauth-2025-04-20,prompt-caching-scope-2026-01-05"],
+                vec!["oauth-2025-04-20"],
+            ],
+            "{path}"
+        );
+        for seen in seen {
+            let authorizations: Vec<_> = seen.headers.get_all("authorization").iter().collect();
+            assert_eq!(authorizations, [format!("Bearer {KEY}").as_str()], "{path}");
+            assert!(seen.headers.get("x-api-key").is_none(), "{path}");
+            for (name, value) in &seen.headers {
+                assert!(!value.as_bytes().windows(TOKEN.len()).any(|part| part == TOKEN.as_bytes()), "{name}");
+            }
+            assert!(!String::from_utf8_lossy(&seen.body).contains(TOKEN));
+        }
+    }
+}
+
+/// With a subscription's token the run token is still the only key the door takes, and the beta
+/// `oauth-2025-04-20` is not let through for an API key.
+#[tokio::test]
+async fn a_subscriptions_door_takes_only_the_run_token_and_a_keys_door_not_its_beta() {
+    let upstream = Upstream::json().await;
+    let door = serve(oauth_config(&upstream.url)).await;
+    for headers in [vec![("x-api-key", "another")], vec![("authorization", "Bearer another")], vec![]] {
+        let mut request =
+            reqwest::Client::new().post(format!("{}/v1/messages", door.url)).header("anthropic-version", "2023-06-01");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let response = request.body(self::request().to_string()).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let key = format!("Bearer {KEY}");
+    let answer = post_raw(&door, "/v1/messages", &[("authorization", &key)], request().to_string().into()).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "the real token is no run token");
+    assert!(upstream.seen().is_empty());
+
+    let upstream = Upstream::json().await;
+    let door = serve(config(&upstream.url)).await;
+    let beta = [("anthropic-beta", "oauth-2025-04-20")];
+    let answer = post_raw(&door, "/v1/messages", &beta, request().to_string().into()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(answer.body.contains("oauth-2025-04-20"), "{}", answer.body);
+    assert!(upstream.seen().is_empty());
+}
+
 #[tokio::test]
 async fn another_token_or_none_is_401_and_sends_nothing() {
     for path in ENDPOINTS {
@@ -693,6 +777,34 @@ async fn another_output_config_on_a_message_is_refused_naming_it() {
         ("assistant", json!({"effort": "medium"})),
     ] {
         refused(&with_message_output_config(role, config), "output_config").await;
+    }
+}
+
+/// `request()` with the top-level `output_config` `config`.
+fn with_output_config(config: Value) -> Value {
+    let mut body = request();
+    body["output_config"] = config;
+    body
+}
+
+#[tokio::test]
+async fn a_requests_effort_or_empty_output_config_passes() {
+    for config in [json!({"effort": "high"}), json!({"effort": "max"}), json!({})] {
+        passes(&with_output_config(config)).await;
+    }
+}
+
+#[tokio::test]
+async fn another_top_level_output_config_is_refused_naming_it() {
+    for config in [
+        json!({"effort": "high", "format": {"type": "json_schema", "schema": {"type": "object"}}}),
+        json!({"task_budget": {"type": "tokens", "total": 1000}}),
+        json!({"effort": 3}),
+        json!({"effort": null}),
+        json!("high"),
+        json!(null),
+    ] {
+        refused(&with_output_config(config), "output_config").await;
     }
 }
 
@@ -1487,10 +1599,33 @@ fn a_bad_config_exits_2_before_it_listens() {
         config["prices"][OPUS].as_object_mut().unwrap().remove("contextTokens");
         config
     };
+    let without = |fields: &[&str]| {
+        let mut config = config("https://api.anthropic.com");
+        for field in fields {
+            config.as_object_mut().unwrap().remove(*field);
+        }
+        config
+    };
     let cases: Vec<(&str, Value)> = vec![
-        ("missing field `budget`", {
+        ("only part of the LLM part, without budget:", without(&["budget"])),
+        // Scenario: Part of the LLM.
+        ("only part of the LLM part, without keyFile:", without(&["keyFile"])),
+        ("only part of the LLM part, without keyFile, budget, prices:", without(&["keyFile", "budget", "prices"])),
+        ("has betas without the LLM part", without(&["upstream", "keyFile", "budget", "prices"])),
+        ("has serverTools without the LLM part", {
+            let mut config = without(&["upstream", "keyFile", "budget", "prices", "betas"]);
+            config["serverTools"] = json!(["web_search"]);
+            config
+        }),
+        // Scenario: A kind without the LLM part.
+        ("has keyKind without the LLM part", {
+            let mut config = without(&["upstream", "keyFile", "budget", "prices", "betas"]);
+            config["keyKind"] = json!("oauthToken");
+            config
+        }),
+        ("unknown variant `password`, expected `apiKey` or `oauthToken`", {
             let mut config = config("https://api.anthropic.com");
-            config.as_object_mut().unwrap().remove("budget");
+            config["keyKind"] = json!("password");
             config
         }),
         ("budget 0 is not above 0", with_budget("https://api.anthropic.com", 0.0)),

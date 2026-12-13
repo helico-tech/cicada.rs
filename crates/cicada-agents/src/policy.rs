@@ -72,9 +72,8 @@ impl From<Refusal> for PolicyError {
 /// | `checkout.commit` | a commit that is not 7 to 64 hex digits |
 /// | `checkout.mount` | a checkout on a mount the spec does not list |
 /// | `egress.name` | an egress profile name that is not such a name |
-/// | `egress.harness` | a `command` spec with an egress profile: only a `claudeCode` run has a door |
 /// | `tool.name` | a tool that is not `<server>/<tool>`, the server 1 to 32 lowercase letters, digits and `-`, the tool 1 to 64 letters, digits, `_` and `-` |
-/// | `tool.harness` | a `command` spec with tools: only a `claudeCode` run has a door |
+/// | `tool.harness` | a `command` spec with tools: only a `claudeCode` run's door serves tools |
 /// | `changes.checkout` | a spec that asks for changes without a checkout |
 /// | `schema.invalid` | an output schema that does not compile (draft 2020-12) |
 ///
@@ -108,9 +107,10 @@ impl From<Refusal> for PolicyError {
 ///
 /// | Rule | Refuses |
 /// | --- | --- |
-/// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
-/// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
-/// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
+/// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]); a `command` spec with an egress profile gets `egress.door` instead |
+/// | `llm.invalid` | a `claudeCode` spec, or a `command` spec with an egress profile, whose LLM section fails [`ResolvedLlm::check`], with the cause |
+/// | `egress.invalid` | a `claudeCode` or `command` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
+/// | `egress.door` | a `command` spec with an egress profile that the policy answered without an LLM section, whose door settings its door uses |
 /// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, or app tools ([`Resolved::app`]) that the app section's rules refuse, with the cause |
 /// | `input.size` | stored inputs whose sizes in their listings add up to more than the run's `inputBytes` |
 /// | `trifecta` | a run whose marks, with the `private` and `untrusted` marks its stored inputs bring from the runs that made them, are all three ([`Marks::check`](crate::Marks::check)) |
@@ -175,8 +175,10 @@ pub struct Resolved {
     /// The limits, every one set.
     pub limits: Limits,
     /// The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without
-    /// (`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with
-    /// [`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model.
+    /// (`llm.missing`) and checks it again (`llm.invalid`). A `command` spec with an egress profile needs one too, for
+    /// its door's image, egress network and limits only (`egress.door`, `llm.invalid`): its door has no LLM. Dropped
+    /// by the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`]. None in a run checked
+    /// before 0.37.0, whose run file names the spec's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<ResolvedLlm>,
     /// The egress profile, whose hosts the run may reach besides the LLM. None for no host.

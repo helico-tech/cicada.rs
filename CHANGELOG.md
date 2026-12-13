@@ -7,6 +7,122 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.39.0 — 2026-12-13
+
+A `command` run can use an egress profile: it gets a door without the LLM, which serves only its `CONNECT` proxy for
+the profile's hosts, so a setup run such as `npm ci`, or a scanner that asks `api.osv.dev`, reaches the hosts it needs
+and no other. Until now only a Claude Code run had a door, and the spec's own check refused a `command` spec with a
+profile (`egress.harness`). The door takes its image, egress network and limits from the policy's LLM section; it
+reads no key and has no budget. The runner already gave every harness's program the proxy variables at the door.
+
+A `claudeCode` spec can name Claude Code's `effort` (`low`, `medium`, `high`, `xhigh` or `max`), which the runner
+passes as `--effort`; without it, Claude Code's own default, `medium` on Claude Opus 5.5. The door now checks a
+request's top-level `output_config` as it checks a `system` message's: only a string `effort`.
+
+The catalog's LLM section can say that its secret is a Claude subscription's OAuth token (`keyKind = "oauthToken"`,
+ADR 0107), such as `claude setup-token` gives: the door sends it upstream as `Authorization: Bearer` with the beta
+`oauth-2025-04-20`, and it never enters the agent's container. It is opt-in, for a developer's own runs on their own
+machine, not for a node that runs other people's specs; the budget counts at the API's prices, a cap on use there and
+not a bill. It is checked by tests before a fake upstream, not yet by a run against the API.
+
+**BREAKING** for hosts' agent contract snapshots: a `command` run's saved setup can now ask for a door without the LLM
+part, which a node of 0.38 would not replay, so the agent run, container and door types' version rises (`AGENTS_VERSION`
+5). Record the agent contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade the nodes of 0.39.0
+take the three types over once one of them has registered, and the older nodes stop claiming them. The rule
+`egress.harness` is gone: a `command` spec with a profile now gets a door, or, when the policy answered it without an
+LLM section, the new rule `egress.door`; a host's own policy answers such a spec with a section, as it does a
+`claudeCode` spec's. A catalog that still names a door image older than 0.39.0 makes such a run end `failed` with the
+reason `door`, and only after the runner's 5-minute wait for the door, as the old door refuses a `door.json` without the
+LLM part: move `llm.image` to this release's door image before a host gives a `command` spec a profile. In
+`cicada-sandbox`, `DoorFile`'s `upstream`, `keyFile`, `budget` and `prices` are `Option`s, and `DoorFile::key_path`
+answers an `Option`. The spec's `effort` is under the same raise. Both `HarnessSpec::ClaudeCode` variants, the spec's in
+`cicada-agents` and the run file's in `cicada-sandbox`, have the field `effort`: a struct literal or a pattern without
+`..` no longer compiles. A spec with `effort` needs this release's agent image, as an older runner refuses a run file
+that names it (`badInput`); a spec without it runs on an older image as before. The door refuses a top-level
+`output_config` that is not an object or holds another key than a string `effort`, which it forwarded before; the pinned
+Claude Code sends only `effort` there. The LLM section's `keyKind` is under the same raise, in `ResolvedLlm` and so in
+the door's and the container's state: a section without it, and a run saved before, reads as `apiKey`. An `oauthToken`
+run needs this release's door image: an older door refuses a `door.json` with `keyKind`, so the run ends `failed` with
+the reason `door` after the runner's wait for the door. A section of an API key writes no `keyKind`, and runs on an
+older door image as before.
+
+### Added
+
+- `cicada-agents`: a `command` run with an egress profile has a door without the LLM part. The catalog answers its LLM
+  section for such a spec, resolved as for a `claudeCode` spec that names no model or budget, and the run keeps it and
+  checks it as a Claude Code run's (`llm.invalid`); only its image, egress network and door limits are used. The
+  door's request says so in the new `DoorRequest::without_llm` (`withoutLlm`), false when absent, as in a request an
+  older node saved: its `door.json` holds the token, the profile's hosts and nothing of the LLM, the `secret` step reads
+  no key secret and saves only the run token, and the door's container gets no `/in/key`. The agent's run file names
+  the door and the token as a Claude Code run's does, and the runner gives the program the proxy variables at the door
+  and none of the LLM's. Its end has `egress` (the tunnels and the refused names), `doorOutputs`, and an `llm` with no
+  request and cost 0, which keeps the proxy's refusals by rule; it cannot end `budgetExceeded`. A host without an API
+  key may write an LLM section whose key secret it never fills: its `command` runs read no key. MCP tools stay with
+  `claudeCode` runs (`tool.harness`). Covered by `a_command_run_with_a_profile_gets_a_door_without_the_llm`,
+  `a_door_request_without_the_field_has_the_llm_part`, `a_command_spec_with_a_profile_keeps_and_checks_its_section`
+  (`tests/run.rs`) and `a_command_spec_with_a_profile_gets_the_section_for_its_door` (`tests/llm.rs`); on Docker,
+  `AgentRunDockerTest`'s `a_command_runs_egress_goes_through_its_door`, a `command` run whose `curl` reaches a listed
+  host through the door and is refused an unlisted one.
+- `cicada-agents`: the run's rule `egress.door`, after `egress.invalid`: a `command` spec with an egress profile that
+  the policy answered without an LLM section, whose door would have no image, network or limits. A profile resolved
+  for a `command` spec that lists the LLM upstream's host is still refused with `egress.invalid`, though its door has
+  no upstream. Covered by `a_command_spec_with_a_profile_and_no_section_is_refused`.
+- `cicada-sandbox`: a door's file without the LLM part. `upstream`, `keyFile`, `budget` and `prices` come all together
+  or not at all, a partial set refusing to start and naming the missing fields, and `serverTools` and `betas` only with
+  them; `format` stays 1, so a door of this version still reads an older node's file. Without the LLM part the door
+  serves `/ready`, its proxy and its MCP endpoint, answers the LLM endpoints with 404 as any other path, reads no key
+  file, and writes a usage with no request and cost 0. New: `DoorFile::without_llm`, `DoorFile::has_llm` and
+  `DoorFile::has_model`. Covered by `a_door_without_the_llm_tunnels_and_answers_the_llm_endpoints_404`
+  (`tests/egress.rs`) and `a_bad_config_exits_2_before_it_listens` (`tests/door.rs`).
+- `cicada-agents`: a `claudeCode` spec's optional `effort`, `Effort` with the levels `low`, `medium`, `high`, `xhigh`
+  and `max` (lowercase in JSON); another level fails to parse, naming them. The run writes it into the run file's
+  harness, only when set. Covered by `a_claude_code_spec_takes_each_effort_level_and_refuses_another_naming_them`
+  (`tests/spec.rs`) and `the_run_file_names_the_specs_effort_and_none_without_it` (`tests/run.rs`).
+- `cicada-sandbox`: the run file's Claude Code harness takes `effort`, `Effort` with the same levels, and the runner
+  starts Claude Code with `--effort <level>` after `--max-turns`; without it, no `--effort`. New: `Effort`,
+  `ClaudeCode::effort` and its field. Covered by `claude_code_gets_the_effort_of_the_run_file`,
+  `a_run_file_with_another_effort_is_bad_input` (`tests/runner.rs`) and `the_arguments_are_the_harness_own`.
+- `cicada-agents`: the LLM section's optional `keyKind`, `KeyKind` with `apiKey` (the default) and `oauthToken`
+  (camelCase in JSON and TOML); another value fails the catalog, naming both. `LlmConfig::key_kind` and
+  `ResolvedLlm::key_kind` carry it, written only when it is `oauthToken`; the run's door gets it in `door.json` only for
+  `oauthToken`, and a `command` run's door, which has no LLM part, never. The secret is read from `keySecret` as for a
+  key. Covered by `the_kind_of_key_reaches_the_run`, `another_kind_of_key_fails_the_catalog_naming_the_kinds`
+  (`tests/llm.rs`) and `the_door_gets_the_kind_of_key` (`tests/run.rs`).
+- `cicada-sandbox`: the door's file takes `keyKind`, `door::KeyKind`, only with the LLM part (a file without it that
+  names `keyKind` is refused at start, naming it); `DoorFile::key_kind` writes it only for `oauthToken`, so an older
+  door still reads every file of an API key. With `oauthToken` the door sends the key file's secret as
+  `Authorization: Bearer` and no `x-api-key`, and adds `oauth-2025-04-20` (`door::OAUTH_BETA`) to the request's betas,
+  once, also when the request named it, which it lets through though `betas` does not list it; with an API key that
+  beta stays refused unless listed. The agent still sends only the run token, and the door's checks, places, budget
+  and counts are unchanged. New: `KeyKind`, `OAUTH_BETA`, `DoorFile::key_kind` (field and setter) and
+  `DoorFile::kind_of_key`. Covered by `a_subscriptions_token_is_swapped_in_with_its_beta`,
+  `a_subscriptions_door_takes_only_the_run_token_and_a_keys_door_not_its_beta` and
+  `a_bad_config_exits_2_before_it_listens` (`tests/door.rs`). Not yet checked against the API: no token was given for
+  the change's recording.
+
+### Changed
+
+- **BREAKING** `cicada-agents`: `AGENTS_VERSION` is 5, so the versions of a host's agent run, container and door types
+  rise by one; record their contract snapshots again. The raise covers `DoorRequest::without_llm` and a `command` run's
+  door, the spec's `effort`, and `ResolvedLlm::key_kind`. Covered by `the_run_and_its_container_have_their_contracts`.
+- **BREAKING** `cicada-agents`: the spec's own check no longer has the rule `egress.harness`; a `command` spec with a
+  profile passes it, and the run gives it a door or refuses it with `egress.door`. The message of `tool.harness` now
+  says that only a `claudeCode` run's door serves tools. Covered by `a_command_spec_with_a_profile_passes_its_own_check`
+  (`tests/spec.rs`).
+- **BREAKING** `cicada-sandbox`: `DoorFile`'s `upstream`, `key_file`, `budget` and `prices` are `Option`s, none in a
+  door without the LLM part, and `DoorFile::key_path` answers `Option<PathBuf>`. `DoorFile::new` still makes a file
+  with the LLM part, and `DoorFile::price` adds the prices to one without. The runner's scenario of a `command` run
+  with a door now says that the program gets the proxy variables at the door, and not the LLM's
+  (`a_command_run_with_a_door_waits_and_gets_none_of_it`).
+- **BREAKING** `cicada-agents` and `cicada-sandbox`: both `HarnessSpec::ClaudeCode` variants have the field `effort`;
+  a struct literal or a pattern without `..` needs it.
+- **BREAKING** `cicada-sandbox`: the door checks a request's top-level `output_config`: an object holding only a string
+  `effort`, or empty. Another key, such as `format` or `task_budget`, an `effort` that is not a string, or a value that
+  is not an object is refused with 403 under the rule `field`, naming `output_config`; before, it was forwarded
+  unchecked. A replay of the 122 request bodies of the pinned Claude Code's first recording passed. Covered by
+  `a_requests_effort_or_empty_output_config_passes` and `another_top_level_output_config_is_refused_naming_it`
+  (`tests/door.rs`).
+
 ## 0.38.1 — 2026-12-13
 
 The door lets Claude Code's `system` messages through again: Claude Code 2.1.346 adds `output_config` with an

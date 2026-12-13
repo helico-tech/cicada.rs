@@ -84,7 +84,8 @@ pub struct CatalogConfig {
     /// The groups of authors by name, each with its own maxima.
     #[serde(default)]
     pub groups: BTreeMap<String, GroupConfig>,
-    /// The LLM of `claudeCode` specs; without it, a run of one is refused (`llm.missing`).
+    /// The LLM of `claudeCode` specs, and the door's settings of `command` specs with an egress profile; without it, a
+    /// run of either is refused (`llm.missing`, `egress.door`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmConfig>,
 }
@@ -240,13 +241,15 @@ impl std::error::Error for CatalogError {}
 /// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into
 /// [`Resolved::app`]. A tool given twice is used once.
 ///
-/// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
+/// It gives its LLM section to a `claudeCode` spec ([`Resolved::llm`]), and to a `command` spec with an egress profile,
+/// resolved as for a `claudeCode` spec that names no model or budget, for its door's settings; a `command` spec
+/// without a profile gets none. A `claudeCode` spec's section has the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
 /// server tool it does not name (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it
 /// asks none; a budget of 0, over the section's `max`, or over its `default` when it has no `max`, is refused
 /// (`llm.budget`). One cap for every author: a host that wants one per group wraps the catalog in its own policy.
 /// Without a section it answers a `claudeCode` spec without one, and looks up neither its model nor its `serverTools`:
-/// the run refuses it (`llm.missing`).
+/// the run refuses it (`llm.missing`), and a `command` spec with a profile too (`egress.door`).
 #[derive(Clone, Debug)]
 pub struct Catalog {
     config: CatalogConfig,
@@ -469,6 +472,11 @@ impl Catalog {
                 config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
                 let llm =
                     ResolvedLlm::new(config, model, *budget).and_then(|llm| llm.server_tools(config, server_tools));
+                Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
+            }
+            // A command run with a profile gets a door without the LLM, which takes its settings from the section.
+            (HarnessSpec::Command { .. }, Some(config)) if spec.egress.is_some() => {
+                let llm = ResolvedLlm::new(config, &config.default_model, None);
                 Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }
             _ => None,

@@ -122,7 +122,10 @@ async fn serve(config: Value) -> Served {
     let input = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     std::fs::write(input.path().join("door.json"), config.to_string()).unwrap();
-    std::fs::write(input.path().join("anthropic.key"), "sk-ant-real-key\n").unwrap();
+    // No key file for a door without the LLM part, which reads none.
+    if config.get("keyFile").is_some() {
+        std::fs::write(input.path().join("anthropic.key"), "sk-ant-real-key\n").unwrap();
+    }
     let echo = echo().await;
     let connected = Arc::new(Mutex::new(Vec::new()));
     let seen = connected.clone();
@@ -193,6 +196,36 @@ fn refusals(usage: &DoorUsage) -> BTreeMap<String, u64> {
 
 fn refused_hosts(usage: &DoorUsage) -> BTreeMap<String, u64> {
     usage.egress.clone().unwrap().refused_hosts
+}
+
+/// Scenario: Only the proxy. A door's file with hosts and no LLM part starts without a key file, tunnels to an allowed
+/// host, answers the LLM endpoints with 404 with the token, and its usage counts the tunnel and no request.
+#[tokio::test]
+async fn a_door_without_the_llm_tunnels_and_answers_the_llm_endpoints_404() {
+    let door = serve(json!({"format": 1, "token": TOKEN, "egress": hosts()})).await;
+    let (status, mut stream) = connect(&door, "api.docs.example.com:443").await;
+    assert_eq!(status, 200);
+    echoes(&mut stream, "through").await;
+    drop(stream);
+    let client = reqwest::Client::new();
+    for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+        let answer = client
+            .post(format!("http://{}{path}", door.address))
+            .header("x-api-key", TOKEN)
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({"model": "claude-opus-5-5", "max_tokens": 10, "messages": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 404, "{path}");
+        let body: Value = answer.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "not_found_error", "{body}");
+    }
+    let usage = door.end().await;
+    assert_eq!(usage.egress.as_ref().map(|egress| egress.tunnels), Some(1));
+    assert!(usage.requests.is_empty() && usage.models.is_empty(), "{usage:?}");
+    assert_eq!((usage.cost_nano_usd, usage.budget_exceeded), (0, false));
+    assert_eq!(refusals(&usage), BTreeMap::from([("path".to_owned(), 2)]));
 }
 
 #[tokio::test]

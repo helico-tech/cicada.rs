@@ -1,4 +1,4 @@
-//! The door's container (ADR 0097, part 7): a container job whose actors each run the door of one Claude Code run,
+//! The door's container (ADR 0097, part 7): a container job whose actors each run the door of one agent run,
 //! beside its agent, [`DoorContainer`].
 
 use std::fmt;
@@ -11,7 +11,7 @@ use cicada_containers::{
     ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, NetworkAttachment, NetworkSpec, Networking, Outputs,
     Tmpfs,
 };
-use cicada_sandbox::door::McpServer;
+use cicada_sandbox::door::{DoorFile, McpServer};
 use serde::{Deserialize, Serialize};
 
 use crate::container::{CONTAINER_MAX_TURN, PIDS_LIMIT, RunNetwork, pull_policy};
@@ -82,18 +82,24 @@ pub struct DoorRequest {
     /// the door serves at its `/mcp`; none by default, and for a request saved before 0.37.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<ResolvedServer>,
+    /// Whether the door has no LLM part, as a `command` run's: its `door.json` has no upstream, key, budget or prices,
+    /// and it reads no key secret; only `llm`'s image, egress network and door limits are used. False by default, and
+    /// for a request saved before 0.39.0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_llm: bool,
 }
 
 impl DoorRequest {
     /// The door of the run on `network` with the token `token`, the section `llm` and the time limit `time`, and no
-    /// egress host or MCP server.
+    /// egress host or MCP server; with the LLM part.
     pub fn new(network: RunNetwork, token: impl Into<String>, llm: ResolvedLlm, time: Duration) -> Self {
-        DoorRequest { network, token: token.into(), llm, time, egress: Vec::new(), mcp: Vec::new() }
+        DoorRequest { network, token: token.into(), llm, time, egress: Vec::new(), mcp: Vec::new(), without_llm: false }
     }
 }
 
 /// The container job of the doors of the agent runs `R`, under [`R::DOOR_TYPE`](Runs::DOOR_TYPE) (ADR 0097, part 7):
-/// each actor runs the door of one Claude Code run, a child of its run, built from a [`DoorRequest`]. A host gets its
+/// each actor runs the door of one Claude Code run, or of a `command` run with an egress profile, a child of its run,
+/// built from a [`DoorRequest`]. A host gets its
 /// actor type from [`AgentRuns::door`](crate::AgentRuns::door), whose settings name its containers
 /// `<prefix>door-<id>`, the agent's prefix followed by `door-` and the run's container id, so an
 /// [`OrphanWatch`](cicada_containers::OrphanWatch) or a [`LogArchiver`](cicada_containers::LogArchiver) of the
@@ -110,7 +116,8 @@ impl DoorRequest {
 /// `serverTools`, the request's egress hosts, and its MCP servers ([`DoorRequest::mcp`]) with their tools and, for one
 /// with a secret, `credentialFile` `mcp-<server>.key`; `/in/key`, the real key; and `/in/mcp-<server>.key`, the value
 /// of each server's secret trimmed of whitespace at both ends. The keys are read from the host's secret store at each
-/// create. Without a store, without a secret, with a secret that is empty once trimmed, or with files over 1 MiB
+/// create. A door without the LLM part ([`DoorRequest::without_llm`]) has a `door.json` without `upstream`,
+/// `keyFile`, budget, prices or server tools, and no `/in/key`: it reads no key secret. Without a store, without a secret, with a secret that is empty once trimmed, or with files over 1 MiB
 /// together, each counted in whole 4 KiB pages, the container ends `failed` as `notStarted`; the run's `secret` step
 /// checks the same before it asks for the door. Its outputs: `/out`, copied into the host's output store at its end
 /// under its container's name, at most 16 entries and 2 MiB, from which the run reads `usage.json`
@@ -203,16 +210,20 @@ fn filled_secret(secrets: Option<&dyn SecretStore>, name: &str) -> Result<Secret
     Ok(secret)
 }
 
-/// The door's secret files for `request`, with the keys read from `secrets`: `door.json`, the LLM key, and the key of
-/// each MCP server with a secret, trimmed of whitespace at both ends. `Err` naming the secret that cannot be read or is
-/// empty once trimmed, which the door would refuse at its start, or the files' size when they are over [`IN_BYTES`]
-/// together, each counted in whole pages. The run's `secret` step calls it too, and drops the files.
+/// The door's secret files for `request`, with the keys read from `secrets`: `door.json`, the LLM key unless the door
+/// has no LLM part ([`DoorRequest::without_llm`]), and the key of each MCP server with a secret, trimmed of whitespace
+/// at both ends. `Err` naming the secret that cannot be read or is empty once trimmed, which the door would refuse at
+/// its start, or the files' size when they are over [`IN_BYTES`] together, each counted in whole pages. The run's
+/// `secret` step calls it too, and drops the files.
 pub(crate) fn door_files(request: &DoorRequest, secrets: Option<&dyn SecretStore>) -> Result<Vec<CopyFile>, String> {
     let llm = &request.llm;
-    let key = filled_secret(secrets, &llm.key_secret)?;
-    let mut door = llm.door_file(&request.token, KEY_FILE);
+    let (mut door, mut files) = if request.without_llm {
+        (DoorFile::without_llm(&request.token), Vec::new())
+    } else {
+        let key = filled_secret(secrets, &llm.key_secret)?;
+        (llm.door_file(&request.token, KEY_FILE), vec![(KEY_FILE.to_owned(), key.expose().to_vec())])
+    };
     door.egress = request.egress.iter().map(EgressEntry::door_host).collect();
-    let mut files = vec![(KEY_FILE.to_owned(), key.expose().to_vec())];
     for server in &request.mcp {
         let mut door_server = McpServer::new(&server.name, &server.url);
         if let Some(secret) = &server.secret {

@@ -2,8 +2,8 @@
 //! and its exact amounts.
 
 use cicada_agents::{
-    Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, LlmBudget, LlmConfig, ModelPrices, Pull,
-    Resolved, ResolvedImage, ResolvedLlm, RunSpec,
+    Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, KeyKind, LlmBudget, LlmConfig, ModelPrices,
+    Pull, Resolved, ResolvedImage, ResolvedLlm, RunSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -90,6 +90,23 @@ fn a_section_loads_into_what_a_claude_code_run_gets() {
 
     let command = catalog.resolve(&spec(json!({"kind": "command", "argv": ["true"]})), &author()).unwrap();
     assert_eq!(command.llm, None, "a command spec gets no LLM");
+}
+
+/// Scenario: A command spec. With an egress profile it gets the section for its door, resolved as a `claudeCode` spec
+/// that names no model or budget; without one it gets none.
+#[test]
+fn a_command_spec_with_a_profile_gets_the_section_for_its_door() {
+    let mut config = config(section());
+    config["egress"] = json!({"osv": {"hosts": [{"host": "api.osv.dev"}]}});
+    let catalog = Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
+    let mut with_profile = spec(json!({"kind": "command", "argv": ["osv-scanner"]}));
+    with_profile.egress = Some("osv".into());
+    let llm = catalog.resolve(&with_profile, &author()).unwrap().llm.expect("the section, for the door");
+    let claude_code = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm, claude_code, "as a claudeCode spec without a model or budget");
+    assert_eq!((llm.model.as_str(), llm.budget), ("claude-opus-5-5", 20_000_000), "the defaults");
+    let without = catalog.resolve(&spec(json!({"kind": "command", "argv": ["true"]})), &author()).unwrap();
+    assert_eq!(without.llm, None);
 }
 
 /// Scenario: An unlisted model.
@@ -260,6 +277,37 @@ fn a_hosts_budget_through_resolved_llm_new_has_the_same_rule() {
     }
     config.budget = LlmBudget::new(5_000_000);
     assert!(ResolvedLlm::new(&config, "claude-opus-5-5", Some(5_000_001)).is_err(), "over the default, no max");
+}
+
+/// Scenarios: A subscription's token, and No kind. The section's `keyKind` reaches what a run gets; without one, or
+/// in a run saved before 0.39.0, it is `apiKey`, which is not written.
+#[test]
+fn the_kind_of_key_reaches_the_run() {
+    let catalog = catalog(with("keyKind", json!("oauthToken"))).unwrap();
+    assert_eq!(catalog.config().llm.as_ref().unwrap().key_kind, KeyKind::OauthToken);
+    let llm = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm.key_kind, KeyKind::OauthToken);
+    let saved = serde_json::to_value(&llm).unwrap();
+    assert_eq!(saved["keyKind"], "oauthToken");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap(), llm);
+
+    let catalog = self::catalog(section()).unwrap();
+    let llm = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm.key_kind, KeyKind::ApiKey);
+    let mut saved = serde_json::to_value(&llm).unwrap();
+    assert_eq!(saved.get("keyKind"), None, "not written");
+    saved["keyKind"] = json!("apiKey");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved.clone()).unwrap(), llm);
+    // A run saved before 0.39.0 has no `keyKind`: it reads as `apiKey`.
+    saved.as_object_mut().unwrap().remove("keyKind");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap().key_kind, KeyKind::ApiKey);
+}
+
+/// Scenario: Another kind. A `keyKind` that is not one fails the catalog, naming the kinds.
+#[test]
+fn another_kind_of_key_fails_the_catalog_naming_the_kinds() {
+    let error = catalog(with("keyKind", json!("password"))).unwrap_err();
+    assert!(error.contains("unknown variant `password`, expected `apiKey` or `oauthToken`"), "{error}");
 }
 
 #[test]

@@ -121,7 +121,9 @@ A `RunSpec` with `changes: true` SHALL be refused with `changes.checkout` when i
 The catalog SHALL hold an optional LLM section (the door's own image, upstream, key secret, egress network, models with
 prices, default model, betas, budget and door limits), checked when the catalog is made by the door's own check of the
 `door.json` it gives, and carried to the run in `Resolved.llm` with every model's prices and the model the agent runs; a
-spec whose `model` is not one of its models SHALL be refused, and a spec without a model SHALL run the default model.
+spec whose `model` is not one of its models SHALL be refused, and a spec without a model SHALL run the default model;
+the catalog SHALL answer its section for a `claudeCode` spec and for a `command` spec with an egress profile, resolved
+as for a spec without a model or budget, and none for a `command` spec without one.
 
 #### Scenario: An unlisted model
 
@@ -144,6 +146,12 @@ spec whose `model` is not one of its models SHALL be refused, and a spec without
 
 - **WHEN** a price of the catalog has 6 decimal places, and `Resolved` is written to the journal and read back
 - **THEN** the price is the same number of micro-dollars
+
+#### Scenario: A command spec
+
+- **WHEN** a `command` spec with an egress profile, and one without, are checked by a catalog with an LLM section
+- **THEN** the first's `Resolved.llm` holds the section with the `defaultModel` and the default budget, and the
+  second's has none
 
 ### Requirement: A run's budget
 
@@ -326,3 +334,43 @@ with `tool.unknown` an app tool it does not list.
 - **WHEN** a spec asks for `app/delete`, and the catalog's `app` section does not list it, or the catalog has no `app`
   section
 - **THEN** the run is refused with `tool.unknown`
+
+### Requirement: A Claude Code spec's effort
+
+A `claudeCode` spec SHALL take an optional `effort`, one of `low`, `medium`, `high`, `xhigh` and `max`, and the run
+SHALL give it to Claude Code; without it, Claude Code's own default.
+
+#### Scenario: An effort
+
+- **WHEN** a `claudeCode` spec names `effort` `high`
+- **THEN** its run file's harness names `effort` `high`
+
+#### Scenario: No effort
+
+- **WHEN** a `claudeCode` spec names no `effort`
+- **THEN** its run file's harness has no `effort`, as before
+
+#### Scenario: A level Claude Code does not take
+
+- **WHEN** a spec names `effort` `extreme`
+- **THEN** the spec does not parse, naming the levels
+
+### Requirement: The LLM section's kind of secret
+
+The catalog's LLM section SHALL take an optional `keyKind`, `apiKey` (the default) or `oauthToken`, carried to the run
+in `Resolved.llm` and to the door's file, where it is written only when it is `oauthToken`.
+
+#### Scenario: A subscription's token
+
+- **WHEN** the catalog's LLM section names `keyKind` `oauthToken`
+- **THEN** a Claude Code run's door's file names `keyKind` `oauthToken`
+
+#### Scenario: No kind
+
+- **WHEN** the catalog's LLM section names no `keyKind`
+- **THEN** the door's file has no `keyKind`, as before
+
+#### Scenario: Another kind
+
+- **WHEN** the catalog's LLM section names `keyKind` `password`
+- **THEN** making the catalog fails, naming the kinds

@@ -27,7 +27,7 @@ use cicada_containers::{
     Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile,
     StoredLine,
 };
-use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
+use cicada_sandbox::{DoorAccess, Effort, HarnessSpec, RunFile};
 use cicada_test::TestActors;
 use serde_json::{Value, json};
 
@@ -373,7 +373,7 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     );
     let run_file = RunFile::parse(std::str::from_utf8(&files[0].contents).unwrap()).unwrap();
     let expected = RunFile::new(
-        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40) },
+        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40), effort: None },
         "Run the tests",
     )
     .checkout("/mnt/mirror", "4f2a9c1")
@@ -730,8 +730,38 @@ async fn a_spec_without_a_model_runs_the_default_model() {
     assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"], "every model's prices");
     let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
     assert_eq!(job.request.resolved.llm.unwrap().model, "claude-opus-5-5");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None };
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: None };
     assert_eq!(run_file(&fake).harness, expected);
+}
+
+/// Scenarios: An effort; no effort. The run file names the spec's effort, and has none without it.
+#[tokio::test(start_paused = true)]
+async fn the_run_file_names_the_specs_effort_and_none_without_it() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "effort": "high"}}))).await;
+    container(&test, "r1").await;
+    let expected =
+        HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: Some(Effort::High) };
+    assert_eq!(run_file(&fake).harness, expected);
+    start(&test, "r2", claude_code(json!({}))).await;
+    container(&test, "r2").await;
+    let written: Vec<Value> = fake
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(serde_json::from_slice(&files[0].contents).unwrap()),
+            _ => None,
+        })
+        .collect();
+    let harnesses: Vec<&Value> = written.iter().map(|file| &file["harness"]).collect();
+    assert_eq!(
+        harnesses,
+        [
+            &json!({"kind": "claudeCode", "model": "claude-opus-5-5", "effort": "high"}),
+            &json!({"kind": "claudeCode", "model": "claude-opus-5-5"})
+        ]
+    );
 }
 
 /// Scenario: A command spec with a section. Good or bad, a host policy's section is dropped unchecked, and the
@@ -754,6 +784,54 @@ async fn a_command_spec_gets_no_llm_section() {
     assert_eq!(creates(&fake), 1);
 }
 
+/// Scenario: A command spec with a profile and a bad section. A host policy's section whose model has no price is
+/// checked as a Claude Code run's, and refused with `llm.invalid`; the catalog's good one is kept.
+#[tokio::test(start_paused = true)]
+async fn a_command_spec_with_a_profile_keeps_and_checks_its_section() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithLlm(Some(resolved_llm("claude-haiku-5-5", 500))));
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "llm.invalid");
+    assert!(refusal.message.contains(r#"model "claude-haiku-5-5": not one of the priced models"#), "{refusal:?}");
+    assert_eq!(creates(&fake), 0);
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let checked = checked(&test, "r1").await;
+    assert_eq!(checked["kind"], "resolved");
+    assert_eq!(checked["resolved"]["llm"]["model"], "claude-opus-5-5", "kept, with the default model");
+}
+
+/// Scenarios: A command run with a profile and no LLM section, refused with `egress.door` by the run's check, before
+/// any container; and A host's policy gives a bad profile: for a command run too, the LLM upstream's host is refused
+/// with `egress.invalid`, though its door has no upstream.
+#[tokio::test(start_paused = true)]
+async fn a_command_spec_with_a_profile_and_no_section_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: catalog_without_llm(), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "egress.door");
+    assert!(refusal.message.starts_with(r#"egress profile "open": a command run reaches it through a door"#));
+    assert_eq!((journal(&test, "r1").await, creates(&fake)), (vec!["setup".to_owned(), "check".to_owned()], 0));
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let bad = json!({"profile": "bad", "hosts": [{"host": "api.anthropic.com"}]});
+    let test = Host { policy: Arc::new(WithEgress(bad)), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let refusal = output(&test, "r1").await.refusal.unwrap();
+    assert_eq!(refusal.rule, "egress.invalid");
+    assert!(refusal.message.contains("the LLM upstream's host"), "{refusal:?}");
+    assert_eq!(creates(&fake), 0);
+}
+
 /// Scenario: A run checked before the upgrade. Its saved check has no LLM section: it is not refused, and its run file
 /// names the spec's model.
 #[tokio::test(start_paused = true)]
@@ -774,7 +852,7 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
     test.send(&run("r1"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "not refused");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None };
+    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None, effort: None };
     assert_eq!(run_file(&fake).harness, expected);
     let result = ("/out/result.json", json!({"summary": "done"}));
     finish(&test, &fake, &format!("{PREFIX}{container}"), 0, &[end_file("completed", 0), result]).await;
@@ -1557,6 +1635,31 @@ async fn the_door_gets_the_runs_server_tools() {
 
     start(&test, "r2", claude_code(json!({}))).await;
     assert_eq!(door_json(&test, &fake, "r2").await.get("serverTools"), None);
+}
+
+/// Scenarios: A subscription's token, and No kind. A Claude Code run of a section with `keyKind` `oauthToken` gives its
+/// door a `door.json` that names it, beside the secret as its key file; a `command` run's door has no LLM part and no
+/// `keyKind`; a run of a section without one gives none.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_kind_of_key() {
+    let mut config = catalog_config();
+    config["llm"] = llm_section();
+    config["llm"]["keyKind"] = json!("oauthToken");
+    let policy = Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap());
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(door_json(&test, &fake, "r1").await["keyKind"], "oauthToken");
+    let files = fake.secret_files(&door_name(&test, "r1").await);
+    assert_eq!((files[1].path.as_str(), files[1].contents.as_slice()), ("/in/key", KEY.as_bytes()));
+    start(&test, "r2", spec(json!({"egress": "web"}))).await;
+    let door_json = door_json(&test, &fake, "r2").await;
+    assert_eq!((door_json.get("keyKind"), door_json.get("upstream")), (None, None), "no LLM part");
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(self::door_json(&test, &fake, "r1").await.get("keyKind"), None);
 }
 
 /// A host's own policy that answers the catalog's resolution with `tools` as its LLM section's server tools.
@@ -2358,6 +2461,64 @@ async fn the_ends_egress_is_what_the_doors_proxy_did() {
     assert!(!serde_json::to_value(&end).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
 }
 
+/// Scenarios: A command run's door, A command run with a profile, and A command run's file names the door. A `command`
+/// run with a profile starts its door before its agent with the profile's hosts and no LLM part, reading no key
+/// secret (here the store holds none); its agent's run file names the door and the token; its end has `egress`, the
+/// door's outputs and an `llm` without requests.
+#[tokio::test(start_paused = true)]
+async fn a_command_run_with_a_profile_gets_a_door_without_the_llm() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { secrets: Some(Keys::Empty), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "web"}))).await;
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "door", "start", "end"]);
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    let token = token(&test, "r1").await;
+    let secret: Value = state(&test, "r1").await.result("secret").unwrap().unwrap();
+    assert_eq!(secret, json!({"token": token}), "the token only");
+
+    let spec = created(&fake, &door_name);
+    assert_eq!(spec.image, "registry.example.com/agents/door:1", "the section's image");
+    let mut on_run = NetworkAttachment::new(format!("{name}-net"));
+    on_run.aliases.push("door".into());
+    assert_eq!(spec.network, Networking::Attach(vec![on_run, NetworkAttachment::new("agents-egress")]));
+    let files = fake.secret_files(&door_name);
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["/in/door.json"], "no key");
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    assert_eq!(door_json, json!({"format": 1, "token": token, "egress": web_hosts()}), "no LLM part");
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert!(state.request.without_llm);
+    assert_eq!(run_file(&fake).door, Some(DoorAccess::new("http://door:8080", &token)));
+    assert!(!states_json(&test, "r1").await.contains(KEY));
+
+    let usage = json!({"format": 1, "requests": {}, "refusals": {"egressHost": 1}, "models": {}, "costNanoUsd": 0,
+        "budgetExceeded": false, "egress": {"tunnels": 2, "refusedHosts": {"elsewhere.example.com": 1}}});
+    door_writes(&test, &fake, "r1", usage.to_string()).await;
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    let egress = serde_json::to_value(end.egress.unwrap()).unwrap();
+    assert_eq!(egress, json!({"tunnels": 2, "refusedHosts": {"elsewhere.example.com": 1}}));
+    let llm = end.llm.unwrap();
+    assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
+    assert_eq!((llm.refusals["egressHost"], llm.cost_nano_usd, llm.budget_exceeded), (1, 0, false));
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)));
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A door's request saved by an older node, without `withoutLlm`, reads as a door with the LLM part; a request
+/// with the LLM part writes no such field.
+#[test]
+fn a_door_request_without_the_field_has_the_llm_part() {
+    let llm = catalog().resolve(&claude_code(json!({})), &author()).unwrap().llm.unwrap();
+    let request = DoorRequest::new(RunNetwork::new("agent-1-net", "test.agent-run/r1"), "token", llm, secs(60));
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!(written.get("withoutLlm"), None, "{written}");
+    let read: DoorRequest = serde_json::from_value(written).unwrap();
+    assert!(!read.without_llm);
+    assert_eq!(read, request);
+}
+
 /// Scenario: The end reports the calls. A door that counted two calls of `github/create_issue`, one an error, gives
 /// the end its `mcp`, and its refusal by rule stays in `llm`; a usage without `mcp` gives none.
 #[tokio::test(start_paused = true)]
@@ -2554,12 +2715,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 4);
-    assert_eq!((flow.version(), job.version(), door.version()), (5, 5, 5));
+    assert_eq!(AGENTS_VERSION, 5);
+    assert_eq!((flow.version(), job.version(), door.version()), (6, 6, 6));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (6, 6, 6));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (7, 7, 7));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

@@ -284,7 +284,8 @@ exited, the end matched its exit, and the run ended `completed`, `invalidOutput`
 
 A run SHALL, in its `check` step and whatever the policy, refuse a `claudeCode` spec when the policy's answer has no
 LLM section, and SHALL check the section it has with the door's own check, refusing a bad one; for a `command` spec
-it SHALL drop any LLM section the policy answered, unchecked, before it saves the answer.
+without an egress profile it SHALL drop any LLM section the policy answered, unchecked, before it saves the answer,
+and for a `command` spec with one it SHALL keep and check the section, whose door settings its door uses.
 
 #### Scenario: No LLM section
 
@@ -293,8 +294,14 @@ it SHALL drop any LLM section the policy answered, unchecked, before it saves th
 
 #### Scenario: A command spec with a section
 
-- **WHEN** a host's own policy answers a `command` spec with an LLM section, good or bad
+- **WHEN** a host's own policy answers a `command` spec without an egress profile with an LLM section, good or bad
 - **THEN** the run is not refused, and its saved answer has no LLM section
+
+#### Scenario: A command spec with a profile and a bad section
+
+- **WHEN** a host's own policy answers a `command` spec with an egress profile with an LLM section whose model has no
+  price
+- **THEN** the run answers `refused` with the rule `llm.invalid`, and no container is created
 
 #### Scenario: A run checked before the upgrade
 
@@ -331,8 +338,9 @@ its bytes.
 
 A run of the `claudeCode` harness SHALL start the door in a container of its own before its agent, on the run's network
 with the alias `door` and on the catalog's egress network, with `/in/door.json` and the real key as secret files read
-from the secret store at create time, and SHALL stop and remove the door after its agent; a `command` run SHALL have no
-door.
+from the secret store at create time, and SHALL stop and remove the door after its agent; a `command` run with an egress
+profile SHALL start its door so too, without the LLM part and without the key, and a `command` run without one SHALL
+have no door.
 
 #### Scenario: The door before the agent
 
@@ -381,8 +389,15 @@ door.
 
 #### Scenario: A command run
 
-- **WHEN** a `command` run starts, also under a host's own policy that answers an LLM section for it
+- **WHEN** a `command` run without an egress profile starts, also under a host's own policy that answers an LLM
+  section for it
 - **THEN** no door is created
+
+#### Scenario: A command run's door
+
+- **WHEN** a `command` run with an egress profile starts
+- **THEN** its door starts before it with the profile's hosts, its secret files hold `door.json` and no key, and the
+  door's file has no LLM part
 
 #### Scenario: The same token on every turn
 
@@ -396,8 +411,9 @@ door.
 
 ### Requirement: The agent gets the door, not the key
 
-A `claudeCode` run with a door SHALL write the door's URL `http://door:8080` and the run token its `secret` step saved
-into the agent's run file, and SHALL put no part of the real key in the agent's request, environment or files.
+A run with a door, `claudeCode` or `command`, SHALL write the door's URL `http://door:8080` and the run token its
+`secret` step saved into the agent's run file, and SHALL put no part of the real key in the agent's request,
+environment or files.
 
 #### Scenario: The run file names the door
 
@@ -408,6 +424,12 @@ into the agent's run file, and SHALL put no part of the real key in the agent's 
 
 - **WHEN** the agent asks the door with the run token for a path the door refuses, and with another token
 - **THEN** the door answers `404` to the first and `401` to the second, and the agent has no key of its own
+
+#### Scenario: A command run's file names the door
+
+- **WHEN** a `command` run with an egress profile starts its agent
+- **THEN** the agent's `/in/run.json` names `http://door:8080` and the run token, and no part of the key is in its
+  request, environment or files
 
 #### Scenario: A request saved before the upgrade
 
@@ -449,9 +471,10 @@ reason; a missing or unreadable file SHALL leave the end as it would be, without
 
 ### Requirement: A run uses its egress profile
 
-A Claude Code run with an egress profile SHALL give its door the profile's hosts, SHALL refuse with `egress.invalid`
-a resolved profile its door would refuse, and SHALL report in its end the tunnels its door opened and the names it
-refused; a `command` spec with a profile SHALL be refused with `egress.harness`.
+A run with an egress profile, Claude Code or `command`, SHALL give its door the profile's hosts, SHALL refuse with
+`egress.invalid` a resolved profile its door would refuse, and SHALL report in its end the tunnels its door opened and
+the names it refused; a `command` spec with a profile SHALL be refused with `egress.door` when the policy answered it
+without an LLM section, whose door settings its door uses.
 
 #### Scenario: The door gets the hosts
 
@@ -460,8 +483,14 @@ refused; a `command` spec with a profile SHALL be refused with `egress.harness`.
 
 #### Scenario: A command run with a profile
 
-- **WHEN** a `command` spec names a profile
-- **THEN** it is refused with the rule `egress.harness`
+- **WHEN** a `command` spec names a profile under the catalog with an LLM section
+- **THEN** its door starts with the profile's hosts and no LLM part, and its end has `egress` and an `llm` with no
+  request
+
+#### Scenario: A command run with a profile and no LLM section
+
+- **WHEN** a `command` spec names a profile and the policy answered it without an LLM section
+- **THEN** it is refused with the rule `egress.door`
 
 #### Scenario: A host's policy gives a bad profile
 
@@ -731,16 +760,6 @@ checked or wrote its record (`outputsUnavailable`), SHALL name the outputs' key 
 - **WHEN** the output store fails while the run writes its record
 - **THEN** the run ends `notStarted` with the reason `outputsUnavailable`, and its end's `outputs` names the key
 
-### Requirement: The agent types' version is 4
-
-`AGENTS_VERSION` SHALL be 4, as the agent run's journal can hold the step `forget`, so that nodes whose code has no
-such step stop claiming the agent run, container and door types once a node of this version has registered.
-
-#### Scenario: A rolling upgrade
-
-- **WHEN** nodes with `AGENTS_VERSION` 3 and nodes with 4 run together
-- **THEN** only the nodes with 4 claim the turns of the agent run, container and door types once one has registered
-
 ### Requirement: A run's end names its door's outputs
 
 A run that asked for its door SHALL name the door's outputs' key in its end's `doorOutputs`, on every end that comes
@@ -754,7 +773,7 @@ after the door's request, so that a host that deletes a run's outputs by its end
 
 #### Scenario: A run without a door
 
-- **WHEN** a `command` run ends
+- **WHEN** a `command` run without an egress profile ends
 - **THEN** its end has no `doorOutputs`
 
 #### Scenario: No end in time
@@ -771,3 +790,14 @@ after the door's request, so that a host that deletes a run's outputs by its end
 
 - **WHEN** a run with a door ends `notStarted` with the reason `container`
 - **THEN** its end's `doorOutputs` names the door's key
+
+### Requirement: The agent types' version is 5
+
+`AGENTS_VERSION` SHALL be 5, as a `command` run's saved setup can ask for a door without the LLM part, so that nodes
+whose code gives a `command` run no door stop claiming the agent run, container and door types once a node of this
+version has registered.
+
+#### Scenario: A rolling upgrade
+
+- **WHEN** nodes with `AGENTS_VERSION` 4 and nodes with 5 run together
+- **THEN** only the nodes with 5 claim the turns of the agent run, container and door types once one has registered

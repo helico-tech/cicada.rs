@@ -4,7 +4,7 @@ Date: 2026-12-13
 
 ## Status
 
-Proposed (`door-subscription-token`). Amends [ADR 0097](0097-an-agent-sandbox.md)'s list of what the first version
+Accepted (2026-12-13, `door-subscription-token`, 0.39.0). Amends [ADR 0097](0097-an-agent-sandbox.md)'s list of what the first version
 leaves out: subscription tokens at the door.
 
 ## Context
@@ -19,9 +19,10 @@ between the holder and Anthropic.
 
 The catalog's LLM section names the kind of its secret, `keyKind`: `apiKey` (the default, as today) or `oauthToken`.
 With `oauthToken` the door sends the secret upstream as `Authorization: Bearer` with the OAuth beta instead of
-`x-api-key`; everything else stays: the agent has only the run token, the secret never enters the agent's container,
-and the door checks and counts as for a key. The guide documents it as opt-in, for a developer's own runs on their own
-machine, not for a node that runs other people's specs.
+`x-api-key`, and lets that beta through when a request names it, even when the section's `betas` do not list it;
+everything else stays: the agent has only the run token, the secret never enters the agent's container, and the door
+checks and counts as for a key. The guide documents it as opt-in, for a developer's own runs on their own machine, not
+for a node that runs other people's specs.
 
 ## Consequences
 

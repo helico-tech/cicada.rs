@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cicada_agents::{Checkout, HarnessSpec, RunSpec, StoredInput};
+use cicada_agents::{Checkout, Effort, HarnessSpec, RunSpec, StoredInput};
 use serde_json::{Value, json};
 
 /// The spec of the design, every field set.
@@ -64,9 +64,36 @@ fn the_designs_spec_reads_back_and_passes_its_check() {
             model: Some("opus".into()),
             max_turns: Some(20),
             budget: None,
-            server_tools: Vec::new()
+            server_tools: Vec::new(),
+            effort: None
         }
     );
+}
+
+/// Scenarios: An effort; a level Claude Code does not take.
+#[test]
+fn a_claude_code_spec_takes_each_effort_level_and_refuses_another_naming_them() {
+    let levels = [
+        ("low", Effort::Low),
+        ("medium", Effort::Medium),
+        ("high", Effort::High),
+        ("xhigh", Effort::Xhigh),
+        ("max", Effort::Max),
+    ];
+    for (name, level) in levels {
+        let json = json!({"harness": {"kind": "claudeCode", "effort": name}, "image": "i", "prompt": "p"});
+        let read = spec(json.clone());
+        let HarnessSpec::ClaudeCode { effort, .. } = &read.harness else { panic!("{:?}", read.harness) };
+        assert_eq!(*effort, Some(level));
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+        assert!(read.check().is_ok());
+    }
+    let json = json!({"harness": {"kind": "claudeCode", "effort": "extreme"}, "image": "i", "prompt": "p"});
+    let error = serde_json::from_value::<RunSpec>(json).unwrap_err().to_string();
+    for (name, _) in levels {
+        assert!(error.contains(&format!("`{name}`")), "{error}");
+    }
+    assert!(error.contains("extreme"), "{error}");
 }
 
 #[test]
@@ -201,19 +228,17 @@ fn changes_without_a_checkout_are_refused_before_the_schema() {
     assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
 }
 
-/// Scenario: A command run with a profile. Refused by `egress.harness`, after `egress.name` and before
-/// `changes.checkout`; a `claudeCode` spec with the same profile passes.
+/// Scenario: A command run with a profile. The spec's own check lets it pass, as its run gets a door without the LLM
+/// (sandbox-door-command); a bad profile name is still `egress.name`, and a `claudeCode` spec with the profile passes.
 #[test]
-fn a_command_spec_with_a_profile_is_refused() {
-    let (rule, message) = refused(&with("egress", json!("registries")));
-    assert_eq!(rule, "egress.harness");
-    assert_eq!(message, r#"egress profile "registries": only a claudeCode run has a door to reach it through"#);
-    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name", "after egress.name");
+fn a_command_spec_with_a_profile_passes_its_own_check() {
+    assert!(with("egress", json!("registries")).check().is_ok());
+    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name");
     let mut json = full();
     json["egress"] = json!("registries");
     json["changes"] = json!(true);
     json.as_object_mut().unwrap().remove("checkout");
-    assert_eq!(refused(&spec(json)).0, "egress.harness", "before changes.checkout");
+    assert_eq!(refused(&spec(json)).0, "changes.checkout");
     let mut json = full();
     json["harness"] = json!({"kind": "claudeCode"});
     json["egress"] = json!("registries");

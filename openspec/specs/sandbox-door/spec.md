@@ -10,25 +10,42 @@ streams.
 ### Requirement: The door serves the LLM behind the run token with the real key
 
 `cicada-sandbox door` SHALL forward only requests that carry the run token, with every credential header replaced by
-the real key from its key file, and SHALL never send the token upstream nor the key in a response it makes.
+the real secret from its key file, and SHALL never send the token upstream nor the secret in a response it makes. A
+door file without `keyKind` SHALL send the secret as `x-api-key`; one with `keyKind` `oauthToken` SHALL send it as
+`Authorization: Bearer`, with no `x-api-key`, and SHALL add `oauth-2025-04-20` to the betas the request sent, once
+even when the request named it; it otherwise checks, forwards and counts as with a key. A door file without the LLM
+part SHALL NOT name `keyKind`.
 
 #### Scenario: The key is swapped
 
-- **WHEN** a request with the run token as `x-api-key` reaches the door
-- **THEN** the upstream gets the real key as `x-api-key` and no token
+- **WHEN** a request with the run token as `x-api-key` reaches a door whose file names no `keyKind`
+- **THEN** the upstream gets the real key as `x-api-key`, no `Authorization` and no token
+
+#### Scenario: A subscription's token is swapped in
+
+- **WHEN** a request with the run token as `x-api-key` and the beta `prompt-caching-scope-2026-01-05` reaches a door
+  whose file names `keyKind` `oauthToken`
+- **THEN** the upstream gets `Authorization: Bearer` with the secret, no `x-api-key`, no token, and an
+  `anthropic-beta` holding `prompt-caching-scope-2026-01-05` and `oauth-2025-04-20` once
 
 #### Scenario: Another token
 
 - **WHEN** a request carries another token or none
 - **THEN** the door answers 401 and sends nothing upstream
 
+#### Scenario: A kind without the LLM part
+
+- **WHEN** a door file without `upstream`, `keyFile`, `budget` and `prices` names `keyKind`
+- **THEN** the door refuses the file at start, naming `keyKind`
+
 ### Requirement: The door lets through only what the run may use
 
 The door SHALL answer a path other than messages, token counting, `/ready` and its MCP endpoint `/mcp` with 404, and
 SHALL refuse, on the two LLM endpoints, a model without a price, a top-level field, a message key (a `system` message
-may also hold `output_config` with only a string `effort`), a beta, a content block type or a block key outside its
-lists, a tool of a server type its config does not allow, a server tool's blocks, an MCP server, a `source` that is not
-inline and a `file_id` in a block or its `source`, and SHALL forward the body it checked.
+may also hold `output_config` with only a string `effort`), a top-level `output_config` that is not an object or holds a
+key other than a string `effort`, a beta, a content block type or a block key outside its lists, a tool of a server type
+its config does not allow, a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a
+block or its `source`, and SHALL forward the body it checked.
 
 #### Scenario: A server tool
 
@@ -114,6 +131,17 @@ inline and a `file_id` in a block or its `source`, and SHALL forward the body it
 - **WHEN** a request goes to `/v1/files`
 - **THEN** the door answers 404
 
+#### Scenario: A request's effort
+
+- **WHEN** a request's top-level `output_config` is `{"effort": "high"}`, or empty
+- **THEN** the door forwards it
+
+#### Scenario: Another top-level output_config
+
+- **WHEN** a request's top-level `output_config` holds `format` or `task_budget`, an `effort` that is not a string, or
+  is not an object
+- **THEN** the door answers 403 naming `output_config`, and sends nothing upstream
+
 ### Requirement: The door passes the answer through
 
 The door SHALL pass an answer through as it streams, and SHALL answer 502 with an `api_error` body when the upstream
@@ -137,18 +165,19 @@ cannot be reached or fails before its answer's headers.
 
 ### Requirement: The door starts and stops cleanly
 
-The door SHALL answer `GET /ready` only once it listens with its config and key read, SHALL exit 2 before listening on
+The door SHALL answer `GET /ready` only once it listens with its config read, and its key when the config has the
+LLM part, SHALL exit 2 before listening on
 bad input, and SHALL stop on SIGTERM after the requests under way.
 
 #### Scenario: Ready
 
-- **WHEN** the door has read its config and key
+- **WHEN** the door has read its config, and its key when the config has the LLM part
 - **THEN** `GET /ready` answers 204 without a token
 
 #### Scenario: A bad config
 
-- **WHEN** `door.json` has an unknown field, no model in `prices`, a price without `contextTokens`, or an empty
-  token
+- **WHEN** `door.json` has an unknown field, only part of `upstream`, `keyFile`, `budget` and `prices`, `betas` or
+  `serverTools` without them, no model in `prices`, a price without `contextTokens`, or an empty token
 - **THEN** the door exits 2 with the cause on stderr and never listens
 
 #### Scenario: SIGTERM
@@ -267,7 +296,7 @@ and SHALL start no request after SIGTERM.
 
 #### Scenario: A bad budget
 
-- **WHEN** `door.json` has no `budget`, or one of 0 or below
+- **WHEN** `door.json` has the other LLM fields and no `budget`, or a `budget` of 0 or below
 - **THEN** the door exits 2 with the cause on stderr and never listens
 
 ### Requirement: The door listens on a name
@@ -416,3 +445,20 @@ upstream's rule, `https` or `http` to a loopback address, for every other server
 
 - **WHEN** the door's config names the server `github` at `http://example.com/mcp`
 - **THEN** the door exits 2 before it is ready
+
+### Requirement: A door without the LLM
+
+A door whose file has no LLM part SHALL serve `/ready` and its proxy, SHALL answer the LLM endpoints with 404, SHALL
+read no key and SHALL write a usage with no request and cost 0; a file with only part of the LLM fields SHALL refuse to
+start, naming the missing field.
+
+#### Scenario: Only the proxy
+
+- **WHEN** a door's file has hosts and no `upstream`, `keyFile`, `budget` or `prices`
+- **THEN** it tunnels to an allowed host, answers `POST /v1/messages` with 404, and its `usage.json` counts the tunnel
+  and no request
+
+#### Scenario: Part of the LLM
+
+- **WHEN** a door's file has `upstream` and no `keyFile`
+- **THEN** the door does not start, naming `keyFile`
