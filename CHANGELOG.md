@@ -71,6 +71,15 @@ door counted 796, at the same cost. A run with side requests now counts more tok
   fields. Covered by `the_counts_of_one_model_cover_the_side_requests`, `the_counts_of_two_models_are_summed` and
   `without_model_usage_the_counts_are_the_main_loop` (`claude_code.rs`), and the recorded streams in
   `tests/claude_code.rs`.
+- `cicada-agents`: a host policy's MCP servers and app tools no longer reach a `command` run's door at `/mcp`: the run
+  drops `Resolved::tools` and `Resolved::app` of a `command` spec, unchecked, before its check is saved, keeping the
+  policy's marks, so its `secret` step reads no tool's secret. The catalog never gave them; a run saved before keeps its
+  saved check. Covered by `a_command_runs_door_gets_no_tools`.
+- `cicada-agents`: a bad server or app section in a host policy's answer to a `command` spec no longer refuses the run
+  with `tool.invalid`; the check passes without them. A `claudeCode` run still refuses it. Covered by
+  `a_host_policys_bad_server_is_refused_with_the_cause` and `a_host_policys_bad_app_section_is_refused_with_the_cause`.
+- `cicada-sandbox`: the `door` subcommand's help names a door without the LLM part, which reads no key file; a test
+  shows such a door answers `GET /ready` (`a_door_without_the_llm_is_ready`).
 
 ## 0.39.0 — 2026-12-13
 
