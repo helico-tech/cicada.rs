@@ -15,7 +15,7 @@ section). Follow `design.md`; the spec is `specs/sandbox-door` (one modified req
   SSE answers, 8 places, the bounds, no redirects, `SIGTERM`, `DoorUsage.mcp`. Verify: "A call", "A tool outside the
   list", "A session the server forgot", "A slow server" on virtual time, "A redirect or a large answer", the ninth
   call waiting, the usage per tool.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` with the `cicada-sandbox` row
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` with the `cicada-sandbox` row
   of `docs/architecture.md`. `cargo fmt --all --check`; `cargo clippy -p cicada-sandbox --all-targets --all-features
   -- -D warnings`; `cargo test -p cicada-sandbox --all-features`; `cargo check -p cicada-sandbox
   --no-default-features`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-door-mcp --strict`. Commit.
