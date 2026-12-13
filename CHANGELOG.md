@@ -7,20 +7,20 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.40.0 — unreleased
+## 0.40.0 — 2026-12-13
 
 A model's prices in the catalog's LLM section can step up past a prompt size: `above = { tokens, input, output,
 cacheWrite5m, cacheWrite1h, cacheRead }`. The door counts each answer by its own prompt, its input, cache-write and
 cache-read tokens together: above `tokens`, all its tokens at the step's prices, else at the model's own; a server
-tool's request price and the context window stay the model's own. Claude Haiku 5.5 costs $0.10 input and $0.50 output
-up to 100,000 tokens of prompt and five times that past it (Anthropic's price page, 2026-12-13), so the old rule, to
-give each model its highest tier, counted a Haiku run at five times its bill, and a budget stopped it at a fifth of what it
+tool's request price and the context window stay the model's own. Claude Haiku 5.5 costs $0.10 input and $0.50 output up
+to 100,000 tokens of prompt and five times that past it (Anthropic's price page, 2026-12-13), so the old rule, to give
+each model its highest tier, counted a Haiku run at five times its bill, and a budget stopped it at a fifth of what it
 allowed. A cut answer that saw no input still counts the model's context window as 1-hour cache writes, and so at the
-step's prices when the window is above the step, the worst case. The door refuses at start a step whose `tokens` is 0
-or not below `contextTokens`, whose price of a kind is lower than the model's own, or whose price has more than 6
-decimal places, and the catalog and `ResolvedLlm::check` refuse it by the same check. The rustdoc example of
-`LlmConfig` and the E2E now price Claude Opus 5.5 at its own prices ($4 input, $20 output, $5 and $8 cache writes,
-$0.20 cache read), not Claude Opus 5's, so that a cut on it counts about $10.56, not $13.
+step's prices when the window is above the step, the worst case. The door refuses at start a step whose `tokens` is 0 or
+not below `contextTokens`, whose price of a kind is lower than the model's own, or whose price has more than 6 decimal
+places, and the catalog and `ResolvedLlm::check` refuse it by the same check. The rustdoc example of `LlmConfig` and the
+E2E now price Claude Opus 5.5 at its own prices ($4 input, $20 output, $5 and $8 cache writes, $0.20 cache read), not
+Claude Opus 5's, so that a cut on it counts about $10.56, not $13.
 
 **BREAKING** for hosts' agent contract snapshots: a resolved run's prices can hold `above`, which a node of 0.39 refuses
 as its `ModelPrices` refuses a field it does not know, so the agent run, container and door types' version rises
@@ -66,11 +66,11 @@ door counted 796, at the same cost. A run with side requests now counts more tok
   prompt size, and its highest tier only without one. Its example prices Claude Opus 5.5 at its own prices and Claude
   Haiku 5.5 with its step; the E2E's LLM section (`AgentRunDockerTest`) does the same, so the suite's door reads a step.
 - `cicada-sandbox`: `ClaudeCodeParser` takes a run's token counts from the sum over the result's `modelUsage`, each
-  kind over its models, when it has a model, and from the result's `usage` when it is absent, `null` or `{}`; the cost
-  stays `total_cost_usd`. The `usage` event and `HarnessEnd::usage`, so `end.json` and the run's `RunEnd`, keep their
-  fields. Covered by `the_counts_of_one_model_cover_the_side_requests`, `the_counts_of_two_models_are_summed` and
-  `without_model_usage_the_counts_are_the_main_loop` (`claude_code.rs`), and the recorded streams in
-  `tests/claude_code.rs`.
+kind over its models, when it has a model, and from the result's `usage` when it is absent, `null`, `{}` or not an
+object; the cost stays `total_cost_usd`. The `usage` event and `HarnessEnd::usage`, so `end.json` and the run's
+`RunEnd`, keep their fields. Covered by `the_counts_of_one_model_cover_the_side_requests`,
+`the_counts_of_two_models_are_summed` and `without_model_usage_the_counts_are_the_main_loop` (`claude_code.rs`), and the
+recorded streams in `tests/claude_code.rs`.
 - `cicada-agents`: a host policy's MCP servers and app tools no longer reach a `command` run's door at `/mcp`: the run
   drops `Resolved::tools` and `Resolved::app` of a `command` spec, unchecked, before its check is saved, keeping the
   policy's marks, so its `secret` step reads no tool's secret. The catalog never gave them; a run saved before keeps its
