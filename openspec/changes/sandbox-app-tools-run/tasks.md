@@ -11,11 +11,11 @@ specs are `specs/agent-spec`, `specs/agent-run` and `specs/sandbox-door`. Builds
 - [x] 2. **The door's server.** Decision 2: the door step's server `app` at the run's route; the door's `http` rule for
   `app` alone (`cicada-sandbox`). Verify: "The app's server" with and without a trailing `/`, "The app over HTTP",
   "Another server over HTTP".
-- [ ] 3. **Docker and the route's loose ends.** Decision 4: the unusable secret logged at most once a minute, the
+- [x] 3. **Docker and the route's loose ends.** Decision 4: the unusable secret logged at most once a minute, the
   secret's name checked when built; verify both. Then decision 3 in `AgentRunDockerTest`. Verify: `CICADA_E2E=1 cargo
   test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker: `app__echo` listed and answered, a
   tool outside the list `-32602`, the end's count under `app/echo`.
-- [ ] 4. **`sandbox-mcp-run`'s loose ends.** Decision 5 (a) in the door and the route, (b) and (c) in the `secret`
+- [x] 4. **`sandbox-mcp-run`'s loose ends.** Decision 5 (a) in the door and the route, (b) and (c) in the `secret`
   step. Verify: `server/discover` with `MCP-Protocol-Version: 2025-11-25` answered `-32601` by both; an empty secret
   and inputs over `IN_BYTES` by their pages ending `notStarted` (`door`) before the pools.
 - [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the

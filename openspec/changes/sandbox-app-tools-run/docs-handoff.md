@@ -96,4 +96,11 @@ None.
 
 ## Status
 
-Proposed text for every section above; no protected file was edited. Checks: see the build report.
+Proposed text for every section above; no protected file was edited; no prose is written yet. Checks on the
+branch: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo clippy -p
+cicada-agents -p cicada-sandbox -p cicada-e2e --all-targets --all-features -- -D warnings`; `cargo test --workspace`
+with PostgreSQL, 5243 passed, 0 failed; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-app-tools-run
+--strict`. `AgentRunDockerTest` on OrbStack, twice: `the_apps_tools_go_through_its_doors_mcp` passed both times; each
+run had one other step fail by a door whose end did not come within 2 minutes (`usage.json` missing), once
+`a_runs_egress_passes_a_listed_host_only`, once `a_runs_tools_go_through_its_doors_mcp`; the same class on `main`
+(74001751) failed the same way in `a_runs_egress_passes_a_listed_host_only`, so the flake predates this change.
