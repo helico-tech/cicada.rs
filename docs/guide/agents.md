@@ -1342,15 +1342,15 @@ images together at each release: a door older than the node's config refuses a `
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.40.0 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.40.0
+docker build --target sandbox -t cicada-sandbox:0.40.1 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.40.1
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
-FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.40.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
+FROM debian:trixie-slim
+COPY --from=cicada-sandbox:0.40.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it, and builds the run's changes, ignoring the image's git config.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
@@ -1361,6 +1361,11 @@ USER agent
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "run"]
 ```
+
+The runner checks the run's commit out with the image's own git, and [the changes step](#the-changes-step) clones the
+mirror with it too: a mirror made with `--ref-format=reftable` needs git 2.45 or later in the image. Debian trixie has
+2.47; bookworm's 2.39 cannot read such a mirror, and the run ends `failed` with the reason `badInput`. The `command`
+and `claude-code` targets are on trixie from 0.40.1.
 
 Name the image's tag in the catalog, with `pull = "never"` for an image that exists only on the Docker host
 ([local images](containers.md#local-images)):

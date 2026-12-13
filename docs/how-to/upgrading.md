@@ -281,6 +281,16 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.40.1
+
+Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The
+`command` and `claude-code` targets of `images/agent/Dockerfile` build on Debian trixie, whose git (2.47) reads a
+mirror made with `--ref-format=reftable`; on bookworm's git 2.39 such a run fails to check out and ends `failed` with
+the reason `badInput`. Rebuild the `command` and `claude-code` images from v0.40.1; the `sandbox` and `door` targets do
+not change. If your mirrors use reftable, move an image of your own to a base with git 2.45 or later
+([build an agent image](../guide/agents.md#build-an-agent-image)). An image built `FROM` either target gets trixie's
+packages; the bases are tags, so a rebuild takes the packages of its day. Nothing else changes.
+
 ## Upgrade to 0.40.0
 
 Version 0.40.0 has no migration, and the store schema, the HTTP API and the guarantees do not change. A model's prices
