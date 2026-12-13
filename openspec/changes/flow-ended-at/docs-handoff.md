@@ -101,13 +101,13 @@ None. `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill` pa
 
 ## Status
 
-Base: `main` at `db0e213d`. Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`,
-and with `--all-features` for `cicada-actors`, `cicada-agents`, `cicada-sample-service` and `cicada-examples`; `cargo
-test --workspace` with `CICADA_PG_URL` (4460 passed, 1 failed: the links of this handoff, since written as code spans,
-and `--test docs` then passed, 11 of 11); `cargo test --all-features` of those four crates (1532 passed); `bash
-scripts/ci/feature-builds.sh`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`; `openspec validate
-flow-ended-at --strict`. After code review 1: `cargo fmt --all --check`, `cargo clippy -p cicada-actors --all-targets
---all-features -- -D warnings`, `cargo test --all-features` of `cicada-actors`, `cicada-agents` and
-`cicada-sample-service`, and the openspec check again. Not run yet: the E2E classes `SampleExecutorTest` and
-`AgentRunDockerTest`, held back while another change fixes Docker. All prose above is proposed text; the docs session
-writes it.
+Base: `main` at `31ba82bb` (built on `db0e213d`). Passed: `cargo fmt --all --check`; `cargo clippy --workspace
+--all-targets -- -D warnings`, and with `--all-features` for `cicada-actors`, `cicada-agents`, `cicada-sample-service`
+and `cicada-examples`; `cargo test --workspace` with `CICADA_PG_URL` (4460 passed, 1 failed: the links of this handoff,
+since written as code spans, and `--test docs` then passed, 11 of 11); `cargo test --all-features` of those four crates
+(1532 passed); `bash scripts/ci/feature-builds.sh`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`;
+`openspec validate flow-ended-at --strict`. After code review 1: `cargo fmt --all --check`, `cargo clippy -p
+cicada-actors --all-targets --all-features -- -D warnings`, `cargo test --all-features` of `cicada-actors`,
+`cicada-agents` and `cicada-sample-service`, and the openspec check again. After the rebase onto `main` at `31ba82bb`:
+the E2E classes `SampleExecutorTest` (7 passed, 0 failed) and `AgentRunDockerTest` (12 passed, 0 failed). All prose
+above is proposed text; the docs session writes it.
