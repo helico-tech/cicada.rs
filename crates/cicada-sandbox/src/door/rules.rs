@@ -123,7 +123,7 @@ pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(
         return Err(refused("field", format!("the top-level field {field:?} is not allowed")));
     }
     match body.get("model") {
-        Some(Value::String(model)) if file.prices.contains_key(model) => {}
+        Some(Value::String(model)) if file.has_model(model) => {}
         Some(Value::String(model)) => return Err(refused("model", format!("the model {model:?} is not allowed"))),
         Some(_) => return Err(refused("model", "the model is not a string")),
         None => return Err(refused("model", "the request names no model")),

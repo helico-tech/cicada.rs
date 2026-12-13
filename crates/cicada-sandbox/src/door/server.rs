@@ -83,9 +83,8 @@ pub struct Door {
 
 struct Inner {
     file: DoorFile,
-    /// The upstream's URL without a trailing `/`, to which the request's path is appended.
-    base: String,
-    key: HeaderValue,
+    /// The LLM upstream and its key; none for a door without the LLM part.
+    upstream: Option<Upstream>,
     client: reqwest::Client,
     rates: BTreeMap<String, Rates>,
     /// The budget in nano-dollars.
@@ -98,40 +97,49 @@ struct Inner {
     mcp_waiting: AtomicUsize,
 }
 
+/// The LLM upstream of a door with the LLM part: its URL without a trailing `/`, to which the request's path is
+/// appended, and the real key.
+struct Upstream {
+    base: String,
+    key: HeaderValue,
+}
+
 impl fmt::Debug for Door {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Neither the token nor the key.
-        formatter.debug_struct("Door").field("upstream", &self.inner.base).finish_non_exhaustive()
+        let upstream = self.inner.upstream.as_ref().map(|upstream| &upstream.base);
+        formatter.debug_struct("Door").field("upstream", &upstream).finish_non_exhaustive()
     }
 }
 
 impl Door {
-    /// Reads `<input>/door.json`, its key file and the credential file of each MCP server, and checks them: `Err` with
-    /// why, for bad input. The upstream is `https`, or `http` to a loopback address, with no user, query or fragment;
-    /// the key and each credential, their trailing whitespace trimmed, are not empty and fit a header.
+    /// Reads `<input>/door.json`, its key file when it has the LLM part, and the credential file of each MCP server,
+    /// and checks them: `Err` with why, for bad input. The upstream is `https`, or `http` to a loopback address, with
+    /// no user, query or fragment; the key and each credential, their trailing whitespace trimmed, are not empty and
+    /// fit a header. A door without the LLM part reads no key.
     pub fn open(input: &Path) -> Result<Door, String> {
         let path = input.join(DOOR_FILE);
         let text =
             std::fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         let file = DoorFile::parse(&text)?;
-        let base = upstream_base(&file.upstream)?;
-        let key_path = file.key_path(input);
-        let key = std::fs::read_to_string(&key_path)
-            .map_err(|error| format!("cannot read the key file {}: {error}", key_path.display()))?;
-        let key = key.trim_end();
-        if key.is_empty() {
-            return Err(format!("the key file {} is empty", key_path.display()));
-        }
-        let mut key = HeaderValue::from_str(key)
-            .map_err(|_| format!("the key in {} does not fit a header", key_path.display()))?;
-        key.set_sensitive(true);
+        let upstream = match (&file.upstream, file.key_path(input)) {
+            (Some(upstream), Some(key_path)) => {
+                Some(Upstream { base: upstream_base(upstream)?, key: read_key(&key_path)? })
+            }
+            _ => None,
+        };
         let rates = file
             .prices
             .iter()
+            .flatten()
             .map(|(model, price)| Rates::of(price).map(|rates| (model.clone(), rates)))
             .collect::<Result<_, _>>()
             .map_err(|why| format!("door.json has a price that {why}"))?;
-        let budget = decimal(file.budget, BUDGET_PLACES).map_err(|why| format!("door.json's budget {why}"))?;
+        // A door without the LLM part has no budget: it counts no request, as it sends none.
+        let budget = match file.budget {
+            Some(budget) => decimal(budget, BUDGET_PLACES).map_err(|why| format!("door.json's budget {why}"))?,
+            None => 0,
+        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // No proxy from the environment: the key goes to the upstream's host only.
@@ -142,7 +150,7 @@ impl Door {
             .map_err(|error| format!("cannot build the upstream's client: {error}"))?;
         let remotes = file.mcp.iter().map(|server| Remote::open(server, input)).collect::<Result<_, _>>()?;
         let (waiting, mcp_waiting) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let inner = Arc::new(Inner { file, base, key, client, rates, budget, waiting, remotes, mcp_waiting });
+        let inner = Arc::new(Inner { file, upstream, client, rates, budget, waiting, remotes, mcp_waiting });
         Ok(Door { inner, seam: Seam::system(), mcp_times: (tools::LIST_TIME, tools::CALL_TIME) })
     }
 
@@ -234,6 +242,21 @@ impl Door {
         }
         seen
     }
+}
+
+/// The real key in `key_path`, its trailing whitespace trimmed: `Err` with why, when it cannot be read, is empty or
+/// does not fit a header.
+fn read_key(key_path: &Path) -> Result<HeaderValue, String> {
+    let key = std::fs::read_to_string(key_path)
+        .map_err(|error| format!("cannot read the key file {}: {error}", key_path.display()))?;
+    let key = key.trim_end();
+    if key.is_empty() {
+        return Err(format!("the key file {} is empty", key_path.display()));
+    }
+    let mut key =
+        HeaderValue::from_str(key).map_err(|_| format!("the key in {} does not fit a header", key_path.display()))?;
+    key.set_sensitive(true);
+    Ok(key)
 }
 
 /// Why [`serve`] ended without its usage written whole.
@@ -541,7 +564,7 @@ async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
         Err(refusal) => {
             run.account(|ledger| ledger.refuse(refusal.refused.rule));
             let model = match refusal.model {
-                Some(model) => logged(&model, run.door.inner.file.prices.contains_key(&model)),
+                Some(model) => logged(&model, run.door.inner.file.has_model(&model)),
                 None => "-".to_owned(),
             };
             eprintln!("cicada-sandbox door: {line} {model} {}", refusal.status.as_u16());
@@ -562,14 +585,20 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
         let message = "the run token is missing or wrong";
         return Err(Refusal::new(StatusCode::UNAUTHORIZED, "authentication_error", "token", message));
     }
-    let endpoint = match ENDPOINTS.iter().find(|endpoint| **endpoint == request.uri().path()) {
-        Some(endpoint) if request.method() == Method::POST => *endpoint,
-        _ => {
-            let message =
-                format!("the door serves only POST {}, and MCP at {}", ENDPOINTS.join(" and POST "), tools::PATH);
-            return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
-        }
-    };
+    // A door without the LLM part serves none of its endpoints.
+    let (endpoint, upstream) =
+        match (ENDPOINTS.iter().find(|endpoint| **endpoint == request.uri().path()), &door.inner.upstream) {
+            (Some(endpoint), Some(upstream)) if request.method() == Method::POST => (*endpoint, upstream),
+            (_, Some(_)) => {
+                let message =
+                    format!("the door serves only POST {}, and MCP at {}", ENDPOINTS.join(" and POST "), tools::PATH);
+                return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
+            }
+            (_, None) => {
+                let message = format!("the door has no LLM, and serves only MCP at {}", tools::PATH);
+                return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
+            }
+        };
     let query = request.uri().query().map(str::to_owned);
     let (parts, body) = request.into_parts();
     let bytes = match Limited::new(body, MAX_BODY).collect().await {
@@ -599,7 +628,7 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
     let (betas, max_tokens) = checked.map_err(|refused| Refusal::forbidden(refused, model.clone()))?;
     // Every rule passed, so the model has a price.
     let model = model.unwrap_or_default();
-    let request = upstream_request(door, endpoint, query.as_deref(), &parts.headers, &betas, &body);
+    let request = upstream_request(door, upstream, endpoint, query.as_deref(), &parts.headers, &betas, &body);
     let Some(place) = take_place(run).await else {
         let refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "api_error", "stopping", "the door is stopping");
         return Err(Refusal { model: Some(model), ..refusal });
@@ -687,13 +716,14 @@ impl Drop for Waiting<'_> {
 /// The checked request to the upstream, with the real key.
 fn upstream_request(
     door: &Door,
+    upstream: &Upstream,
     path: &str,
     query: Option<&str>,
     received: &HeaderMap,
     betas: &[String],
     body: &Map<String, Value>,
 ) -> reqwest::RequestBuilder {
-    let mut url = format!("{}{path}", door.inner.base);
+    let mut url = format!("{}{path}", upstream.base);
     if let Some(query) = query {
         url.push('?');
         url.push_str(query);
@@ -711,7 +741,7 @@ fn upstream_request(
             headers.insert("anthropic-beta", value);
         }
     }
-    headers.insert("x-api-key", door.inner.key.clone());
+    headers.insert("x-api-key", upstream.key.clone());
     // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked. A map of
     // JSON values always encodes.
     let body = serde_json::to_vec(body).unwrap_or_default();

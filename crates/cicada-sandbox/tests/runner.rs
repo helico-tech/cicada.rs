@@ -1096,7 +1096,9 @@ fn claude_code_starts_once_the_door_is_ready_with_the_door_as_its_only_key() {
     assert_eq!(keys_seen(&run), ["ANTHROPIC_API_KEY=run-token".to_owned(), format!("ANTHROPIC_BASE_URL={url}")]);
 }
 
-/// Scenario: A command run with a door. It waits for the door, and its program gets nothing of the door's.
+/// Scenario: A command run with a door. It waits for the door, and its program gets none of the LLM's variables, only
+/// the runner's own, but the proxy variables at the door with the run token
+/// (`a_run_with_a_door_points_the_program_at_its_proxy` checks them all).
 #[test]
 fn a_command_run_with_a_door_waits_and_gets_none_of_it() {
     let run = Run::new();
@@ -1108,6 +1110,8 @@ fn a_command_run_with_a_door_waits_and_gets_none_of_it() {
     assert_eq!(count.load(Ordering::SeqCst), 2);
     assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "ready\n");
     assert_eq!(keys_seen(&run), RUNNER_KEYS, "the runner's environment, as before");
+    let proxy = url.replacen("http://", "http://run:run-token@", 1);
+    assert!(proxies_seen(&run).contains(&format!("HTTPS_PROXY={proxy}")), "{:?}", proxies_seen(&run));
 }
 
 /// Scenario: No door. Claude Code starts at once with the runner's own environment, as before.

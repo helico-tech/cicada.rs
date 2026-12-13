@@ -4,7 +4,7 @@ Normal lane, **BREAKING** (`AGENTS_VERSION` 5, and `DoorFile`'s fields in `cicad
 version `python3 scripts/status.py`'s `release:` line names, or 0.39.0 when nothing is unreleased; open its section in
 `CHANGELOG.md` with a summary and the upgrade note. Follow `design.md`; the specs are in `specs/`.
 
-- [ ] 1. **A door without the LLM** (`cicada-sandbox`). Decisions 1 and 6: `DoorFile`'s LLM fields all or none, the
+- [x] 1. **A door without the LLM** (`cicada-sandbox`). Decisions 1 and 6: `DoorFile`'s LLM fields all or none, the
   door without them (404 on the LLM endpoints, no key, a zero usage), the runner's test's doc comment. Verify: the
   door's tests of `specs/sandbox-door`; `cargo test -p cicada-sandbox --all-features`.
 - [ ] 2. **The catalog and the check** (`cicada-agents`). Decision 2: the catalog answers its section for a `command`

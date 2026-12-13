@@ -1487,10 +1487,22 @@ fn a_bad_config_exits_2_before_it_listens() {
         config["prices"][OPUS].as_object_mut().unwrap().remove("contextTokens");
         config
     };
+    let without = |fields: &[&str]| {
+        let mut config = config("https://api.anthropic.com");
+        for field in fields {
+            config.as_object_mut().unwrap().remove(*field);
+        }
+        config
+    };
     let cases: Vec<(&str, Value)> = vec![
-        ("missing field `budget`", {
-            let mut config = config("https://api.anthropic.com");
-            config.as_object_mut().unwrap().remove("budget");
+        ("only part of the LLM part, without budget:", without(&["budget"])),
+        // Scenario: Part of the LLM.
+        ("only part of the LLM part, without keyFile:", without(&["keyFile"])),
+        ("only part of the LLM part, without keyFile, budget, prices:", without(&["keyFile", "budget", "prices"])),
+        ("has betas without the LLM part", without(&["upstream", "keyFile", "budget", "prices"])),
+        ("has serverTools without the LLM part", {
+            let mut config = without(&["upstream", "keyFile", "budget", "prices", "betas"]);
+            config["serverTools"] = json!(["web_search"]);
             config
         }),
         ("budget 0 is not above 0", with_budget("https://api.anthropic.com", 0.0)),
