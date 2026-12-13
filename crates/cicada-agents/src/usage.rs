@@ -1,11 +1,12 @@
-//! What a run's door counted, [`LlmUsage`] and [`RunEgress`]: read from the door's `/out/usage.json` in the output
-//! store after the door's end, into [`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress).
+//! What a run's door counted, [`LlmUsage`], [`RunEgress`] and [`RunMcp`]: read from the door's `/out/usage.json` in
+//! the output store after the door's end, into [`RunEnd::llm`](crate::RunEnd::llm),
+//! [`RunEnd::egress`](crate::RunEnd::egress) and [`RunEnd::mcp`](crate::RunEnd::mcp).
 
 use std::collections::BTreeMap;
 
 use cicada::prelude::JsonSchema;
 use cicada_containers::{OutputError, OutputStore};
-use cicada_sandbox::door::{DoorUsage, EgressUsage, ModelUsage};
+use cicada_sandbox::door::{DoorUsage, EgressUsage, McpToolUsage, ModelUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -107,16 +108,56 @@ impl From<&EgressUsage> for RunEgress {
     }
 }
 
+/// The calls of a run's tools of remote MCP servers through its door (ADR 0097, part 7), as the door counted them.
+/// Calls the door refused, of a tool outside the run's or without the run token, are in [`LlmUsage::refusals`], as
+/// `mcpTool` and `mcpToken`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunMcp {
+    /// The calls of each tool, by `<server>/<tool>` with the server's own names.
+    pub tools: BTreeMap<String, ToolCalls>,
+}
+
+/// The calls of one tool of a remote MCP server through a run's door.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ToolCalls {
+    /// The calls the door sent on, or began to.
+    pub calls: u64,
+    /// The calls that ended in a tool error of the door's own: a time-out, an answer too large, a server it cannot
+    /// reach or whose answer it cannot read, or a call cut at its stop. A server's own error is not one of them.
+    pub errors: u64,
+}
+
+impl From<&BTreeMap<String, McpToolUsage>> for RunMcp {
+    fn from(tools: &BTreeMap<String, McpToolUsage>) -> Self {
+        let call = |used: &McpToolUsage| ToolCalls { calls: used.calls, errors: used.errors };
+        RunMcp { tools: tools.iter().map(|(tool, used)| (clean(tool), call(used))).collect() }
+    }
+}
+
+/// What a run read of its door's usage file: the usage, what its proxy did, and its MCP calls.
+#[derive(Debug)]
+pub(crate) struct DoorCounts {
+    pub(crate) usage: LlmUsage,
+    pub(crate) egress: Option<RunEgress>,
+    pub(crate) mcp: Option<RunMcp>,
+}
+
 /// The saved result of the `doorRead` step: the door's usage, or why it could not be read.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum DoorRead {
-    /// The usage, as the file holds it, and what its proxy did; none when the door wrote no `egress`, or the step was
-    /// saved before 0.37.0.
+    /// The usage, as the file holds it, what its proxy did and its MCP calls; `egress` none when the door wrote none,
+    /// or the step was saved before 0.37.0, and `mcp` so too.
     Read {
         usage: LlmUsage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         egress: Option<RunEgress>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp: Option<RunMcp>,
     },
     /// Why there is none: no file, one too large, not a door's usage, or the store's last error.
     Unread { why: String },
@@ -152,7 +193,8 @@ fn decide(stored: Stored) -> DoorRead {
         Stored::Read(bytes) => match parse(&bytes) {
             Ok(usage) => {
                 let egress = usage.egress.as_ref().map(RunEgress::from);
-                return DoorRead::Read { usage: LlmUsage::from(&usage), egress };
+                let mcp = usage.mcp.as_ref().map(RunMcp::from);
+                return DoorRead::Read { usage: LlmUsage::from(&usage), egress, mcp };
             }
             Err(why) => why,
         },
@@ -189,7 +231,9 @@ mod tests {
 
     #[test]
     fn a_door_usage_is_read_whole() {
-        let DoorRead::Read { usage, egress } = decide(Stored::Read(usage().to_string().into_bytes())) else { panic!() };
+        let DoorRead::Read { usage, egress, .. } = decide(Stored::Read(usage().to_string().into_bytes())) else {
+            panic!()
+        };
         assert_eq!(usage.requests["/v1/messages"], 2);
         assert_eq!((usage.refusals["budget"], usage.refusals["token"]), (1, 1));
         let opus = usage.models["claude-opus-5-5"];
@@ -211,7 +255,9 @@ mod tests {
         newer["newerField"] = json!({"any": 1});
         newer["models"]["claude-opus-5-5"]["newerTokens"] = json!(9);
         newer["egress"]["newerCount"] = json!(4);
-        let DoorRead::Read { usage, egress } = decide(Stored::Read(newer.to_string().into_bytes())) else { panic!() };
+        let DoorRead::Read { usage, egress, .. } = decide(Stored::Read(newer.to_string().into_bytes())) else {
+            panic!()
+        };
         assert_eq!((usage.cost_nano_usd, usage.models["claude-opus-5-5"].output_tokens), (500, 20));
         assert_eq!(egress.unwrap().tunnels, 1);
     }
@@ -228,6 +274,27 @@ mod tests {
         without.as_object_mut().unwrap().remove("egress");
         let DoorRead::Read { egress, .. } = decide(Stored::Read(without.to_string().into_bytes())) else { panic!() };
         assert_eq!(egress, None);
+    }
+
+    /// Scenario: The end reports the calls. A usage with `mcp` reads as its calls and errors per tool; a usage without
+    /// it, and a `doorRead` saved before it, as none.
+    #[test]
+    fn a_doors_mcp_calls_are_read_per_tool() {
+        let mut with = usage();
+        with["mcp"] = json!({"github/create_issue": {"calls": 2, "errors": 1}, "docs/search": {"calls": 1}});
+        let DoorRead::Read { mcp, .. } = decide(Stored::Read(with.to_string().into_bytes())) else { panic!() };
+        let tools = mcp.unwrap().tools;
+        assert_eq!(
+            serde_json::to_value(&tools).unwrap(),
+            json!({"docs/search": {"calls": 1, "errors": 0},
+            "github/create_issue": {"calls": 2, "errors": 1}})
+        );
+        let DoorRead::Read { mcp, .. } = decide(Stored::Read(usage().to_string().into_bytes())) else { panic!() };
+        assert_eq!(mcp, None);
+        let saved = json!({"kind": "read", "usage": {"requests": {}, "refusals": {}, "models": {}, "costNanoUsd": 0,
+            "budgetExceeded": false}, "egress": {"tunnels": 0, "refusedHosts": {}}});
+        let DoorRead::Read { mcp, .. } = serde_json::from_value(saved).unwrap() else { panic!() };
+        assert_eq!(mcp, None);
     }
 
     #[test]

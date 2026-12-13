@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::policy::Refusal;
 use crate::spec::{MAX_SPEC_DEPTH, compile, depth_without_nul, one_line};
-use crate::usage::{LlmUsage, RunEgress};
+use crate::usage::{DoorCounts, LlmUsage, RunEgress, RunMcp};
 
 /// The most bytes of a run's `/out/result.json`: 64 KiB.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
@@ -49,8 +49,8 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
 ///   `changes`, from the runner's `end.json` once it matched the container's exit;
 /// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
-/// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, and `egress`, what its
-///   proxy did, when it wrote that.
+/// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its
+///   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.
 ///
 /// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -107,6 +107,10 @@ pub struct RunEnd {
     /// tunnel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<RunEgress>,
+    /// The calls of the run's tools of remote MCP servers through its door, from its `/out/usage.json`; none for a run
+    /// without a door, whose door's usage could not be read, or whose door was given no MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<RunMcp>,
 }
 
 /// The changes a run gave back (ADR 0105): one patch of `/work` against `base`, in the outputs as
@@ -249,6 +253,7 @@ impl RunEnd {
             changes: None,
             llm: None,
             egress: None,
+            mcp: None,
         }
     }
 
@@ -310,9 +315,11 @@ impl RunEnd {
         if spent { RunEnd { outcome: RunOutcome::BudgetExceeded, reason: None, ..end } } else { end }
     }
 
-    /// This end with what the door's proxy did, when the run read it.
-    pub(crate) fn with_egress(self, egress: Option<RunEgress>) -> Self {
-        RunEnd { egress, ..self }
+    /// This end with what the run read of its door's usage, when it read it: the usage as by
+    /// [`with_usage`](Self::with_usage), what its proxy did, and its MCP calls.
+    pub(crate) fn with_door_counts(self, counts: Option<DoorCounts>) -> Self {
+        let Some(DoorCounts { usage, egress, mcp }) = counts else { return self };
+        RunEnd { egress, mcp, ..self.with_usage(Some(usage)) }
     }
 
     /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.

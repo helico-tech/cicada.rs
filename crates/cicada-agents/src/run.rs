@@ -32,7 +32,7 @@ use crate::secret::SecretStore;
 use crate::spec::{HarnessSpec, RunSpec, quoted};
 use crate::tools::{self, ToolProvider};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
-use crate::usage::{DoorRead, LlmUsage, RunEgress, read_usage};
+use crate::usage::{DoorCounts, DoorRead, read_usage};
 
 /// The version of Cicada's part of the contracts of an agent run, its container and its door (ADR 0100): the spec,
 /// [`RunEnd`], the container's request and the door's. The three types' version is the host's [`Runs::VERSION`] plus
@@ -562,9 +562,10 @@ impl<R: Runs> AgentRuns<R> {
 /// or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`),
 /// with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and
 /// changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]):
-/// the tunnels and the refused names, when the door wrote them; when the usage says `budgetExceeded`, a `failed`
-/// (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every other field kept but its
-/// `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network goes with
+/// the tunnels and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when
+/// the usage says `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded`
+/// instead, with every other field kept but its `reason`. Then `remove` removes the container and `doorRemove` the
+/// door; the run's network goes with
 /// the container of a run without a door, else with whichever of the two is removed last. The place and the permit are
 /// given back, and the run answers. It never retries.
 ///
@@ -789,22 +790,23 @@ impl<R: Runs> AgentRun<R> {
         }
     }
 
-    /// Reads the usage of the run's door and what its proxy did, when it has one and was set up to read it, from the
-    /// door's outputs in `store`; `None` when it has none, or when the file could not be read, which is logged once.
+    /// Reads the usage of the run's door, what its proxy did and its MCP calls, when it has one and was set up to read
+    /// it, from the door's outputs in `store`; `None` when it has none, or when the file could not be read, which is
+    /// logged once.
     async fn read_door_usage(
         step: &mut Step,
         setup: &Setup,
         door: bool,
         store: &Arc<dyn OutputStore>,
         outputs: String,
-    ) -> Result<Option<(LlmUsage, Option<RunEgress>)>, HandlerError> {
+    ) -> Result<Option<DoorCounts>, HandlerError> {
         if !(door && setup.usage) {
             return Ok(None);
         }
         let store = Arc::clone(store);
         let read: DoorRead = step.run(DOOR_READ, |_key| async move { Ok(read_usage(&*store, &outputs).await) }).await?;
         match read {
-            DoorRead::Read { usage, egress } => Ok(Some((usage, egress))),
+            DoorRead::Read { usage, egress, mcp } => Ok(Some(DoorCounts { usage, egress, mcp })),
             DoorRead::Unread { why } => {
                 if !step.replaying() {
                     tracing::warn!(run = %step.address(), %why, "the door's usage could not be read");
@@ -948,21 +950,18 @@ impl<R: Runs> Flow for AgentRun<R> {
             Waited::Received(end) => end,
             Waited::TimedOut => {
                 Self::stop_door(step, &setup, door.as_ref()).await?;
-                let (usage, egress) =
-                    Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs.clone())
-                        .await?
-                        .unzip();
+                let counts =
+                    Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs.clone()).await?;
                 Self::remove(step, &setup, door.is_some()).await?;
                 Self::give_back(step, &setup).await?;
                 let why = "the container's end did not come within the time limit plus 90 minutes";
-                return Ok(RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) }
-                    .with_usage(usage)
-                    .with_egress(egress.flatten()));
+                return Ok(
+                    RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) }.with_door_counts(counts)
+                );
             }
         };
         let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
-        let (usage, egress) =
-            Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs).await?.unzip();
+        let counts = Self::read_door_usage(step, &setup, door.is_some(), &self.outputs, door_outputs).await?;
 
         let store = Arc::clone(&self.outputs);
         let schema = request.spec.output_schema.clone();
@@ -973,7 +972,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(run_end.with_door(door_end.as_ref()).with_usage(usage).with_egress(egress.flatten()))
+        Ok(run_end.with_door(door_end.as_ref()).with_door_counts(counts))
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {

@@ -870,7 +870,7 @@
         "type": "object"
       },
       "RunEnd": {
-        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, and `egress`, what its\n  proxy did, when it wrote that.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
+        "description": "How an agent run ended: its one answer, flat like a container's end, with the fields its outcome needs. A field that\nis not set is left out of the JSON.\n\n- `completed`: `result`, when the spec has an output schema;\n- `refused`: `refusal`;\n- `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the\n  container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;\n- `invalidOutput`: `message`;\n- every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's\n  `/out/end.json` `usage`, `session`, `model` and `lastSeq`;\n- `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:\n  `changes`, from the runner's `end.json` once it matched the container's exit;\n- `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;\n- every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its\n  proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.\n\nA text taken from `end.json` loses its NUL characters and is cut at 1 KiB.",
         "properties": {
           "changes": {
             "anyOf": [
@@ -939,6 +939,17 @@
               "string",
               "null"
             ]
+          },
+          "mcp": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunMcp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The calls of the run's tools of remote MCP servers through its door, from its `/out/usage.json`; none for a run\nwithout a door, whose door's usage could not be read, or whose door was given no MCP server."
           },
           "message": {
             "description": "What went wrong, in words.",
@@ -1011,6 +1022,22 @@
         },
         "required": [
           "outcome"
+        ],
+        "type": "object"
+      },
+      "RunMcp": {
+        "description": "The calls of a run's tools of remote MCP servers through its door (ADR 0097, part 7), as the door counted them.\nCalls the door refused, of a tool outside the run's or without the run token, are in [`LlmUsage::refusals`], as\n`mcpTool` and `mcpToken`.",
+        "properties": {
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ToolCalls"
+            },
+            "description": "The calls of each tool, by `<server>/<tool>` with the server's own names.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "tools"
         ],
         "type": "object"
       },
@@ -1191,6 +1218,28 @@
         "required": [
           "outputs",
           "path"
+        ],
+        "type": "object"
+      },
+      "ToolCalls": {
+        "description": "The calls of one tool of a remote MCP server through a run's door.",
+        "properties": {
+          "calls": {
+            "description": "The calls the door sent on, or began to.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "errors": {
+            "description": "The calls that ended in a tool error of the door's own: a time-out, an answer too large, a server it cannot\nreach or whose answer it cannot read, or a call cut at its stop. A server's own error is not one of them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "errors"
         ],
         "type": "object"
       },

@@ -1902,6 +1902,33 @@ async fn the_ends_egress_is_what_the_doors_proxy_did() {
     assert!(!serde_json::to_value(&end).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
 }
 
+/// Scenario: The end reports the calls. A door that counted two calls of `github/create_issue`, one an error, gives
+/// the end its `mcp`, and its refusal by rule stays in `llm`; a usage without `mcp` gives none.
+#[tokio::test(start_paused = true)]
+async fn the_ends_mcp_is_what_the_door_called() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let mut usage = usage_file(false);
+    usage["refusals"] = json!({"mcpTool": 1});
+    usage["mcp"] = json!({"github/create_issue": {"calls": 2, "errors": 1}});
+    door_writes(&test, &fake, "r1", usage.to_string()).await;
+    finish(&test, &fake, &name(&test, "r1").await, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r1").await;
+    assert_eq!(end.outcome, RunOutcome::Completed);
+    let mcp = serde_json::to_value(end.mcp.unwrap()).unwrap();
+    assert_eq!(mcp, json!({"tools": {"github/create_issue": {"calls": 2, "errors": 1}}}));
+    assert_eq!(end.llm.unwrap().refusals["mcpTool"], 1);
+    assert_eq!(door_read(&test, "r1").await["mcp"]["tools"]["github/create_issue"]["calls"], 2, "saved with the step");
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    door_writes(&test, &fake, "r2", usage_file(false).to_string()).await;
+    finish(&test, &fake, &name(&test, "r2").await, 0, &[end_file("completed", 0), summary()]).await;
+    let end = output(&test, "r2").await;
+    assert!(end.llm.is_some() && end.mcp.is_none(), "{end:?}");
+    assert!(!serde_json::to_value(&end).unwrap().as_object().unwrap().contains_key("mcp"), "left out when none");
+}
+
 /// Scenario: No usage file. A missing, too large, bad or other-format `usage.json` leaves the end as it would be,
 /// without `llm`, and the step saves why.
 #[tokio::test(start_paused = true)]
