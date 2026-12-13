@@ -200,6 +200,13 @@
           "spec": {
             "$ref": "#/$defs/RunSpec",
             "description": "The run's spec: the harness, the prompt, the files and the output schema."
+          },
+          "stored": {
+            "description": "The files of the output store copied into `/in`, one per stored input of the spec, as the run's check found\nthem (ADR 0104); none for a request saved before 0.37.0.",
+            "items": {
+              "$ref": "#/$defs/StoredCopy"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1130,6 +1137,36 @@
         "required": [
           "path",
           "reason"
+        ],
+        "type": "object"
+      },
+      "StoredCopy": {
+        "description": "A file of the container actor's output store to copy into a container, in [`Inputs::stored`]: the store's file\n`path` of the container `outputs`, of `bytes` bytes, written at `to`.\n\n```\nuse cicada_containers::{Inputs, StoredCopy};\n\nlet mut inputs = Inputs::default();\ninputs.stored.push(StoredCopy::new(\"ci-build-7\", \"/out/report.json\", \"/in/report.json\", 1234));\n```",
+        "properties": {
+          "bytes": {
+            "description": "Its size, which the stored file must have.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputs": {
+            "description": "The container whose stored files hold it, its key in the store.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Its path in the store.",
+            "type": "string"
+          },
+          "to": {
+            "description": "Its absolute path in the container.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outputs",
+          "path",
+          "to",
+          "bytes"
         ],
         "type": "object"
       },

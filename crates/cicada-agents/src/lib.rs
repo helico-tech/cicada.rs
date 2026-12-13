@@ -47,6 +47,7 @@ mod container;
 mod door;
 mod egress;
 mod end;
+mod inputs;
 mod llm;
 mod mcp;
 mod policy;

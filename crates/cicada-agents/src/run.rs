@@ -15,7 +15,7 @@ use cicada_actors::{
 };
 use cicada_containers::{
     ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings,
-    ContainerState, InvalidArchive, LogArchiver, OutputStore,
+    ContainerState, InvalidArchive, LogArchiver, OutputStore, StoredCopy,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -24,6 +24,7 @@ use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
 use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest};
 use crate::egress::upstream_host;
 use crate::end::{EndReason, RunEnd, clean, read_end};
+use crate::inputs::{self, Unchecked};
 use crate::llm::ResolvedLlm;
 use crate::mcp::ResolvedServer;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
@@ -42,8 +43,10 @@ use crate::usage::{DoorRead, LlmUsage, RunEgress, read_usage};
 /// [`changes`](RunSpec::changes) and [`RunEnd::changes`]; 3 since 0.37.0, which added the container request's
 /// [`network`](ContainerRequest::network), the resolved run's [`llm`](Resolved::llm), the door's type
 /// ([`DoorContainer`] with its [`DoorRequest`]), the reason [`Door`](EndReason::Door), the spec's
-/// [`budget`](HarnessSpec::ClaudeCode::budget), [`RunEnd::llm`] and the outcome
-/// [`BudgetExceeded`](crate::RunOutcome::BudgetExceeded).
+/// [`budget`](HarnessSpec::ClaudeCode::budget), [`RunEnd::llm`], the outcome
+/// [`BudgetExceeded`](crate::RunOutcome::BudgetExceeded), the spec's [`stored_inputs`](RunSpec::stored_inputs), the
+/// limits' [`input_bytes`](Limits::input_bytes), the container request's [`stored`](ContainerRequest::stored) and the
+/// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable).
 pub const AGENTS_VERSION: u32 = 3;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
@@ -523,6 +526,21 @@ impl<R: Runs> AgentRuns<R> {
 /// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
 /// model.
 ///
+/// **Stored inputs** (ADR 0104). Between the spec's own check and the policy, the check lists each key a stored input
+/// ([`RunSpec::stored_inputs`]) names, once: the key starts with the runs' prefix (the containers' settings') and its
+/// listing has the record `/cicada/run.json` of at most 64 KiB, read capped as `end.json` is, that parses with `format`
+/// 1 (else `input.outputs`), and the file under `/out` (else `input.missing`). After the run's rules of what the
+/// policy resolved, the stored inputs' sizes from the listings add up to at most the run's
+/// [`input_bytes`](Limits::input_bytes) (`input.size`); each brings the part `input <name>` to the `private` and
+/// `untrusted` marks its producer's record holds, never to `exit`, and the run checks the marks again (`trifecta`).
+/// The run, not the policy, builds the copies ([`ContainerRequest::stored`]), saved with the check, from which `start`
+/// takes them. Once the check resolves, the run writes its record, `{"format": 1, "marks": …}` with its
+/// [`marks`](Resolved::marks) and those its stored inputs brought, under its outputs key, so a later run can name its
+/// outputs; `copy_out` stores only paths under `/out`, so an agent cannot write it, and a host that lists a run's files
+/// sees it. A store that cannot answer, there or in the listings, answers `notStarted` (`outputsUnavailable`), without
+/// a retry. Runs have no owner: any author the policy lets in may name any run's outputs. A run whose check was saved
+/// before 0.37.0 writes no record, so its outputs cannot be named.
+///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret once from
 /// the host's [`SecretStore`] ([`AgentRuns::with_secrets`]), without keeping it, and saves a random run token; without
 /// a store, without the secret or on the store's error the run answers `notStarted` (`door`), naming the secret and
@@ -607,38 +625,77 @@ impl DoorSecret {
     }
 }
 
-/// The saved answer of the check.
+/// The saved answer of the check: with the resolved run, the copies of its stored inputs, none in a check saved
+/// before 0.37.0.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Checked {
-    Resolved { resolved: Box<Resolved> },
-    Refused { refusal: Refusal },
-    Unavailable { message: String },
+    Resolved {
+        resolved: Box<Resolved>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stored: Vec<StoredCopy>,
+    },
+    Refused {
+        refusal: Refusal,
+    },
+    Unavailable {
+        message: String,
+    },
+    OutputsUnavailable {
+        message: String,
+    },
+}
+
+/// Where a run's check finds the stored inputs and keeps its record: the output store, the runs' prefix and the run's
+/// own outputs key.
+struct Outputs<'a> {
+    store: &'a dyn OutputStore,
+    prefix: &'a str,
+    key: &'a str,
 }
 
 impl Checked {
-    /// The spec's own check, then the policy's.
-    async fn of(policy: &dyn RunPolicy, spec: &RunSpec, author: &Author) -> Checked {
+    /// The spec's own check; then its stored inputs' keys and files; then the policy's check and the run's own rules
+    /// of what it resolved; then the stored inputs' size and marks; then the run's record, once it resolves.
+    async fn of(policy: &dyn RunPolicy, outputs: Outputs<'_>, spec: &RunSpec, author: &Author) -> Checked {
         if let Err(refusal) = spec.check() {
             return Checked::Refused { refusal };
         }
-        match policy.check(spec, author).await {
+        let found = match inputs::find(outputs.store, outputs.prefix, spec).await {
+            Ok(found) => found,
+            Err(Unchecked::Refused(refusal)) => {
+                return Checked::Refused { refusal: Refusal::new(refusal.rule, clean(&refusal.message)) };
+            }
+            Err(Unchecked::Unavailable(why)) => return Checked::OutputsUnavailable { message: clean(&why) },
+        };
+        let mut resolved = match policy.check(spec, author).await {
             Ok(resolved) => match Checked::llm(spec, resolved) {
-                Checked::Resolved { resolved } => Checked::tools(resolved),
-                other => other,
+                Checked::Resolved { resolved, .. } => match Checked::tools(resolved) {
+                    Checked::Resolved { resolved, .. } => resolved,
+                    other => return other,
+                },
+                other => return other,
             },
             Err(PolicyError::Refused(refusal)) => {
-                Checked::Refused { refusal: Refusal::new(clean(&refusal.rule), clean(&refusal.message)) }
+                return Checked::Refused { refusal: Refusal::new(clean(&refusal.rule), clean(&refusal.message)) };
             }
-            Err(PolicyError::Unavailable(why)) => Checked::Unavailable { message: clean(&why) },
+            Err(PolicyError::Unavailable(why)) => return Checked::Unavailable { message: clean(&why) },
+        };
+        let stored = match inputs::apply(&found, &mut resolved) {
+            Ok(stored) => stored,
+            Err(refusal) => return Checked::Refused { refusal: Refusal::new(refusal.rule, clean(&refusal.message)) },
+        };
+        if let Err(why) = inputs::write_record(outputs.store, outputs.key, &resolved.marks).await {
+            return Checked::OutputsUnavailable { message: clean(&why) };
         }
+        Checked::Resolved { resolved, stored }
     }
 
     /// The run's own rule of the policy's MCP servers, whatever the harness: each passes the catalog's rules, the
     /// reserved name `app` included (`tool.invalid`).
     fn tools(resolved: Box<Resolved>) -> Checked {
         match resolved.tools.iter().try_for_each(ResolvedServer::check) {
-            Ok(()) => Checked::Resolved { resolved },
+            Ok(()) => Checked::Resolved { resolved, stored: Vec::new() },
             Err(why) => Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) },
         }
     }
@@ -651,7 +708,7 @@ impl Checked {
         match (&spec.harness, &resolved.llm) {
             (HarnessSpec::Command { .. }, _) => {
                 resolved.llm = None;
-                Checked::Resolved { resolved: Box::new(resolved) }
+                Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() }
             }
             (HarnessSpec::ClaudeCode { .. }, None) => {
                 let message = "a claudeCode spec needs an LLM section, and the policy answered none";
@@ -668,7 +725,7 @@ impl Checked {
                         return Checked::Refused { refusal: Refusal::new("egress.invalid", clean(&message)) };
                     }
                 }
-                Checked::Resolved { resolved: Box::new(resolved) }
+                Checked::Resolved { resolved: Box::new(resolved), stored: Vec::new() }
             }
         }
     }
@@ -790,14 +847,23 @@ impl<R: Runs> Flow for AgentRun<R> {
                 })
             })
             .await?;
-        let policy = Arc::clone(&self.policy);
-        let (spec, author) = (request.spec.clone(), request.author.clone());
-        let checked: Checked =
-            step.run(CHECK, |_key| async move { Ok(Checked::of(&*policy, &spec, &author).await) }).await?;
-        let resolved = match checked {
-            Checked::Resolved { resolved } => *resolved,
+        // The container's name, also the key of its outputs; its network is named after it, so no two runs share one.
+        let outputs = format!("{}{}", self.prefix, setup.container);
+        let (policy, store, prefix) = (Arc::clone(&self.policy), Arc::clone(&self.outputs), self.prefix.clone());
+        let (spec, author, key) = (request.spec.clone(), request.author.clone(), outputs.clone());
+        let checked: Checked = step
+            .run(CHECK, |_key| async move {
+                let outputs = Outputs { store: &*store, prefix: &prefix, key: &key };
+                Ok(Checked::of(&*policy, outputs, &spec, &author).await)
+            })
+            .await?;
+        let (resolved, stored) = match checked {
+            Checked::Resolved { resolved, stored } => (*resolved, stored),
             Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
             Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
+            Checked::OutputsUnavailable { message } => {
+                return Ok(RunEnd::not_started(EndReason::OutputsUnavailable, message));
+            }
         };
         let door_llm = Self::door_llm(&setup, &request.spec, &resolved);
         let mut token = None;
@@ -837,8 +903,6 @@ impl<R: Runs> Flow for AgentRun<R> {
 
         let deadline = end_deadline(&resolved.limits);
         let runtime = resolved.image.runtime.clone();
-        // The container's name, also the key of its outputs; its network is named after it, so no two runs share one.
-        let outputs = format!("{}{}", self.prefix, setup.container);
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         let mut door = None;
         if let (Some(llm), Some(token)) = (door_llm, token.clone()) {
@@ -858,6 +922,8 @@ impl<R: Runs> Flow for AgentRun<R> {
         container_request.network = Some(network);
         // The token the `secret` step saved, so every replay sends the same; the agent never gets the key.
         container_request.door_token = token;
+        // From the saved check, as the policy cannot add files.
+        container_request.stored = stored;
         let initial = ContainerState::new(container_request);
         let mut target = Target::child(&container, &initial);
         if let Some(node) = node {
@@ -910,7 +976,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             if let Some(start) = &start
                 && matches!(cleanup.main_reply(start)?, MainReply::Open)
             {
-                let Some(Checked::Resolved { resolved }) = cleanup.main_result::<Checked>(CHECK)? else {
+                let Some(Checked::Resolved { resolved, .. }) = cleanup.main_result::<Checked>(CHECK)? else {
                     return Err(HandlerError::permanent("the main journal has a start and no resolved check"));
                 };
                 start_open = Some((start, end_deadline(&resolved.limits)));

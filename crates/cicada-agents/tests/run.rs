@@ -24,7 +24,7 @@ use cicada_containers::{
     Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
     ContainerState, ContainerStatus, CopyFile, CopyLimits, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
     MemoryOutputStore, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome,
-    OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredFile, StoredLine,
+    OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -89,9 +89,12 @@ fn catalog_config() -> Value {
             "mirror": {"kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror"},
             "host": {"kind": "bind", "source": "relative/dir", "target": "/mnt/host"}
         },
-        "egress": {"web": {"marks": ["exit"], "hosts": [
-            {"host": "docs.rs"}, {"host": "src.example.com", "port": 8443, "private": true}
-        ]}},
+        "egress": {
+            "web": {"marks": ["exit"], "hosts": [
+                {"host": "docs.rs"}, {"host": "src.example.com", "port": 8443, "private": true}
+            ]},
+            "open": {"hosts": [{"host": "docs.rs"}]}
+        },
         "limits": {
             "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4096 * MIB, "outputBytes": 100 * MIB},
             "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8192 * MIB, "outputBytes": 1024 * MIB}
@@ -753,13 +756,16 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
 }
 
 /// A store that keeps the path of every file read, and whose reads of files fail when it is `down`; and whose next
-/// `usage_failures` reads of `/out/usage.json` fail.
+/// `usage_failures` reads of `/out/usage.json` fail; whose listings fail when `listing_down`, and whose writes of a
+/// run's record fail when `record_down`.
 #[derive(Clone, Default)]
 struct Watched {
     store: MemoryOutputStore,
     down: bool,
     read: Arc<Mutex<Vec<String>>>,
     usage_failures: Arc<Mutex<u32>>,
+    listing_down: bool,
+    record_down: bool,
 }
 
 impl Watched {
@@ -788,10 +794,16 @@ impl OutputStore for Watched {
     }
 
     async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
+        if self.record_down && file.path == RECORD {
+            return Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"));
+        }
         self.store.put_file(container, file).await
     }
 
     async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        if self.listing_down {
+            return Err(OutputError::new(OutputErrorKind::Unavailable, "the store is down"));
+        }
         self.store.files(container).await
     }
 
@@ -1928,4 +1940,246 @@ fn the_run_and_its_container_have_their_contracts() {
     assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (5, 5, 5));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
+}
+
+/// The path of a run's record in its outputs.
+const RECORD: &str = "/cicada/run.json";
+
+/// The fields of a spec with the stored input `name`, the file `path` of the outputs `outputs`.
+fn stored_input(name: &str, outputs: &str, path: &str) -> Value {
+    json!({"storedInputs": {name: {"outputs": outputs, "path": path}}})
+}
+
+/// `fields` with `more` added.
+fn and(mut fields: Value, more: Value) -> Value {
+    fields.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    fields
+}
+
+/// The record of the run whose outputs key is `outputs`, as stored.
+async fn record(store: &dyn OutputStore, outputs: &str) -> Option<Value> {
+    let file = store.read_file(outputs, RECORD).await.unwrap()?;
+    Some(serde_json::from_slice(&file.contents).unwrap())
+}
+
+/// Puts the outputs `outputs` with the record `record` and the files `files` of `/out` into `store`.
+async fn produce(store: &dyn OutputStore, outputs: &str, record: &[u8], files: &[(&str, &str)]) {
+    store.put_file(outputs, &CopyFile::new(RECORD, record)).await.unwrap();
+    for (path, contents) in files {
+        store.put_file(outputs, &CopyFile::new(format!("/out/{path}"), *contents)).await.unwrap();
+    }
+}
+
+/// The rule and message of the refusal of the run `key`, which made no container.
+async fn refused_with(test: &TestActors, fake: &FakeRuntime, key: &str) -> (String, String) {
+    let end = output(test, key).await;
+    assert_eq!(end.outcome, RunOutcome::Refused, "{end:?}");
+    assert_eq!(creates(fake), 0, "no container");
+    let refusal = end.refusal.unwrap();
+    (refusal.rule, refusal.message)
+}
+
+/// The files copied into the container `name`.
+fn copied_in(fake: &FakeRuntime, name: &str) -> Vec<CopyFile> {
+    let calls = fake.calls();
+    let files = calls.iter().find_map(|call| match call {
+        Call::CopyIn { name: into, files } if into == name => Some(files.clone()),
+        _ => None,
+    });
+    files.unwrap_or_else(|| panic!("no copy into {name}: {calls:?}"))
+}
+
+/// Scenario: One run feeds the next. A run records itself once its check resolves; a second run that names its
+/// `/out/result.json` gets it at `/in/prev.json`, with mode 0o644, copied by its container's actor.
+#[tokio::test(start_paused = true)]
+async fn one_run_feeds_the_next() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let first = name(&test, "r1").await;
+    assert_eq!(record(&store, &first).await, Some(json!({"format": 1, "marks": {}})));
+    let result = ("/out/result.json", json!({"summary": "done"}));
+    finish(&test, &fake, &first, 0, &[end_file("completed", 0), result]).await;
+    assert_eq!(output(&test, "r1").await.outputs.as_deref(), Some(first.as_str()));
+    let bytes = store.read_file(&first, "/out/result.json").await.unwrap().unwrap().contents;
+
+    start(&test, "r2", spec(stored_input("prev.json", &first, "result.json"))).await;
+    let second = name(&test, "r2").await;
+    let files = copied_in(&fake, &second);
+    let prev = files.iter().find(|file| file.path == "/in/prev.json").expect("the stored input");
+    assert_eq!((&prev.contents, prev.mode), (&bytes, 0o644));
+    let state: ContainerState<ContainerRequest> = test.state(&container(&test, "r2").await).await;
+    let copy = StoredCopy::new(&first, "/out/result.json", "/in/prev.json", bytes.len() as u64);
+    assert_eq!(state.request.stored, [copy]);
+    assert_eq!(checked(&test, "r2").await["stored"][0]["to"], "/in/prev.json", "saved with the check");
+}
+
+/// Scenario: Not an agent run's outputs: a key without the runs' prefix, or one without the run's record.
+#[tokio::test(start_paused = true)]
+async fn a_key_without_the_prefix_or_a_record_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    store.put_file("other-1", &CopyFile::new("/out/a", "x")).await.unwrap();
+    store.put_file("agent-x", &CopyFile::new("/out/a", "x")).await.unwrap();
+    let cases = [("other-1", r#"not an agent run's: no runs' prefix "agent-""#), ("agent-x", "no /cicada/run.json")];
+    for (n, (outputs, why)) in cases.into_iter().enumerate() {
+        let key = format!("r{n}");
+        start(&test, &key, spec(stored_input("a", outputs, "a"))).await;
+        let (rule, message) = refused_with(&test, &fake, &key).await;
+        assert_eq!(rule, "input.outputs");
+        assert!(message.starts_with(&format!(r#"stored input "a": outputs "{outputs}": {why}"#)), "{message}");
+    }
+    assert_eq!(record(&store, &name(&test, "r0").await).await, None, "a refused run keeps no record");
+}
+
+/// Scenario: A record it cannot read: over 64 KiB, which is never read, not JSON, or of another format.
+#[tokio::test(start_paused = true)]
+async fn a_record_it_cannot_read_is_refused() {
+    let (fake, watched) = (FakeRuntime::new(), Watched::default());
+    let test = Host { store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) }.build(&fake).await;
+    let big = format!(r#"{{"format": 1, "padding": "{}"}}"#, "x".repeat(64 * 1024));
+    produce(&watched.store, "agent-big", big.as_bytes(), &[("a", "x")]).await;
+    produce(&watched.store, "agent-bad", b"not json", &[("a", "x")]).await;
+    produce(&watched.store, "agent-two", br#"{"format": 2}"#, &[("a", "x")]).await;
+    let cases = [
+        ("agent-big", format!("/cicada/run.json is {} bytes, over 65536", big.len())),
+        ("agent-bad", "/cicada/run.json does not parse: expected ident".to_owned()),
+        ("agent-two", "/cicada/run.json has format 2, not 1".to_owned()),
+    ];
+    for (n, (outputs, why)) in cases.into_iter().enumerate() {
+        let key = format!("r{n}");
+        start(&test, &key, spec(stored_input("a", outputs, "a"))).await;
+        let (rule, message) = refused_with(&test, &fake, &key).await;
+        assert_eq!(rule, "input.outputs");
+        assert!(message.contains(&why), "{message}");
+        assert!(message.ends_with("not the outputs of an agent run of 0.37.0 or later"), "{message}");
+    }
+    assert_eq!(watched.read(), [RECORD, RECORD], "the large record is not read");
+}
+
+/// Scenario: A file that is not there.
+#[tokio::test(start_paused = true)]
+async fn a_file_that_is_not_there_is_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    produce(&store, "agent-p", br#"{"format": 1}"#, &[("a", "x")]).await;
+    start(&test, "r1", spec(stored_input("b", "agent-p", "data/b.csv"))).await;
+    let (rule, message) = refused_with(&test, &fake, "r1").await;
+    assert_eq!(rule, "input.missing");
+    assert_eq!(message, r#"stored input "b": outputs "agent-p": no file "/out/data/b.csv""#);
+}
+
+/// Scenario: Too large: the stored inputs' sizes from the listings add up to more than `inputBytes`; 0 refuses any.
+#[tokio::test(start_paused = true)]
+async fn stored_inputs_over_input_bytes_are_refused() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    produce(&store, "agent-p", br#"{"format": 1}"#, &[("a", "0123456789"), ("b", "0123456789")]).await;
+    let both =
+        json!({"storedInputs": {"a": {"outputs": "agent-p", "path": "a"}, "b": {"outputs": "agent-p", "path": "b"}}});
+    start(&test, "r1", spec(and(both.clone(), json!({"limits": {"inputBytes": 19}})))).await;
+    let (rule, message) = refused_with(&test, &fake, "r1").await;
+    assert_eq!(
+        (rule.as_str(), message.as_str()),
+        ("input.size", "the stored inputs are 20 bytes, over the run's inputBytes, 19")
+    );
+    start(&test, "r2", spec(and(stored_input("a", "agent-p", "a"), json!({"limits": {"inputBytes": 0}})))).await;
+    assert_eq!(refused_with(&test, &fake, "r2").await.0, "input.size");
+    start(&test, "r3", spec(and(both, json!({"limits": {"inputBytes": 20}})))).await;
+    assert_eq!(creates(&fake), 1, "20 bytes fit");
+}
+
+/// Scenario: The store cannot answer: its listing fails while the run checks its stored inputs, or the write of its
+/// record fails; either ends the run `notStarted` (`outputsUnavailable`) without a container.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_cannot_answer_ends_the_run_not_started() {
+    for (watched, fields) in [
+        (Watched { listing_down: true, ..Watched::default() }, stored_input("a", "agent-p", "a")),
+        (Watched { record_down: true, ..Watched::default() }, json!({})),
+    ] {
+        let fake = FakeRuntime::new();
+        let test = Host { store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) }.build(&fake).await;
+        start(&test, "r1", spec(fields)).await;
+        let end = output(&test, "r1").await;
+        assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::OutputsUnavailable)));
+        assert!(end.message.unwrap().contains("the store is down"));
+        assert_eq!(creates(&fake), 0);
+    }
+}
+
+/// A running run replays unchanged: a check saved before 0.37.0 writes no record and copies nothing, and the copies
+/// a check saved come from it, whatever the store holds now.
+#[tokio::test(start_paused = true)]
+async fn a_saved_check_replays_without_a_record_and_with_its_copies() {
+    let spec = spec(json!({}));
+    let resolved = catalog().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let name = format!("{PREFIX}{container}");
+    let copy = json!({"outputs": "agent-p", "path": "/out/a", "to": "/in/a", "bytes": 1});
+    let before = json!({"kind": "resolved", "resolved": resolved});
+    let after = json!({"kind": "resolved", "resolved": resolved, "stored": [copy]});
+    for (check, stored) in [(before, vec![]), (after, vec![StoredCopy::new("agent-p", "/out/a", "/in/a", 1)])] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        create_with(&test, "r1", spec.clone(), &[("setup", json!({"container": container})), ("check", check)]).await;
+        assert_eq!(record(&store, &name).await, None, "the check does not run again");
+        let state: ContainerState<ContainerRequest> = test.state(&Container::<Job>::named(container)).await;
+        assert_eq!(state.request.stored, stored);
+    }
+}
+
+/// Scenario: The producer's marks. A run with a private mount writes a file; a run whose profile is untrusted and a
+/// way out that names it is refused by the trifecta rule, the part `input prev.json` naming it.
+#[tokio::test(start_paused = true)]
+async fn a_stored_input_brings_its_producers_marks() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "p1", spec(json!({"mounts": ["mirror"]}))).await;
+    let producer = name(&test, "p1").await;
+    assert_eq!(record(&store, &producer).await, Some(json!({"format": 1, "marks": {"private": ["mount mirror"]}})));
+    store.put_file(&producer, &CopyFile::new("/out/result.json", "{}")).await.unwrap();
+
+    let fields = and(stored_input("prev.json", &producer, "result.json"), json!({"egress": "open"}));
+    start(&test, "r2", claude_code(fields)).await;
+    let end = output(&test, "r2").await;
+    assert_eq!(end.outcome, RunOutcome::Refused);
+    let refusal = end.refusal.unwrap();
+    assert_eq!(refusal.rule, "trifecta");
+    let expected = "hold private data (input prev.json), read untrusted content (egress open) and have a way out \
+                    (egress open)";
+    assert!(refusal.message.contains(expected), "{}", refusal.message);
+    assert_eq!(creates(&fake), 1, "the producer's alone");
+}
+
+/// Scenario: Marks along a chain. Each run's record holds its own parts and one per stored input.
+#[tokio::test(start_paused = true)]
+async fn marks_pass_along_a_chain_of_runs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "p1", spec(json!({"mounts": ["mirror"]}))).await;
+    let first = name(&test, "p1").await;
+    store.put_file(&first, &CopyFile::new("/out/a", "a")).await.unwrap();
+    start(&test, "p2", spec(and(stored_input("a", &first, "a"), json!({"mounts": ["mirror"]})))).await;
+    let second = name(&test, "p2").await;
+    let own_and_a = json!({"format": 1, "marks": {"private": ["mount mirror", "input a"]}});
+    assert_eq!(record(&store, &second).await, Some(own_and_a));
+    store.put_file(&second, &CopyFile::new("/out/b", "b")).await.unwrap();
+    start(&test, "p3", spec(stored_input("b", &second, "b"))).await;
+    assert_eq!(checked(&test, "p3").await["resolved"]["marks"], json!({"private": ["input b"]}));
+    let third = name(&test, "p3").await;
+    assert_eq!(record(&store, &third).await, Some(json!({"format": 1, "marks": {"private": ["input b"]}})));
+}
+
+/// Scenario: No way out passes along: a producer's `exit` mark brings nothing.
+#[tokio::test(start_paused = true)]
+async fn no_way_out_passes_along() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "p1", claude_code(json!({"egress": "web"}))).await;
+    let producer = name(&test, "p1").await;
+    assert_eq!(record(&store, &producer).await, Some(json!({"format": 1, "marks": {"exit": ["egress web"]}})));
+    store.put_file(&producer, &CopyFile::new("/out/a", "a")).await.unwrap();
+    start(&test, "r2", spec(stored_input("a", &producer, "a"))).await;
+    assert_eq!(checked(&test, "r2").await["resolved"].get("marks"), None, "no part");
+    assert_eq!(record(&store, &name(&test, "r2").await).await, Some(json!({"format": 1, "marks": {}})));
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use cicada::prelude::JsonSchema;
 use cicada_containers::{
     ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, Mount, MountKind as ContainerMountKind,
-    NetworkAttachment, NetworkSpec, Networking, Outputs, PullPolicy,
+    NetworkAttachment, NetworkSpec, Networking, Outputs, PullPolicy, StoredCopy,
 };
 use cicada_sandbox::{HarnessSpec as SandboxHarness, RunFile};
 use serde::{Deserialize, Serialize};
@@ -64,12 +64,16 @@ pub struct ContainerRequest {
     /// gets no part of the real key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door_token: Option<String>,
+    /// The files of the output store copied into `/in`, one per stored input of the spec, as the run's check found
+    /// them (ADR 0104); none for a request saved before 0.37.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<StoredCopy>,
 }
 
 impl ContainerRequest {
-    /// The container of `spec`, resolved as `resolved`, on no network and without a door.
+    /// The container of `spec`, resolved as `resolved`, on no network, without a door and without stored files.
     pub fn new(spec: RunSpec, resolved: Resolved) -> Self {
-        ContainerRequest { spec, resolved, network: None, door_token: None }
+        ContainerRequest { spec, resolved, network: None, door_token: None, stored: Vec::new() }
     }
 }
 
@@ -127,7 +131,9 @@ pub(crate) fn pull_policy(pull: Pull) -> PullPolicy {
 /// mount's target, and whose Claude Code runs the model of [`Resolved::llm`](crate::Resolved::llm) (the spec's for a
 /// request without one), and which names the run's door, `http://door:8080`, with the request's
 /// [`door_token`](ContainerRequest::door_token) when it has one; `/in/instructions/<name>`,
-/// `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text. Its outputs: `/out`, copied into the host's
+/// `/in/skills/<skill>/<path>` and `/in/<input>`, each the spec's text; and `/in/<name>` of each stored input, copied
+/// from the output store by the container actor ([`ContainerRequest::stored`]): a file gone since the run's check, or
+/// of another size, ends the container `notStarted`. Its outputs: `/out`, copied into the host's
 /// output store at its end, at most 1000 entries and the limits' `outputBytes` bytes; for a run that asks for changes
 /// 1002 entries and `outputBytes` plus the patch's `maxBytes` (a quarter of `outputBytes`) plus 64 KiB, so the patch
 /// and `end.json` fit when the agent's own files keep within the first limits. The copy keeps Docker's archive order
@@ -250,6 +256,7 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         for (name, text) in &spec.inputs {
             inputs.files.push(CopyFile::new(format!("/in/{name}"), text.as_bytes()));
         }
+        inputs.stored.clone_from(&request.stored);
         Ok(inputs)
     }
 

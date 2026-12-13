@@ -217,6 +217,11 @@
             "const": "door",
             "description": "`notStarted`: the real key of the run's door could not be read: no secret store, no such secret, or the store's\nerror; or `failed`: the door ended by itself, and its `code`, `kind`, `message` and `logTail` are the door's.",
             "type": "string"
+          },
+          {
+            "const": "outputsUnavailable",
+            "description": "`notStarted`: the output store failed while the run checked its stored inputs or wrote its record\n(`/cicada/run.json`); the caller may retry the run.",
+            "type": "string"
           }
         ]
       },
@@ -1024,7 +1029,7 @@
           },
           {
             "const": "notStarted",
-            "description": "The run did not start: the policy could not answer, a pool gave no permit or place, the door's key could not be\nread, or the container was not made.",
+            "description": "The run did not start: the policy or the output store could not answer, a pool gave no permit or place, the\ndoor's key could not be read, or the container was not made.",
             "type": "string"
           },
           {

@@ -187,7 +187,7 @@ pub struct Resolved {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ResolvedServer>,
     /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets
-    /// none, and in a run checked before 0.37.0.
+    /// none, and in a run checked before 0.37.0. In the run's saved check, with the parts its stored inputs brought.
     #[serde(default, skip_serializing_if = "Marks::is_empty")]
     pub marks: Marks,
 }

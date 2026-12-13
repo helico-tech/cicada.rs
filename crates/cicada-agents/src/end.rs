@@ -148,8 +148,8 @@ pub enum RunOutcome {
     Completed,
     /// The policy refused the spec; nothing ran.
     Refused,
-    /// The run did not start: the policy could not answer, a pool gave no permit or place, the door's key could not be
-    /// read, or the container was not made.
+    /// The run did not start: the policy or the output store could not answer, a pool gave no permit or place, the
+    /// door's key could not be read, or the container was not made.
     NotStarted,
     /// The container ran past the run's time limit and was stopped.
     TimedOut,
@@ -194,6 +194,9 @@ pub enum EndReason {
     /// `notStarted`: the real key of the run's door could not be read: no secret store, no such secret, or the store's
     /// error; or `failed`: the door ended by itself, and its `code`, `kind`, `message` and `logTail` are the door's.
     Door,
+    /// `notStarted`: the output store failed while the run checked its stored inputs or wrote its record
+    /// (`/cicada/run.json`); the caller may retry the run.
+    OutputsUnavailable,
 }
 
 /// The usage of a run, as the agent program reported it.

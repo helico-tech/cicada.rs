@@ -10,7 +10,7 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
 - [x] 2. **The copy.** Decision 5: `Inputs::stored` and `StoredCopy` in `cicada-containers`, read before create, mode
   0o644. Verify: "A stored file is gone", "A stored file of another size", "No store", a retried store error backing
   off.
-- [ ] 3. **The record and the check.** Decisions 2 and 3: `/cicada/run.json` with `format` 1 in the `check` step, the
+- [x] 3. **The record and the check.** Decisions 2 and 3: `/cicada/run.json` with `format` 1 in the `check` step, the
   check's steps in order, the copies saved with the check's outcome, `outputsUnavailable`. Verify: "Not an agent
   run's outputs", "A record it cannot read", "A file that is not there", "Too large", "The store cannot answer", a
   running run replaying unchanged.
