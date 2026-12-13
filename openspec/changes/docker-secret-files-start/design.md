@@ -18,15 +18,20 @@ unreleased one.
    race; a create without `StdinOnce` and `exec "$@" </dev/null` in the wrapper, which changes the create body and the
    wrapper's detection, with care for containers older versions made.
 
-2. **Files that did not arrive** stay the wrapper's to report: it exits 1 before the command runs ("the secret files
-   did not arrive"), as the spec's scenario "The stream breaks" says, and the actor ends the container `failed` as
-   today. A write that fails before the half-close is an error of `start_with_files`, as today.
+2. **Files that did not arrive** stay the wrapper's to report: it exits 1 before the command runs, with
+   `cicada: the secret files did not arrive` in its logs, as the spec's scenario "The stream breaks" says, and the
+   actor ends the container `exited` with code 1, as today (round 1, B1). A write that fails before the half-close is
+   an error of `start_with_files`, as today. `start` without files on a container made with `secret_files` takes the
+   same path with no files, and returns after the half-close too.
 
 ## Tests
 
-E2E, `ContainerDockerTest`: a step starts twenty containers whose command is `sleep 300`, each with one secret file
-and each `start_with_files` under a 10-second bound, and checks that each start returns, each container runs, and each
-has its file; then removes them. At the rate measured it fails before the fix with about 99% certainty. The existing
+E2E, `ContainerDockerTest`: a step makes twenty containers whose command reads stdin to its end, prints a marker and
+its secret file, then runs `sleep 300`; it starts nineteen with `start_with_files` and one with `start` and no files,
+each under a 10-second bound, and checks that each start returns, each container runs, and each prints the marker
+and its file (`logs_hold`), which shows the file was written and stdin closed (round 1, notes 1 and 4); then removes
+them. At the hang rates measured on OrbStack, 13 to 30% of starts, it fails before the fix with 94% certainty or
+more; on native Linux it may pass before the fix (note 3). The existing
 secret-file steps miss it as their containers exit at once, which ends the attach; `FakeRuntime` has no attach.
 `AgentRunDockerTest` passes in full again.
 
@@ -34,3 +39,11 @@ secret-file steps miss it as their containers exit at once, which ends the attac
 
 None. Handoff: a line in the upgrade guide for hosts on 0.28.1 to 0.36.3 whose containers with secret files run for
 long: a start could hang until the container exited; the changelog's `Fixed` entry says so.
+
+## Design review
+
+Round 1 (`docker-secret-files-start.design.1`, not yet): the diagnosis holds against `daemon/attach.go`. B1 a
+container whose files did not arrive ends `exited` with code 1, not `failed`. Notes taken: the E2E reads the file from
+the container's logs after stdin ends, one start without files, the certainty stated by the rates, 10 seconds in the
+scenario. Q1: `Release: now` releasing the whole unreleased 0.37.0 is intended, decided in the loop: every release
+since 0.28.1 has the hang.

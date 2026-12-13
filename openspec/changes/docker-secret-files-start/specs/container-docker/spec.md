@@ -26,5 +26,6 @@ before its command runs. Contents SHALL never be put into the container's config
 
 #### Scenario: A long-running container
 
-- **WHEN** twenty containers whose command runs for minutes are each started with a secret file
-- **THEN** each start returns within seconds, each container is running, and each has its file
+- **WHEN** twenty containers made with `secret_files`, whose command runs for minutes, are started, nineteen with a
+  secret file and one with no files
+- **THEN** each start returns within 10 seconds, each container is running, and each wrote its file and saw stdin end
