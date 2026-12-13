@@ -46,8 +46,10 @@ tools of its own: a host implements the new `ToolProvider` and merges `AgentRuns
 MCP over HTTP to each run's door, behind a secret of the host's.
 The door also serves MCP at `/mcp` behind the run token for the remote MCP servers its config's new `mcp` lists: it
 lists only the run's tools of each, as `<server>__<tool>` with the server's own definition, and sends each call to its
-server with the server's credential, which the agent never sees; no node writes `mcp` into a run's door yet.
-A spec can name stored inputs with its new
+server with the server's credential, which the agent never sees. A Claude Code run now uses its tools: the node reads
+each server's secret before the pools, gives the door the run's servers and tools with each credential as a secret
+file, the runner adds the door's `/mcp` to Claude Code's MCP config as the server `door`, and the run's end counts each
+tool's calls and errors (`mcp`). A spec can name stored inputs with its new
 `storedInputs`, files of an earlier agent run's `/out` that the node copies into `/in` before the program starts
 (ADR 0104), up to the catalog's new `inputBytes`: each run records itself under its outputs key as
 `/cicada/run.json`, and a stored input brings the `private` and `untrusted` marks of the run that made it to the
@@ -64,9 +66,12 @@ its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new
 store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
 without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0:
 the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
-`badInput`. Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and
-`ResolvedLlm::new` takes the spec's budget as a third argument; a caller that matches on `RunOutcome` meets
-`BudgetExceeded`.
+`badInput`. Rebuild the door and agent images together: a door image older than the door's `/mcp` refuses a
+`door.json` with `mcp` and exits 2, so a run with tools fails (`door`), and an agent image older than its MCP server
+`door` runs without it, so the run's tools are silently missing. Each MCP server's secret goes into the secret store of
+every node that hosts the runs: without it a run that asks for one of its tools ends `notStarted` (`door`). Host code
+that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes
+the spec's budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
 
 ### Changed
 
@@ -420,6 +425,31 @@ the runner of an older image does not know the run file's `door` and ends every 
   contracts change; their snapshots are recorded again at the same version. Covered in `tests/spec.rs`,
   `tests/catalog.rs` and `tests/run.rs` (`one_run_feeds_the_next` to `no_way_out_passes_along`), and by the step
   `one_run_feeds_the_next` of `AgentRunDockerTest`.
+- `cicada-agents`: a run uses its tools (ADR 0097, part 7). `DoorRequest.mcp` (not written when empty, so a request
+  saved before has none) holds the run's `ResolvedServer`s from its saved check; the door's `door.json` lists each with
+  its tools and, for one with a secret, `credentialFile` `mcp-<server>.key`, and the door gets `/in/mcp-<server>.key`,
+  the secret's value trimmed of whitespace at both ends, as a secret file beside the key. The `secret` step reads the
+  key and each server's secret once, without keeping them; a store without one, or that fails, ends the run
+  `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its `/in` together, naming
+  their size, before any pool is asked. The run's check also refuses a server given twice and a tool given twice in
+  one server (`tool.invalid`), which the door would refuse. `RunEnd.mcp`, a `RunMcp` whose `tools` map each
+  `<server>/<tool>` to `ToolCalls` (`calls`, `errors`), comes from the door's `usage.json` (not written when none); a
+  `doorRead` saved before reads as none. The run's and the door's contracts change; their snapshots are recorded again
+  at the same version. Covered by `the_door_gets_the_servers_and_their_credentials`,
+  `a_missing_credential_ends_the_run_before_its_pools`, `door_inputs_over_their_bound_end_the_run_before_its_pools`,
+  `a_replayed_run_gives_its_door_the_saved_servers`, `a_host_policys_bad_server_is_refused_with_the_cause` and
+  `the_ends_mcp_is_what_the_door_called` in `tests/run.rs`, and `a_doors_mcp_calls_are_read_per_tool` in `usage.rs`.
+- `cicada-sandbox`: with a door, the runner adds the server `door` to Claude Code's MCP config beside `cicada`:
+  `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`; without a door only
+  `cicada`. Claude Code names the door's tools `mcp__door__<server>__<tool>`. The pinned Claude Code was recorded
+  against a listener standing for the door (the `recording.md` of the change `sandbox-mcp-run`): it reaches
+  `/mcp` straight with the token, takes the door's `2025-06-18` and its `405` to `GET`, and waits for the tool list
+  before its first turn. Covered by `claude_codes_mcp_config_holds_the_door_with_a_door` in `tests/runner.rs`.
+- `e2e`: the step `a_runs_tools_go_through_its_doors_mcp` of `AgentRunDockerTest`: a catalog server at a `.invalid`
+  host with a secret and one tool; the door gets the trimmed secret as `/in/mcp-remote.key`, and the fake `claude`,
+  which now asks the door's `/mcp` from its MCP config when its prompt says `mcp` (`e2e/images/fake-claude/mcp.mjs`),
+  sees no tool listed, a tool error for the listed tool and `-32602` for another; the end counts the call, its error
+  and the refusal.
 
 ## 0.36.3 — 2026-12-12
 

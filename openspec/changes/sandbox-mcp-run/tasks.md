@@ -18,7 +18,7 @@ specs are `specs/agent-run` and `specs/sandbox-runner`. Builds on `sandbox-mcp-c
 - [x] 4. **The end and E2E.** Decisions 5 and 6: `DoorRead::Read.mcp`, `RunEnd.mcp`, `ToolCalls`. Verify: "The end
   reports the calls", an old journal without `mcp`; the E2E of decision 6 in `AgentRunDockerTest`, with
   `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries, and the images' line of the Breakage section in
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries, and the images' line of the Breakage section in
   the upgrade notes; the contract snapshots regenerated (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an
   unreleased one the tool refuses). `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`;
   `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `bash
