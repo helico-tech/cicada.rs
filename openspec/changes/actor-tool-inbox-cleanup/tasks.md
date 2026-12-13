@@ -3,7 +3,7 @@
 Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `release:` line names (amend its
 `ActorTools` entry under `Added`). Follow `design.md`; the spec is `specs/agent-run`.
 
-- [ ] 1. **The setup on its own task.** Decision 1 in `ActorTools::call`, the panicked or cancelled task's text, the
+- [x] 1. **The setup on its own task.** Decision 1 in `ActorTools::call`, the panicked or cancelled task's text, the
   rustdoc's crash gap. Verify: the dropped-call test of the Tests section; `cargo test -p cicada-agents --test
   actor_tools`.
 - [ ] 2. **A failed read said.** Decision 2 in `ActorTools::wait`, and the rustdoc paragraph "A call." naming the new

@@ -16,6 +16,7 @@ use cicada_agents::{
     ToolReply,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -278,6 +279,25 @@ async fn an_inbox_without_its_expiry_is_deleted_and_the_call_fails() {
     let log = log.text();
     assert!(log.contains("could not get its expiry") && log.contains("does not take \"expire\""), "{log}");
     assert!(log.contains("Deleted"), "{log}");
+}
+
+/// Scenario: A request dropped while its inbox is made. A call polled once and dropped still gives its inbox the
+/// expiry, and sends the desk nothing. The memory store answers at once, so this checks the setup task; it need not
+/// fail without it.
+#[tokio::test(start_paused = true)]
+async fn a_call_dropped_after_one_poll_leaves_no_inbox_after_its_expiry() {
+    let (test, tools) = node().await;
+    let answer = tools.call(call("lookup", json!({"mode": "result"}))).now_or_never();
+    assert!(answer.is_none(), "the call waits for its setup");
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    test.run_until_idle().await;
+    the_inbox(&test).await;
+    assert!(desk(&test).await.asked.is_empty(), "a dropped call sends the desk nothing");
+    test.advance_time_by(LIMIT + Duration::from_secs(601)).await;
+    assert!(inboxes(&test).await.is_empty(), "the inbox stopped itself at its expiry");
+    assert!(test.failures().await.is_empty(), "{:?}", test.failures().await);
 }
 
 /// A closure's `ToolError` reaches the agent as it is, and nothing is created or sent.
