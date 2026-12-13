@@ -25,6 +25,13 @@ could not read its inbox says so instead of saying that no answer came.
   before the limit failed, the tool error is now `the tool <tool> could not read its call's inbox; see the node's
   log`, where the first failed read is logged; a target that did not answer keeps the old text. Covered by
   `an_inbox_that_cannot_be_read_says_so_at_the_limit`.
+- `cicada-agents`: the `failed` event of the transcript route (`AgentRuns::transcript_router`) carried the
+  `TranscriptError`'s own text, which can name an output store's bucket, a database's error or a Docker message, and
+  nothing logged it. Its `message` now names only the kind of failure, such as `the output store failed; see the
+  node's log`, and the route logs the error with the run type and the run's address: at `warn` when the actors' store
+  is unavailable, at `error` otherwise. The event's shape stays `{"message": …}`; `AgentRuns::transcript` still gives
+  the full error. Covered by `the_route_ends_with_failed_on_a_reader_error` and
+  `the_route_answers_a_failed_lookup_with_one_failed_event`.
 
 ## 0.37.0 — 2026-12-13
 
