@@ -6,17 +6,16 @@
 //! of their own, so everything is named `cicada-rs-e2e-agent-*` (a door `cicada-rs-e2e-agent-door-*`), its run's
 //! network too: the hooks remove that, and the suite's teardown too.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use cicada::ActorRef;
+use cicada::prelude::*;
 use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
-use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
+use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus, ReplyRoute};
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, CatalogConfig, DoorContainer, FolderSecrets, PatchState, RunEnd, RunOutcome,
-    RunRequest, RunSpec, Runs, ToolCall, ToolDef, ToolError, ToolProvider, Transcript,
+    ActorTools, AgentRun, AgentRuns, Author, Catalog, CatalogConfig, DoorContainer, FolderSecrets, PatchState, RunEnd,
+    RunOutcome, RunRequest, RunSpec, Runs, ToolCall, ToolDef, ToolProvider, ToolReply, Transcript,
 };
 use cicada_containers::{Container, ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
@@ -25,6 +24,7 @@ use cicada_e2e::{
     AGENT_PREFIX, CONTAINER_LABEL, Class, agent_containers, agent_networks, remove_agent_leftovers, step,
 };
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -135,8 +135,13 @@ impl Node {
         )
         .with_secrets(Arc::new(FolderSecrets::new(secrets)));
         let store = Store::sqlite(dir.path().join("actors.db"), SqliteOptions::default()).await.unwrap();
-        let system: ActorSystem =
-            ActorSystem::builder(store).host(runs.flow()).host(runs.containers()).host(runs.door()).build();
+        let system: ActorSystem = ActorSystem::builder(store)
+            .host(runs.flow())
+            .host(runs.containers())
+            .host(runs.door())
+            .host(ActorTools::inbox())
+            .host(EchoDeskActor)
+            .build();
         system.start().await.unwrap();
         Node { system, runs, outputs, _dir: dir }
     }
@@ -732,49 +737,86 @@ const APP_SECRET: &str = "9e2d4c6b8a0f1e3d5c7b9a8f6e4d2c0b1a3f5e7d9c8b6a4f2e0d1c
 /// The name of the app's secret, which the catalog's app section and the route both name.
 const APP_SECRET_NAME: &str = "app-tools";
 
-/// The app's tools of the test: `echo` answers its `query` and the run that asked; `other` is not the run's. Keeps the
-/// names of the tools called.
-#[derive(Default)]
-struct EchoApp {
-    called: Mutex<Vec<String>>,
+/// The desk of the app's tools of the test, `e2e.echo-desk/desk`: it answers `echo` with its `query` and the run that
+/// asked, and any other tool with the error `no such order`; it keeps the names of the tools asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EchoDesk(String);
+
+impl ActorRef for EchoDesk {
+    const TYPE: &'static str = "e2e.echo-desk";
+    type Message = EchoDeskMsg;
 }
 
-#[async_trait]
-impl ToolProvider for EchoApp {
-    fn tools(&self) -> Vec<ToolDef> {
-        let schema = json!({"type": "object", "properties": {"query": {"type": "string"}}});
-        ["echo", "other"]
-            .into_iter()
-            .map(|name| ToolDef::new(name, format!("The {name} tool"), schema.clone()).unwrap())
-            .collect()
-    }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum EchoDeskMsg {
+    /// A call of the tool `tool` by the run `run` with `input`.
+    Ask { tool: String, run: String, input: Value, reply: ReplyRoute<ToolReply> },
+}
 
-    async fn call(&self, call: ToolCall) -> Result<Value, ToolError> {
-        self.called.lock().unwrap().push(call.tool.clone());
-        let query = call.input["query"].as_str().unwrap_or_default();
-        Ok(Value::String(format!("{query} from {}", call.run)))
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+struct EchoDeskState {
+    asked: Vec<String>,
+}
+
+struct EchoDeskActor;
+
+impl Actor for EchoDeskActor {
+    type Ref = EchoDesk;
+    type State = EchoDeskState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: EchoDeskMsg) -> HandlerResult {
+        let EchoDeskMsg::Ask { tool, run, input, reply } = message;
+        let answer = match tool.as_str() {
+            "echo" => {
+                let query = input["query"].as_str().unwrap_or_default();
+                ToolReply::Result { value: Value::String(format!("{query} from {run}")) }
+            }
+            _ => ToolReply::Error { message: "no such order".into() },
+        };
+        turn.state_mut().asked.push(tool);
+        reply.send(turn, &answer).await?;
+        Ok(())
     }
+}
+
+/// The app's tools of the test: `echo`, `lookup` and `other`, each a message to the [`EchoDesk`]; `other` is not the
+/// run's.
+fn desk_tools(system: &ActorSystem) -> ActorTools {
+    let schema = json!({"type": "object", "properties": {"query": {"type": "string"}}});
+    ["echo", "lookup", "other"].into_iter().fold(ActorTools::new(system.clone()), |tools, name| {
+        let def = ToolDef::new(name, format!("The {name} tool"), schema.clone()).unwrap();
+        tools
+            .tool(def, Duration::from_secs(30), |call: &ToolCall, reply| {
+                let (tool, run, input) = (call.tool.clone(), call.run.to_string(), call.input.clone());
+                Ok((EchoDesk("desk".into()), EchoDeskMsg::Ask { tool, run, input, reply }))
+            })
+            .unwrap()
+    })
 }
 
 /// Scenario: The app's tools through the door, on Docker. The test process serves the node's tool route
-/// (`AgentRuns::tools_router`) with [`EchoApp`] on a port of the Mac's loopback, which the door reaches at
-/// `host.docker.internal`, the name Docker Desktop and OrbStack give the host; another Docker needs that name. The
-/// catalog's app section names that URL over plain HTTP, the secret `app-tools` the route has too, and the tool `echo`.
-/// A run that asks for `app/echo` gives its door the server `app` at the run's route: the fake `claude` lists only
-/// `app__echo`, calls it and gets its answer with the run's address; `app__other` is refused (`-32602`) and never
-/// reaches the app. The end counts the call under `app/echo`.
+/// (`AgentRuns::tools_router`) with the `ActorTools` of [`desk_tools`] on a port of the Mac's loopback, which the door
+/// reaches at `host.docker.internal`, the name Docker Desktop and OrbStack give the host; another Docker needs that
+/// name. The catalog's app section names that URL over plain HTTP, the secret `app-tools` the route has too, and the
+/// tools `echo` and `lookup`. A run that asks for both gives its door the server `app` at the run's route: the fake
+/// `claude` lists only `app__echo` and `app__lookup`, calls `app__echo` and gets the desk's answer with the run's
+/// address, and calls `app__lookup` and gets the desk's error reply as a tool error; `app__other` is refused (`-32602`)
+/// and never reaches the app. The end counts the calls under `app/echo` and `app/lookup`.
 async fn the_apps_tools_go_through_its_doors_mcp() {
     create_egress_network();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = json!({"url": format!("http://host.docker.internal:{port}/"), "secret": APP_SECRET_NAME,
-        "tools": {"echo": {"marks": []}}});
+        "tools": {"echo": {"marks": []}, "lookup": {"marks": []}}});
     let node = Node::with_config(json!({}), Some(llm_section()), json!({"app": app})).await;
-    let provider = Arc::new(EchoApp::default());
-    let router = node.runs.tools_router(Arc::clone(&provider) as Arc<dyn ToolProvider>, APP_SECRET_NAME);
+    let desk = EchoDesk("desk".into());
+    node.system.create(&desk, &EchoDeskState::default()).await.unwrap();
+    let provider: Arc<dyn ToolProvider> = Arc::new(desk_tools(&node.system));
+    let router = node.runs.tools_router(provider, APP_SECRET_NAME);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "tools": ["app/echo"],
-        "prompt": "Use the tools mcp app__echo app__other"});
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "tools": ["app/echo", "app/lookup"],
+        "prompt": "Use the tools mcp app__echo app__lookup app__other"});
     let run = FlowRun::named("app-tools");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
     assert!(run.start(&node.system, request).await.unwrap());
@@ -791,17 +833,22 @@ async fn the_apps_tools_go_through_its_doors_mcp() {
     let listed: Vec<&str> =
         answers[1]["body"]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     let door_state = node.door_state(&run).await;
-    assert_eq!(listed, ["app__echo"], "only the run's tool: {answers}; {door_state}");
+    assert_eq!(listed, ["app__echo", "app__lookup"], "only the run's tools: {answers}; {door_state}");
     let called = &answers[2]["body"]["result"];
     assert_eq!(called["isError"], Value::Null, "{answers}");
     assert_eq!(called["content"][0]["text"], "cicada from e2e.agent-run/app-tools", "{answers}");
-    assert_eq!(answers[3]["body"]["error"]["code"], -32602, "{answers}");
-    assert_eq!(*provider.called.lock().unwrap(), ["echo"], "app__other never reached the app");
+    let looked_up = &answers[3]["body"]["result"];
+    assert_eq!(looked_up["isError"], true, "{answers}");
+    assert_eq!(looked_up["content"][0]["text"], "no such order", "{answers}");
+    assert_eq!(answers[4]["body"]["error"]["code"], -32602, "{answers}");
+    let asked = node.system.get_actor(&desk.address().unwrap()).await.unwrap().expect("the desk").state;
+    assert_eq!(asked["asked"], json!(["echo", "lookup"]), "app__other never reached the app");
 
     let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
     let calls = end.mcp.as_ref().unwrap_or_else(|| panic!("the door's calls: {door_read:?}; {door_state}; {end:?}"));
-    let echo = calls.tools["app/echo"];
-    assert_eq!((calls.tools.len(), echo.calls, echo.errors), (1, 1, 0), "{calls:?}");
+    let (echo, lookup) = (calls.tools["app/echo"], calls.tools["app/lookup"]);
+    assert_eq!(calls.tools.len(), 2, "{calls:?}");
+    assert_eq!((echo.calls, echo.errors, lookup.calls, lookup.errors), (1, 0, 1, 1), "{calls:?}");
     no_container_left().await;
     server.abort();
     let removed = docker_blocking(&["network", "rm", EGRESS]);

@@ -9,8 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The app's tools that the agent run class serves to its doors: a provider, and the route on a local port.
-async-trait.workspace = true
+# The route of the app's tools that the agent run class serves to its doors on a local port.
 axum.workspace = true
 # The Azurite account key the object store class makes up, and the signature of its container create.
 base64.workspace = true
@@ -37,6 +36,8 @@ futures.workspace = true
 # The Shared Key signature of the request that creates Azurite's blob container.
 hmac.workspace = true
 reqwest.workspace = true
+# The schemas of the agent run class's desk actor, which answers the app's tools.
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

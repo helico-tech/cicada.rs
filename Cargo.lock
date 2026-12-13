@@ -707,7 +707,6 @@ name = "cicada-e2e"
 version = "0.37.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -721,6 +720,7 @@ dependencies = [
  "futures",
  "hmac",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.1",
