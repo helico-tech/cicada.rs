@@ -1,6 +1,6 @@
 //! `cicada-sandbox`: the agent sandbox's binary (ADR 0097). `run` runs one agent program inside its container; `mcp`
-//! is the MCP server of its built-in tools, which Claude Code starts; `door` is the run's route to the LLM, in the door
-//! container.
+//! is the MCP server of its built-in tools, which Claude Code starts; `door` is the run's route to the LLM and its
+//! egress hosts, in the door container, or, for a door without the LLM part, to its egress hosts only.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,14 +43,14 @@ enum Commands {
         #[arg(long, value_name = "DIR", default_value = "/work")]
         work: PathBuf,
     },
-    /// Serves the LLM to the run's agent behind the run token, with the real key of <in>/door.json's keyFile, within
-    /// its budget, proxies CONNECT to the hosts of its egress, serves MCP at /mcp for the run's tools of the servers of
-    /// its mcp, and keeps what it spent in <out>/usage.json. Exits 2 before it is ready on bad input, a --listen it
-    /// cannot resolve or bind, or an <out> it cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be
-    /// written, 6 when it cannot start otherwise.
+    /// Serves the run's agent behind the run token: proxies CONNECT to the hosts of <in>/door.json's egress, serves MCP
+    /// at /mcp for the run's tools of the servers of its mcp, and, when door.json has the LLM part, serves the LLM with
+    /// the real key of its keyFile, within its budget; a door without it reads no key file. Keeps what it spent in
+    /// <out>/usage.json. Exits 2 before it is ready on bad input, a --listen it cannot resolve or bind, or an <out> it
+    /// cannot write, 0 after SIGTERM, 1 when the last usage.json cannot be written, 6 when it cannot start otherwise.
     #[cfg(feature = "door")]
     Door {
-        /// The door's inputs: door.json and its key file.
+        /// The door's inputs: door.json, the key file of its LLM part, if it has one, and its servers' credential files.
         #[arg(long = "in", value_name = "DIR", default_value = "/in")]
         input: PathBuf,
         /// Where the door's results go.
@@ -102,7 +102,7 @@ fn run(folders: cicada_sandbox::runner::Folders) -> ExitCode {
     ExitCode::from(u8::try_from(end.outcome.exit_code()).unwrap_or(6))
 }
 
-/// Reads the door's config and key, binds every address of its `--listen` and writes its empty usage, each failure
+/// Reads the door's config and its key when it has the LLM part, binds every address of its `--listen` and writes its empty usage, each failure
 /// exit 2 before it is ready; then serves until SIGTERM, and exits 0, or 1 when its last usage cannot be written.
 #[cfg(feature = "door")]
 fn door(input: &std::path::Path, out: &std::path::Path, listen: &str) -> ExitCode {

@@ -73,7 +73,7 @@ fn names() -> BTreeMap<&'static str, Vec<IpAddr>> {
 /// A door served in-process before an echo server, with the addresses its proxy connected to.
 struct Served {
     address: SocketAddr,
-    _input: tempfile::TempDir,
+    input: tempfile::TempDir,
     out: tempfile::TempDir,
     connected: Arc<Mutex<Vec<SocketAddr>>>,
     stop: tokio::sync::oneshot::Sender<()>,
@@ -150,7 +150,7 @@ async fn serve(config: Value) -> Served {
         let _ = stopped.await;
     };
     let served = tokio::spawn(cicada_sandbox::door::serve(door, listener, out.path().to_owned(), shutdown));
-    Served { address, _input: input, out, connected, stop, served }
+    Served { address, input, out, connected, stop, served }
 }
 
 /// Sends `head` and reads the answer's status line and headers, byte by byte so that no tunnel byte is taken.
@@ -226,6 +226,20 @@ async fn a_door_without_the_llm_tunnels_and_answers_the_llm_endpoints_404() {
     assert!(usage.requests.is_empty() && usage.models.is_empty(), "{usage:?}");
     assert_eq!((usage.cost_nano_usd, usage.budget_exceeded), (0, false));
     assert_eq!(refusals(&usage), BTreeMap::from([("path".to_owned(), 2)]));
+}
+
+/// Scenario: Ready without the LLM. A door from a `door.json` with only `format`, `token` and `egress`, and no key file
+/// in its input folder, answers `GET /ready` without a token once it listens, as a door with the LLM part does (204).
+#[tokio::test]
+async fn a_door_without_the_llm_is_ready() {
+    let door = serve(json!({"format": 1, "token": TOKEN, "egress": hosts()})).await;
+    let inputs: Vec<_> =
+        std::fs::read_dir(door.input.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(inputs, ["door.json"], "no key file to read");
+    let answer = reqwest::get(format!("http://{}/ready", door.address)).await.unwrap();
+    assert_eq!(answer.status(), 204);
+    let usage = door.end().await;
+    assert!(usage.requests.is_empty() && usage.refusals.is_empty(), "{usage:?}");
 }
 
 #[tokio::test]
