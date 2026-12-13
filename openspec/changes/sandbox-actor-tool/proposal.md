@@ -11,12 +11,11 @@ from `sandbox-app-tools` on 2026-12-13, which brings `ToolProvider` and the node
 - `ActorTool`, a `ToolProvider` tool: the call's input as a message to an actor the host names, with the run and a
   reply route; the actor's reply as the tool's result; a tool error after the time limit.
 
-## To decide
+## Decided
 
-- How the route's handler, which is no actor, waits for a reply: a short-lived inbox actor per call, a flow per call,
-  or a reply actor per node.
-- How a call that may arrive twice is kept safe to repeat: an id per call the actor can deduplicate on.
-- The message's contract: what the actor gets (the run's address, the tool, the input) and replies.
+In `design.md`, in the change loop (2026-12-13): the host's closure builds the target's message with a reply route to
+a short-lived inbox actor of the call's own, which the route's handler reads until the limit; the inbox stops itself
+after the limit and a minute; a call that arrives twice is two messages, which the target keeps safe to repeat.
 
 ## Order
 
@@ -24,6 +23,6 @@ After `sandbox-app-tools-run`. Before `agent-inputs`.
 
 ## Impact
 
-Crates: cicada-agents.
+Crates: cicada-agents, cicada-e2e.
 
 Docker tests: an actor tool answers through the door.
