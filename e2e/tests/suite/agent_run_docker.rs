@@ -802,7 +802,8 @@ fn desk_tools(system: &ActorSystem) -> ActorTools {
 /// tools `echo` and `lookup`. A run that asks for both gives its door the server `app` at the run's route: the fake
 /// `claude` lists only `app__echo` and `app__lookup`, calls `app__echo` and gets the desk's answer with the run's
 /// address, and calls `app__lookup` and gets the desk's error reply as a tool error; `app__other` is refused (`-32602`)
-/// and never reaches the app. The end counts the calls under `app/echo` and `app/lookup`.
+/// and never reaches the app. The end counts the calls under `app/echo` and `app/lookup`, with no error: the door
+/// counts only its own, and `lookup`'s is the app's.
 async fn the_apps_tools_go_through_its_doors_mcp() {
     create_egress_network();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -848,7 +849,11 @@ async fn the_apps_tools_go_through_its_doors_mcp() {
     let calls = end.mcp.as_ref().unwrap_or_else(|| panic!("the door's calls: {door_read:?}; {door_state}; {end:?}"));
     let (echo, lookup) = (calls.tools["app/echo"], calls.tools["app/lookup"]);
     assert_eq!(calls.tools.len(), 2, "{calls:?}");
-    assert_eq!((echo.calls, echo.errors, lookup.calls, lookup.errors), (1, 0, 1, 1), "{calls:?}");
+    assert_eq!(
+        (echo.calls, echo.errors, lookup.calls, lookup.errors),
+        (1, 0, 1, 0),
+        "the reply's error is the app's, not the door's: {calls:?}"
+    );
     no_container_left().await;
     server.abort();
     let removed = docker_blocking(&["network", "rm", EGRESS]);

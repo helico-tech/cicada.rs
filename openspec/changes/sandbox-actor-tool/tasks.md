@@ -11,10 +11,10 @@ section). Follow `design.md`; the spec is `specs/agent-run`. Builds on `sandbox-
   delayed `expire`, the send, the reads every 200 ms, the errors and their logs. Verify: "A reply", "An error reply",
   "No reply", "A late reply", "A reply after the expiry", "An inbox without its expiry", a closure's `ToolError`, a
   failing target send without the store's text, the refused limits and names; on virtual time with `TestActors`.
-- [ ] 3. **Docker.** The E2E host's provider as an `ActorTools` with `echo` answered by a test actor and `lookup`'s
+- [x] 3. **Docker.** The E2E host's provider as an `ActorTools` with `echo` answered by a test actor and `lookup`'s
   error reply. Verify: `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's
   Docker, `sandbox-app-tools-run`'s step unchanged.
-- [ ] 4. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
+- [x] 4. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`;
   `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents --no-deps`; `bash scripts/ci/feature-builds.sh`;
   `openspec validate sandbox-actor-tool --strict`; the E2E class `AgentRunDockerTest`. Commit.

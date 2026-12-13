@@ -8,7 +8,8 @@ The ready-made app tool (ADR 0097, part 9). `cicada-agents` gains `ActorTools`, 
 answered by actors, so an app offers a tool to its agents by writing an actor instead of a `ToolProvider`. New public
 items: `ActorTools` (`new`, `inbox`, `tool`), `ToolReply` (`Result { value }`, `Error { message }`), and the ready-made
 inbox type `cicada.tool-inbox`: `ToolInbox` (its ref), `ToolInboxActor`, `ToolInboxMsg` (`result`, `error`, `expire`)
-and `ToolInboxState` (`reply`). Its contract is the generated reference `docs/reference/contracts/cicada.tool-inbox.json`.
+and `ToolInboxState` (`reply`). Its contract is the generated reference
+`docs/reference/contracts/cicada.tool-inbox.json`.
 Nothing changes for a host that does not use it.
 
 - **A tool.** `ActorTools::new(system).tool(def, limit, closure)`: the closure gets the `ToolCall` and a
@@ -75,6 +76,8 @@ router.merge(runs.tools_router(Arc::new(tools), "app-tools"))
   carries; `ToolCall.run` comes along for that.
 - Agents never see the store's or runtime's error text; look in the node's log for the cause of a tool error that
   says "see the node's log".
+- A run's end counts a target's error reply as a call of the tool, not among its `errors`: those are the door's own
+  failures (`ToolCalls.errors`), and the error reply is the app's answer.
 - The call holds the HTTP request open while it waits; the door's own limit per call is 120 seconds, so a tool's limit
   stays at 110 at most.
 
@@ -101,9 +104,10 @@ None.
 
 ## Status
 
-Base: `main` at `a83dbfea`. Ran: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
-`cargo clippy -p cicada-agents --all-targets --all-features -- -D warnings` and the same for `cicada-e2e`;
-`cargo test -p cicada-agents --all-features`; `cargo test --workspace`; `RUSTDOCFLAGS="-D warnings" cargo doc -p
-cicada-agents --no-deps`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-actor-tool --strict`. The E2E
-class `AgentRunDockerTest` is not run yet (Docker held for another agent). All prose above is proposed text; none is
-written.
+Base: `main` at `a83dbfea`. Ran, all passing: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+warnings`; `cargo test --workspace` (5255 passed, 0 failed; PostgreSQL tests skipped, `CICADA_PG_URL` unset);
+`RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents --no-deps`; `bash scripts/ci/feature-builds.sh`; `openspec
+validate sandbox-actor-tool --strict`; `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e`
+(12 passed, 0 failed, on the second run; the first run failed the known door-start flake in
+`a_claude_code_runs_door_answers_on_its_run_network_only` and this change's step on a wrong expected error count,
+fixed in the test). All prose above is proposed text; none is written.
