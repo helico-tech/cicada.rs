@@ -11,7 +11,8 @@ door calls each remote server with its credential, which the agent never sees. T
    written when empty, so the file stays format 1. The door refuses at its start (exit 2): a name that is not 1 to 32
    lowercase letters, digits and `-` (no `_`, so the first `__` of a door name ends the server; round 1, B3), a name
    given twice, a `url` that breaks `upstream_base`'s rule (kept as written), a `credential_file` that is not relative
-   to the input folder and below it, as `keyFile` (its value trimmed, sent as `Authorization: Bearer`), no tools, a
+   to the input folder and below it, as `keyFile` (optional: without one the door sends no `Authorization`; its value
+   trimmed, sent as `Authorization: Bearer`; `sandbox-mcp-run`'s design review 1), no tools, a
    tool name that is not 1 to 64 of `A-Z a-z 0-9 _ -`, and a tool given twice.
 
 2. **The endpoint.** `POST /mcp`, MCP's streamable HTTP transport of protocol `2025-06-18` (and `2025-03-26`, which
@@ -39,7 +40,9 @@ door calls each remote server with its credential, which the agent never sees. T
    1, B4). A server's answer may be JSON or an SSE stream, read until the response with the call's id; its
    notifications are dropped. At most 8 calls run at once, more wait for a place, as the servers' credentials and
    their rate limits are shared by the app (round 1, note 1). Bounds: 4 MiB per answer and 120 s per call, else a
-   tool error naming the cause (`isError: true`), not a refusal. Redirects are not followed, so the credential goes
+   tool error naming the cause (`isError: true`), not a refusal; a server the door cannot reach (its name does not
+   resolve, the connection or TLS fails) is such a tool error too, counted in `errors` (`sandbox-mcp-run`'s design
+   review 1). Redirects are not followed, so the credential goes
    only to the catalog's URL. After `SIGTERM` no call starts; one under way gets the door's 5 s grace (round 1, note
    2). Not taken: a session per call, which repeats `initialize` and loses a server's state.
 

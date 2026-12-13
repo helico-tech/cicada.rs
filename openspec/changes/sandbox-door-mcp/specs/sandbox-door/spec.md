@@ -134,3 +134,13 @@ SHALL bound each answer in size and time, and SHALL follow no redirect.
 
 - **WHEN** the door's config has an `mcp` server named with `_`, named twice, without tools, or with a bad URL
 - **THEN** the door exits 2 before it is ready
+
+#### Scenario: An unreachable server
+
+- **WHEN** a server's name does not resolve, or its connection fails, during a call
+- **THEN** the door answers the call as a tool error naming the cause, and counts it among that tool's errors
+
+#### Scenario: A server without a credential
+
+- **WHEN** the config names a server without a credential file
+- **THEN** the door calls it with no `Authorization` header
