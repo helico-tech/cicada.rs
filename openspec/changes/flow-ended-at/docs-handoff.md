@@ -26,8 +26,9 @@ A flow run records when it ended (ADR 0106). **BREAKING**, 0.37.0.
   either, and that a run that ended before 0.35.0 is deleted by hand unless its route belongs to a flow; `FlowMsg`'s
   rustdoc names `Remove`.
 
-Proved by `every_end_records_its_time_once` in `crates/cicada-actors/tests/flow_keep.rs` (done, failed and cancelled on
-virtual time, a later `Continue`, and the later turn that sends the outcome to an actor caller),
+Proved by `every_end_records_its_time_once` in `crates/cicada-actors/tests/flow_keep.rs` (done, failed by the main
+code, cancelled and failed by the cleanup, on virtual time; a later `Continue`, a late `Reply`, a `Remove` before its
+time, and the later turn that sends the outcome to an actor caller),
 `ended_at_belongs_to_ended_runs_and_round_trips` in `crates/cicada-actors/src/flow.rs` (absent, round trip, refusal),
 `a_flow_has_its_version_and_cicadas_base_version` and `the_contract_of_a_test_flow_matches_its_fixture` in
 `crates/cicada-actors/tests/wire_formats.rs`, and `an_upgraded_binary_replaces_a_registration_at_base_version_1` in
@@ -101,9 +102,12 @@ None. `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill` pa
 ## Status
 
 Base: `main` at `db0e213d`. Passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`,
-and with `--all-features` for `cicada-actors`, `cicada-agents`, `cicada-sample-service` and `cicada-examples`;
-`cargo test --workspace` with `CICADA_PG_URL` (4460 passed, 1 failed: the links of this handoff, since written as code
-spans, and `--test docs` then passed, 11 of 11); `cargo test --all-features` of those four crates (1532 passed);
-`bash scripts/ci/feature-builds.sh`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`;
-`openspec validate flow-ended-at --strict`. Not run yet: the E2E classes `SampleExecutorTest` and `AgentRunDockerTest`,
-held back while another change fixes Docker. All prose above is proposed text; the docs session writes it.
+and with `--all-features` for `cicada-actors`, `cicada-agents`, `cicada-sample-service` and `cicada-examples`; `cargo
+test --workspace` with `CICADA_PG_URL` (4460 passed, 1 failed: the links of this handoff, since written as code spans,
+and `--test docs` then passed, 11 of 11); `cargo test --all-features` of those four crates (1532 passed); `bash
+scripts/ci/feature-builds.sh`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`; `openspec validate
+flow-ended-at --strict`. After code review 1: `cargo fmt --all --check`, `cargo clippy -p cicada-actors --all-targets
+--all-features -- -D warnings`, `cargo test --all-features` of `cicada-actors`, `cicada-agents` and
+`cicada-sample-service`, and the openspec check again. Not run yet: the E2E classes `SampleExecutorTest` and
+`AgentRunDockerTest`, held back while another change fixes Docker. All prose above is proposed text; the docs session
+writes it.

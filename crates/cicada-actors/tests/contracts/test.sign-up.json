@@ -478,7 +478,7 @@
         "type": "array"
       },
       "endedAt": {
-        "description": "When the run ended; absent or null: on a running or cancelling run, and on a run that ended before it was kept.",
+        "description": "When the run ended; absent or null: on a running or cancelling run, and on a run that ended before 0.37.0.",
         "format": "date-time",
         "type": [
           "string",

@@ -930,7 +930,7 @@ struct RawState<I, O> {
     /// When the ended run removes itself; absent or null: never, and always on a running or cancelling run.
     #[serde(default)]
     removes_at: Option<Timestamp>,
-    /// When the run ended; absent or null: on a running or cancelling run, and on a run that ended before it was kept.
+    /// When the run ended; absent or null: on a running or cancelling run, and on a run that ended before 0.37.0.
     #[serde(default)]
     ended_at: Option<Timestamp>,
     #[serde(skip)]
