@@ -246,6 +246,13 @@ The sender chooses [handler retry](core.md#retry); abandoned claims have separat
 [supervisor](actors.md#supervisor) restarts one child, deliberately resetting its state; [dead letters](actors.md#dead-letters)
 keep failed work for inspection and redrive. [supervision.rs](../../examples/src/supervision.rs) connects them.
 
+A flow run that fails for good ends with its `failure` in its state; it tells no watcher and leaves no dead letter, so
+dead letters are the wrong place to look for it, unless a caller with a reply route records its `FlowFailed`. List
+such runs with the ready-made projection [`FlowRuns`](actors.md#list-the-runs) (`cicada.flow-runs`), filtered by
+`status` `failed`. A run's row goes when the run is deleted, a run that removes itself through `Flow::keep` included,
+so give a flow whose failed runs must stay listed no keep, or a longer one. A host that needs more of a run, such as
+its input or output, writes its own projection.
+
 A group restart can be written with delete and create effects for several actors in one commit. A circuit breaker
 can be written as gateway state plus a timer, or as another actor that pauses and resumes the gateway through
 [control effects](core.md#control-effects). These are designs built with existing APIs, not ready-made restart-group

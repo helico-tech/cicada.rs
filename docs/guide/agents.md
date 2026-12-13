@@ -1020,10 +1020,27 @@ within the limit is the tool error `no answer came within 30 seconds` (the limit
   the reply fails, commits its work and replies from a turn of its own (a message to itself).
 - A call may arrive twice, with a second message and a second inbox while the first may still run. Keep the target's
   effect safe to repeat, for example by a key the input carries; `ToolCall.run` comes along for that.
-- A create or send that fails is a tool error naming the step, such as `the tool lookup could not send its message to
-  shop.order-desk/desk; see the node's log`; agents never see the store's or runtime's error text.
 - A target's error reply counts in the run's end as a call of the tool, not among its `errors`, which are the door's own
   failures.
+- When the door's connection closes during a call (from 0.37.1), the call stops: nothing more is sent to the target,
+  and the inbox stops itself at its expiry. Only a node that stops or crashes between creating the inbox and sending
+  its `expire` leaves an inbox for good; an operator can delete such a `cicada.tool-inbox/<key>` by hand.
+
+The errors a call of an actor tool can answer (`lookup` stands for the tool's name). Agents never see the store's or
+runtime's error text; the node's log has the cause.
+
+- The target's own error reply, with its text, such as `no such order`.
+- Whatever `ToolError` the tool's closure returns, as it is; nothing is sent.
+- `the app has no tool "other"`, for a name the provider does not have.
+- `no answer came within 30 seconds` (the tool's limit): the inbox was read and had no reply in time.
+- `the tool lookup could not read its call's inbox; see the node's log` (from 0.37.1): the limit passed while the last
+  read of the inbox failed (the store failed, or the inbox's state did not decode). The target may have answered.
+- `the tool lookup could not create its inbox; see the node's log`: the create failed, or the setup task panicked.
+- `the tool lookup could not start its call; see the node's log`: the inbox's `expire` could not be sent, so the inbox
+  was deleted.
+- `the tool lookup could not send its message to shop.order-desk/desk; see the node's log`: the send to the target
+  failed.
+- `the tool lookup lost its call's inbox; see the node's log`: the inbox was gone before its reply.
 
 ## Reading a transcript
 
@@ -1161,7 +1178,14 @@ before it merges this router. A route of the host's own that calls `transcript` 
   wins: the stream starts after it.
 - At the transcript's end: `event: end` with `data: {}`, and the response ends. A page closes its `EventSource` on it.
 - The reader's error: `event: failed` with `{"message": "…"}` (not `error`, which `EventSource` fires itself), and the
-  response ends; `EventSource` connects again from its last `id`. A failed lookup of the run in the actors' store, such
+  response ends; `EventSource` connects again from its last `id`. From 0.37.1 the message names only the kind of
+  failure, never the error's own text, which could name a bucket, a path or a database's error: `the output store
+  failed`, `the container runtime failed`, `the follow of the container's log failed`, `the actors' store failed` or
+  `the run could not be read`, each followed by `; see the node's log`. The node logs the error with the run type
+  (`runs`) and the run's address (`run`), once per `failed` event: a warning when the actors' store is unavailable, an
+  error otherwise. The messages are for people and may change: a page shows them and does not match on them. A page
+  whose stream keeps failing connects again about every 3 seconds, so a lasting failure logs about that often per
+  open page. A host's own route that calls `transcript` gets the full `TranscriptError` and decides what to show. A failed lookup of the run in the actors' store, such
   as an unavailable store, is a `200` with that one event, so `EventSource` connects again rather than give up on a
   `5xx`.
 - Before the stream: a key that does not decode (`%FF`), a key the run type refuses (`.`) and an absent run are `404`
@@ -1214,15 +1238,15 @@ images together at each release: a door older than the node's config refuses a `
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.37.0 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.37.0
+docker build --target sandbox -t cicada-sandbox:0.37.1 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.37.1
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=cicada-sandbox:0.37.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.37.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it, and builds the run's changes, ignoring the image's git config.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \

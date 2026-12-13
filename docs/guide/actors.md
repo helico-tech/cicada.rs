@@ -18,6 +18,7 @@ They use ordinary actor guarantees, watches and control effects from the [core](
 | Know which nodes offer room, and which went quiet | `PlacementActor` / `cicada.placement` | [placement tests](../../crates/cicada-actors/tests/placement.rs) |
 | Run a graph of jobs given as data | `JobGraphActor` / `cicada.job-graph` | [job graph tests](../../crates/cicada-actors/tests/job_graph.rs) |
 | Run a durable multi-step job | `FlowActor<F>` / host-chosen name | [flow_onboarding](../../examples/src/flow_onboarding.rs) |
+| List the runs of flows, failed ones too (a projection) | `FlowRuns` / `cicada.flow-runs` | [flow_runs](../../examples/src/flow_runs.rs) |
 | Start flows from a publication | `EventActor` / `cicada.event` | [flow_events](../../examples/src/flow_events.rs) |
 | Answer an agent's tool call with an actor (in `cicada-agents`) | `ToolInboxActor` / `cicada.tool-inbox` | [an actor as a tool](agents.md#an-actor-as-a-tool) |
 
@@ -1995,6 +1996,72 @@ if let Some(wait) = state.open_wait() {
   of the run.
 - **Flow code.** Replay never reads the times, and `Step` shows none: flow code still reads clocks only inside steps.
   A reply turn still decides without the clock; it only records its claim time.
+
+### List the runs
+
+A run that fails for good tells no watcher and leaves no dead letter: only its state says it. From 0.37.1 the
+ready-made projection `FlowRuns`, `cicada.flow-runs` ([projections](core.md#projections-lists-for-a-screen)), lists the
+runs of the flows the host names, so failed runs are one read away without code of the host's. Declare it next to the
+flows, here the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
+
+<!-- doctest
+# use cicada_actors::{FlowActor, FlowRuns};
+# use cicada_examples::flow_runs::{BuildFlow, Compiler};
+# fn app<C: Compiler>(compiler: C) -> cicada_app::App {
+@@3
+# }
+-->
+```rust,no_run
+cicada_app::App::new()
+    .host(FlowActor::new(BuildFlow { compiler }))
+    .project(FlowRuns::of::<BuildFlow<C>>())
+```
+
+`FlowRuns::of::<F>()` takes the first flow, so a list without a flow cannot be built; add more with `.flow::<G>()`,
+and a flow added twice counts once. `ActorSystemBuilder::project` declares it on a node without an `App`. Nothing
+declares it on its own. The host reads the failed runs, newest first:
+
+<!-- doctest
+# use cicada_actors::FlowRuns;
+# async fn read(system: &cicada::ActorSystem) -> anyhow::Result<()> {
+@@4
+# Ok(()) }
+-->
+```rust,no_run
+let failed = system.rows::<FlowRuns>().filter("status", "failed").descending().page().await?;
+for item in &failed.items {
+    println!("{} {:?} {:?}", item.source, item.row.failure, item.row.ended_at);
+}
+```
+
+and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. One row per run, keyed `run`, its
+`ord` the run's creation time in milliseconds, so a descending read is newest first. The filters are `type` and
+`status`. The row (`FlowRunRow`), with times as RFC 3339 strings and absent values as `null`:
+
+| Field | Value |
+| --- | --- |
+| `type` | The flow's `Flow::TYPE` |
+| `status` | `running`, `cancelling`, `done`, `cancelled` or `failed` (`FlowRunStatus`) |
+| `failure` | The state's failure, at most 1000 characters; also on a cancelling run whose main code failed |
+| `startedAt` | The run's creation time |
+| `endedAt` | `FlowState::ended_at`; null while running or cancelling, and for a run that ended before 0.37.0 |
+| `waiting` | The id of `FlowState::open_wait()`; null in a sleep, also one that ended while the next step retries |
+| `parent` | The run's parent, for a child run |
+| `labels` | The run's labels |
+
+- One `FlowRuns` per node: a second is refused at start as a name declared twice.
+- No label filters, as a projection's filters are constant and label names are the host's. The row carries the
+  labels; a host that filters on one, or shows a run's input, output or journal, writes its own projection.
+- A state that is not a flow run's JSON is that actor's error: no row, listed among the projection's failing actors
+  and tried again later.
+- `VERSION` is Cicada's, 1, pinned with the row's schema in
+  [`tests/contracts/cicada.flow-runs.json`](../../crates/cicada-actors/tests/contracts/cicada.flow-runs.json): a host
+  cannot raise it to rebuild the list. A flow type added later fills in its runs while reads still say
+  `complete: true`. A type no longer added keeps its rows: deploy once without `FlowRuns`, run
+  `cicada delete projection cicada.flow-runs`, then declare it again.
+- Rows lag the commit a little, as in every projection. A run's row goes when the run is deleted, a run that removes
+  itself through [`Flow::keep`](#removing-ended-runs) included: a failed run of a flow with a keep is listed only until
+  its removal time (`removesAt`). A host that must keep failed runs longer gives the flow no keep, or a longer one.
 
 ### Cancelling a run
 
