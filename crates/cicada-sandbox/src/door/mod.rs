@@ -1,7 +1,8 @@
 //! `cicada-sandbox door`: the LLM half of a run's door (ADR 0097, part 7), the agent's only route to the LLM. It
 //! reads its config, [`DoorFile`], from `<in>/door.json` and the real key from a file beside it, and serves the
 //! Anthropic messages and token-counting endpoints behind the run token: it swaps in the key and passes the answer
-//! through as it streams.
+//! through as it streams. The key is an API key, sent as `x-api-key`, unless the file's [`KeyKind`] says it is a
+//! subscription's OAuth token, sent as `Authorization: Bearer` with the beta [`OAUTH_BETA`] (ADR 0107).
 //!
 //! It lets through only what the run may use, and answers the rest as the API answers its errors: 401 without the
 //! run token; 404 on another endpoint; 413 for a body over [`MAX_BODY`] and 400 for one that is not a JSON object;
@@ -51,13 +52,19 @@
 //! [`upstream_base`], [`decimal`], [`EgressHost::check`] and [`McpServer::check`].
 //!
 //! ```
-//! use cicada_sandbox::door::{DoorFile, Price};
+//! use cicada_sandbox::door::{DoorFile, KeyKind, Price};
 //!
 //! let file = DoorFile::parse(r#"{"format": 1, "token": "run-token", "upstream": "https://api.anthropic.com",
 //!     "keyFile": "anthropic.key", "budget": 20, "betas": ["claude-code-20250219"], "prices": {"claude-opus-5-5":
 //!     {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5,
 //!     "serverToolRequest": 0.01, "contextTokens": 200000}}}"#).unwrap();
 //! assert!(file.has_llm() && file.has_model("claude-opus-5-5"));
+//!
+//! // A subscription's token: `keyKind` is written for it only, and not for an API key.
+//! let file = DoorFile::new("run-token", "https://api.anthropic.com", "anthropic.key", 20.0);
+//! assert!(!serde_json::to_string(&file.clone().key_kind(KeyKind::ApiKey)).unwrap().contains("keyKind"));
+//! let file = file.key_kind(KeyKind::OauthToken);
+//! assert!(serde_json::to_string(&file).unwrap().contains(r#""keyKind":"oauthToken""#));
 //!
 //! // A door without the LLM part: only its proxy.
 //! let file = DoorFile::parse(r#"{"format": 1, "token": "run-token", "egress": [{"host": "api.osv.dev"}]}"#).unwrap();
@@ -121,12 +128,29 @@ pub const TUNNELS: usize = 64;
 /// The most tool calls the door's MCP endpoint has under way at once; more wait for a place.
 pub const MCP_PLACES: usize = 8;
 
+/// The beta the API needs with a subscription's OAuth token: a door of [`KeyKind::OauthToken`] adds it to the betas
+/// a request sends, once, and lets a request name it though the file's `betas` do not list it.
+pub const OAUTH_BETA: &str = "oauth-2025-04-20";
+
+/// What the secret in a door's key file is (ADR 0107): an API key, the default, or a subscription's OAuth token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum KeyKind {
+    /// An API key or a gateway's key, sent upstream as `x-api-key`.
+    #[default]
+    ApiKey,
+    /// A subscription's OAuth token, such as `claude setup-token` gives, sent upstream as `Authorization: Bearer`
+    /// with the beta [`OAUTH_BETA`].
+    OauthToken,
+}
+
 /// The config of one run's door, as the node writes it to `/in/door.json`: the run token, the LLM part (the LLM
 /// upstream, the file of the real key, the budget and the prices), and what the run may use. Paths are those of the
 /// door's container.
 ///
 /// The LLM part's four fields `upstream`, `keyFile`, `budget` and `prices` are given all together or not at all, and
-/// `serverTools` and `betas` only with them. A door without the LLM part ([`DoorFile::without_llm`]) serves `/ready`,
+/// `keyKind`, `serverTools` and `betas` only with them. A door without the LLM part ([`DoorFile::without_llm`]) serves `/ready`,
 /// its proxy and its MCP endpoint, answers the LLM endpoints with 404 as any other path, reads no key, and counts no
 /// request.
 ///
@@ -150,6 +174,10 @@ pub struct DoorFile {
     /// The file of the real key, relative to the input folder; its trailing whitespace is trimmed. Of the LLM part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<PathBuf>,
+    /// What the key file holds: an API key without it. Only with the LLM part; [`DoorFile::key_kind`] writes it only
+    /// for [`KeyKind::OauthToken`], so that a door older than 0.39.0 still reads every file of an API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_kind: Option<KeyKind>,
     /// What the run may spend, in USD, read exactly to the nano-dollar: once the cost reaches it, the door refuses
     /// the next message request. Above 0; of the LLM part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +254,7 @@ impl DoorFile {
             token: token.into(),
             upstream: None,
             key_file: None,
+            key_kind: None,
             budget: None,
             server_tools: Vec::new(),
             betas: Vec::new(),
@@ -249,6 +278,18 @@ impl DoorFile {
     /// Whether the door lets `model` through: one with a price.
     pub fn has_model(&self, model: &str) -> bool {
         self.prices.as_ref().is_some_and(|prices| prices.contains_key(model))
+    }
+
+    /// Sets what the key file holds: `keyKind` is written only for [`KeyKind::OauthToken`], and left out for an API
+    /// key, the default.
+    pub fn key_kind(mut self, kind: KeyKind) -> Self {
+        self.key_kind = (kind != KeyKind::ApiKey).then_some(kind);
+        self
+    }
+
+    /// What the key file holds: [`KeyKind::ApiKey`] when the file names no `keyKind`.
+    pub fn kind_of_key(&self) -> KeyKind {
+        self.key_kind.unwrap_or_default()
     }
 
     /// Lets through the server tools whose type starts with `prefix`.
@@ -294,9 +335,9 @@ impl DoorFile {
 
     /// Checks what the types do not: a token; the LLM part whole or absent, and with it a budget above 0 of at most 9
     /// decimal places, at least one model, every price's rates finite, not negative and of at most 6 decimal places,
-    /// with a `contextTokens` above 0, and a `keyFile` below the input folder; no `serverTools` or `betas` without it,
-    /// no empty server-tool prefix or beta, every egress host by [`EgressHost::check`], and every MCP server by
-    /// [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
+    /// with a `contextTokens` above 0, and a `keyFile` below the input folder; no `keyKind`, `serverTools` or `betas`
+    /// without it, no empty server-tool prefix or beta, every egress host by [`EgressHost::check`], and every MCP
+    /// server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());
@@ -306,10 +347,12 @@ impl DoorFile {
                 check_llm(upstream, key_file, budget, prices)?;
             }
             (None, None, None, None) => {
-                if let Some(field) = [("serverTools", self.server_tools.is_empty()), ("betas", self.betas.is_empty())]
-                    .into_iter()
-                    .find_map(|(field, empty)| (!empty).then_some(field))
-                {
+                let fields = [
+                    ("keyKind", self.key_kind.is_none()),
+                    ("serverTools", self.server_tools.is_empty()),
+                    ("betas", self.betas.is_empty()),
+                ];
+                if let Some(field) = fields.into_iter().find_map(|(field, empty)| (!empty).then_some(field)) {
                     return Err(format!(
                         "door.json has {field} without the LLM part: upstream, keyFile, budget and prices"
                     ));

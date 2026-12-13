@@ -30,7 +30,7 @@ use super::proxy::{self, Seam};
 use super::rules::{self, Refused, refused};
 use super::tools::{self, Remote};
 use super::usage::{BUDGET_PLACES, DoorUsage, Rates, USAGE_FILE, decimal};
-use super::{DOOR_FILE, DoorFile, MAX_BODY, MCP_PLACES, PLACES, TUNNELS, upstream_base};
+use super::{DOOR_FILE, DoorFile, KeyKind, MAX_BODY, MCP_PLACES, OAUTH_BETA, PLACES, TUNNELS, upstream_base};
 
 /// The endpoints the door serves, both with `POST`.
 const ENDPOINTS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
@@ -42,7 +42,8 @@ const MESSAGES: &str = ENDPOINTS[0];
 const METHODS: [&str; 9] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TRACE", "CONNECT"];
 
 /// The request headers sent on as they came; `content-type` is `application/json`, as the door encodes the body
-/// itself, `anthropic-beta` is sent as one header of the betas checked, and `x-api-key` is the real key.
+/// itself, `anthropic-beta` is sent as one header of the betas checked, and the real key is `x-api-key`, or
+/// `Authorization: Bearer` for a subscription's token.
 const REQUEST_HEADERS: [HeaderName; 4] =
     [ACCEPT, HeaderName::from_static("anthropic-version"), USER_AGENT, HeaderName::from_static("x-app")];
 
@@ -98,10 +99,11 @@ struct Inner {
 }
 
 /// The LLM upstream of a door with the LLM part: its URL without a trailing `/`, to which the request's path is
-/// appended, and the real key.
+/// appended, the header that carries the real key with its value, and whether the key is a subscription's token.
 struct Upstream {
     base: String,
-    key: HeaderValue,
+    key: (HeaderName, HeaderValue),
+    oauth: bool,
 }
 
 impl fmt::Debug for Door {
@@ -124,7 +126,9 @@ impl Door {
         let file = DoorFile::parse(&text)?;
         let upstream = match (&file.upstream, file.key_path(input)) {
             (Some(upstream), Some(key_path)) => {
-                Some(Upstream { base: upstream_base(upstream)?, key: read_key(&key_path)? })
+                let kind = file.kind_of_key();
+                let key = read_key(&key_path, kind)?;
+                Some(Upstream { base: upstream_base(upstream)?, key, oauth: kind == KeyKind::OauthToken })
             }
             _ => None,
         };
@@ -244,19 +248,24 @@ impl Door {
     }
 }
 
-/// The real key in `key_path`, its trailing whitespace trimmed: `Err` with why, when it cannot be read, is empty or
-/// does not fit a header.
-fn read_key(key_path: &Path) -> Result<HeaderValue, String> {
+/// The real key in `key_path`, its trailing whitespace trimmed, with the header that carries it for `kind`:
+/// `x-api-key`, or `Authorization: Bearer` for a subscription's token. `Err` with why, when it cannot be read, is empty
+/// or does not fit a header.
+fn read_key(key_path: &Path, kind: KeyKind) -> Result<(HeaderName, HeaderValue), String> {
     let key = std::fs::read_to_string(key_path)
         .map_err(|error| format!("cannot read the key file {}: {error}", key_path.display()))?;
     let key = key.trim_end();
     if key.is_empty() {
         return Err(format!("the key file {} is empty", key_path.display()));
     }
-    let mut key =
-        HeaderValue::from_str(key).map_err(|_| format!("the key in {} does not fit a header", key_path.display()))?;
-    key.set_sensitive(true);
-    Ok(key)
+    let (name, value) = match kind {
+        KeyKind::OauthToken => (AUTHORIZATION, format!("Bearer {key}")),
+        KeyKind::ApiKey => (HeaderName::from_static("x-api-key"), key.to_owned()),
+    };
+    let mut value = HeaderValue::from_str(&value)
+        .map_err(|_| format!("the key in {} does not fit a header", key_path.display()))?;
+    value.set_sensitive(true);
+    Ok((name, value))
 }
 
 /// Why [`serve`] ended without its usage written whole.
@@ -713,7 +722,8 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// The checked request to the upstream, with the real key.
+/// The checked request to the upstream, with the real key, and with a subscription's token [`OAUTH_BETA`] among the
+/// betas, once.
 fn upstream_request(
     door: &Door,
     upstream: &Upstream,
@@ -735,13 +745,17 @@ fn upstream_request(
             headers.append(name, value.clone());
         }
     }
+    let mut betas = betas.to_vec();
+    if upstream.oauth && !betas.iter().any(|beta| beta == OAUTH_BETA) {
+        betas.push(OAUTH_BETA.to_owned());
+    }
     if !betas.is_empty() {
         // Each name was checked to be one of the config's, which are header text.
         if let Ok(value) = HeaderValue::from_str(&betas.join(",")) {
             headers.insert("anthropic-beta", value);
         }
     }
-    headers.insert("x-api-key", upstream.key.clone());
+    headers.insert(upstream.key.0.clone(), upstream.key.1.clone());
     // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked. A map of
     // JSON values always encodes.
     let body = serde_json::to_vec(body).unwrap_or_default();

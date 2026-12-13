@@ -12,7 +12,8 @@ use crate::{
 
 /// Runs Claude Code with `stream-json` output and the prompt on stdin, and maps its lines to events
 /// ([`ClaudeCodeParser`]): `program -p --output-format stream-json --verbose --include-partial-messages`, plus
-/// `--model`, `--max-turns` and `--effort` when set, then the extra arguments. Each stderr line is a `progress` line of `err`.
+/// `--model`, `--max-turns` and `--effort` when set, then the extra arguments. Each stderr line is a `progress` line
+/// of `err`.
 ///
 /// ```
 /// use cicada_sandbox::{ClaudeCode, Effort, Harness};

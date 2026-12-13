@@ -4,7 +4,7 @@ Normal lane, **BREAKING** only through the contract snapshots (design, Breakage)
 `python3 scripts/status.py`'s `release:` line names (0.39.0); add to its section and its upgrade note. Follow
 `design.md`; the specs are in `specs/`. ADR 0107 is proposed; set it accepted, with this change's name and version.
 
-- [ ] 1. **The door's kind** (`cicada-sandbox`). Decisions 1 and 2: `DoorFile`'s `keyKind`, written only when
+- [x] 1. **The door's kind** (`cicada-sandbox`). Decisions 1 and 2: `DoorFile`'s `keyKind`, written only when
   `oauthToken` and refused without the LLM part; the headers and the beta. Verify: the scenarios of
   `specs/sandbox-door` before a fake upstream; `cargo test -p cicada-sandbox --all-features`.
 - [ ] 2. **The catalog's kind** (`cicada-agents`). Decisions 1 and 6: `LlmConfig`'s and `ResolvedLlm`'s `keyKind`,

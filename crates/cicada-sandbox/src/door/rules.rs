@@ -4,7 +4,7 @@
 use axum::http::HeaderMap;
 use serde_json::{Map, Value};
 
-use super::DoorFile;
+use super::{DoorFile, KeyKind, OAUTH_BETA};
 
 /// A refusal: the rule broken, by the name the usage counts it under, and why, which the 403 says.
 #[derive(Debug)]
@@ -87,8 +87,10 @@ pub(super) fn check_query(query: Option<&str>) -> Result<(), Refused> {
 }
 
 /// The headers: `anthropic-version` [`ANTHROPIC_VERSION`] on every line, and every beta of every `anthropic-beta`
-/// line in the config's list. Answers the betas, in their order and each once, for the one header sent on.
+/// line in the config's list, or [`OAUTH_BETA`] with a subscription's token. Answers the betas, in their order and each
+/// once, for the one header sent on.
 pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<String>, Refused> {
+    let oauth = file.kind_of_key() == KeyKind::OauthToken;
     let versions: Vec<_> = headers.get_all("anthropic-version").iter().collect();
     if versions.is_empty() {
         let message = format!("the header anthropic-version is missing; the door lets through {ANTHROPIC_VERSION}");
@@ -105,7 +107,7 @@ pub(super) fn check_headers(headers: &HeaderMap, file: &DoorFile) -> Result<Vec<
     for line in headers.get_all("anthropic-beta") {
         let line = line.to_str().map_err(|_| refused("beta", "an anthropic-beta header is not text"))?;
         for name in line.split(',').map(str::trim).filter(|name| !name.is_empty()) {
-            if !file.betas.iter().any(|beta| beta == name) {
+            if !file.betas.iter().any(|beta| beta == name) && !(oauth && name == OAUTH_BETA) {
                 return Err(refused("beta", format!("the beta {name:?} is not allowed")));
             }
             if !betas.iter().any(|beta| beta == name) {
