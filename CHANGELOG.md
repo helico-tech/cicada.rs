@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.38.0 — unreleased
+## 0.38.0 — 2026-12-13
 
 An agent run that does not start no longer leaves its record, `/cicada/run.json`, in the output store for good. A run
 that ends `notStarted` after its check wrote the record and before it asked for its container (a door's secret is
