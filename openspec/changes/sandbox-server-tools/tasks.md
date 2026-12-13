@@ -17,7 +17,7 @@ and `sandbox-egress-run` (`DoorRequest`), landed before this starts.
   three marks refused `llm.model`.
 - [x] 4. **The rules' list.** The list on `Refusal` (rustdoc) with `llm.serverTool` and `trifecta` last. Verify: `cargo
   doc -p cicada-agents --no-deps` with `-D warnings`.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots regenerated
   (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the tool refuses). `docs-handoff.md` as
   the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-server-tools --strict`.

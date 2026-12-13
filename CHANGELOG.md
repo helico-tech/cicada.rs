@@ -36,7 +36,10 @@ and a way out unless the catalog marks them otherwise. A Claude Code run now use
 door the profile's hosts, the runner points the agent's programs at the door's proxy with `HTTPS_PROXY`, `HTTP_PROXY`
 and their lowercase names, keeping loopback and the door itself in `NO_PROXY`, and turns off WebFetch's preflight, and
 the run's end counts the tunnels and the refused names (`egress`); a `command` spec with a profile is refused
-(`egress.harness`), as only a Claude Code run has a door.
+(`egress.harness`), as only a Claude Code run has a door. The catalog's LLM section names the API's server tools a
+Claude Code spec may ask for with its new `serverTools`, such as `web_search`, each untrusted and a way out unless the
+catalog marks it otherwise; the door lets through those the run asked, and the trifecta rule, now the catalog's last,
+counts them.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -49,8 +52,9 @@ its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new
 store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
 without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0:
 the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
-`badInput`. Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget`, and `ResolvedLlm::new`
-takes the spec's budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
+`badInput`. Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and
+`ResolvedLlm::new` takes the spec's budget as a third argument; a caller that matches on `RunOutcome` meets
+`BudgetExceeded`.
 
 ### Changed
 
@@ -254,8 +258,8 @@ takes the spec's budget as a third argument; a caller that matches on `RunOutcom
   a DNS name or `*.` and one, `port`, 443 by default, and `private`), and its `marks`. `Catalog::new` fails with the
   entry `egress.<name>` for a profile without hosts, with a host the door's `EgressHost::check` refuses, or, with an
   LLM section, with the upstream's host on any port. The catalog refuses an unknown profile with `egress.unknown`
-  after `mount.unknown`, and after the limits, before `llm.*`, refuses with `trifecta`, naming the parts, a spec whose
-  mounts and profile bring all three of the new `Mark`s, `private`, `untrusted` and `exit`. `MountConfig.marks`
+  after `mount.unknown`, and as its last rule refuses with `trifecta`, naming the parts, a spec whose mounts and
+  profile bring all three of the new `Mark`s, `private`, `untrusted` and `exit`. `MountConfig.marks`
   defaults to `[private]`; a profile without `marks` counts as `untrusted` and `exit`, and `private` too when an entry
   allows private addresses; a profile always counts as `exit`. `Resolved` gains `egress`, a `ResolvedEgress` with the
   profile's name and hosts, and `marks`, a `Marks` that lists the parts behind each mark, whose public `check` is the
@@ -292,6 +296,24 @@ takes the spec's budget as a third argument; a caller that matches on `RunOutcom
   `egressPrivate`, the third `egressHost`, and the run's end counts one tunnel and the two names. When a check of the
   door's usage fails, the class's message gives the door actor's phase, errors, end and pending end. The fake
   `claude` image's build installs curl from Debian's apt mirror, so it needs network access.
+- `cicada-agents`: a Claude Code run's server tools (ADR 0097, parts 2 and 7). `LlmConfig.server_tools` holds the
+  API's server tools by the type prefix the door lets through, such as `web_search` for Claude Code's WebSearch, each
+  a `ServerToolConfig` with its `marks`, `[untrusted, exit]` by default and always counted as `exit`
+  (`counted_marks`). `Catalog::new` fails with the entry `llm.serverTools.<key>` for a key that is not lowercase
+  letters, digits and `_`, or that is the start of another (`web` beside `web_search`), which the door would let
+  through under the shorter one's marks. `HarnessSpec::ClaudeCode` gains `server_tools` (`serverTools`, not written
+  when empty), names of the catalog's server tools; the catalog refuses an unknown one with the new rule
+  `llm.serverTool` after `llm.model`, uses a name given twice once, and adds each one's marks as `serverTool <name>`.
+  `trifecta` moves to the catalog's last rule, after `llm.budget`, so every part is looked up before the marks are
+  judged. `ResolvedLlm.server_tools` (not written when empty, so a run saved before has none) goes into
+  `/in/door.json`'s `serverTools`; `ResolvedLlm::new` sets none, and `ResolvedLlm::server_tools(config, names)` sets
+  them for a host's own policy, refusing a name the section does not hold. `ResolvedLlm::check`, and so the run's
+  check (`llm.invalid`), refuses a server tool that is not lowercase letters, digits and `_`. A server tool has no cap
+  of its own: the door counts each request at the model's `serverToolRequest` price against the budget. The run's,
+  the agent container's and the door's contracts change; their snapshots are recorded again at the same version.
+  Covered by `tests/server_tools.rs`, `the_door_gets_the_runs_server_tools` and
+  `a_host_policys_bad_server_tool_is_refused_with_the_cause` in `tests/run.rs`, and the rustdoc example of
+  `LlmConfig`.
 
 ## 0.36.3 — 2026-12-12
 
