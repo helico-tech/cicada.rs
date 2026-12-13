@@ -7,7 +7,7 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
 - [x] 1. **The reference and the cap.** Decisions 1 and 4: `StoredInput`, `RunSpec::stored_inputs` and its own check;
   `Limits::input_bytes` in the catalog and `PartialLimits`, `limits.input`. Verify: "A stored input that names an
   input twice" and each other refusal of decision 1; "Over the author's maximum"; 0 refusing any stored input.
-- [ ] 2. **The copy.** Decision 5: `Inputs::stored` and `StoredCopy` in `cicada-containers`, read before create, mode
+- [x] 2. **The copy.** Decision 5: `Inputs::stored` and `StoredCopy` in `cicada-containers`, read before create, mode
   0o644. Verify: "A stored file is gone", "A stored file of another size", "No store", a retried store error backing
   off.
 - [ ] 3. **The record and the check.** Decisions 2 and 3: `/cicada/run.json` with `format` 1 in the `check` step, the

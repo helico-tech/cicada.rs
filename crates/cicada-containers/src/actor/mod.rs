@@ -234,6 +234,13 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// has no `make_dirs` (`Unsupported`); the created container then stays until `Remove`. Any other runtime error,
     /// `Other` too, counts and backs off, and the next poll puts the inputs in again.
     ///
+    /// Files of the actor's output store, such as an earlier container's outputs, go into [`Inputs::stored`]: the
+    /// actor reads each with [`read_file`](OutputStore::read_file) after the spec and the inputs are built and before
+    /// anything is made, pulled or ensured, and writes it with the other files, with mode `0o644`. A file the store no
+    /// longer holds, one of another size than the job names, a store that refuses the name or path (`Invalid`), and an
+    /// actor without a store end the container `failed` as `notStarted`, naming the file (and both sizes); any other
+    /// store error counts as a runtime error and backs off. The files pass through the node's memory at each create.
+    ///
     /// Put files on the container's own file system, not on a volume: `Remove` deletes the container with its files,
     /// while a named volume outlives it. A tmpfs is refused, as it is mounted only at start.
     ///
@@ -371,6 +378,39 @@ pub struct Inputs {
     /// [`start_with_files`](ContainerRuntime::start_with_files): each in the folder of a tmpfs of the spec, at most 16
     /// of at most 64 KiB.
     pub secret_files: Vec<CopyFile>,
+    /// Files of the actor's output store ([`ContainerActor::with_store`]), such as another container's outputs, read
+    /// before anything is made and written with the other files, each with mode `0o644`.
+    pub stored: Vec<StoredCopy>,
+}
+
+/// A file of the container actor's output store to copy into a container, in [`Inputs::stored`]: the store's file
+/// `path` of the container `outputs`, of `bytes` bytes, written at `to`.
+///
+/// ```
+/// use cicada_containers::{Inputs, StoredCopy};
+///
+/// let mut inputs = Inputs::default();
+/// inputs.stored.push(StoredCopy::new("ci-build-7", "/out/report.json", "/in/report.json", 1234));
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredCopy {
+    /// The container whose stored files hold it, its key in the store.
+    pub outputs: String,
+    /// Its path in the store.
+    pub path: String,
+    /// Its absolute path in the container.
+    pub to: String,
+    /// Its size, which the stored file must have.
+    pub bytes: u64,
+}
+
+impl StoredCopy {
+    /// The stored file `path` of `outputs`, of `bytes` bytes, copied to `to`.
+    pub fn new(outputs: impl Into<String>, path: impl Into<String>, to: impl Into<String>, bytes: u64) -> Self {
+        Self { outputs: outputs.into(), path: path.into(), to: to.into(), bytes }
+    }
 }
 
 /// Checks the inputs of the container `name` before anything is made: every path parsed by the shared path rule, and
@@ -381,12 +421,13 @@ fn check_inputs(name: &str, inputs: &Inputs) -> Result<(), String> {
     for dir in &inputs.dirs {
         dirs.push((dir, path_parts(MAKE, name, &dir.path).map_err(|e| e.to_string())?));
     }
-    for file in &inputs.files {
-        let parts = path_parts("copy into", name, &file.path).map_err(|e| e.to_string())?;
+    let stored = inputs.stored.iter().map(|copy| copy.to.as_str());
+    for path in inputs.files.iter().map(|file| file.path.as_str()).chain(stored) {
+        let parts = path_parts("copy into", name, path).map_err(|e| e.to_string())?;
         if let Some((dir, _)) = dirs.iter().find(|(_, dir)| dir.starts_with(&parts)) {
             return Err(format!(
-                "the file {} is at or above the folder {}: writing it would replace the folder",
-                file.path, dir.path
+                "the file {path} is at or above the folder {}: writing it would replace the folder",
+                dir.path
             ));
         }
     }
@@ -862,10 +903,16 @@ impl<J: ContainerJob> ContainerActor<J> {
             }
             Ok((spec, inputs))
         });
-        let (mut spec, inputs) = match built {
+        let (mut spec, mut inputs) = match built {
             Ok(built) => built,
             Err(reason) => return self.refuse(turn, reason).await,
         };
+        // Before anything is made, so a stored file that is gone pulls and makes nothing.
+        match self.read_stored(&inputs.stored).await {
+            Ok(files) => inputs.files.extend(files),
+            Err(Unread::Refused(reason)) => return self.refuse(turn, reason).await,
+            Err(Unread::Store(error)) => return self.count(turn, "the output store", &error).await,
+        }
         spec.name = name.to_owned();
         // After the job's spec, so a job cannot drop it: the log archiver finds the containers by it.
         spec.labels.insert(PREFIX_LABEL.to_owned(), self.settings.prefix.clone());
@@ -907,6 +954,34 @@ impl<J: ContainerJob> ContainerActor<J> {
             return self.start_failed(turn, e, !inputs.secret_files.is_empty()).await;
         }
         self.started(turn)
+    }
+
+    /// The files of `stored`, each read from the store and checked against its size, to be written with mode `0o644`.
+    async fn read_stored(&self, stored: &[StoredCopy]) -> Result<Vec<CopyFile>, Unread> {
+        if stored.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(store) = &self.store else {
+            return Err(Unread::Refused("the job names stored files, and the actor has no output store".to_owned()));
+        };
+        let mut files = Vec::with_capacity(stored.len());
+        for copy in stored {
+            let file = format!("the stored file {} of {}", copy.path, copy.outputs);
+            let contents = match store.read_file(&copy.outputs, &copy.path).await {
+                Ok(Some(read)) => read.contents,
+                Ok(None) => return Err(Unread::Refused(format!("{file} is gone"))),
+                Err(e) if e.kind == OutputErrorKind::Invalid => {
+                    return Err(Unread::Refused(format!("{file} cannot be read: {e}")));
+                }
+                Err(e) => return Err(Unread::Store(e)),
+            };
+            let size = contents.len() as u64;
+            if size != copy.bytes {
+                return Err(Unread::Refused(format!("{file} is {size} bytes, not the {} the job names", copy.bytes)));
+            }
+            files.push(CopyFile::new(&copy.to, contents));
+        }
+        Ok(files)
     }
 
     /// Starts the container `name`, with `secret_files` when there are any.
@@ -1209,11 +1284,16 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// Counts a runtime error and arms the next poll after the backoff; at the maximum in a row, a container without an
     /// end ends `failed` as `runtimeErrors`, while a removal keeps trying.
     async fn error(&self, turn: &mut ContainerTurn<J>, error: ContainerError) -> HandlerResult {
+        self.count(turn, "the runtime", &error).await
+    }
+
+    /// Counts an error of `what`, the runtime or the output store, as [`error`](Self::error) does.
+    async fn count(&self, turn: &mut ContainerTurn<J>, what: &str, error: &(dyn fmt::Display + Sync)) -> HandlerResult {
         let state = turn.state_mut();
         state.errors = state.errors.saturating_add(1);
         let errors = state.errors;
         if errors >= self.settings.max_errors && state.end.is_none() {
-            let reason = format!("the runtime failed {errors} times in a row: {error}");
+            let reason = format!("{what} failed {errors} times in a row: {error}");
             return self.fail(turn, FailureKind::RuntimeErrors, None, reason, String::new()).await;
         }
         arm_after(turn, self.settings.backoff(errors))
@@ -1413,6 +1493,14 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 }
 
+/// Why the stored files of a job's inputs were not read.
+enum Unread {
+    /// The container cannot start with them: it ends `notStarted` with this reason.
+    Refused(String),
+    /// The store failed: it counts as a runtime error.
+    Store(OutputError),
+}
+
 /// Why a collecting step stopped early.
 enum Halt {
     /// An error a retry can cure: it counts as a runtime error.
@@ -1526,6 +1614,7 @@ mod tests {
             dirs: dirs.iter().map(|path| CopyDir::new(*path)).collect(),
             files: files.iter().map(|path| CopyFile::new(*path, "x")).collect(),
             secret_files: Vec::new(),
+            stored: Vec::new(),
         }
     }
 
@@ -1562,5 +1651,18 @@ mod tests {
         assert_eq!(refused, "invalid spec: copy into app-j1: a `..` part in /in/../etc/passwd");
         let refused = check_inputs("app-j1", &inputs(&["/out"], &["/"])).unwrap_err();
         assert_eq!(refused, "invalid spec: copy into app-j1: no file name in /");
+    }
+
+    #[test]
+    fn a_stored_files_target_follows_the_files_rules() {
+        let mut stored = inputs(&["/in/cache"], &[]);
+        stored.stored.push(StoredCopy::new("app-src", "/out/a", "/in/../etc/passwd", 1));
+        let refused = check_inputs("app-j1", &stored).unwrap_err();
+        assert_eq!(refused, "invalid spec: copy into app-j1: a `..` part in /in/../etc/passwd");
+        stored.stored[0].to = "/in".into();
+        let refused = check_inputs("app-j1", &stored).unwrap_err();
+        assert!(refused.contains("the file /in is at or above the folder /in/cache"), "{refused}");
+        stored.stored[0].to = "/in/a".into();
+        assert_eq!(check_inputs("app-j1", &stored), Ok(()));
     }
 }

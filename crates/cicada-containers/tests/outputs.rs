@@ -15,9 +15,10 @@ use cicada_axum::{assert_message_sample, assert_state_sample};
 use cicada_containers::{
     ArchiveSettings, Call, Container, ContainerActor, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
-    ContainerSummary, CopyFile, CopyLimits, CopyOut, ErrorKind, FakeRuntime, Goal, Label, LogArchiver, LogCursor,
-    LogEnd, LogPage, MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, Outcome, OutputError, OutputErrorKind,
-    OutputStore, Outputs, OutputsReport, PREFIX_LABEL, Phase, SkippedFile, StoredFile, StoredLine, Swept, VolumeSpec,
+    ContainerSummary, CopyFile, CopyLimits, CopyOut, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label,
+    LogArchiver, LogCursor, LogEnd, LogPage, MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, Outcome,
+    OutputError, OutputErrorKind, OutputStore, Outputs, OutputsReport, PREFIX_LABEL, Phase, SkippedFile, StoredCopy,
+    StoredFile, StoredLine, Swept, VolumeSpec,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -35,22 +36,28 @@ struct Run {
     image: String,
 }
 
-/// The test job: its outputs folder, or none.
+/// The test job: its outputs folder, or none, and the stored files of its inputs.
 struct Job {
     outputs: Option<Outputs>,
+    stored: Vec<StoredCopy>,
 }
 
 impl Job {
     /// Outputs at `/work/out` with the default limits.
     fn out() -> Self {
-        Self { outputs: Some(Outputs::new("/work/out")) }
+        Self { outputs: Some(Outputs::new("/work/out")), stored: Vec::new() }
     }
 
     /// Outputs at `/work/out` with at most `max_bytes` bytes.
     fn bytes(max_bytes: u64) -> Self {
         let mut outputs = Outputs::new("/work/out");
         outputs.limits = CopyLimits::new(1000, max_bytes);
-        Self { outputs: Some(outputs) }
+        Self { outputs: Some(outputs), stored: Vec::new() }
+    }
+
+    /// No outputs, and `stored` copied in.
+    fn copying(stored: Vec<StoredCopy>) -> Self {
+        Self { outputs: None, stored }
     }
 }
 
@@ -64,6 +71,12 @@ impl ContainerJob for Job {
 
     fn outputs(&self, _: &Run) -> Option<Outputs> {
         self.outputs.clone()
+    }
+
+    fn inputs(&self, _: &str, _: &Run) -> Result<Inputs, String> {
+        let mut inputs = Inputs::default();
+        inputs.stored.clone_from(&self.stored);
+        Ok(inputs)
     }
 }
 
@@ -291,7 +304,7 @@ async fn more_than_ten_skipped_are_counted_and_ten_are_listed() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let mut outputs = Outputs::new("/work/out");
     outputs.limits = CopyLimits::new(1000, 1).with_max_read(1000); // each skipped file is read too
-    let test = harness(&fake, &store, Job { outputs: Some(outputs) }).await;
+    let test = harness(&fake, &store, Job { outputs: Some(outputs), stored: Vec::new() }).await;
     started(&test, "j1").await;
     for i in 10..22 {
         write(&fake, &format!("/work/out/f{i}"), "xx");
@@ -322,7 +335,7 @@ async fn without_a_store_the_end_has_no_outputs_and_without_a_folder_the_counts_
     assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Ended);
 
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
-    let test = harness(&fake, &store, Job { outputs: None }).await;
+    let test = harness(&fake, &store, Job::copying(Vec::new())).await;
     started(&test, "j1").await;
     fake.set_logs(NAME, "one");
     write(&fake, "/work/out/a", "x");
@@ -598,7 +611,7 @@ async fn too_many_errors_while_collecting_deliver_the_end_with_its_outcome_and_t
 #[tokio::test(start_paused = true)]
 async fn a_bad_path_and_a_missing_copy_end_the_collection_at_once_and_a_missing_log_is_skipped() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
-    let test = harness(&fake, &store, Job { outputs: Some(Outputs::new("work/out")) }).await;
+    let test = harness(&fake, &store, Job { outputs: Some(Outputs::new("work/out")), stored: Vec::new() }).await;
     let job = started(&test, "j1").await;
     exit(&test, &fake).await;
     let (_, outputs) = the_end(&test).await;
@@ -825,12 +838,14 @@ async fn a_copy_that_always_times_out_ends_after_three_tries() {
     assert_eq!((state.phase, state.pending, state.errors), (Phase::Ended, None, 0));
 }
 
-/// An output store whose `remove` fails with the given kinds first, in order, and counts its calls.
+/// An output store whose `remove` fails with the given kinds first, in order, and counts its calls; and whose
+/// `read_file` fails with `read_errors` first.
 #[derive(Default)]
 struct Flaky {
     store: MemoryOutputStore,
     remove_errors: Mutex<VecDeque<OutputErrorKind>>,
     removes: AtomicUsize,
+    read_errors: Mutex<VecDeque<OutputErrorKind>>,
 }
 
 impl Flaky {
@@ -867,6 +882,9 @@ impl OutputStore for Flaky {
     }
 
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
+        if let Some(kind) = self.read_errors.lock().unwrap().pop_front() {
+            return Err(OutputError::new(kind, "the store is down"));
+        }
         self.store.read_file(container, path).await
     }
 
@@ -1071,4 +1089,107 @@ async fn a_restart_with_the_retention_unset_still_deletes_at_the_saved_time() {
         assert_eq!(node.state::<_, State>(&job).await.outputs_until, None);
         assert_eq!(kept(&store).await, !with_store, "with a store: deleted; without: kept and cleared");
     }
+}
+
+/// The stored file `/out/result.json` of `app-src`, copied to `/in/prev.json`, of `bytes` bytes.
+fn prev(bytes: u64) -> StoredCopy {
+    StoredCopy::new("app-src", "/out/result.json", "/in/prev.json", bytes)
+}
+
+/// Puts `/out/result.json` of `app-src` into `store`, with mode 0o700.
+async fn produce(store: &dyn OutputStore) {
+    let mut file = CopyFile::new("/out/result.json", "{\"ok\":1}");
+    file.mode = 0o700;
+    store.put_file("app-src", &file).await.unwrap();
+}
+
+/// The one end of the container `j1`, which never ran: `failed` as `notStarted`, nothing made.
+async fn not_started(test: &TestActors, fake: &FakeRuntime) -> String {
+    let ends = ends(test).await;
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    let end = &ends[0].end;
+    assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+    let made = count(fake, |call| {
+        matches!(call, Call::Create(_) | Call::CopyIn { .. } | Call::EnsureNetwork(_) | Call::Start(_))
+    });
+    assert_eq!(made, 0, "nothing made: {:?}", fake.calls());
+    end.reason.clone()
+}
+
+/// A stored file goes in with the other files, mode 0o644 whatever its stored mode, read before the create.
+#[tokio::test(start_paused = true)]
+async fn a_stored_file_is_copied_in_before_the_start() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    produce(&store).await;
+    let test = harness(&fake, &store, Job::copying(vec![prev(8)])).await;
+    started(&test, "j1").await;
+    let calls = fake.calls();
+    let copied = calls.iter().find_map(|call| match call {
+        Call::CopyIn { name, files } if name == NAME => Some(files.clone()),
+        _ => None,
+    });
+    let files = copied.expect("a copy_in");
+    assert_eq!(files.len(), 1);
+    assert_eq!((files[0].path.as_str(), files[0].contents.as_slice()), ("/in/prev.json", &b"{\"ok\":1}"[..]));
+    assert_eq!(files[0].mode, 0o644);
+    assert_eq!(test.state::<_, State>(&Container::<Job>::named("j1")).await.phase, Phase::Started);
+}
+
+/// Scenario: A stored file is gone.
+#[tokio::test(start_paused = true)]
+async fn a_stored_file_that_is_gone_ends_not_started() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = harness(&fake, &store, Job::copying(vec![prev(8)])).await;
+    started(&test, "j1").await;
+    let reason = not_started(&test, &fake).await;
+    assert_eq!(reason, "the stored file /out/result.json of app-src is gone");
+}
+
+/// Scenario: A stored file of another size.
+#[tokio::test(start_paused = true)]
+async fn a_stored_file_of_another_size_ends_not_started() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    produce(&store).await;
+    let test = harness(&fake, &store, Job::copying(vec![prev(9)])).await;
+    started(&test, "j1").await;
+    let reason = not_started(&test, &fake).await;
+    assert_eq!(reason, "the stored file /out/result.json of app-src is 8 bytes, not the 9 the job names");
+}
+
+/// Scenario: No store.
+#[tokio::test(start_paused = true)]
+async fn a_stored_file_without_a_store_ends_not_started() {
+    let fake = FakeRuntime::new();
+    let test = harness_on(Arc::new(fake.clone()), None, settings(), Job::copying(vec![prev(8)])).await;
+    started(&test, "j1").await;
+    let reason = not_started(&test, &fake).await;
+    assert_eq!(reason, "the job names stored files, and the actor has no output store");
+}
+
+/// A store error a retry can cure counts and backs off as a runtime error does, and creates nothing until the read
+/// goes through; one that cannot (`Invalid`) ends it `notStarted`.
+#[tokio::test(start_paused = true)]
+async fn a_store_error_in_the_read_of_a_stored_file_backs_off() {
+    let fake = FakeRuntime::new();
+    let flaky = Flaky::failing(&[]);
+    produce(&flaky.store).await;
+    flaky.read_errors.lock().unwrap().extend([OutputErrorKind::Unavailable, OutputErrorKind::Other]);
+    let test = harness_on(Arc::new(fake.clone()), Some(flaky), settings(), Job::copying(vec![prev(8)])).await;
+    let job = started(&test, "j1").await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.errors, state.phase), (1, Phase::New));
+    assert_eq!(count(&fake, |call| matches!(call, Call::Create(_))), 0, "nothing made yet");
+    test.advance_time_by(4 * SECOND).await;
+    assert_eq!(test.state::<_, State>(&job).await.errors, 2, "the second, after the backoff");
+    test.advance_time_by(8 * SECOND).await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.errors, state.phase), (0, Phase::Started));
+
+    let fake = FakeRuntime::new();
+    let flaky = Flaky::failing(&[]);
+    flaky.read_errors.lock().unwrap().push_back(OutputErrorKind::Invalid);
+    let test = harness_on(Arc::new(fake.clone()), Some(flaky), settings(), Job::copying(vec![prev(8)])).await;
+    started(&test, "j1").await;
+    let reason = not_started(&test, &fake).await;
+    assert!(reason.starts_with("the stored file /out/result.json of app-src cannot be read: invalid"), "{reason}");
 }

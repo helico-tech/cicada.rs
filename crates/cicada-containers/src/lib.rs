@@ -64,7 +64,7 @@ mod spec;
 pub use actor::{
     CONTAINER_VERSION, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerSettings, ContainerState, EndTarget, FailureKind, Goal, Inputs, InvalidContainer,
-    Outcome, Outputs, OutputsReport, PREFIX_LABEL, Phase,
+    Outcome, Outputs, OutputsReport, PREFIX_LABEL, Phase, StoredCopy,
 };
 pub use archive::{ArchiveSettings, InvalidArchive, LogArchiver};
 pub use copy::{CopyLimits, CopyOut, SkippedFile};
