@@ -9,7 +9,8 @@ outputs by `outputs`, without the containers' `output_retention`, never finds th
 
 ## What Changes
 
-- A run's end lets the host find its door's outputs, or the run removes them once it has read the door's usage.
+- **BREAKING** through the agent contract snapshot, under `run-record-not-started`'s `AGENTS_VERSION` 4: `RunEnd` gains
+  `doorOutputs`, the key of the door's outputs, so a host finds them by the run's end.
 
 ## Decided
 

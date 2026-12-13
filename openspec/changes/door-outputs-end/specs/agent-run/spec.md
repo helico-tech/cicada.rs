@@ -25,3 +25,8 @@ after the door's request, so that a host that deletes a run's outputs by its end
 
 - **WHEN** a run ends `notStarted` because its permit pool did not grant
 - **THEN** its end has no `doorOutputs`
+
+#### Scenario: A container that was not made
+
+- **WHEN** a run with a door ends `notStarted` with the reason `container`
+- **THEN** its end's `doorOutputs` names the door's key
