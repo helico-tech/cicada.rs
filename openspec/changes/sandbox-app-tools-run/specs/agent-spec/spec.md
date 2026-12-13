@@ -15,3 +15,9 @@ with `tool.unknown` an app tool it does not list.
 
 - **WHEN** the catalog's `app` section has no secret
 - **THEN** the catalog fails to load, naming the section
+
+#### Scenario: An app tool the catalog does not list
+
+- **WHEN** a spec asks for `app/delete`, and the catalog's `app` section does not list it, or the catalog has no `app`
+  section
+- **THEN** the run is refused with `tool.unknown`

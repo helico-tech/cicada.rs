@@ -20,7 +20,7 @@ from `sandbox-app-tools` on 2026-12-13, which brings `ToolProvider` and the node
 
 ## Order
 
-After `sandbox-app-tools`. Before `agent-inputs`.
+After `sandbox-app-tools-run`. Before `agent-inputs`.
 
 ## Impact
 
