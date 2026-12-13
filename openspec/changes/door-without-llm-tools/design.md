@@ -21,10 +21,10 @@ also noted the `door` subcommand's stale help, and that only the E2E test shows 
    applies to checks made from now on. No version raise: the saved check's shape is unchanged.
 
 3. **The help and the rustdoc.** The `door` subcommand's help, its `--in` doc and the module doc of
-   `crates/cicada-sandbox/src/main.rs` name the door without the LLM part (only the `CONNECT` proxy, no key file
-   read); `cicada-sandbox`'s help is in no generated reference. The rustdoc of `AgentRun` (`run.rs`), of
-   `Resolved::tools` and `Resolved::app` (`policy.rs`) and of `Checked::tools` (which says "whatever the harness")
-   says a `command` run drops them (note 3).
+   `crates/cicada-sandbox/src/main.rs` name the door without the LLM part (the `CONNECT` proxy and `/mcp` from
+   `door.json`'s `mcp`, no key file read; a `command` run's door now gets no `mcp` from the run); `cicada-sandbox`'s
+   help is in no generated reference. The rustdoc of `AgentRun` (`run.rs`), of `Resolved::tools` and `Resolved::app`
+   (`policy.rs`) and of `Checked::tools` (which says "whatever the harness") says a `command` run drops them (note 3).
 
 4. **A unit test of `/ready`** on a door without the LLM part, in `crates/cicada-sandbox/tests/egress.rs`, whose
    helper already starts a door with no key file (note 5).
@@ -52,3 +52,8 @@ runs only, and "the catalog gives it no tools" (about lines 499-500) holds for a
 Round 1 (`door-without-llm-tools.design.1`, not yet): B1 the kept scenario limited to `claudeCode` runs, and the two
 tests whose `command` case changes named. Notes taken: the marks kept, the guide's sentences, the rustdoc, the
 CHANGELOG lines and the test's place. No second round: the fixes are the spec's scenario and the design's text.
+
+## Build
+
+Corrected while building: the door answers `GET /ready` with 204, not 200 (the live `Ready` scenario), and a door
+without the LLM part serves `/mcp` from its `mcp` as well as the proxy (decision 3).
