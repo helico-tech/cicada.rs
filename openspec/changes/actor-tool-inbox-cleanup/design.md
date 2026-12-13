@@ -8,8 +8,10 @@ Two notes of `sandbox-actor-tool`'s code review 1, in `ActorTools::call` and `Ac
 1. **The inbox's setup runs on a task of its own.** `call` spawns one task (`tokio::spawn`, with a clone of the
    `ActorSystem`) that creates the inbox, sends it `expire` delayed by the limit plus ten minutes, and deletes it when
    that send is refused, as today; `call` awaits the task's handle. A dropped request (axum drops the handler's future
-   when the door's connection closes, a node stopping drops it too) no longer stops the task between the create and
-   the send. A task that panics answers the tool error of a setup that failed, with the panic logged. Only the setup
+   when the door's connection closes) no longer stops the task between the create and the send. A node that stops
+   ends the task with its runtime, and a crash between the create and the send still leaves an inbox for good: that
+   gap stays, named in the rustdoc (round 1, note 2 and Q1, decided in the loop). A task that panics or is cancelled
+   answers `the tool <tool> could not create its inbox; see the node's log`, with the cause logged (note 5). Only the setup
    is spawned: the send to the target and the wait stay on the request, so a dropped call sends nothing more and stops
    reading; its inbox ends at its expiry. Not taken: spawning the whole call, which would send to the target and read
    the inbox for up to 110 seconds for nobody; sending `expire` before the create, which a send to an absent actor
@@ -23,12 +25,22 @@ Two notes of `sandbox-actor-tool`'s code review 1, in `ActorTools::call` and `Ac
 
 ## Tests
 
-`TestActors` on virtual time in `crates/cicada-agents/tests/actor_tools.rs`: a call whose future is dropped after its
-inbox is created and before its expiry is sent (polled to that point and dropped; a store or system wrapper that holds
-the send if a single poll does not stop there) leaves an inbox that is gone after the limit and ten minutes; a call
-whose inbox reads fail up to the limit answers the new text; a silent target keeps the old text.
+`TestActors` on virtual time in `crates/cicada-agents/tests/actor_tools.rs`: a call polled once and dropped leaves no
+inbox after the limit and ten minutes. The memory store answers at once, so a single poll of today's `call` likely
+runs the whole setup, and no wrapper can hold the send from `tests/` (`ActorTools` takes a concrete `ActorSystem`; the
+`Backend` trait is private, ADR 0018): the test checks the new code, and need not fail before it (note 1). A stand-in
+`cicada.tool-inbox` type, as `NoExpiryInbox` is, writes a state that does not decode: the call answers the new text at
+its limit; a silent target keeps the old text.
 
 ## Breakage
 
-None: no public API, wire format or contract changes. Handoff: none needed beyond a changelog `Fixed` entry; the
-agents guide's tool-error wording if it quotes the timeout text.
+None: no public API, wire format or contract changes. `ActorTools` is new in the unreleased 0.37.0, so its `Added`
+entry is amended where it quotes the timeout text; no `Fixed` entry (note 3). The rustdoc paragraph "A call." of
+`ActorTools` names the new text and the crash gap. Handoff: the new error text joins the list of errors in
+`sandbox-actor-tool`'s handoff for the agents guide's `ActorTools` section, not yet written (note 4).
+
+## Design review
+
+Round 1 (`actor-tool-inbox-cleanup.design.1`, ready for tasks): notes taken: the drop test checks the new code only,
+a crash between the create and the expiry named as a gap (Q1, decided in the loop), the `Added` entry amended, the
+error text in the handoff and the rustdoc, one text for a panicked or cancelled setup.
