@@ -27,7 +27,7 @@
 
 ## Order
 
-After `agent-images-trixie`.
+After `door-subscription-token`.
 
 ## Impact
 
