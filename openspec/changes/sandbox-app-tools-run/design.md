@@ -32,13 +32,19 @@ one.
    says so where it starts (N5). The fake `claude` lists `app__echo` at the door, calls it and gets its answer, and a
    tool outside the run's list is `-32602`; the run's end counts the call under `app/echo`.
 
+4. **The route's two loose ends** (`sandbox-app-tools`' code review 1, notes 3 and 4, in `cicada-agents`). With a
+   secret it cannot use, the route logs its error at most once a minute, not at every request, so requests without a
+   bearer cannot flood the log; `tools_router` checks the secret's name by `FolderSecrets`' rule when it is built and
+   logs an error for a bad one, as it does without `with_secrets`.
+
 ## Tests
 
 `cicada-agents`: a catalog's `app` section reads from TOML, with `http`; one without a secret or tools, or with a bad
 URL, fails to load; `app/<tool>` resolves into `Resolved.app` with its marks counted; an unlisted app tool and a
 catalog without the section are `tool.unknown`; the run's check takes an `http` URL in `Resolved.app` and refuses a
 bad one (`tool.invalid`); the door's inputs hold the server `app` at the run's path, from a URL with and without a
-trailing `/`. `cicada-sandbox`: a door file with `app` over `http` to a non-loopback host parses, another server over
+trailing `/`. The route logs an unusable secret once for many requests within a minute, and a bad secret name when built.
+`cicada-sandbox`: a door file with `app` over `http` to a non-loopback host parses, another server over
 it does not. E2E as decision 3.
 
 ## Breakage

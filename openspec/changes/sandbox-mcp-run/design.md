@@ -14,14 +14,15 @@ Crates: `cicada-agents`, `cicada-sandbox`, `cicada-e2e`. Version: the unreleased
    it tries `GET /mcp` and takes a `405`, and whether it waits for the tool list before its first turn. If it does not
    reach the listener directly with the token, the builder stops and reports (round 1, B3).
 
-2. **The credentials.** The run's `secret` step, which reads the LLM key before the pools without keeping it, also
-   reads each resolved server's `secret`, when it has one, from the `SecretStore`; one that is missing, or a store
-   that fails, ends the run `notStarted` with `EndReason::Door`, naming the secret, as a missing LLM key does.
-   `DoorContainer::inputs` reads them again and writes each as a secret file `/in/mcp-<server>.key` on the door's
-   tmpfs, with the LLM key; a server without a secret gets no file and its `credential_file` is none
+2. **The credentials.** The run's `secret` step, which reads the LLM key before the pools without keeping it, also reads
+   each resolved server's `secret`, when it has one, from the `SecretStore`; one that is missing, or a store that fails,
+   ends the run `notStarted` with `EndReason::Door`, naming the secret, as a missing LLM key does.
+   `DoorContainer::inputs` reads them again and writes each as a secret file `/in/mcp-<server>.key` on the door's tmpfs,
+   trimmed of whitespace at both ends (the door trims only the end, and `sandbox-app-tools`' route both: its code review
+   1, note 1), with the LLM key; a server without a secret gets no file and its `credential_file` is none
    (`sandbox-door-mcp` calls it without `Authorization`; round 1, B2). None is in the journal or the request. The
-   inputs' bound, `IN_BYTES`, covers `door.json` and every key: over it, the run ends `notStarted` (`door`) naming
-   the size, and its comment says so (round 1, note 4).
+   inputs' bound, `IN_BYTES`, covers `door.json` and every key: over it, the run ends `notStarted` (`door`) naming the
+   size, and its comment says so (round 1, note 4).
 
 3. **The door's servers.** `DoorRequest.mcp: Vec<ResolvedServer>` (default empty), from `Resolved.tools`, converted to
    the door's `McpServer` with its `credential_file` by `DoorContainer::inputs` and written into `/in/door.json`. The
