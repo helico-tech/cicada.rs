@@ -8,12 +8,12 @@ behaviour changes.
 ## Decisions
 
 1. **How it runs.** A scratch step in the builder's worktree, copied from `AgentRunDockerTest`'s door setup
-   (`e2e/tests/suite/agent_run_docker.rs`: the suite's agent images, a node hosting `AgentRuns` with `DockerRuntime`,
-   a `FolderOutputStore` and an egress network with a route out), with the real `claude-code` image instead of the fake
+   (`e2e/tests/suite/agent_run_docker.rs`: the suite's agent images, a node hosting `AgentRuns` with `DockerRuntime`, a
+   `FolderOutputStore` and an egress network with a route out), with the real `claude-code` image instead of the fake
    and `upstream` `https://api.anthropic.com`, and a time limit of `PT5M` per run. Its source is kept, uncompiled, as
-   `recording-step.rs` in this folder (round 1, note 3); it is in no crate. Not taken: an E2E step gated by a variable, which is
-   code kept for one run (a later proposal if a check after each Claude Code bump is wanted); the fake upstream of the
-   first recording, which saw no real answers.
+   `recording-step.rs` in this folder (round 1, note 3); it is in no crate. Not taken: an E2E step gated by a variable,
+   which is code kept for one run (a later proposal if a check after each Claude Code bump is wanted); the fake upstream
+   of the first recording, which saw no real answers.
 
 2. **The key.** `FolderSecrets` on `~/.config/cicada` with `keySecret` `anthropic.key`, so the key is never copied.
    The builder never reads, prints, copies or logs it, and puts it in no environment variable. After the runs it checks
@@ -31,11 +31,11 @@ behaviour changes.
    - d. `claude-haiku-5-5`, `serverTools` `["web_search"]`, budget $0.10: a task that needs one WebSearch.
 
    The door refuses a request once the run's cost reached its budget, with no reservation, so a run can pass its budget
-   by the requests in flight. The builder runs them one at a time and reads the door's `usage.json` after each. A stop rule,
-   not a hard limit: it stops and reports when a run passed its budget by more than $0.05 or the total passed $0.80;
-   the `PT5M` limit bounds a run whose budget the door did not keep. A run that ends otherwise than expected (a door
-   refusal, an API error, the time limit) is a finding, and the next run goes on (B1). Not taken: Opus for every run
-   (several times the cost for the same checks).
+   by the requests in flight. The builder runs them one at a time and reads the door's `usage.json` after each. A stop
+   rule, not a hard limit: it stops and reports when a run passed its budget by more than $0.05 or the total passed
+   $0.80; the `PT5M` limit bounds a run whose budget the door did not keep. A run that ends otherwise than expected (a
+   door refusal, an API error, the time limit) is a finding, and the next run goes on (B1). Not taken: Opus for every
+   run (several times the cost for the same checks).
 
 4. **Prices.** The catalog's prices come from Anthropic's live pricing page, fetched by the builder, with the date. The
    API reference (cached 2026-11-03) lists Claude Opus 5.5 at $4 input, $20 output, $0.20 cache read and the 1.25×
