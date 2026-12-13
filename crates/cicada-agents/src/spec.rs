@@ -21,6 +21,10 @@ const RESERVED_INPUTS: [&str; 3] = ["run.json", "instructions", "skills"];
 const MAX_SKILL_PATH_DEPTH: usize = 4;
 /// The most characters of a name quoted in a refusal's message.
 const QUOTED_CHARS: usize = 100;
+/// The most stored inputs of a spec.
+const MAX_STORED_INPUTS: usize = 16;
+/// The most names in a stored input's path.
+const MAX_STORED_PATH_DEPTH: usize = 8;
 
 /// The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a
 /// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the
@@ -54,9 +58,13 @@ pub struct RunSpec {
     /// Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skills: BTreeMap<String, BTreeMap<String, String>>,
-    /// Input files in `/in` by name, each its text. Binary inputs come by reference, later.
+    /// Input files in `/in` by name, each its text. A large or binary input comes by reference, in `storedInputs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
+    /// Input files in `/in` by name, each a file of an earlier agent run's `/out` that the node copies in before the
+    /// program starts (ADR 0104); at most 16, none of them a name of `inputs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stored_inputs: BTreeMap<String, StoredInput>,
     /// The mounts, by their names in the catalog; each is mounted read-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<String>,
@@ -131,6 +139,25 @@ impl Checkout {
     }
 }
 
+/// A stored input of a [`RunSpec`]: a file of an earlier agent run's `/out`, by that run's outputs key
+/// ([`RunEnd::outputs`](crate::RunEnd::outputs)) and the file's path under `/out`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StoredInput {
+    /// The earlier run's outputs key, as its end names it, such as `agent-3f2a…`.
+    pub outputs: String,
+    /// The file's path under that run's `/out`: 1 to 8 names joined by `/`, such as `result.json` or `data/a.csv`.
+    pub path: String,
+}
+
+impl StoredInput {
+    /// The file `path` of the outputs `outputs`.
+    pub fn new(outputs: impl Into<String>, path: impl Into<String>) -> Self {
+        StoredInput { outputs: outputs.into(), path: path.into() }
+    }
+}
+
 /// Limits of which each may be unset: those a spec asks for, or the maximum of a group in the catalog.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,6 +176,9 @@ pub struct PartialLimits {
     /// The most bytes of outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_bytes: Option<u64>,
+    /// The most bytes of stored inputs, all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bytes: Option<u64>,
 }
 
 impl PartialLimits {
@@ -169,6 +199,7 @@ impl RunSpec {
             instructions: BTreeMap::new(),
             skills: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            stored_inputs: BTreeMap::new(),
             mounts: Vec::new(),
             checkout: None,
             egress: None,
@@ -181,7 +212,8 @@ impl RunSpec {
 
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
-    /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
+    /// `input.reserved`; `input.count`, then per stored input `input.name`, `input.reserved`, `input.outputs` and
+    /// `input.path`; per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
     /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`, `tool.name`,
     /// `tool.harness`, `changes.checkout` and `schema.invalid`. See the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
@@ -200,6 +232,7 @@ impl RunSpec {
                 ));
             }
         }
+        self.check_stored_inputs()?;
         for name in self.instructions.keys() {
             check_name("instruction.name", "instruction", name)?;
             if !name.ends_with(".md") {
@@ -262,6 +295,42 @@ impl RunSpec {
             compile(schema)
                 .map(|_| ())
                 .map_err(|why| Refusal::new("schema.invalid", format!("the output schema: {why}")))?;
+        }
+        Ok(())
+    }
+}
+
+impl RunSpec {
+    /// The rules of the stored inputs: at most 16 (`input.count`); each name an input's name (`input.name`,
+    /// `input.reserved`) and not one of `inputs` (`input.name`), its `outputs` a container name (`input.outputs`), and
+    /// its path 1 to 8 names joined by `/` (`input.path`).
+    fn check_stored_inputs(&self) -> Result<(), Refusal> {
+        let count = self.stored_inputs.len();
+        if count > MAX_STORED_INPUTS {
+            let message = format!("the spec has {count} stored inputs, over {MAX_STORED_INPUTS}");
+            return Err(Refusal::new("input.count", message));
+        }
+        for (name, stored) in &self.stored_inputs {
+            let item = || format!("stored input {}", quoted(name));
+            check_name("input.name", "stored input", name)?;
+            if RESERVED_INPUTS.contains(&name.as_str()) {
+                let why = "the runner keeps its own file under that name in /in";
+                return Err(Refusal::new("input.reserved", format!("{}: {why}", item())));
+            }
+            if self.inputs.contains_key(name) {
+                return Err(Refusal::new("input.name", format!("{}: also one of the spec's inputs", item())));
+            }
+            if cicada_containers::check_container_name(&stored.outputs).is_err() {
+                let why = "not an outputs key: a letter or digit first, then only letters, digits, '_', '.' and '-', \
+                           at most 200 characters";
+                let message = format!("{}: outputs {}: {why}", item(), quoted(&stored.outputs));
+                return Err(Refusal::new("input.outputs", message));
+            }
+            let parts: Vec<&str> = stored.path.split('/').collect();
+            if parts.len() > MAX_STORED_PATH_DEPTH || !parts.iter().all(|part| is_name(part)) {
+                let why = format!("a path is 1 to {MAX_STORED_PATH_DEPTH} names joined by '/'");
+                return Err(Refusal::new("input.path", format!("{}: path {}: {why}", item(), quoted(&stored.path))));
+            }
         }
         Ok(())
     }

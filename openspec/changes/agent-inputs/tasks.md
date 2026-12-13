@@ -4,7 +4,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_VERSION`). Follow `design.md` and ADR
 0104; the specs are `specs/agent-spec`, `specs/agent-run` and `specs/container-actor`.
 
-- [ ] 1. **The reference and the cap.** Decisions 1 and 4: `StoredInput`, `RunSpec::stored_inputs` and its own check;
+- [x] 1. **The reference and the cap.** Decisions 1 and 4: `StoredInput`, `RunSpec::stored_inputs` and its own check;
   `Limits::input_bytes` in the catalog and `PartialLimits`, `limits.input`. Verify: "A stored input that names an
   input twice" and each other refusal of decision 1; "Over the author's maximum"; 0 refusing any stored input.
 - [ ] 2. **The copy.** Decision 5: `Inputs::stored` and `StoredCopy` in `cicada-containers`, read before create, mode

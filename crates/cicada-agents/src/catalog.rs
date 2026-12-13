@@ -217,7 +217,8 @@ impl std::error::Error for CatalogError {}
 /// `tool.unknown`, the limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is
 /// refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0,
 /// `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`,
-/// `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else the catalog's; a
+/// `limits.output`); `inputBytes`, the most bytes of the spec's stored inputs, may be 0, which refuses any stored input
+/// (`limits.input`), and is 16 MiB in the default and the maximum when the config leaves it out. An author's maximum per limit is the largest of their groups' that set it, else the catalog's; a
 /// limit the spec does not set takes the lower of the default and that maximum. So a group with a lower maximum lowers
 /// it for its members: put guests in no other group that sets the limit. A host that keeps an image, a mount, an
 /// egress profile or a tool for some authors wraps the catalog in its own policy.
@@ -494,6 +495,15 @@ impl Catalog {
                 max.output_bytes,
                 1,
             )?,
+            // 0 is allowed: it refuses any stored input.
+            input_bytes: number(
+                "limits.input",
+                "inputBytes",
+                |l| l.input_bytes,
+                default.input_bytes,
+                max.input_bytes,
+                0,
+            )?,
         })
     }
 }
@@ -549,6 +559,7 @@ fn partial(limits: &Limits) -> PartialLimits {
         cpu_millis: Some(limits.cpu_millis),
         memory_bytes: Some(limits.memory_bytes),
         output_bytes: Some(limits.output_bytes),
+        input_bytes: Some(limits.input_bytes),
     }
 }
 
@@ -580,6 +591,8 @@ fn over_max(default: &Limits, max: &Limits) -> Result<(), CatalogError> {
         Some(format!("memoryBytes {} over the maximum {}", default.memory_bytes, max.memory_bytes))
     } else if default.output_bytes > max.output_bytes {
         Some(format!("outputBytes {} over the maximum {}", default.output_bytes, max.output_bytes))
+    } else if default.input_bytes > max.input_bytes {
+        Some(format!("inputBytes {} over the maximum {}", default.input_bytes, max.input_bytes))
     } else {
         None
     };

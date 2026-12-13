@@ -71,7 +71,7 @@ pub use policy::{
 };
 pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
 pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
-pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};
+pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec, StoredInput};
 pub use tools::{ToolCall, ToolDef, ToolError, ToolProvider};
 pub use transcript::{MAX_FOLLOWS, Transcript, TranscriptError, TranscriptLine};
 pub use usage::{LlmModelUsage, LlmUsage, RunEgress};

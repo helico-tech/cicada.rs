@@ -417,6 +417,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "inputBytes": {
+            "default": 16777216,
+            "description": "The most bytes of stored inputs, all of them; 0 allows none. 16 MiB when left out, as in a run checked before\n0.37.0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "memoryBytes": {
             "description": "Memory in bytes.",
             "format": "uint64",
@@ -612,6 +619,15 @@
         "properties": {
           "cpuMillis": {
             "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "inputBytes": {
+            "description": "The most bytes of stored inputs, all of them.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -1039,7 +1055,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Input files in `/in` by name, each its text. Binary inputs come by reference, later.",
+            "description": "Input files in `/in` by name, each its text. A large or binary input comes by reference, in `storedInputs`.",
             "type": "object"
           },
           "instructions": {
@@ -1077,6 +1093,13 @@
             "description": "Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.",
             "type": "object"
           },
+          "storedInputs": {
+            "additionalProperties": {
+              "$ref": "#/$defs/StoredInput"
+            },
+            "description": "Input files in `/in` by name, each a file of an earlier agent run's `/out` that the node copies in before the\nprogram starts (ADR 0104); at most 16, none of them a name of `inputs`.",
+            "type": "object"
+          },
           "tools": {
             "description": "The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;\na tool given twice is used once. Only a `claudeCode` run has a door to reach them through.",
             "items": {
@@ -1107,6 +1130,25 @@
         "required": [
           "path",
           "reason"
+        ],
+        "type": "object"
+      },
+      "StoredInput": {
+        "additionalProperties": false,
+        "description": "A stored input of a [`RunSpec`]: a file of an earlier agent run's `/out`, by that run's outputs key\n([`RunEnd::outputs`](crate::RunEnd::outputs)) and the file's path under `/out`.",
+        "properties": {
+          "outputs": {
+            "description": "The earlier run's outputs key, as its end names it, such as `agent-3f2a…`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's path under that run's `/out`: 1 to 8 names joined by `/`, such as `result.json` or `data/a.csv`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outputs",
+          "path"
         ],
         "type": "object"
       }

@@ -60,6 +60,11 @@ impl From<Refusal> for PolicyError {
 /// | `spec.depth` | more than 32 arrays and objects inside each other |
 /// | `input.name` | an input name that is not 1 to 100 letters, digits, `.`, `_` or `-`, starting with a letter or digit |
 /// | `input.reserved` | an input named `run.json`, `instructions` or `skills`, the runner's own in `/in` |
+/// | `input.count` | more than 16 stored inputs |
+/// | `input.name` | a stored input's name that is not such a name, or that is also one of the spec's inputs |
+/// | `input.reserved` | a stored input with one of the runner's names |
+/// | `input.outputs` | a stored input whose `outputs` is not a container name |
+/// | `input.path` | a stored input whose path is not 1 to 8 such names joined by `/` |
 /// | `instruction.name` | an instruction name that is not such a name, or does not end in `.md` |
 /// | `skill.name` | a skill name that is not such a name |
 /// | `skill.path` | a skill file whose path is not 1 to 4 such names joined by `/`, a file that is a folder of another (`a` and `a/b`), or a skill without `SKILL.md` |
@@ -85,12 +90,21 @@ impl From<Refusal> for PolicyError {
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
+/// | `limits.input` | `inputBytes` over the author's maximum |
 /// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
 /// | `llm.serverTool` | a `claudeCode` spec's server tool that the catalog's LLM section does not name |
 /// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
 /// | `trifecta` | a spec whose mounts, egress profile, tools and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
 ///
-/// Then the run's own, in its `check` step, whatever the policy:
+/// Then the run's own, in its `check` step, whatever the policy. Before the policy, for each stored input
+/// ([`RunSpec::stored_inputs`](crate::RunSpec::stored_inputs)):
+///
+/// | Rule | Refuses |
+/// | --- | --- |
+/// | `input.outputs` | a key that does not start with the runs' prefix, or whose listing has no `/cicada/run.json` of at most 64 KiB that parses with `format` 1: not the outputs of an agent run of 0.37.0 or later |
+/// | `input.missing` | a path the key's listing does not have under `/out` |
+///
+/// After the policy:
 ///
 /// | Rule | Refuses |
 /// | --- | --- |
@@ -98,6 +112,8 @@ impl From<Refusal> for PolicyError {
 /// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
 /// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
 /// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, with the cause |
+/// | `input.size` | stored inputs whose sizes in their listings add up to more than the run's `inputBytes` |
+/// | `trifecta` | a run whose marks, with the `private` and `untrusted` marks its stored inputs bring from the runs that made them, are all three ([`Marks::check`](crate::Marks::check)) |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -297,11 +313,23 @@ pub struct Limits {
     pub memory_bytes: u64,
     /// The most bytes of outputs.
     pub output_bytes: u64,
+    /// The most bytes of stored inputs, all of them; 0 allows none. 16 MiB when left out, as in a run checked before
+    /// 0.37.0.
+    #[serde(default = "default_input_bytes")]
+    pub input_bytes: u64,
+}
+
+/// The default of [`Limits::input_bytes`]: 16 MiB.
+pub(crate) const DEFAULT_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn default_input_bytes() -> u64 {
+    DEFAULT_INPUT_BYTES
 }
 
 impl Limits {
-    /// The limits of `time`, `cpu_millis`, `memory_bytes` and `output_bytes`.
+    /// The limits of `time`, `cpu_millis`, `memory_bytes` and `output_bytes`, and 16 MiB of stored inputs; set
+    /// [`input_bytes`](Self::input_bytes) to change it.
     pub fn new(time: Duration, cpu_millis: u64, memory_bytes: u64, output_bytes: u64) -> Self {
-        Limits { time, cpu_millis, memory_bytes, output_bytes }
+        Limits { time, cpu_millis, memory_bytes, output_bytes, input_bytes: DEFAULT_INPUT_BYTES }
     }
 }
