@@ -2,8 +2,8 @@
 //! and its exact amounts.
 
 use cicada_agents::{
-    Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, LlmBudget, LlmConfig, ModelPrices, Pull,
-    Resolved, ResolvedImage, ResolvedLlm, RunSpec,
+    Author, Catalog, CatalogConfig, DoorLimits, HarnessSpec, ImageConfig, KeyKind, LlmBudget, LlmConfig, ModelPrices,
+    Pull, Resolved, ResolvedImage, ResolvedLlm, RunSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -277,6 +277,34 @@ fn a_hosts_budget_through_resolved_llm_new_has_the_same_rule() {
     }
     config.budget = LlmBudget::new(5_000_000);
     assert!(ResolvedLlm::new(&config, "claude-opus-5-5", Some(5_000_001)).is_err(), "over the default, no max");
+}
+
+/// Scenarios: A subscription's token, and No kind. The section's `keyKind` reaches what a run gets; without one, or
+/// in a run saved before 0.39.0, it is `apiKey`, which is not written.
+#[test]
+fn the_kind_of_key_reaches_the_run() {
+    let catalog = catalog(with("keyKind", json!("oauthToken"))).unwrap();
+    assert_eq!(catalog.config().llm.as_ref().unwrap().key_kind, KeyKind::OauthToken);
+    let llm = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm.key_kind, KeyKind::OauthToken);
+    let saved = serde_json::to_value(&llm).unwrap();
+    assert_eq!(saved["keyKind"], "oauthToken");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap(), llm);
+
+    let catalog = self::catalog(section()).unwrap();
+    let llm = catalog.resolve(&spec(json!({"kind": "claudeCode"})), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm.key_kind, KeyKind::ApiKey);
+    let mut saved = serde_json::to_value(&llm).unwrap();
+    assert_eq!(saved.get("keyKind"), None, "not written");
+    saved["keyKind"] = json!("apiKey");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap(), llm);
+}
+
+/// Scenario: Another kind. A `keyKind` that is not one fails the catalog, naming the kinds.
+#[test]
+fn another_kind_of_key_fails_the_catalog_naming_the_kinds() {
+    let error = catalog(with("keyKind", json!("password"))).unwrap_err();
+    assert!(error.contains("unknown variant `password`, expected `apiKey` or `oauthToken`"), "{error}");
 }
 
 #[test]

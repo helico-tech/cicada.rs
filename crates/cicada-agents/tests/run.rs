@@ -1637,6 +1637,31 @@ async fn the_door_gets_the_runs_server_tools() {
     assert_eq!(door_json(&test, &fake, "r2").await.get("serverTools"), None);
 }
 
+/// Scenarios: A subscription's token, and No kind. A Claude Code run of a section with `keyKind` `oauthToken` gives its
+/// door a `door.json` that names it, beside the secret as its key file; a `command` run's door has no LLM part and no
+/// `keyKind`; a run of a section without one gives none.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_kind_of_key() {
+    let mut config = catalog_config();
+    config["llm"] = llm_section();
+    config["llm"]["keyKind"] = json!("oauthToken");
+    let policy = Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap());
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(door_json(&test, &fake, "r1").await["keyKind"], "oauthToken");
+    let files = fake.secret_files(&door_name(&test, "r1").await);
+    assert_eq!((files[1].path.as_str(), files[1].contents.as_slice()), ("/in/key", KEY.as_bytes()));
+    start(&test, "r2", spec(json!({"egress": "web"}))).await;
+    let door_json = door_json(&test, &fake, "r2").await;
+    assert_eq!((door_json.get("keyKind"), door_json.get("upstream")), (None, None), "no LLM part");
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(self::door_json(&test, &fake, "r1").await.get("keyKind"), None);
+}
+
 /// A host's own policy that answers the catalog's resolution with `tools` as its LLM section's server tools.
 struct WithServerTools(Value);
 

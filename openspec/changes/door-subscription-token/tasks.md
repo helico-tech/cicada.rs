@@ -7,7 +7,7 @@ Normal lane, **BREAKING** only through the contract snapshots (design, Breakage)
 - [x] 1. **The door's kind** (`cicada-sandbox`). Decisions 1 and 2: `DoorFile`'s `keyKind`, written only when
   `oauthToken` and refused without the LLM part; the headers and the beta. Verify: the scenarios of
   `specs/sandbox-door` before a fake upstream; `cargo test -p cicada-sandbox --all-features`.
-- [ ] 2. **The catalog's kind** (`cicada-agents`). Decisions 1 and 6: `LlmConfig`'s and `ResolvedLlm`'s `keyKind`,
+- [x] 2. **The catalog's kind** (`cicada-agents`). Decisions 1 and 6: `LlmConfig`'s and `ResolvedLlm`'s `keyKind`,
   mapped in `door_files`; a `command` run's door file has none; the snapshots put back and recorded again. Verify: the
   scenarios of `specs/agent-spec`; `cargo test -p cicada-agents --all-features`.
 - [ ] 3. **Checked against the API** (decision 5), only when the change loop's prompt gives a token's path: one

@@ -67,7 +67,7 @@ pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_L
 pub use door::{DoorContainer, DoorRequest};
 pub use egress::{EgressEntry, EgressProfile, Mark, Marks, ResolvedEgress};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
-pub use llm::{DoorLimits, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm, ServerToolConfig};
+pub use llm::{DoorLimits, KeyKind, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm, ServerToolConfig};
 pub use mcp::{AppToolsConfig, McpServerConfig, McpToolConfig, ResolvedServer};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,

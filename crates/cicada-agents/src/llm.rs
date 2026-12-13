@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use cicada_sandbox::door::{DoorFile, PRICE_PLACES, Price, decimal, upstream_base};
+use cicada_sandbox::door::{DoorFile, KeyKind as DoorKeyKind, PRICE_PLACES, Price, decimal, upstream_base};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,10 @@ pub struct LlmConfig {
     /// The name of the secret that holds the real key in the host's
     /// [`SecretStore`](crate::SecretStore): one or more of `A-Za-z0-9._-`, not `.` or `..`.
     pub key_secret: String,
+    /// What the secret `key_secret` holds: an API key, the default, or a subscription's OAuth token (ADR 0107), which
+    /// the door sends as `Authorization: Bearer`; opt-in, for a developer's own runs on their own machine.
+    #[serde(default, skip_serializing_if = "KeyKind::is_api_key")]
+    pub key_kind: KeyKind,
     /// The operator's Docker network with a route out, which each door joins besides its run's network: a letter or
     /// a digit, then `A-Za-z0-9_.-`.
     pub egress_network: String,
@@ -149,6 +153,7 @@ impl LlmConfig {
             image,
             upstream: upstream.into(),
             key_secret: key_secret.into(),
+            key_kind: KeyKind::ApiKey,
             egress_network: egress_network.into(),
             models: BTreeMap::new(),
             default_model: default_model.into(),
@@ -156,6 +161,38 @@ impl LlmConfig {
             budget,
             door_limits: DoorLimits::default(),
             server_tools: BTreeMap::new(),
+        }
+    }
+}
+
+/// What the secret of an LLM section holds (ADR 0107): `apiKey`, the default, an API key or a gateway's key, which the
+/// door sends upstream as `x-api-key`; or `oauthToken`, a subscription's OAuth token, such as `claude setup-token`
+/// gives, which the door sends as `Authorization: Bearer` with the beta `oauth-2025-04-20`. Either never enters the
+/// agent's container. The door counts a subscription's runs at the section's prices: there the budget is a cap on use,
+/// not a bill. Use `oauthToken` for a developer's own runs on their own machine, not on a node that runs other
+/// people's specs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum KeyKind {
+    /// An API key or a gateway's key.
+    #[default]
+    ApiKey,
+    /// A subscription's OAuth token.
+    OauthToken,
+}
+
+impl KeyKind {
+    /// Whether it is [`KeyKind::ApiKey`], the default, which is not written.
+    fn is_api_key(&self) -> bool {
+        *self == KeyKind::ApiKey
+    }
+
+    /// The door file's kind of key.
+    fn door(self) -> DoorKeyKind {
+        match self {
+            KeyKind::ApiKey => DoorKeyKind::ApiKey,
+            KeyKind::OauthToken => DoorKeyKind::OauthToken,
         }
     }
 }
@@ -338,8 +375,8 @@ impl Default for DoorLimits {
     }
 }
 
-/// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the
-/// egress network, the prices of every model of the section (the door lets through only priced models, and a subagent
+/// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret and its
+/// kind, the egress network, the prices of every model of the section (the door lets through only priced models, and a subagent
 /// may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent
 /// runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
 /// the run's journal, so a run keeps the section it started with.
@@ -356,6 +393,9 @@ pub struct ResolvedLlm {
     pub upstream: String,
     /// The name of the secret that holds the real key.
     pub key_secret: String,
+    /// What that secret holds: an API key, the default, also in a run saved before 0.39.0.
+    #[serde(default, skip_serializing_if = "KeyKind::is_api_key")]
+    pub key_kind: KeyKind,
     /// The Docker network with a route out that the door joins.
     pub egress_network: String,
     /// The price of each model the run may use.
@@ -392,6 +432,7 @@ impl ResolvedLlm {
             image,
             upstream: config.upstream.clone(),
             key_secret: config.key_secret.clone(),
+            key_kind: config.key_kind,
             egress_network: config.egress_network.clone(),
             models: config.models.clone(),
             betas: config.betas.clone(),
@@ -470,9 +511,10 @@ impl ResolvedLlm {
     }
 
     /// The door's file this gives, with the run token `token` and the key in `key_file`, relative to the door's input
-    /// folder.
+    /// folder; its `keyKind` only for a subscription's token.
     pub(crate) fn door_file(&self, token: &str, key_file: &str) -> DoorFile {
-        let mut file = DoorFile::new(token, &self.upstream, key_file, dollars(self.budget));
+        let mut file =
+            DoorFile::new(token, &self.upstream, key_file, dollars(self.budget)).key_kind(self.key_kind.door());
         for (model, prices) in &self.models {
             file = file.price(model, prices.price());
         }
