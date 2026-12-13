@@ -57,7 +57,8 @@ gives its door the server `app` at the run's own route of `tools_router`. A spec
 `storedInputs`, files of an earlier agent run's `/out` that the node copies into `/in` before the program starts
 (ADR 0104), up to the catalog's new `inputBytes`: each run records itself under its outputs key as
 `/cicada/run.json`, and a stored input brings the `private` and `untrusted` marks of the run that made it to the
-trifecta rule.
+trifecta rule. A start of a long-running Docker container with secret files, such as a run's door, no longer hangs
+until the container stops.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -503,6 +504,19 @@ budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetE
 - `e2e`: the step `the_apps_tools_go_through_its_doors_mcp` serves an `ActorTools` whose `echo`, `lookup` and `other`
   go to a desk actor: `echo`'s answer is unchanged, and `lookup`'s error reply reaches the agent as a tool error
   (`no such order`); the end counts both calls under `app/echo` and `app/lookup`.
+
+### Fixed
+
+- `cicada-containers`: `DockerRuntime::start_with_files` (and `start` of a container made with `secret_files`) read
+  the stdin attach to its end after writing the files, but Docker may hold a `StdinOnce` attach open until the
+  container stops. A start of a container that kept running then lasted as long as the container: on OrbStack 13 to
+  30% of such starts. The container actor runs one turn at a time, so its `Stop`, `Remove` and deadline waited behind
+  the start until its 35-minute turn limit; an agent run's door kept running after its run ended, and the run lost the
+  door's usage after 2 minutes. Every release from 0.28.1 to 0.36.3 has it, for every host whose containers with
+  secret files run for more than a moment. The start now returns once it has written the files and closed its side of
+  stdin; files that did not arrive are still the wrapper's to report, with exit 1 before the command. Covered by the
+  step `long_running_containers_with_secret_files_start_within_10_seconds` of `ContainerDockerTest`, twenty starts of
+  containers that run for 5 minutes, each within 10 seconds.
 
 ## 0.36.3 — 2026-12-12
 
