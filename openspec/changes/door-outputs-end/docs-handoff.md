@@ -13,10 +13,13 @@ the door's and kept them for good.
 - Set on every end of a run that asked for its door, after it did: `completed`, `failed` (any reason, `noEnd` and
   `door` included), `timedOut`, `stopped`, `invalidOutput`, `budgetExceeded`, and `notStarted` with the reason
   `container`. It is computed from the run's saved `setup`, not saved in a step, so a replay names the same key.
-- None for a `command` run, a Claude Code run without an LLM section (no door), and a run that ended before it asked
-  for its door: `refused`, `notStarted` with `policyUnavailable`, `outputsUnavailable`, `door` or `pool`.
-- A run without an end (cancelled, or failed for good after it asked for its door) names neither key: the cleanup's
-  `Remove` leaves both to `output_retention`, as before.
+- None for a run without a door (a `command` run, and a Claude Code run set up before 0.37.0), and a run that ended
+  before it asked for its door: `refused`, `notStarted` with `policyUnavailable`, `outputsUnavailable`, `door` or
+  `pool`.
+- A run without an end (cancelled, or failed for good after it asked for its door) names neither key. The cleanup's
+  `Remove` leaves both to `output_retention` when the containers' settings have one; without one, both stay. A run
+  cancelled after it asked for its door and before it asked for its container removes its own key, which holds only
+  its record, in its cleanup's `forget`; only the door's key is left.
 - After a `noEnd` end, or when the door's own end did not come within 2 minutes of its stop, the door's container actor
   may still write under the key: a host that deletes it at once can meet the door still writing.
 - Under 0.38.0's `AGENTS_VERSION` 4 raise (no second raise): the agent run type's contract changes, so hosts record
@@ -55,7 +58,8 @@ the output store until the host deletes it by the `outputs` key of the `RunEnd`,
 
 **Text.** "… until the host deletes it by the `outputs` key of the `RunEnd`, and its door's by `doorOutputs`, or the
 containers' settings have an `output_retention`. A run without an end (cancelled, or failed for good) names neither
-key: leave both to `output_retention`."
+key: only an `output_retention` deletes them, and a run cancelled between its door and its container leaves only the
+door's."
 
 **Caveats.** After a `noEnd` end, or a door whose end did not come within 2 minutes of its stop (the run logs a
 warning), the door's container actor may still write under `doorOutputs`: a host that deletes it at once can meet the
@@ -63,7 +67,8 @@ door still writing. Delete later, or rely on `output_retention`.
 
 ## 3. The door's outputs bullet
 
-**Where.** `docs/guide/agents.md`, `The run's door`, the bullet "Its settings are the agents' with a stop grace of at
+**Where.** `docs/guide/agents.md`, `Running a run` (the paragraph on the door, near the end of the section), the
+bullet "Its settings are the agents' with a stop grace of at
 least 10 seconds. Its `/out` goes to the output store under its own container name (…), and goes away as the agent's
 outputs do."
 

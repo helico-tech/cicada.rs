@@ -102,9 +102,12 @@ pub struct RunEnd {
     /// what its container actor keeps of it, as its log; for a host that deletes a run's outputs by its end. Set on
     /// every end of a run that asked for its door, after it did, `notStarted` (`container`) included; none for a run
     /// without a door or that ended before it asked for it. A run without an end, cancelled or failed for good, names
-    /// neither key: the output retention of the containers removes both. After a `noEnd` end, or when the door's own
-    /// end did not come within 2 minutes of its stop, the door's container actor may still write there: a host that
-    /// deletes the key at once can meet the door still writing.
+    /// neither key. When the containers' settings have an `output_retention`, it deletes both keys after the
+    /// containers' removal; without one, both stay. One exception: a run cancelled after it asked for its door and
+    /// before it asked for its container removes its own key, which holds only its record, in its cleanup's `forget`;
+    /// only the door's key is then left. After a `noEnd` end, or when the door's own end did not come within 2 minutes
+    /// of its stop, the door's container actor may still write there: a host that deletes the key at once can meet the
+    /// door still writing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door_outputs: Option<String>,
     /// The `seq` of the last event in `/out/transcript.jsonl`.
