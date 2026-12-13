@@ -29,8 +29,8 @@ each tool's marks in the trifecta rule, and the resolved run SHALL hold the serv
 
 #### Scenario: A bad server
 
-- **WHEN** the catalog has a server named `app`, a bad URL or secret name, no tools, a bad tool name or a tool without
-  marks
+- **WHEN** the catalog has a server named `app`, a bad URL or secret name, no tools, a bad tool name, a tool whose
+  `mcp__door__<server>__<tool>` is over 64 characters, or a tool without marks
 - **THEN** making the catalog fails with the cause
 
 #### Scenario: A command run with tools

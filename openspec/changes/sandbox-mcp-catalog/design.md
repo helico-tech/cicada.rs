@@ -13,7 +13,9 @@ one.
    kept as written, a trailing `/` included (GitHub's ends in `/mcp/`). `secret`: an optional secret name
    (`check_secret_name`), whose value the door sends as `Authorization: Bearer`; none for a server that needs no
    credential. `tools`: at least one, `BTreeMap<String, McpToolConfig { marks }>`, keyed by the tool's name as the
-   server lists it (1 to 64 characters of `A-Z a-z 0-9 _ -`).
+   server lists it (1 to 64 characters of `A-Z a-z 0-9 _ -`), and refused when the name Claude Code gives it,
+   `mcp__door__<server>__<tool>` (`sandbox-door-mcp` names it `<server>__<tool>`), is over 64 characters, the API's
+   limit on a tool's name.
 
 2. **The spec.** `RunSpec.tools: Vec<String>` (default empty), each `<server>/<tool>`, checked by the spec's own
    check after `egress.harness`: first `tool.name`, then `tool.harness`, which refuses a `command` spec's tools, as a
