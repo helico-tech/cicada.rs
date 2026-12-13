@@ -375,7 +375,8 @@ impl DoorFile {
     /// decimal places, at least one model, every price's rates finite, not negative and of at most 6 decimal places,
     /// with a `contextTokens` above 0 and a step that keeps the rule of [`Step`], and a `keyFile` below the input
     /// folder; no `keyKind`, `serverTools` or `betas` without it, no empty server-tool prefix or beta, every egress
-    /// host by [`EgressHost::check`], and every MCP server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
+    /// host by [`EgressHost::check`], and every MCP server by [`McpServer::check`], no name given twice. The
+    /// upstream's URL is checked by the door when it starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());

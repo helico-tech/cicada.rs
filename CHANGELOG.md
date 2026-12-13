@@ -13,8 +13,8 @@ A model's prices in the catalog's LLM section can step up past a prompt size: `a
 cacheWrite5m, cacheWrite1h, cacheRead }`. The door counts each answer by its own prompt, its input, cache-write and
 cache-read tokens together: above `tokens`, all its tokens at the step's prices, else at the model's own; a server
 tool's request price and the context window stay the model's own. Claude Haiku 5.5 costs $0.10 input and $0.50 output
-up to 100,000 tokens of prompt and five times that past it (Anthropic's price page, 2026-12-13), so the old rule, to give
-each model its highest tier, counted a Haiku run at five times its bill, and a budget stopped it at a fifth of what it
+up to 100,000 tokens of prompt and five times that past it (Anthropic's price page, 2026-12-13), so the old rule, to
+give each model its highest tier, counted a Haiku run at five times its bill, and a budget stopped it at a fifth of what it
 allowed. A cut answer that saw no input still counts the model's context window as 1-hour cache writes, and so at the
 step's prices when the window is above the step, the worst case. The door refuses at start a step whose `tokens` is 0
 or not below `contextTokens`, whose price of a kind is lower than the model's own, or whose price has more than 6
