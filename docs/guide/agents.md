@@ -181,8 +181,11 @@ fields:
 - `egressNetwork`: an existing Docker network of the operator's with a route out, which each door joins; a letter or
   digit, then `A-Za-z0-9_.-`.
 - `models`: the price of each model a run may use, by its full model ID: `input`, `output`, `cacheWrite5m`,
-  `cacheWrite1h` and `cacheRead` in USD per million tokens, `serverToolRequest` in USD per request, and
-  `contextTokens`. `defaultModel` is one of them.
+  `cacheWrite1h` and `cacheRead` in USD per million tokens, `serverToolRequest` in USD per request, `contextTokens`
+  and, from 0.40.0, an optional `above`: a prompt size `tokens` and the five token prices past it (`input`, `output`,
+  `cacheWrite5m`, `cacheWrite1h`, `cacheRead`). `tokens` is above 0 and below `contextTokens`, and no price of the step
+  is lower than the model's own; else the catalog fails, naming the model and `above`. `defaultModel` is one of the
+  models.
 - `betas`: the `anthropic-beta` values the door lets through.
 - `budget`: `default`, what a run gets when its spec asks none, above 0, and an optional `max`, the most a spec may
   ask; without `max` a spec may ask at most `default`.
@@ -191,9 +194,10 @@ fields:
 - `serverTools`: the API's [server tools](#server-tools) a spec may ask for.
 
 Amounts are USD numbers of at most 6 decimal places; more fail the catalog. In Rust they are whole micro-dollars
-(`ModelPrices.input` is 4,000,000 for $4). `Catalog::new` checks the section as the door checks its `door.json`, so a
-catalog that loads gives doors that start; it does not check that the egress network exists, as the node does not
-reach Docker then. A `max` under `default` fails the catalog (`llm.budget`).
+(`ModelPrices.input` is 4,000,000 for $4), and a step is a `PriceStep`, set by `ModelPrices::above`. `Catalog::new`
+checks the section as the door checks its `door.json`, so a catalog that loads gives doors that start; it does not
+check that the egress network exists, as the node does not reach Docker then. A `max` under `default` fails the
+catalog (`llm.budget`).
 
 A `claudeCode` spec gets `Resolved.llm`, a `ResolvedLlm` with every model's prices (a subagent may ask for another
 model than the main one) and `model`, the spec's or the `defaultModel`; its run file names that model. The catalog
@@ -236,18 +240,24 @@ cacheWrite1h = 0.2
 cacheRead = 0.01
 serverToolRequest = 0.01
 contextTokens = 1000000
+above = { tokens = 100000, input = 0.5, output = 2.5, cacheWrite5m = 0.625, cacheWrite1h = 1, cacheRead = 0.05 }
 [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
 ```
 
 - The betas are the ten the pinned Claude Code sends, and the models those it picks: the spec's or the default, and
   `claude-haiku-5-5` for a subagent. The prices are from Anthropic's price page on 2026-12-13; check them against the
   current price list before you use them.
-- Give each model its highest price tier, long context included, so the door's count is not lower than the bill.
+- Give each model its prices, and a step (`above`) where its price rises past a prompt size, as Claude Haiku 5.5's
+  five times past 100,000 tokens; without a step, its highest tier, long context included, so the door's count is not
+  lower than the bill. The door counts each answer by its own prompt: its input, cache-write and cache-read tokens
+  together. A step needs the door image of 0.40.0 or later
+  ([upgrade to 0.40.0](../how-to/upgrading.md#upgrade-to-0400)).
 - Name models by their full IDs (`claude-opus-5-5`), never an alias such as `opus`: the door refuses an alias, and
   the catalog refuses a spec's alias with `llm.model`.
 - Every request of the pinned Claude Code asks `max_tokens` 128,000. An answer cut short counts that as output and,
   when it saw no input counters, the model's whole context as 1-hour cache writes: $10.56 a cut on
-  `claude-opus-5-5` above. Leave room for that in the budget ([the budget](#the-budget)).
+  `claude-opus-5-5` above, and $1.32 on `claude-haiku-5-5`, whose context window is above its step, so a cut counts at
+  the step's prices. Leave room for that in the budget ([the budget](#the-budget)).
 - The budget is one cap for the whole catalog, not one per group of authors as the limits are. A host that wants one
   per group wraps `Catalog` in its own policy.
 
@@ -416,9 +426,12 @@ the author and the trifecta rule see what each tool brings.
 - Each tool's marks join the run's as `tool <server>/<tool>`. A tool marked with all three is refused alone
   (`trifecta`, naming it); one marked `[untrusted, exit]` is refused beside a private mount.
 - A host's own policy sets `Resolved.tools` with `ResolvedServer::new(name, url, tools)` and its `secret`, and
-  `Resolved.app` for the app's tools, and adds the tools' marks to `Resolved.marks` itself. The run checks them again by
-  the catalog's rules, the reserved `app` and a server or tool given twice included, and refuses a bad one with
-  `tool.invalid` before its door starts.
+  `Resolved.app` for the app's tools, and adds the tools' marks to `Resolved.marks` itself. A `claudeCode` run checks
+  them again by the catalog's rules, the reserved `app` and a server or tool given twice included, and refuses a bad
+  one with `tool.invalid` before its door starts. From 0.40.0 a `command` run drops them, unchecked, keeping the marks
+  the policy gave, so a policy may answer every spec the same: the door of a `command` run serves no tools and reads no
+  tool's secret. Until then a `command` run with an egress profile passed them to its door, read their secrets, and
+  refused a bad one with `tool.invalid`.
 
 ### Stored inputs
 
@@ -497,8 +510,8 @@ let node = ActorSystem::builder(store).host(runs.flow()).host(runs.containers())
 Every node that hosts the run type or the door type needs the secret store: the run reads the key's secret on its own
 node, the door's container on the door's. A host that does not host `runs.door()` leaves each run with a door waiting
 2 minutes for a door that never ends after its agent. A host of command runs alone needs the door type when a spec
-names an egress profile, but no secret store, as a `command` run's door reads no key and the catalog gives it no tools;
-without profiles it may leave both out.
+names an egress profile, but no secret store, as a `command` run's door reads no key and gets no tools, whatever the
+policy answers; without profiles it may leave both out.
 
 A host with more than one node, or that wants the [transcript](#reading-a-transcript) of a running run stored as it
 goes, also runs the archiver of the agent containers' logs as an app task, as for its own container jobs
@@ -629,17 +642,18 @@ Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `comm
 
 The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The door's
 type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at compile
-time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 5 since 0.39.0, which gives a
-`command` run with an egress profile a door without the LLM part (`DoorRequest`'s `withoutLlm`, which a node of 0.38
-would not replay) and adds the spec's `effort` and the LLM section's `keyKind`; 4 since 0.38.0, which added the run's
-step `forget` (a node of 0.37 cannot replay a journal that holds it) and `RunEnd`'s `doorOutputs`; 3 since 0.37.0,
-which added the run's network, the door, the spec's `budget`, `egress`, `serverTools`, `tools` and `storedInputs`, and
-`RunEnd`'s `llm`, `egress` and `mcp` (2 since 0.36.3, which added the spec's `changes` and `RunEnd::changes`; 1 since
-0.36.1, which added the image's `runtime` to the resolved run; 0 in 0.36.0) ([upgrade to
-0.39.0](../how-to/upgrading.md#upgrade-to-0390)). Cicada raises `AGENTS_VERSION` when the spec, `RunEnd` or a
-container's request change, as it raises `FLOW_VERSION` for flows. A host raises its `VERSION` only for reasons of its
-own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's base version is `FLOW_VERSION`, and the
-containers' `CONTAINER_VERSION`, as for every flow and container job.
+time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 6 since 0.40.0, which adds a
+model's step (`above`) to the resolved run's prices, which a node of 0.39 refuses ([upgrade to
+0.40.0](../how-to/upgrading.md#upgrade-to-0400)); 5 since 0.39.0, which gives a `command` run with an egress profile a
+door without the LLM part (`DoorRequest`'s `withoutLlm`, which a node of 0.38 would not replay) and adds the spec's
+`effort` and the LLM section's `keyKind`; 4 since 0.38.0, which added the run's step `forget` (a node of 0.37 cannot
+replay a journal that holds it) and `RunEnd`'s `doorOutputs`; 3 since 0.37.0, which added the run's network, the door,
+the spec's `budget`, `egress`, `serverTools`, `tools` and `storedInputs`, and `RunEnd`'s `llm`, `egress` and `mcp` (2
+since 0.36.3, which added the spec's `changes` and `RunEnd::changes`; 1 since 0.36.1, which added the image's `runtime`
+to the resolved run; 0 in 0.36.0) ([upgrade to 0.39.0](../how-to/upgrading.md#upgrade-to-0390)). Cicada raises
+`AGENTS_VERSION` when the spec, `RunEnd` or a container's request change, as it raises `FLOW_VERSION` for flows. A host
+raises its `VERSION` only for reasons of its own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's
+base version is `FLOW_VERSION`, and the containers' `CONTAINER_VERSION`, as for every flow and container job.
 
 ## How a run ends
 
@@ -689,10 +703,13 @@ ended, also on `noEnd`:
 
 - `llm`: the `requests` per endpoint, the `refusals` per rule (`token`, `path`, `model`, `budget`, `egressHost`,
   `mcpTool`, …), each model's tokens, server-tool requests and cost in nano-dollars, the total `costNanoUsd`, and
-  `budgetExceeded`. `usage` is Claude Code's own report; `llm` is the door's, the one the budget bounds. `usage`'s
-  tokens are Claude Code's main loop only, while its cost is the whole run's: a side request, such as WebSearch's, is
-  in the cost but not in the tokens. `llm` counts every request. A `command` run's `llm` has no request and cost 0,
-  and keeps the proxy's refusals by rule; such a run cannot end `budgetExceeded`.
+  `budgetExceeded`. `usage` is Claude Code's own report; `llm` is the door's, the one the budget bounds. From 0.40.0
+  `usage`'s tokens and cost both cover the whole run, side requests such as WebSearch's included: the tokens are the
+  sum over the models of Claude Code's `modelUsage`. `llm` counts every request. The two can still differ: `llm` also
+  counts cut answers, and holds the tokens per model, where `usage` holds one set. A run on a runner image before
+  0.40.0, or with a Claude Code whose result has no `modelUsage`, counts `usage`'s tokens over the main loop only; a
+  run that ended keeps the counts it had. A `command` run's `llm` has no request and cost 0, and keeps the proxy's
+  refusals by rule; such a run cannot end `budgetExceeded`.
 - `egress`: `tunnels`, the tunnels the door's proxy opened, and `refusedHosts`, the names it refused by count (at most
   32), so an author sees which hosts the run asked for and its profile lacks. None when the door wrote no `egress`.
 - `mcp`: each tool's `calls` and `errors` by `<server>/<tool>`, the app's as `app/<tool>`. `errors` are the door's own
@@ -776,9 +793,11 @@ door listens only on the run's network. A `command` run without a profile has no
 
 The node writes the door's config, `/in/door.json` (format 1), from the run's `ResolvedLlm`, egress profile and tools:
 `token`, `upstream` (a path in it is kept), `keyFile` (relative, below `/in`; its trailing whitespace trimmed),
-`keyKind` (only `oauthToken`; from 0.39.0), `budget`, `serverTools`, `betas`, `prices` per model, `egress` and `mcp`. A
-bad file, a `keyFile` outside `/in`, a bad URL or a port in use exit 2 before the door listens, with the cause on
-stderr; so does a `--listen` name that does not resolve.
+`keyKind` (only `oauthToken`; from 0.39.0), `budget`, `serverTools`, `betas`, `prices` per model, each with an optional
+`above` (from 0.40.0), written only when the model has a step, `egress` and `mcp`. A bad file, a `keyFile` outside
+`/in`, a bad URL or a port in use exit 2 before the door listens, with the cause on stderr; so does a `--listen` name
+that does not resolve. A step whose `tokens` is 0 or not below `contextTokens`, or with a price lower than the model's
+own, exits 2 too. A door image older than 0.40.0 refuses a file with `above` and exits 2.
 
 A `command` run's door has no LLM part: its `door.json` has only `token` and `egress`, no `upstream`, `keyFile`,
 `keyKind`, `budget`, `prices`, `betas` or `serverTools`; there is no `/in/key`, and the run's `secret` step reads no key
@@ -830,7 +849,9 @@ that is new fails with its name. The door checks the upstream's certificates aga
 
 The door counts each answer to `POST /v1/messages` to its end, whether its client stays or not, by its last `usage`.
 Per model: input, output, 5-minute and 1-hour cache-write and cache-read tokens, and server-tool requests, priced by
-the request's `model`; a cache write the usage does not split is priced at the 1-hour rate. Each counter's cost is
+the request's `model`, at the step's prices when the answer's prompt, its input, cache-write and cache-read tokens
+together, is above the model's `above.tokens` (from 0.40.0); a server-tool request always at the model's own
+`serverToolRequest`; a cache write the usage does not split is priced at the 1-hour rate. Each counter's cost is
 rounded up to whole nano-dollars.
 
 - **Free**: token counting (never refused for the budget either), an upstream the door cannot connect to, an answer
@@ -839,19 +860,21 @@ rounded up to whole nano-dollars.
   `message_start` (so each mid-stream `overloaded_error`, which Claude Code may retry), or an answer still under way 5
   seconds after the door's stop. A cut counts the request's `max_tokens` as output (at most the model's
   `contextTokens`) and the last input counters it saw, or, when none came, the model's `contextTokens` as 1-hour cache
-  writes. With a context of a million tokens and a `max_tokens` of 128,000, at $8 per million 1-hour cache-write tokens
-  and $20 per million output tokens, a cut costs $8 + $2.56 = $10.56; network errors alone can end a small budget.
+  writes; on a model whose context window is above its step, at the step's prices, the worst case. With a context of a
+  million tokens and a `max_tokens` of 128,000, at $8 per million 1-hour cache-write tokens and $20 per million output
+  tokens, a cut costs $8 + $2.56 = $10.56; network errors alone can end a small budget. On `claude-haiku-5-5` of the
+  example, at its step's $1 and $2.50 per million, a cut costs $1 + $0.32 = $1.32.
 - **Places**: at most 8 requests under way at once, token counting included; more wait for a place. Each exchange holds
   its place until its answer is read to its end and counted, so a client that hangs up neither escapes the count nor
   frees a place.
 - **The budget**: when a message request takes its place, the cost so far (every counted answer, and each answer under
-  way at its last input) is compared with the budget. Once it reaches it, the request is refused with `403`
-  `permission_error` "the run's budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true.
-  The budget never cuts an answer under way, so the cost can pass it by the output of each answer in flight: at worst 8
-  cuts' cost ($84.48 at the rates above), more with server tools.
+  way at its last input, at the step's prices when its prompt is above the step) is compared with the budget. Once it
+  reaches it, the request is refused with `403` `permission_error` "the run's budget is spent", which Claude Code does
+  not retry, and `budgetExceeded` turns true. The budget never cuts an answer under way, so the cost can pass it by
+  the output of each answer in flight: at worst 8 cuts' cost ($84.48 at the rates above), more with server tools.
 - **An upper bound**: while the run uses no server tool, the count is not lower than the bill. With server tools it is
   an estimate that can be low: a server-tool loop's `iterations` may run on another model and are priced at the
-  request's.
+  request's. An answer with `iterations` is held against the step by their sum, which can only count high.
 
 The door writes `/out/usage.json`, its `DoorUsage` (format 1), empty before `GET /ready` answers, after each counted
 answer and each refusal, and at its end, each time whole through a temporary file and a rename; the run reads it into

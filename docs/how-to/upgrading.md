@@ -281,6 +281,48 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.40.0
+
+Version 0.40.0 has no migration, and the store schema, the HTTP API and the guarantees do not change. A model's prices
+may step up past a prompt size ([the LLM section](../guide/agents.md#the-llm-section)), a Claude Code run's `usage`
+counts the tokens of the whole run, and a `command` run's door gets no tools. It breaks the agent types' contracts and
+one struct literal of `cicada-sandbox`, below.
+
+**The agent types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 5 to 6, as a resolved
+run's prices can hold `above`, which a node of 0.39 refuses (its `ModelPrices` refuses a field it does not know). The
+run, container and door types' versions rise, and the nodes of 0.40.0 take them over once one has registered; the
+older nodes stop claiming them. Record the contract snapshots of your agent types again with
+`CICADA_UPDATE_CONTRACTS=true`, once for all three. A rollback below 0.40.0 while runs are under way cannot take the
+raised types back, as for any version raise.
+
+**Move the door image before you give a model a step.** Point the catalog's `llm.image` at the door image of 0.40.0
+first: an older door refuses a `door.json` with `above` and exits 2, and the run ends `failed` with the reason `door`
+after the runner's 5-minute wait for its door. A section without a step writes no `above`, and a run saved before reads
+as before, so both run on older door images.
+
+**Check your prices.** A section that followed the old rule, each model's highest tier, still loads and counts high: a
+Haiku run at five times its bill, so a budget stopped it at a fifth of what it allowed. A section that copied the old
+example, which priced Claude Haiku 5.5 at its prices below the step, counted its answers past 100,000 tokens of prompt
+low. Give Claude Haiku 5.5 its own prices and its step, as in the guide's example, and check every model against the
+current price list. A cut answer on a model whose context window is above its step counts at the step's prices, $1.32
+on Claude Haiku 5.5 ([the budget](../guide/agents.md#the-budget)).
+
+**A Claude Code run's `usage` counts the whole run.** The tokens of its `usage` event, of `end.json` and of `RunEnd`
+are now the sum over Claude Code's `modelUsage`, side requests such as WebSearch's included, as its cost already was.
+A run with side requests counts more tokens than before; one without counts the same. The runner in the agent image
+does the counting, so move the agent images to 0.40.0; a run on an older runner, and a run ended before, keeps the
+main loop's counts ([how a run ends](../guide/agents.md#how-a-run-ends)).
+
+**A host policy's tools no longer reach a `command` run.** The run drops the MCP servers and app tools (`Resolved`'s
+`tools` and `app`) that a host's own policy gives a `command` spec, unchecked, and keeps the policy's marks: its door
+serves no tools, and its `secret` step reads no tool's secret. A bad server or app section in such an answer no longer
+refuses the run with `tool.invalid`; a `claudeCode` run still refuses it. A run saved before keeps its saved check
+([MCP servers and the app's tools](../guide/agents.md#mcp-servers-and-the-apps-tools)).
+
+**Rust code of agent runs.** In `cicada-sandbox`, the door's `Price` has the field `above`: add `above: None` to a
+struct literal. `ModelPrices` gains `above` too, but it is `non_exhaustive`, so no code breaks: `ModelPrices::new`
+makes prices without a step, and `.above(PriceStep::new(…))`, in micro-dollars, adds one.
+
 ## Upgrade to 0.39.0
 
 Version 0.39.0 has no migration, and the store schema, the HTTP API and the guarantees do not change. A `command` run
