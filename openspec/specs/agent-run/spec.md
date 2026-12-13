@@ -202,7 +202,8 @@ container from the store's cursor, or elsewhere from the store again until the r
 
 `AgentRuns::transcript_router` SHALL serve `GET /agent-runs/{type}/{key}/transcript` as
 Server-Sent Events: each event with its `seq` as `id`, from `from` or after `Last-Event-ID`, then `end` at the
-transcript's end, or `failed` when the reader or the run's lookup fails.
+transcript's end, or `failed` when the reader or the run's lookup fails. A `failed` event SHALL name only the kind of
+failure, never the error's own text, and the route SHALL log the error with the run's type and address.
 
 #### Scenario: A late viewer
 
@@ -226,13 +227,15 @@ transcript's end, or `failed` when the reader or the run's lookup fails.
 
 #### Scenario: A reader error
 
-- **WHEN** the reader's stream ends with an error
-- **THEN** the client gets `failed` with its message, and the response ends
+- **WHEN** the reader's stream ends with an error of the output store whose text names the store's bucket
+- **THEN** the client gets `failed` with `{"message": "the output store failed; see the node's log"}`, the response
+  ends, and the node's log holds the error's text with the run's type and address
 
 #### Scenario: The lookup fails
 
 - **WHEN** the store answers `Unavailable` while the route looks up the run
-- **THEN** the answer is 200 with one `failed` event, and the response ends
+- **THEN** the answer is 200 with one `failed` event, `{"message": "the actors' store failed; see the node's log"}`,
+  the response ends, and the node's log holds the error with the run's address
 
 #### Scenario: Bad numbers
 
@@ -612,7 +615,9 @@ catalog's rules.
 The ready-made tool provider SHALL send each call of a tool to the actor the host's closure names, with a reply route
 to an inbox actor of the call's own, SHALL answer the first reply as the tool's result or error, and SHALL answer a
 tool error when no reply comes within the tool's limit; an inbox SHALL keep its first reply, ignore later ones, and
-stop itself after the limit and ten minutes.
+stop itself after the limit and ten minutes. The provider SHALL create a call's inbox and send it its expiry so that a
+dropped request cannot leave the one without the other, and SHALL say in the tool error when the limit passed while it
+could not read the inbox.
 
 #### Scenario: A reply
 
@@ -647,3 +652,15 @@ stop itself after the limit and ten minutes.
 
 - **WHEN** the delayed `expire` send to a new inbox fails
 - **THEN** the inbox is deleted, the cause is logged, and the agent gets a tool error
+
+#### Scenario: A request dropped while its inbox is made
+
+- **WHEN** the request of a call is dropped after its inbox is created and before its expiry is sent (the door's
+  connection closes)
+- **THEN** the inbox still gets its expiry and stops itself after the limit and ten minutes
+
+#### Scenario: An inbox that cannot be read
+
+- **WHEN** the limit passes while the last read of the call's inbox failed, or its state could not be decoded
+- **THEN** the agent gets a tool error saying the call's inbox could not be read and pointing to the node's log, not
+  that no answer came

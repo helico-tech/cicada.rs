@@ -15,7 +15,8 @@ with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with netw
 
 ## Order
 
-After `run-record-not-started`. Before `sandbox-real-run`.
+After `sandbox-real-run`, at the end of the line: it waits for a host to ask for a `command` run with egress or
+tools (split from `sandbox-egress-run` for that), and must not hold up the changes after it.
 
 ## Impact
 

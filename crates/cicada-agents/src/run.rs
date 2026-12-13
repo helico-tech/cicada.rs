@@ -374,7 +374,13 @@ impl<R: Runs> AgentRuns<R> {
     ///   `end` at once.
     /// - The reader's error (the stream's last item) is `event: failed` with `{"message": …}`, and the response ends,
     ///   so `EventSource` connects again from its last `id`. A failed lookup of the run in the actors' store is a
-    ///   `200` with that one event.
+    ///   `200` with that one event. The message names only the kind of failure, never the error's own text, which can
+    ///   name a store's bucket or database: `the output store failed`, `the container runtime failed`, `the follow of
+    ///   the container's log failed`, `the actors' store failed` or `the run could not be read`, each followed by
+    ///   `; see the node's log`. The messages are for people and may change: a page does not match on them. The route
+    ///   logs the error itself with the run type and the run's address, once per `failed` event: at `warn` when the
+    ///   actors' store is unavailable, at `error` otherwise. [`transcript`](Self::transcript) still gives the
+    ///   [`TranscriptError`](crate::TranscriptError) with its text.
     /// - A key that does not decode (`%FF`), one the run type refuses (`.`) and an absent run are `404` with the
     ///   problem type `not-found`; a `from` or a `Last-Event-ID` that is not a whole number is `400` `bad-request`.
     ///   Both bodies are a [`Problem`](cicada::api::Problem) as `application/problem+json`. The key is decoded once,

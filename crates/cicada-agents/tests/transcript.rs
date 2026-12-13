@@ -3,10 +3,12 @@
 //! waits; the follow on the run's node, its ends and its cap; and the errors.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use cicada::ActorRef;
 use cicada::runtime::ActorSystem;
 use cicada_actors::{
     FlowMsg, FlowRun, Permits, PermitsActor, PermitsState, Placement, PlacementActor, PlacementMsg, PlacementState,
@@ -28,6 +30,8 @@ use tower::ServiceExt;
 
 const MIB: u64 = 1024 * 1024;
 const PREFIX: &str = "agent-";
+/// The store's own text in its errors, which a `failed` event must not carry.
+const BUCKET: &str = "bucket s3://transcripts-secret";
 
 struct TestRuns;
 
@@ -88,7 +92,7 @@ impl Flaky {
 
     fn failure(&self) -> Result<(), OutputError> {
         match self.failures.lock().unwrap().pop_front() {
-            Some(kind) => Err(OutputError::new(kind, "the store failed")),
+            Some(kind) => Err(OutputError::new(kind, format!("the store failed: {BUCKET}"))),
             None => Ok(()),
         }
     }
@@ -780,8 +784,15 @@ async fn the_route_ends_with_failed_on_a_reader_error() {
     node.finish(&name, Some(&[event(1, "thought")])).await;
     node.store.fail(OutputErrorKind::Other, 1);
     let router = node.runs.transcript_router(node.test.system());
+    let (log, _guard) = logging();
     let got = read_body(get(&router, &path("r1"), None).await).await;
-    assert_eq!(got, [named("failed", r#"{"message":"the output store: error: the store failed"}"#)]);
+    assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
+    assert!(!got[0].data.as_deref().unwrap().contains("transcripts-secret"), "{got:?}");
+    let line = log.route_line();
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(BUCKET), "{line}");
+    assert!(line.contains(r#"runs="test.agent-run""#), "{line}");
+    assert!(line.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{line}");
 }
 
 /// Scenario: A client that goes away. Its reader is dropped, and the viewer past the cap takes its follow place.
@@ -825,13 +836,14 @@ async fn the_route_answers_a_failed_lookup_with_one_failed_event() {
     node.start("r1", "node-agent").await;
     let router = node.runs.transcript_router(node.test.system());
     node.test.store().close().await;
+    let (log, _guard) = logging();
     let response = get(&router, &path("r1"), None).await;
     assert_eq!(response.status(), 200);
     let got = read_body(response).await;
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].event.as_deref(), Some("failed"));
-    let data: Value = serde_json::from_str(got[0].data.as_deref().unwrap()).unwrap();
-    assert!(data["message"].as_str().unwrap().starts_with("the actors' store"), "{data}");
+    assert_eq!(got, [named("failed", r#"{"message":"the actors' store failed; see the node's log"}"#)]);
+    let line = log.route_line();
+    assert!(line.contains(" WARN ") && line.contains("Store is closed"), "{line}");
+    assert!(line.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{line}");
 }
 
 /// Scenario: Bad numbers. A `from` or `Last-Event-ID` that is not a whole number is a `400`.
@@ -871,4 +883,41 @@ async fn the_route_finds_a_run_by_its_key_encoded_once() {
     assert_eq!(got, [sse_event(1, event(1, "thought")), named("end", "{}")]);
     let twice = path("team%252Fr1");
     assert_problem(get(&router, &twice, None).await, 404, "not-found", &twice).await;
+}
+
+/// What the subscriber wrote.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The route's one log line, found by its message: the runtime's own lines can carry the same error text.
+    fn route_line(&self) -> String {
+        let text = self.text();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("a run's transcript failed")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        lines[0].to_owned()
+    }
+}
+
+/// The log of this thread, which the route's stream runs on in a current-thread test.
+fn logging() -> (Log, tracing::subscriber::DefaultGuard) {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    (log, tracing::subscriber::set_default(subscriber))
 }

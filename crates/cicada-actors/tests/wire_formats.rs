@@ -3,6 +3,7 @@
 //! helpers and the actors write: both the registered schemas and the decoders take it (ADR 0026). And the wire format
 //! of a flow (ADR 0031, ADR 0044): a test flow's contract, whose type name its host chooses, pinned in `tests/contracts`,
 //! with the step, sleep, send and wait entries of its journals, its replies, its four statuses and its three messages.
+//! And the row of the list of flow runs, `cicada.flow-runs`, pinned with its version in `tests/contracts`.
 
 mod common;
 
@@ -11,14 +12,15 @@ use std::path::{Path, PathBuf};
 use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
+use cicada::projection::Projection;
 use cicada::{Failed, FailureCause, StopCause, Stopped, WatchTarget};
 use cicada_actors::Job as GraphJob;
 use cicada_actors::{
     Batcher, BatcherActor, BatcherMsg, BatcherState, Child, DeadLetters, DeadLettersActor, DeadLettersMsg,
     DeadLettersState, Debouncer, DebouncerActor, DebouncerMsg, DebouncerState, Event, EventActor, EventMsg, EventState,
-    Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, HeartbeatStatus, HeartbeatWatch, HeartbeatWatchActor,
-    HeartbeatWatchMsg, HeartbeatWatchState, JobCancel, JobGraph, JobGraphActor, JobGraphEnd, JobGraphMsg,
-    JobGraphState, JobOutcome, JobStart, JournalEntry, NodeDown, NodeDownMonitor, NodeDownMonitorActor,
+    Flow, FlowActor, FlowMsg, FlowRun, FlowRunRow, FlowRuns, FlowState, FlowStatus, HeartbeatStatus, HeartbeatWatch,
+    HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, JobCancel, JobGraph, JobGraphActor, JobGraphEnd,
+    JobGraphMsg, JobGraphState, JobOutcome, JobStart, JournalEntry, NodeDown, NodeDownMonitor, NodeDownMonitorActor,
     NodeDownMonitorMsg, NodeDownMonitorState, NodeReadError, NodeSnapshot, NodeSnapshotSource, PermitNotice,
     PermitNoticeKind, Permits, PermitsActor, PermitsMsg, PermitsState, Placement, PlacementActor, PlacementAnswer,
     PlacementAnswerKind, PlacementMsg, PlacementNotice, PlacementNoticeKind, PlacementRefusal, PlacementState,
@@ -2318,4 +2320,95 @@ async fn the_reply_a_target_sends_is_a_flow_message() {
     assert_eq!(sent[0].message_type, "Reply");
     assert_eq!(sent[0].payload, json!({"request": "m1", "value": {"artifact": "a3"}}));
     assert_message_sample::<FlowMsg>(&json!({"type": "Reply", "request": "m1", "value": sent[0].payload["value"]}));
+}
+
+/// The snapshot of the row of `cicada.flow-runs`: its name, its version and its JSON Schema, pretty and with sorted keys.
+fn row_snapshot_text(version: u32, schema: &Value) -> String {
+    let snapshot = json!({"name": FlowRuns::NAME, "version": version, "row": schema});
+    serde_json::to_string_pretty(&sorted(&snapshot)).unwrap() + "\n"
+}
+
+/// `value` without its descriptions, the doc comments of a schema.
+fn without_descriptions(value: &Value) -> Value {
+    match value {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, _)| k.as_str() != "description")
+                .map(|(k, v)| (k.clone(), without_descriptions(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(without_descriptions).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Compares the row's snapshot in `file` with `schema` at `version`. With `update`, a snapshot that differs, or is
+/// missing, is written instead, except a row that changed more than its descriptions at the recorded version: that
+/// fails also with `update`, as a changed row needs a raise of `FlowRuns::VERSION`, and leaves the file as it was.
+fn check_row_snapshot(file: &Path, version: u32, schema: &Value, update: bool) -> Result<(), String> {
+    let current = row_snapshot_text(version, schema);
+    let recorded = std::fs::read_to_string(file).ok();
+    if recorded.as_deref() == Some(current.as_str()) {
+        return Ok(());
+    }
+    let old = recorded.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok());
+    if let Some(old) = old.filter(|old| old["version"] == json!(version))
+        && without_descriptions(&old["row"]) != without_descriptions(schema)
+    {
+        return Err(format!(
+            "The row of {} changed at version {version} ({}): raise FlowRuns::VERSION, then rewrite the snapshot with \
+             {UPDATE_CONTRACTS_ENV}=true",
+            FlowRuns::NAME,
+            file.display()
+        ));
+    }
+    if update {
+        return std::fs::write(file, &current).map_err(|e| format!("Cannot write {}: {e}", file.display()));
+    }
+    Err(format!(
+        "The row of {} differs from its snapshot ({}). If the change is meant, rewrite it with {UPDATE_CONTRACTS_ENV}=true \
+         and commit it.",
+        FlowRuns::NAME,
+        file.display()
+    ))
+}
+
+/// The row of `FlowRuns` is pinned with its version in `tests/contracts`, so a change of the row without a raise of
+/// `VERSION` fails a test.
+#[test]
+fn the_row_of_the_flow_runs_matches_its_snapshot_at_its_version() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts/cicada.flow-runs.json");
+    let update = std::env::var(UPDATE_CONTRACTS_ENV).is_ok_and(|v| v == "true");
+    let schema = cicada::schema::root_schema::<FlowRunRow>();
+    if let Err(e) = check_row_snapshot(&file, FlowRuns::VERSION, &schema, update) {
+        panic!("{e}");
+    }
+    let text = schema.to_string();
+    for word in ["type", "status", "failure", "startedAt", "endedAt", "waiting", "parent", "labels", "cancelling"] {
+        assert!(text.contains(&format!("\"{word}\"")), "{word} in {text}");
+    }
+}
+
+#[test]
+fn a_changed_row_needs_a_new_version_and_a_reworded_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cicada.flow-runs.json");
+    let schema = cicada::schema::root_schema::<FlowRunRow>();
+    check_row_snapshot(&file, 1, &schema, true).unwrap();
+    check_row_snapshot(&file, 1, &schema, false).unwrap();
+
+    let mut changed = schema.clone();
+    changed["properties"]["waiting"] = json!({"type": "integer"});
+    let error = check_row_snapshot(&file, 1, &changed, true).unwrap_err();
+    assert!(error.contains("raise FlowRuns::VERSION"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), row_snapshot_text(1, &schema), "left as it was");
+    let error = check_row_snapshot(&file, 2, &changed, false).unwrap_err();
+    assert!(error.contains("CICADA_UPDATE_CONTRACTS=true"), "{error}");
+    check_row_snapshot(&file, 2, &changed, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), row_snapshot_text(2, &changed));
+
+    let mut reworded = changed.clone();
+    reworded["properties"]["waiting"]["description"] = json!("Another text.");
+    assert!(check_row_snapshot(&file, 2, &reworded, false).is_err());
+    check_row_snapshot(&file, 2, &reworded, true).unwrap();
 }

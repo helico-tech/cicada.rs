@@ -135,16 +135,22 @@ struct ActorTool {
 ///
 /// **A call.** The tool's closure gets the [`ToolCall`] and a [`ReplyRoute<ToolReply>`] to the call's own
 /// [`ToolInbox`], and gives the target, any [`ActorRef`], with its message; or a [`ToolError`], which the agent gets as
-/// it is, and nothing is sent. `ActorTools` then creates the inbox, sends it `expire` delayed by the tool's limit and
-/// ten minutes, and sends the target its message. It reads the inbox every 200 ms: a [`ToolReply::Result`] is the
-/// tool's value, a [`ToolReply::Error`] a tool error with its text, and no reply within the limit a tool error saying
-/// so. A create or a send that fails is a tool error naming what failed; the cause is in the node's log, never in the
-/// answer.
+/// it is, and nothing is sent. `ActorTools` then creates the inbox and sends it `expire` delayed by the tool's limit and
+/// ten minutes, the two on a task of their own, so that a request dropped in between (the door's connection closes)
+/// still leaves the inbox its expiry; then it sends the target its message. It reads the inbox every 200 ms: a
+/// [`ToolReply::Result`] is the tool's value, a [`ToolReply::Error`] a tool error with its text, and no reply within
+/// the limit the tool error `no answer came within 30 seconds`, for a limit of 30 seconds; when the last read before
+/// the limit failed, or found a state it could not decode, the error says so instead: `the tool lookup could not read
+/// its call's inbox; see the node's log`, where the first failed read is logged. A create or a send that
+/// fails is a tool error naming what failed (`the tool lookup could not create its inbox; see the node's log`), as is
+/// a setup task that panicked; the cause is in the node's log, never in the answer.
 ///
 /// **The inbox's life.** The inbox keeps the first reply and ignores later ones, and stops itself at its expiry; a
 /// reply after that is a send to an absent actor, which fails the replying turn and everything it did. A target that
 /// may reply later than the limit and ten minutes, or whose work must stand when the reply fails, commits its work and
-/// replies from a turn of its own: a message to itself, whose turn sends only the reply.
+/// replies from a turn of its own: a message to itself, whose turn sends only the reply. A dropped request sends
+/// nothing more and stops reading, and its inbox ends at its expiry; but a node that stops or crashes between the
+/// inbox's create and its `expire` leaves the inbox for good.
 ///
 /// **A call may arrive twice.** An agent whose call ran past its limit may ask again: that is a second message with a
 /// second inbox. Keep the target's effect safe to repeat, for example by a key the input carries; the call's `run`
@@ -240,18 +246,19 @@ impl ActorTools {
         Ok(self)
     }
 
-    /// Waits for the first reply in `inbox` until `tool`'s limit.
+    /// Waits for the first reply in `inbox` until `tool`'s limit. At the limit, a call whose last read failed says it
+    /// could not read the inbox, not that no answer came.
     async fn wait(&self, tool: &ActorTool, call: &ToolCall, inbox: &ActorAddress) -> Result<Value, ToolError> {
         let deadline = tokio::time::Instant::now() + tool.limit;
         let mut logged = false;
         loop {
-            match self.system.get_actor(inbox).await {
+            let read = match self.system.get_actor(inbox).await {
                 Ok(Some(snapshot)) => match serde_json::from_value::<ToolInboxState>(snapshot.state) {
                     Ok(ToolInboxState { reply: Some(ToolReply::Result { value }) }) => return Ok(value),
                     Ok(ToolInboxState { reply: Some(ToolReply::Error { message }) }) => {
                         return Err(ToolError::new(message));
                     }
-                    Ok(ToolInboxState { reply: None }) => {}
+                    Ok(ToolInboxState { reply: None }) => true,
                     Err(why) => log_read(&mut logged, call, inbox, &why.to_string()),
                 },
                 Ok(None) => {
@@ -260,10 +267,14 @@ impl ActorTools {
                     return Err(ToolError::new(format!("the tool {tool} lost its call's inbox; see the node's log")));
                 }
                 Err(why) => log_read(&mut logged, call, inbox, &why.to_string()),
-            }
+            };
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                return Err(ToolError::new(format!("no answer came within {}", seconds(tool.limit))));
+                return Err(ToolError::new(if read {
+                    format!("no answer came within {}", seconds(tool.limit))
+                } else {
+                    format!("the tool {} could not read its call's inbox; see the node's log", call.tool)
+                }));
             }
             tokio::time::sleep(POLL.min(deadline - now)).await;
         }
@@ -284,23 +295,12 @@ impl ToolProvider for ActorTools {
         let inbox_address = inbox.address().map_err(|why| failed(&call, "name its inbox", &why.to_string()))?;
         let (target, message) = (tool.build)(&call, ReplyRoute::actor(inbox_address.clone()))?
             .map_err(|why| failed(&call, "make its message", &why))?;
-        match self.system.create(&inbox, &ToolInboxState::default()).await {
-            Ok(CreateActorResult::Created) => {}
-            Ok(refused) => return Err(failed(&call, "create its inbox", &format!("{refused:?}"))),
+        // On a task of its own, so that a dropped request cannot leave the inbox without its expiry.
+        let delay = tool.limit + INBOX_GRACE;
+        let setup = tokio::spawn(set_up(self.system.clone(), call.clone(), inbox, inbox_address.clone(), delay));
+        match setup.await {
+            Ok(set) => set?,
             Err(why) => return Err(failed(&call, "create its inbox", &why.to_string())),
-        }
-        let expire = SendOptions::new().delay(tool.limit + INBOX_GRACE);
-        if let Some(cause) = refusal(self.system.send_with(&inbox, ToolInboxMsg::Expire, expire).await) {
-            let deleted = self.system.delete_actor(&inbox_address).await;
-            tracing::error!(
-                tool = %call.tool,
-                run = %call.run,
-                inbox = %inbox_address,
-                %cause,
-                deleted = ?deleted,
-                "a tool call's inbox could not get its expiry, so the call deletes it"
-            );
-            return Err(ToolError::new(format!("the tool {} could not start its call; see the node's log", call.tool)));
         }
         let sent = self.system.send_message(&target, &message.message_type, message.payload, SendOptions::new()).await;
         if let Some(cause) = refusal(sent) {
@@ -310,18 +310,50 @@ impl ToolProvider for ActorTools {
     }
 }
 
+/// Creates the call's `inbox`, sends it `expire` after `delay`, and deletes it when that send is refused. `call` runs
+/// it on a task of its own, so that a dropped request does not stop it between the create and the send.
+async fn set_up(
+    system: ActorSystem,
+    call: ToolCall,
+    inbox: ToolInbox,
+    address: ActorAddress,
+    delay: Duration,
+) -> Result<(), ToolError> {
+    match system.create(&inbox, &ToolInboxState::default()).await {
+        Ok(CreateActorResult::Created) => {}
+        Ok(refused) => return Err(failed(&call, "create its inbox", &format!("{refused:?}"))),
+        Err(why) => return Err(failed(&call, "create its inbox", &why.to_string())),
+    }
+    let expire = SendOptions::new().delay(delay);
+    if let Some(cause) = refusal(system.send_with(&inbox, ToolInboxMsg::Expire, expire).await) {
+        let deleted = system.delete_actor(&address).await;
+        tracing::error!(
+            tool = %call.tool,
+            run = %call.run,
+            inbox = %address,
+            %cause,
+            deleted = ?deleted,
+            "a tool call's inbox could not get its expiry, so the call deletes it"
+        );
+        return Err(ToolError::new(format!("the tool {} could not start its call; see the node's log", call.tool)));
+    }
+    Ok(())
+}
+
 /// Logs why the call could not `step`, and answers a tool error that names the step only.
 fn failed(call: &ToolCall, step: &str, cause: &str) -> ToolError {
     tracing::error!(tool = %call.tool, run = %call.run, %cause, "a tool call could not {step}");
     ToolError::new(format!("the tool {} could not {step}; see the node's log", call.tool))
 }
 
-/// Logs a failed read of `inbox`, the first per call; the wait goes on until the limit.
-fn log_read(logged: &mut bool, call: &ToolCall, inbox: &ActorAddress, cause: &str) {
+/// Logs a failed read of `inbox`, the first per call, and answers `false`, a read that failed; the wait goes on until
+/// the limit.
+fn log_read(logged: &mut bool, call: &ToolCall, inbox: &ActorAddress, cause: &str) -> bool {
     if !std::mem::replace(logged, true) {
         let (tool, run) = (&call.tool, &call.run);
         tracing::warn!(%tool, %run, %inbox, %cause, "a tool call could not read its inbox; it reads on to its limit");
     }
+    false
 }
 
 /// Why a send was not accepted, or `None` when it was.

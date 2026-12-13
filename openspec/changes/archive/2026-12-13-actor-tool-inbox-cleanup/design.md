@@ -39,6 +39,9 @@ entry is amended where it quotes the timeout text; no `Fixed` entry (note 3). Th
 `ActorTools` names the new text and the crash gap. Handoff: the new error text joins the list of errors in
 `sandbox-actor-tool`'s handoff for the agents guide's `ActorTools` section, not yet written (note 4).
 
+Changelog, decided in the loop: 0.37.0 was released before this change was built, so its `Added` entry could not be
+amended; a `Fixed` section of 0.37.1 took its place.
+
 ## Design review
 
 Round 1 (`actor-tool-inbox-cleanup.design.1`, ready for tasks): notes taken: the drop test checks the new code only,

@@ -1,0 +1,101 @@
+{
+  "name": "cicada.flow-runs",
+  "row": {
+    "$defs": {
+      "FlowRunStatus": {
+        "description": "The status of a run in a [`FlowRunRow`], as [`FlowStatus`] names it.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Its main code runs.",
+            "type": "string"
+          },
+          {
+            "const": "cancelling",
+            "description": "Its cleanup runs, after a `Cancel` or a failure of its main code.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "It returned its output.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "It was cancelled and its cleanup succeeded.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "It failed for good; its `failure` says why.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A row of [`FlowRuns`]: one run. On the wire, `{\"type\":\"review\",\"status\":\"failed\",\"failure\":\"the check failed\",\n\"startedAt\":\"2026-12-12T10:00:00Z\",\"endedAt\":\"2026-12-12T10:05:00Z\",\"waiting\":null,\"parent\":null,\"labels\":{}}`.",
+    "properties": {
+      "endedAt": {
+        "description": "When the run ended, [`FlowState::ended_at`]: null while it runs or cleans up, and for a run that ended before\n0.37.0.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "failure": {
+        "description": "Why the run failed, or why the main code of a cancelling run failed: [`FlowState::failure`], at most 1000\ncharacters; null on every other run.",
+        "maxLength": 1000,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "labels": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "The run's labels.",
+        "type": "object"
+      },
+      "parent": {
+        "description": "The actor whose turn created the run as a child; null for an independent run.",
+        "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "startedAt": {
+        "description": "Store time of the run's creation.",
+        "format": "date-time",
+        "type": "string"
+      },
+      "status": {
+        "$ref": "#/$defs/FlowRunStatus",
+        "description": "The run's status."
+      },
+      "type": {
+        "description": "The flow's type name, [`Flow::TYPE`].",
+        "type": "string"
+      },
+      "waiting": {
+        "description": "The id of the wait the run is parked in or waits out, [`FlowState::open_wait`]; null otherwise, a sleep\nincluded.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "type",
+      "status",
+      "startedAt"
+    ],
+    "title": "FlowRunRow",
+    "type": "object"
+  },
+  "version": 1
+}

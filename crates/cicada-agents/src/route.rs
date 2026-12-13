@@ -13,9 +13,10 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use cicada::ActorRef;
 use cicada::api::{Problem, problem_types};
 use cicada::runtime::ActorSystem;
+use cicada::store::StoreError;
+use cicada::{ActorAddress, ActorRef, OpError};
 use cicada_actors::FlowRun;
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
@@ -72,11 +73,11 @@ async fn transcript<R: Runs>(
             return problem(&instance, StatusCode::BAD_REQUEST, problem_types::BAD_REQUEST, "Bad request", detail);
         }
     };
-    match transcript::read::<R>(route.readers.clone(), &route.system, address, from).await {
-        Ok(Some(lines)) => event_stream(events(lines)),
+    match transcript::read::<R>(route.readers.clone(), &route.system, address.clone(), from).await {
+        Ok(Some(lines)) => event_stream(events::<R>(address, lines)),
         Ok(None) => not_found(&instance, &format!("No run {} of {}", key, R::TYPE)),
         // The lookup failed: a `200` that ends at once, so `EventSource` connects again rather than give up.
-        Err(error) => event_stream(futures::stream::once(async move { failed(&error) })),
+        Err(error) => event_stream(futures::stream::once(async move { failed::<R>(&address, &error) })),
     }
 }
 
@@ -95,13 +96,13 @@ fn from_seq(uri: &Uri, headers: &HeaderMap) -> Result<u64, &'static str> {
 }
 
 /// The events of `lines`: each line as an `event` with its `seq` as `id`, then `end` at its end, or `failed` for its
-/// error; the transcript is dropped with the last one.
-fn events(lines: Transcript) -> impl Stream<Item = Result<Event, Infallible>> + Send {
-    futures::stream::unfold(Some(lines), |lines| async move {
-        let mut lines = lines?;
+/// error, logged with the run's `address`; the transcript is dropped with the last one.
+fn events<R: Runs>(address: ActorAddress, lines: Transcript) -> impl Stream<Item = Result<Event, Infallible>> + Send {
+    futures::stream::unfold(Some((address, lines)), |state| async move {
+        let (address, mut lines) = state?;
         match lines.next().await {
-            Some(Ok(line)) => Some((event(&line), Some(lines))),
-            Some(Err(error)) => Some((failed(&error), None)),
+            Some(Ok(line)) => Some((event(&line), Some((address, lines)))),
+            Some(Err(error)) => Some((failed::<R>(&address, &error), None)),
             None => Some((Ok(Event::default().event("end").data("{}")), None)),
         }
     })
@@ -112,10 +113,32 @@ fn event(line: &TranscriptLine) -> Result<Event, Infallible> {
     Ok(Event::default().id(line.seq.to_string()).event("event").data(&line.line))
 }
 
-/// The `failed` event of `error`: not `error`, which `EventSource` fires itself.
-fn failed(error: &TranscriptError) -> Result<Event, Infallible> {
-    let data = serde_json::json!({"message": error.to_string()});
+/// The `failed` event of `error` (not `error`, which `EventSource` fires itself): only the kind of failure, as the
+/// error's text can name a store's bucket or database; the error itself goes to the log, with the run at `address`.
+fn failed<R: Runs>(address: &ActorAddress, error: &TranscriptError) -> Result<Event, Infallible> {
+    if matches!(error, TranscriptError::Actors(OpError::Store(StoreError::Unavailable(_)))) {
+        tracing::warn!(
+            runs = R::TYPE,
+            run = %address,
+            %error,
+            "a run's transcript failed: the actors' store is unavailable"
+        );
+    } else {
+        tracing::error!(runs = R::TYPE, run = %address, %error, "a run's transcript failed");
+    }
+    let data = serde_json::json!({"message": format!("{}; see the node's log", kind(error))});
     Ok(Event::default().event("failed").data(data.to_string()))
+}
+
+/// The kind of `error`, for a person reading the page.
+fn kind(error: &TranscriptError) -> &'static str {
+    match error {
+        TranscriptError::Outputs(_) => "the output store failed",
+        TranscriptError::Runtime(_) => "the container runtime failed",
+        TranscriptError::Follow(_) => "the follow of the container's log failed",
+        TranscriptError::Actors(_) => "the actors' store failed",
+        TranscriptError::Run(_) => "the run could not be read",
+    }
 }
 
 /// The `200 text/event-stream` response of `events`, with keep-alive comments and the proxy hint, as `GET /changes`.

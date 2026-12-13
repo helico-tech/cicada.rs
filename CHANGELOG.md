@@ -7,6 +7,55 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.37.1 — unreleased
+
+A host of flows can list their runs without code of its own: the ready-made projection `cicada.flow-runs` holds one
+row per run of the flow types the host names, with its status, failure, start, end and open wait, so a run that failed
+for good, which tells no watcher and leaves no dead letter, is one read away. A call of an `ActorTools` tool whose
+request is dropped no longer leaves its inbox without an end, and a call that could not read its inbox says so instead
+of saying that no answer came. The `failed` event of a run's transcript over HTTP names only the kind of failure, never
+a store's own error text, and the node logs the error.
+
+### Added
+
+- `cicada-actors`: `FlowRuns`, the projection `cicada.flow-runs` (ADR 0102), declared with `App::project` or
+  `ActorSystemBuilder::project` and built with `FlowRuns::of::<ReviewFlow>().flow::<RunFlow>()`, each source named
+  by the flow's `Flow::TYPE`: the first flow is given at construction, so a list without one cannot be built, and a
+  flow added twice counts once. One row per run, key `run`, ordered by the run's
+  creation time in milliseconds, so a descending read is newest first. The row, `FlowRunRow` with `FlowRunStatus`,
+  holds `type`, `status` (`running`, `cancelling`, `done`, `cancelled`, `failed`), `failure` (at most 1000 characters),
+  `startedAt`, `endedAt` (`FlowState::ended_at`, null for a run that ended before 0.37.0), `waiting` (the id of
+  `FlowState::open_wait`, null in a sleep), `parent` and `labels`; a read filters on `type` and `status`, as in
+  `cicada get rows cicada.flow-runs --filter status=failed`. Its `VERSION` is Cicada's, 1; the row's schema is pinned
+  with it in `crates/cicada-actors/tests/contracts/cicada.flow-runs.json`, so a changed row without a raise fails a
+  test. A node with a second `FlowRuns` refuses to start. A state that is not a flow run's is
+  that actor's error. A flow type no longer added keeps its rows until the projection is removed with
+  `cicada delete projection cicada.flow-runs`. Covered by `crates/cicada-actors/tests/flow_runs.rs` and
+  `the_row_of_the_flow_runs_matches_its_snapshot_at_its_version` in `crates/cicada-actors/tests/wire_formats.rs`.
+- `cicada-examples`: example 23, `examples/src/flow_runs.rs`: a build flow whose run that does not compile fails for
+  good and is read from `cicada.flow-runs`, newest first with its failure and end (`examples/tests/flow_runs.rs`).
+
+### Fixed
+
+- `cicada-agents`: `ActorTools` created a call's inbox and then sent it `expire`; a request dropped between the two
+  (the door's connection closes) left the inbox for good. The two now run on a task of their own that the call waits
+  for, so a dropped request still gives the inbox its expiry, and sends the target nothing more. A node that stops or
+  crashes between the two still leaves the inbox, as the rustdoc of `ActorTools` says. A setup task that panics
+  answers `the tool <tool> could not create its inbox; see the node's log`. Covered by
+  `a_call_dropped_after_one_poll_leaves_no_inbox_after_its_expiry`.
+- `cicada-agents`: an `ActorTools` call whose reads of its inbox failed, or found a state it could not decode,
+  answered `no answer came within N seconds` at its limit, as if the target had not answered. When the last read
+  before the limit failed, the tool error is now `the tool <tool> could not read its call's inbox; see the node's
+  log`, where the first failed read is logged; a target that did not answer keeps the old text. Covered by
+  `an_inbox_that_cannot_be_read_says_so_at_the_limit`.
+- `cicada-agents`: the `failed` event of the transcript route (`AgentRuns::transcript_router`) carried the
+  `TranscriptError`'s own text, which can name an output store's bucket, a database's error or a Docker message, and
+  nothing logged it. Its `message` now names only the kind of failure, such as `the output store failed; see the
+  node's log`, and the route logs the error with the run type and the run's address: at `warn` when the actors' store
+  is unavailable, at `error` otherwise. The event's shape stays `{"message": …}`; `AgentRuns::transcript` still gives
+  the full error. Covered by `the_route_ends_with_failed_on_a_reader_error` and
+  `the_route_answers_a_failed_lookup_with_one_failed_event`.
+
 ## 0.37.0 — 2026-12-13
 
 Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
