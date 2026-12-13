@@ -189,7 +189,7 @@
             "description": "The run's LLM section: the door's image, the upstream, the key's secret, the egress network, the prices, the\nbetas, the budget and the door's limits."
           },
           "mcp": {
-            "description": "The run's MCP servers, each with the tools the run may call ([`Resolved::tools`](crate::Resolved::tools)), which\nthe door serves at its `/mcp`; none by default, and for a request saved before 0.37.0.",
+            "description": "The run's MCP servers, each with the tools the run may call ([`Resolved::tools`](crate::Resolved::tools)), and\nthe app's tools ([`Resolved::app`](crate::Resolved::app)) last as the server `app` at the run's own route, which\nthe door serves at its `/mcp`; none by default, and for a request saved before 0.37.0.",
             "items": {
               "$ref": "#/$defs/ResolvedServer"
             },

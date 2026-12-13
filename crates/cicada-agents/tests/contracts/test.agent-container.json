@@ -457,7 +457,7 @@
         "type": "object"
       },
       "Marks": {
-        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by\nvalue bring none: they are the author's own.",
+        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by\nvalue bring none: they are the author's own. The run that reads a stored input gains the part `input <name>` for\neach of the `private` and `untrusted` marks the record of the run that made the file holds, never for `exit`.",
         "properties": {
           "exit": {
             "description": "The parts that are a way out.",
@@ -743,6 +743,17 @@
       "Resolved": {
         "description": "A spec resolved by the policy: what the run needs, and nothing an author typed in a path. The spec stays the\nsource of the prompt, the files and the output schema.",
         "properties": {
+          "app": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedServer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,\nwith the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks\nit again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,\nand the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none."
+          },
           "checkout": {
             "anyOf": [
               {
@@ -786,7 +797,7 @@
           },
           "marks": {
             "$ref": "#/$defs/Marks",
-            "description": "The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets\nnone, and in a run checked before 0.37.0."
+            "description": "The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets\nnone, and in a run checked before 0.37.0. In the run's saved check, with the parts its stored inputs brought."
           },
           "mounts": {
             "default": [],

@@ -1,5 +1,6 @@
 //! A run's tools from MCP servers (ADR 0097, parts 1, 2 and 7): the catalog's servers ([`McpServerConfig`]), each
-//! with its tools and their marks ([`McpToolConfig`]), and what a run gets of them ([`ResolvedServer`]).
+//! with its tools and their marks ([`McpToolConfig`]), the app's own tools ([`AppToolsConfig`]), and what a run gets
+//! of them ([`ResolvedServer`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +13,7 @@ use crate::secret::check_secret_name;
 use crate::spec::quoted;
 
 /// The server name kept for the app's own tools.
-const APP: &str = "app";
+pub(crate) const APP: &str = "app";
 /// The most characters of a server's name.
 const MAX_SERVER_CHARS: usize = 32;
 /// The most characters of a tool's name, as the server lists it, and of the name Claude Code gives it.
@@ -87,6 +88,53 @@ impl McpToolConfig {
     }
 }
 
+/// The app's own tools in a [`CatalogConfig`](crate::CatalogConfig), its section `app`: the URL of the node's tool
+/// route ([`AgentRuns::tools_router`](crate::AgentRuns::tools_router)), the route's secret, and the tools a run may ask
+/// for as `app/<tool>`, with their marks. A run's door reaches the route as the MCP server `app`, at
+/// `<url>/agent-runs/<type>/<key>/mcp`, the run's own path; the agent never sees the URL or the secret.
+///
+/// ```
+/// use cicada_agents::{CatalogConfig, Mark};
+///
+/// let config: CatalogConfig = toml::from_str(r#"
+///     [limits]
+///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+///     [app]
+///     url = "http://factory-node:8080"
+///     secret = "app-tools"
+///     [app.tools]
+///     lookup = { marks = ["private"] }
+/// "#)?;
+/// let app = config.app.as_ref().unwrap();
+/// assert_eq!(app.tools["lookup"].marks, [Mark::Private].into());
+/// cicada_agents::Catalog::new(config)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AppToolsConfig {
+    /// The URL of the node the route is merged into, kept as written: `http` or `https` to any host, as it is the app's
+    /// own node on the host's own network, with no user, query or fragment. A trailing `/` is dropped before the run's
+    /// path is joined to it. The doors reach it from the LLM section's egress network.
+    pub url: String,
+    /// The name of the secret in the host's [`SecretStore`](crate::SecretStore) whose value the door sends as
+    /// `Authorization: Bearer`: the secret the host gives [`tools_router`](crate::AgentRuns::tools_router) too. One or
+    /// more of `A-Za-z0-9._-`, not `.` or `..`; required, as it is the route's only check.
+    pub secret: String,
+    /// The tools a run may ask for, at least one, by their names in the [`ToolProvider`](crate::ToolProvider), with the
+    /// rules of an [`McpServerConfig`]'s tools: Claude Code names them `mcp__door__app__<tool>`.
+    pub tools: BTreeMap<String, McpToolConfig>,
+}
+
+impl AppToolsConfig {
+    /// The app's tools at `url` behind the secret `secret`, with no tool yet; add them to [`tools`](Self::tools).
+    pub fn new(url: impl Into<String>, secret: impl Into<String>) -> Self {
+        AppToolsConfig { url: url.into(), secret: secret.into(), tools: BTreeMap::new() }
+    }
+}
+
 /// An MCP server a run gets, with the tools its spec asked for, for the node to give the run's door.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +184,71 @@ impl ResolvedServer {
         }
         Ok(())
     }
+
+    /// Checks it as the app's tools ([`Resolved::app`](crate::Resolved::app)): named `app`, its URL and secret by
+    /// [`check_app`], at least one tool, each by the catalog's rules and given once; `Err` with why, naming the app.
+    pub(crate) fn check_app(&self) -> Result<(), String> {
+        let app = |why: String| format!("app: {why}");
+        if self.name != APP {
+            return Err(app(format!("named {}, not {APP:?}", quoted(&self.name))));
+        }
+        let Some(secret) = &self.secret else {
+            return Err(app("it has no secret, the route's only check".into()));
+        };
+        check_app(&self.url, secret).map_err(app)?;
+        if self.tools.is_empty() {
+            return Err(app("it has no tool".into()));
+        }
+        let mut seen = BTreeSet::new();
+        for tool in &self.tools {
+            let tool_error = |why: String| app(format!("tool {}: {why}", quoted(tool)));
+            check_tool(APP, tool).map_err(tool_error)?;
+            if !seen.insert(tool) {
+                return Err(tool_error("given twice".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The app's tools as the door's server `app`, at the route of the run `key` of the runs `runs`:
+    /// `<url>/agent-runs/<runs>/<key>/mcp`, the URL's trailing `/` dropped and the key percent-encoded.
+    pub(crate) fn app_route(&self, runs: &str, key: &str) -> ResolvedServer {
+        let base = self.url.trim_end_matches('/');
+        let url = format!("{base}/agent-runs/{runs}/{}/mcp", encode_segment(key));
+        ResolvedServer { url, ..self.clone() }
+    }
+}
+
+/// `segment` percent-encoded for one segment of a URL's path: every byte but the unreserved ones (`A-Z a-z 0-9 - . _
+/// ~`), so the route's path parameter decodes it back once.
+fn encode_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Checks the app's URL and secret's name: `http` or `https` to any host, with no user, query or fragment, as the door
+/// takes it for the server `app` alone; `Err` with why.
+pub(crate) fn check_app(url: &str, secret: &str) -> Result<(), String> {
+    let refused = |why: &str| Err(format!("url {}: {why}", quoted(url)));
+    let Ok(parsed) = url::Url::parse(url) else { return refused("no URL") };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return refused("not http or https");
+    }
+    if parsed.host_str().unwrap_or_default().is_empty() || !parsed.username().is_empty() || parsed.password().is_some()
+    {
+        return refused("no host, or a user");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return refused("a query or a fragment");
+    }
+    check_secret_name(secret).map_err(|why| format!("secret {}: {why}", quoted(secret)))
 }
 
 /// Whether `name` is a server's name: 1 to 32 lowercase letters, digits and `-`. No `_`, so that the first `__` of

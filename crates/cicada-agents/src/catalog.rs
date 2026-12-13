@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
 use crate::llm::{LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
-use crate::mcp::{McpServerConfig, ResolvedServer, check_server, check_tool, split_tool};
+use crate::mcp::{
+    APP, AppToolsConfig, McpServerConfig, ResolvedServer, check_app, check_server, check_tool, split_tool,
+};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
@@ -26,8 +28,9 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
 /// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the MCP servers
-/// ([`McpServerConfig`], which has its own example), the limits per group of authors, and the LLM of Claude Code runs
-/// ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host builds it in Rust or
+/// ([`McpServerConfig`], which has its own example), the app's own tools ([`AppToolsConfig`], which has its own
+/// example), the limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`], which has its own
+/// example). camelCase, and unknown fields refused, so a host builds it in Rust or
 /// reads it from any format serde reads, such as TOML:
 ///
 /// ```
@@ -72,6 +75,10 @@ pub struct CatalogConfig {
     /// The MCP servers by name, whose tools a spec asks for as `<server>/<tool>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, McpServerConfig>,
+    /// The app's own tools, which a spec asks for as `app/<tool>`; without it, a spec that asks for one is refused
+    /// (`tool.unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppToolsConfig>,
     /// The default and the maximum of every limit.
     pub limits: LimitsConfig,
     /// The groups of authors by name, each with its own maxima.
@@ -83,14 +90,15 @@ pub struct CatalogConfig {
 }
 
 impl CatalogConfig {
-    /// A config with `limits` and no image, mount, egress profile, MCP server, group or LLM; add them to its maps, and
-    /// set its `llm`.
+    /// A config with `limits` and no image, mount, egress profile, MCP server, app tools, group or LLM; add them to its
+    /// maps, and set its `app` and `llm`.
     pub fn new(limits: LimitsConfig) -> Self {
         CatalogConfig {
             images: BTreeMap::new(),
             mounts: BTreeMap::new(),
             egress: BTreeMap::new(),
             mcp: BTreeMap::new(),
+            app: None,
             limits,
             groups: BTreeMap::new(),
             llm: None,
@@ -229,7 +237,8 @@ impl std::error::Error for CatalogError {}
 /// [`McpToolConfig::marks`](crate::McpToolConfig::marks), [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)),
 /// for every author and harness (`trifecta`), once every part is looked up; [`Resolved::marks`] names the parts that
 /// brought each mark, [`Resolved::egress`] holds the profile's hosts, and [`Resolved::tools`] the spec's tools under
-/// their servers. A tool given twice is used once.
+/// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into [`Resolved::app`].
+/// A tool given twice is used once.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
@@ -257,7 +266,9 @@ impl Catalog {
     /// ([`upstream_base`](cicada_sandbox::door::upstream_base)), whose secret's name is not one, or that has no tool,
     /// and a tool whose name is not 1 to 64 letters, digits, `_` and `-`, or whose name in Claude Code,
     /// `mcp__door__<server>__<tool>`, is over 64 characters (`mcp.<server>`, `mcp.<server>.tools.<tool>`); a tool
-    /// without marks fails to parse.
+    /// without marks fails to parse. It refuses an app section whose URL is not `http` or `https`, or has no host, a
+    /// user, a query or a fragment, whose secret's name is not one, or that has no tool, and a tool of it by the rules of
+    /// a server's (`app`, `app.tools.<tool>`); an app section without a secret or tools fails to parse.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
@@ -339,6 +350,17 @@ impl Catalog {
                     .map_err(|message| CatalogError { entry: format!("{entry}.tools.{tool}"), message })?;
             }
         }
+        if let Some(app) = &config.app {
+            let error = |message: String| CatalogError { entry: APP.into(), message };
+            check_app(&app.url, &app.secret).map_err(error)?;
+            if app.tools.is_empty() {
+                return Err(error("it lists no tool".into()));
+            }
+            for tool in app.tools.keys() {
+                check_tool(APP, tool)
+                    .map_err(|message| CatalogError { entry: format!("{APP}.tools.{tool}"), message })?;
+            }
+        }
         Ok(Catalog { config })
     }
 
@@ -372,11 +394,27 @@ impl Catalog {
             }
             None => None,
         };
-        // The spec's tools by server, in the catalog's order, and each once in the spec's order for its marks.
+        // The spec's tools by server, in the catalog's order, and each once in the spec's order for its marks; the
+        // app's apart.
         let mut servers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut app_tools: BTreeSet<&str> = BTreeSet::new();
         let mut tools = Vec::new();
         for tool in &spec.tools {
             let (server, name) = split_tool(tool).expect("the spec's own check passed");
+            if server == APP {
+                let app = self.config.app.as_ref().ok_or_else(|| {
+                    let message = format!("tool {}: the catalog has no app section", quoted(tool));
+                    Refusal::new("tool.unknown", message)
+                })?;
+                let marked = app.tools.get(name).ok_or_else(|| {
+                    let message = format!("tool {}: not one of the app's tools", quoted(tool));
+                    Refusal::new("tool.unknown", message)
+                })?;
+                if app_tools.insert(name) {
+                    tools.push((tool, marked));
+                }
+                continue;
+            }
             let config = self.config.mcp.get(server).ok_or_else(|| {
                 let message = format!("tool {}: server {} is not in the catalog", quoted(tool), quoted(server));
                 Refusal::new("tool.unknown", message)
@@ -447,7 +485,12 @@ impl Catalog {
                 server
             })
             .collect();
-        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, tools, marks })
+        let app = self.config.app.as_ref().filter(|_| !app_tools.is_empty()).map(|config| {
+            let mut app = ResolvedServer::new(APP, &config.url, app_tools);
+            app.secret = Some(config.secret.clone());
+            app
+        });
+        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, tools, app, marks })
     }
 
     /// The limits for an author in `groups` who asks for `asked`.

@@ -26,6 +26,7 @@ use crate::egress::upstream_host;
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::inputs::{self, Unchecked};
 use crate::llm::ResolvedLlm;
+use crate::mcp::ResolvedServer;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
 use crate::secret::SecretStore;
@@ -520,7 +521,8 @@ impl<R: Runs> AgentRuns<R> {
 /// section is dropped, unchecked, and a `claudeCode` spec without one is refused (`llm.missing`), as is one whose
 /// section fails [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its
 /// door would refuse, or the upstream's host (`egress.invalid`); then a spec of either harness whose MCP servers
-/// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse (`tool.invalid`). A refusal answers
+/// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
+/// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`). A refusal answers
 /// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
 /// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
 /// model.
@@ -541,31 +543,35 @@ impl<R: Runs> AgentRuns<R> {
 /// before 0.37.0 writes no record, so its outputs cannot be named.
 ///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret and the
-/// secret of each of its MCP servers that has one once from the host's [`SecretStore`] ([`AgentRuns::with_secrets`]),
-/// without keeping them, and saves a random run token; without a store, without a secret or on the store's error the
-/// run answers `notStarted` (`door`), naming the secret and the error, before any pool is asked, and so it does, naming
-/// their size, when the door's files would be over 1 MiB. A run set up before 0.37.0 has no door.
+/// secret of each of its MCP servers that has one, the app's included, once from the host's [`SecretStore`]
+/// ([`AgentRuns::with_secrets`]), without keeping them, and saves a random run token; without a store, without a secret
+/// or on the store's error the run answers `notStarted` (`door`), naming the secret and the error, before any pool is
+/// asked, and so it does, naming their size, when the door's files would be over 1 MiB. A run set up before 0.37.0 has
+/// no door.
 ///
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a run
 /// with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with the
 /// hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
-/// the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]). `start` creates the container as the run's
-/// child, pinned so too, on the run's own network, named after the container with `-net`, and for a run with a door
-/// with the token `secret` saved, which the agent's run file names with the door ([`ContainerRequest::door_token`]);
-/// and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`).
-/// Then, for a run with a door, `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on
-/// without it; `doorRead` reads the door's `/out/usage.json` from the output store, at most 1 MiB, a store error tried
-/// three times, a second apart. A file that is missing (as when the door's end did not come), too large, not a door's
-/// usage or of another `format` than 1 leaves the run's end without its `llm`, and is logged once as a warning. `read`
-/// reads `/out/end.json` and `/out/result.json` from the output store and decides the outcome. A door that ended by
-/// itself (`exited`, `failed` or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted`
-/// answer `failed` (`door`), with the door's code, kind, message and log tail, and the agent's outputs, usage, session,
-/// model, `lastSeq` and changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did
-/// ([`RunEnd::egress`]): the tunnels and the refused names, when the door wrote them, and its MCP calls per tool
-/// ([`RunEnd::mcp`]); when the usage says `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers
-/// `budgetExceeded` instead, with every other field kept but its `reason`. Then `remove` removes the container and
-/// `doorRemove` the door; the run's network goes with the container of a run without a door, else with whichever of the
-/// two is removed last. The place and the permit are given back, and the run answers. It never retries.
+/// the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]), and its app tools
+/// ([`Resolved::app`](crate::Resolved::app)) as the server `app` at `<url>/agent-runs/<R::TYPE>/<key>/mcp`, the run's
+/// own route of [`AgentRuns::tools_router`], the URL's trailing `/` dropped and the run's key percent-encoded, with the
+/// app's secret read as a server's. `start` creates the container as the run's child, pinned so too, on the run's own
+/// network, named after the container with `-net`, and for a run with a door with the token `secret` saved, which the
+/// agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at most the
+/// time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door, `doorStop`
+/// stops the door and `doorEnd` waits for its end at most 2 minutes, going on without it; `doorRead` reads the door's
+/// `/out/usage.json` from the output store, at most 1 MiB, a store error tried three times, a second apart. A file that
+/// is missing (as when the door's end did not come), too large, not a door's usage or of another `format` than 1 leaves
+/// the run's end without its `llm`, and is logged once as a warning. `read` reads `/out/end.json` and
+/// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
+/// `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with
+/// the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and changes.
+/// Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]): the tunnels
+/// and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when the usage says
+/// `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every
+/// other field kept but its `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network
+/// goes with the container of a run without a door, else with whichever of the two is removed last. The place and the
+/// permit are given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's
@@ -693,8 +699,9 @@ impl Checked {
         Checked::Resolved { resolved, stored }
     }
 
-    /// The run's own rule of the policy's MCP servers, whatever the harness: each passes the catalog's rules, the
-    /// reserved name `app` included, and is given once (`tool.invalid`), as the door would refuse its config otherwise.
+    /// The run's own rule of the policy's MCP servers and app tools, whatever the harness: each server passes the
+    /// catalog's rules, the reserved name `app` included, and is given once, and the app's tools pass the app section's
+    /// (`tool.invalid`), as the door would refuse its config otherwise.
     fn tools(resolved: Box<Resolved>) -> Checked {
         let mut names = std::collections::BTreeSet::new();
         for server in &resolved.tools {
@@ -703,6 +710,9 @@ impl Checked {
                 Ok(()) => format!("server {}: given twice", quoted(&server.name)),
                 Err(why) => why,
             };
+            return Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) };
+        }
+        if let Some(Err(why)) = resolved.app.as_ref().map(ResolvedServer::check_app) {
             return Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) };
         }
         Checked::Resolved { resolved, stored: Vec::new() }
@@ -876,10 +886,13 @@ impl<R: Runs> Flow for AgentRun<R> {
         };
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         // From the saved check, so every replay gives the door the same hosts and servers; its token comes next.
+        let run_name = step.address().name();
         let mut door_request = Self::door_llm(&setup, &request.spec, &resolved).map(|llm| {
             let mut door = DoorRequest::new(network.clone(), String::new(), llm, resolved.limits.time);
             door.egress = resolved.egress.as_ref().map(|egress| egress.hosts.clone()).unwrap_or_default();
             door.mcp.clone_from(&resolved.tools);
+            // The app's tools at the route of this run, beside the remote servers.
+            door.mcp.extend(resolved.app.as_ref().map(|app| app.app_route(R::TYPE, &run_name)));
             door
         });
         if let Some(door) = &mut door_request {

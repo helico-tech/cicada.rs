@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use cicada_agents::{
-    Author, Catalog, CatalogConfig, Mark, McpServerConfig, McpToolConfig, Resolved, ResolvedServer, RunSpec,
+    AppToolsConfig, Author, Catalog, CatalogConfig, Mark, McpServerConfig, McpToolConfig, Resolved, ResolvedServer,
+    RunSpec,
 };
 use serde_json::{Value, json};
 
@@ -302,4 +303,143 @@ fn a_tool_that_brings_all_three_is_refused() {
     // A read-only tool marked without `exit` beside a private mount resolves.
     let resolved = resolve(&catalog, &spec(json!(["github/get_issue"]), json!({"mounts": ["mirror"]})));
     assert!(resolved.marks.exit.is_empty());
+}
+
+/// [`sample`] with an app section: `lookup` marked `private` and `echo` with no mark, at the node's URL, plain HTTP.
+fn with_app() -> Value {
+    let mut config = sample();
+    config["app"] = json!({"url": "http://factory-node:8080/", "secret": "app-tools",
+        "tools": {"lookup": {"marks": ["private"]}, "echo": {"marks": []}}});
+    config
+}
+
+/// The app section from TOML over plain HTTP, kept as written, and its JSON read back; a catalog without one leaves it
+/// out.
+#[test]
+fn an_app_section_reads_from_toml_with_http() {
+    let config: CatalogConfig = toml::from_str(
+        r#"
+        [limits]
+        default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+        max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+        [app]
+        url = "http://factory-node:8080"
+        secret = "app-tools"
+        [app.tools]
+        lookup = { marks = ["private"] }
+        "#,
+    )
+    .unwrap();
+    let mut app = AppToolsConfig::new("http://factory-node:8080", "app-tools");
+    app.tools.insert("lookup".into(), McpToolConfig::new([Mark::Private]));
+    assert_eq!(config.app.as_ref(), Some(&app));
+    let json = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        json["app"],
+        json!({"url": "http://factory-node:8080", "secret": "app-tools", "tools": {"lookup": {"marks": ["private"]}}})
+    );
+    assert_eq!(serde_json::from_value::<CatalogConfig>(json).unwrap(), config);
+    Catalog::new(config).unwrap();
+    let plain: CatalogConfig = serde_json::from_value(sample()).unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("app").is_none());
+}
+
+/// The TOML error of a catalog whose app section is `section`.
+fn toml_app_error(section: &str) -> String {
+    let text = format!(
+        r#"
+        [limits]
+        default = {{ time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }}
+        max = {{ time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }}
+        [app]
+        {section}
+        "#
+    );
+    toml::from_str::<CatalogConfig>(&text).unwrap_err().to_string()
+}
+
+/// Scenario: No secret. An app section without a secret or without tools fails to parse, naming the section; one
+/// with a bad URL, a bad secret's name, no tool or a bad tool fails to load, naming its entry.
+#[test]
+fn a_bad_app_section_fails_to_load() {
+    let error = toml_app_error("url = \"http://node:8080\"\ntools = { lookup = { marks = [] } }");
+    assert!(error.contains("[app]") && error.contains("missing field `secret`"), "{error}");
+    let error = toml_app_error("url = \"http://node:8080\"\nsecret = \"app-tools\"");
+    assert!(error.contains("[app]") && error.contains("missing field `tools`"), "{error}");
+
+    for url in ["ftp://node/", "http://user@node:8080", "http://node:8080/?q=1", "http://node:8080/#a", "x"] {
+        let mut config = with_app();
+        config["app"]["url"] = json!(url);
+        let (entry, message) = fails(config);
+        assert_eq!(entry, "app", "{url}");
+        assert!(message.starts_with(&format!("url {url:?}: ")), "{url}: {message}");
+    }
+    for url in ["https://factory.example.com", "http://10.0.0.7:8080/base/", "http://host.docker.internal:9000"] {
+        let mut config = with_app();
+        config["app"]["url"] = json!(url);
+        catalog(config);
+    }
+    for secret in ["", "..", "app/tools"] {
+        let mut config = with_app();
+        config["app"]["secret"] = json!(secret);
+        let (entry, message) = fails(config);
+        assert_eq!(entry, "app");
+        assert!(message.starts_with(&format!("secret {secret:?}: not a secret's name")), "{message}");
+    }
+    let mut config = with_app();
+    config["app"]["tools"] = json!({});
+    assert_eq!(fails(config), ("app".into(), "it lists no tool".into()));
+    let long = "t".repeat(49);
+    for tool in ["look up", "", long.as_str()] {
+        let mut config = with_app();
+        config["app"]["tools"][tool] = json!({"marks": []});
+        assert_eq!(fails(config).0, format!("app.tools.{tool}"));
+    }
+    // `mcp__door__app__` is 16 characters: a tool of 48 is 64 in all and loads.
+    let mut config = with_app();
+    config["app"]["tools"]["t".repeat(48)] = json!({"marks": []});
+    catalog(config);
+    let mut config = with_app();
+    config["app"]["headers"] = json!({});
+    assert!(serde_json::from_value::<CatalogConfig>(config).is_err(), "an unknown field");
+}
+
+/// Scenario: An app tool. `app/lookup` resolves into the app's server, with the section's URL and secret, apart from
+/// the MCP servers; its mark `private` is among the run's, named `tool app/lookup`; a repeat is used once.
+#[test]
+fn an_app_tool_resolves_into_the_apps_server() {
+    let catalog = catalog(with_app());
+    let tools = json!(["app/lookup", "github/get_issue", "app/echo", "app/lookup"]);
+    let resolved = resolve(&catalog, &spec(tools, json!({})));
+    let mut app = ResolvedServer::new("app", "http://factory-node:8080/", ["echo", "lookup"]);
+    app.secret = Some("app-tools".into());
+    assert_eq!(resolved.app, Some(app));
+    assert_eq!(resolved.tools.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["github"]);
+    assert_eq!(resolved.marks.private, parts(&["tool app/lookup"]));
+    assert_eq!(resolved.marks.untrusted, parts(&["tool github/get_issue"]));
+    let json = serde_json::to_value(&resolved).unwrap();
+    assert_eq!(
+        json["app"],
+        json!({"name": "app", "url": "http://factory-node:8080/", "secret": "app-tools", "tools": ["echo", "lookup"]})
+    );
+    assert_eq!(serde_json::from_value::<Resolved>(json).unwrap(), resolved);
+
+    let plain = resolve(&catalog, &spec(json!(["github/get_issue"]), json!({})));
+    assert_eq!(plain.app, None, "no app tool asked");
+    assert!(serde_json::to_value(&plain).unwrap().get("app").is_none());
+    // The app's marks count in the trifecta rule: `private` with GitHub's `untrusted` and `exit`.
+    let (rule, message) = refused(&catalog, &spec(json!(["app/lookup", "github/create_issue"]), json!({})));
+    assert_eq!(rule, "trifecta");
+    assert!(message.starts_with("the run would hold private data (tool app/lookup), "), "{message}");
+}
+
+/// Scenario: An app tool the catalog does not list. Refused with `tool.unknown`, without an app section too.
+#[test]
+fn an_app_tool_the_catalog_does_not_list_is_refused() {
+    let (rule, message) = refused(&catalog(with_app()), &spec(json!(["app/lookup", "app/delete"]), json!({})));
+    assert_eq!(rule, "tool.unknown");
+    assert_eq!(message, r#"tool "app/delete": not one of the app's tools"#);
+    let (rule, message) = refused(&catalog(sample()), &spec(json!(["app/lookup"]), json!({})));
+    assert_eq!(rule, "tool.unknown");
+    assert_eq!(message, r#"tool "app/lookup": the catalog has no app section"#);
 }

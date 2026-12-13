@@ -85,7 +85,7 @@ impl From<Refusal> for PolicyError {
 /// | `image.unknown` | an image the catalog does not list |
 /// | `mount.unknown` | a mount the catalog does not list |
 /// | `egress.unknown` | an egress profile the catalog does not list |
-/// | `tool.unknown` | a tool whose server the catalog does not list, or that its server does not list |
+/// | `tool.unknown` | a tool whose server the catalog does not list, or that its server does not list; an app tool (`app/<tool>`) of a catalog without an app section, or that the section does not list |
 /// | `limits.time` | a time over the author's maximum, or zero |
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
@@ -111,7 +111,7 @@ impl From<Refusal> for PolicyError {
 /// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
 /// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
 /// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
-/// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, with the cause |
+/// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, or app tools ([`Resolved::app`]) that the app section's rules refuse, with the cause |
 /// | `input.size` | stored inputs whose sizes in their listings add up to more than the run's `inputBytes` |
 /// | `trifecta` | a run whose marks, with the `private` and `untrusted` marks its stored inputs bring from the runs that made them, are all three ([`Marks::check`](crate::Marks::check)) |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -186,6 +186,12 @@ pub struct Resolved {
     /// The run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ResolvedServer>,
+    /// The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,
+    /// with the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks
+    /// it again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,
+    /// and the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<ResolvedServer>,
     /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets
     /// none, and in a run checked before 0.37.0. In the run's saved check, with the parts its stored inputs brought.
     #[serde(default, skip_serializing_if = "Marks::is_empty")]
@@ -193,8 +199,8 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool and no
-    /// marks.
+    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool, no app tool
+    /// and no marks.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
         Resolved {
             image,
@@ -204,6 +210,7 @@ impl Resolved {
             llm: None,
             egress: None,
             tools: Vec::new(),
+            app: None,
             marks: Marks::new(),
         }
     }

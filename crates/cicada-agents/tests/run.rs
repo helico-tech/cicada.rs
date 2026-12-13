@@ -1439,6 +1439,68 @@ async fn a_host_policys_bad_server_is_refused_with_the_cause() {
     assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "secret"], "past the check");
 }
 
+/// A host's own policy that answers the catalog's resolution with `app` as its app tools.
+struct WithApp(Value);
+
+#[async_trait]
+impl RunPolicy for WithApp {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog().resolve(spec, author)?).unwrap();
+        resolved["app"] = self.0.clone();
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// The app's tools as a host policy gives them: `lookup` at a node over plain HTTP, behind the secret `app-tools`.
+fn app_server() -> Value {
+    json!({"name": "app", "url": "http://node:8080/", "secret": "app-tools", "tools": ["lookup"]})
+}
+
+/// Scenario: A host policy's bad app section. App tools without a secret, with a URL that has a query, or that the app
+/// section's other rules refuse, are refused by the run's check (`tool.invalid`) with the cause, before any container,
+/// for either harness. Plain HTTP to any host passes.
+#[tokio::test(start_paused = true)]
+async fn a_host_policys_bad_app_section_is_refused_with_the_cause() {
+    let with = |field: &str, value: Value| {
+        let mut app = app_server();
+        app[field] = value;
+        app
+    };
+    let mut no_secret = app_server();
+    no_secret.as_object_mut().unwrap().remove("secret");
+    let cases = [
+        (no_secret, "app: it has no secret"),
+        (with("url", json!("http://node:8080/?run=1")), r#"app: url "http://node:8080/?run=1": a query or a fragment"#),
+        (with("url", json!("ftp://node/")), r#"app: url "ftp://node/": not http or https"#),
+        (with("url", json!("http://user@node:8080")), r#"app: url "http://user@node:8080": no host, or a user"#),
+        (with("secret", json!("..")), r#"app: secret "..": not a secret's name"#),
+        (with("name", json!("tools")), r#"app: named "tools", not "app""#),
+        (with("tools", json!([])), "app: it has no tool"),
+        (with("tools", json!(["look up"])), r#"app: tool "look up": not a tool's name"#),
+        (with("tools", json!(["a", "a"])), r#"app: tool "a": given twice"#),
+    ];
+    for (harness, extra) in [("claudeCode", json!({"harness": {"kind": "claudeCode"}})), ("command", json!({}))] {
+        for (app, message) in &cases {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let policy = Arc::new(WithApp(app.clone()));
+            let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+            start(&test, "r1", spec(extra.clone())).await;
+            let end = output(&test, "r1").await;
+            assert_eq!(end.outcome, RunOutcome::Refused);
+            let refusal = end.refusal.unwrap();
+            assert_eq!(refusal.rule, "tool.invalid", "{harness}");
+            assert!(refusal.message.starts_with(message), "{harness}: {refusal:?}");
+            assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+            assert_eq!(creates(&fake), 0);
+        }
+    }
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithApp(with("url", json!("http://10.1.2.3:8080/base"))));
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "secret"], "past the check");
+}
+
 /// A secret store that holds the given secrets and records each name it is asked for.
 #[derive(Default)]
 struct Vault {
@@ -1510,6 +1572,45 @@ async fn the_door_gets_the_servers_and_their_credentials() {
     assert_eq!(files[2].contents, b"ghp-the-github-token");
     let states = states_json(&test, "r1").await;
     assert!(!states.contains("ghp-the-github-token") && !states.contains(KEY), "no secret in a state or journal");
+}
+
+/// The route's secret in the test's vault, with a newline, as `FolderSecrets` files have.
+const APP_SECRET: &[u8] = b"4f1c2a9b8d7e6f50a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718\n";
+
+/// Scenario: The app's server. A run of `test.agent-run/<key>` that may call `app/lookup` gives its door the server
+/// `app` at the run's own route, last, from the app's URL with and without a trailing `/`, the key percent-encoded,
+/// with the app's secret trimmed as `mcp-app.key`; the door's request keeps the app's tools apart from the servers.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_apps_server_at_the_runs_route() {
+    for (url, key, expected) in [
+        ("http://node:8080/", "r1", "http://node:8080/agent-runs/test.agent-run/r1/mcp"),
+        ("http://node:8080", "r1", "http://node:8080/agent-runs/test.agent-run/r1/mcp"),
+        (
+            "https://node.example.com/base/",
+            "team/r 2",
+            "https://node.example.com/base/agent-runs/test.agent-run/team%2Fr%202/mcp",
+        ),
+    ] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let vault = Vault::holding(&[("github-token", GITHUB_TOKEN), ("app-tools", APP_SECRET)]);
+        let mut app = app_server();
+        app["url"] = json!(url);
+        let policy = Arc::new(WithApp(app.clone()));
+        let test = Host { policy, vault: Some(Arc::clone(&vault)), ..Host::new(&store) }.build(&fake).await;
+        start(&test, key, claude_code(json!({}))).await;
+        assert!(vault.asked().contains(&"app-tools".to_owned()), "at the secret step");
+
+        let state: ContainerState<DoorRequest> = test.state(&door(&test, key).await).await;
+        let mut routed = app.clone();
+        routed["url"] = json!(expected);
+        assert_eq!(serde_json::to_value(&state.request.mcp).unwrap(), json!([routed]));
+        let door = json!([{"name": "app", "url": expected, "credentialFile": "mcp-app.key", "tools": ["lookup"]}]);
+        assert_eq!(door_json(&test, &fake, key).await["mcp"], door, "{url}");
+        let files = fake.secret_files(&door_name(&test, key).await);
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["/in/door.json", "/in/key", "/in/mcp-app.key"]);
+        assert_eq!(files[2].contents, APP_SECRET.trim_ascii());
+    }
 }
 
 /// Scenario: A missing credential. A store without GitHub's secret ends the run `notStarted` (`door`), naming it,

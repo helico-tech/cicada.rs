@@ -27,12 +27,13 @@
 //! seconds, 504. It counts the tunnels it opened and the names it refused in [`DoorUsage::egress`]; tunnels are not
 //! priced.
 //!
-//! It serves MCP over streamable HTTP at `/mcp` for the remote servers [`DoorFile::mcp`] lists ([`McpServer`]),
-//! behind the run token as `Authorization: Bearer` only (401 without it, counted `mcpToken`): `initialize`, `ping`,
-//! `tools/list` with only the run's tools, each named `<server>__<tool>` with the server's own definition, and
-//! `tools/call`, sent to its server under the server's own name with the server's credential, which the agent never
-//! sees, and the server's result or error answered as it came. It answers JSON only: `GET` is 405, another method
-//! JSON-RPC `-32601`, a body over 4 MiB 413 (`body`), and a tool outside the run's list JSON-RPC `-32602` (`mcpTool`).
+//! It serves MCP over streamable HTTP at `/mcp` for the remote servers [`DoorFile::mcp`] lists ([`McpServer`]; the
+//! one named `app`, the app's own node, may be plain HTTP to any host), behind the run token as `Authorization:
+//! Bearer` only (401 without it, counted `mcpToken`): `initialize`, `ping`, `tools/list` with only the run's tools,
+//! each named `<server>__<tool>` with the server's own definition, and `tools/call`, sent to its server under the
+//! server's own name with the server's credential, which the agent never sees, and the server's result or error
+//! answered as it came. It answers JSON only: `GET` is 405, another method JSON-RPC `-32601`, a body over 4 MiB 413
+//! (`body`), and a tool outside the run's list JSON-RPC `-32602` (`mcpTool`).
 //! It lists the servers whose tools it does not hold yet all at once, within 30 seconds, and keeps each list it got for
 //! the run; a server that fails is left out and asked again at the next list. It keeps one MCP session per server for
 //! the run, opened again once per request when the server answers `404` to it. At most [`MCP_PLACES`] calls run at
@@ -327,19 +328,20 @@ impl DoorFile {
 /// assert!(upstream_base("https://user@api.anthropic.com").is_err());
 /// ```
 pub fn upstream_base(upstream: &str) -> Result<String, String> {
-    let url = url_rule("upstream", upstream)?;
+    let url = url_rule("upstream", upstream, false)?;
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// `url` parsed, unless it breaks [`upstream_base`]'s rule: `Err` with why, naming it as door.json's `what`.
-fn url_rule(what: &str, url: &str) -> Result<Url, String> {
+/// `url` parsed, unless it breaks [`upstream_base`]'s rule, or with `any_http` the same rule with `http` to any host:
+/// `Err` with why, naming it as door.json's `what`.
+fn url_rule(what: &str, url: &str, any_http: bool) -> Result<Url, String> {
     let parsed = Url::parse(url).map_err(|error| format!("door.json's {what} {url:?} is no URL: {error}"))?;
     let host = parsed.host_str().unwrap_or_default();
     let loopback = host == "localhost"
         || host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
     match parsed.scheme() {
         "https" => {}
-        "http" if loopback => {}
+        "http" if loopback || any_http => {}
         _ => return Err(format!("door.json's {what} {url:?} is not https, nor http to a loopback address")),
     }
     if host.is_empty() || !parsed.username().is_empty() || parsed.password().is_some() {

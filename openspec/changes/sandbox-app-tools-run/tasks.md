@@ -5,10 +5,10 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
 specs are `specs/agent-spec`, `specs/agent-run` and `specs/sandbox-door`. Builds on `sandbox-app-tools` (the route),
 `sandbox-door-mcp` and `sandbox-mcp-run` (the door's servers, the secret step, the key files), landed before this.
 
-- [ ] 1. **The catalog.** Decision 1: `AppToolsConfig`, `CatalogConfig.app`, `app/<tool>` resolved into `Resolved.app`
+- [x] 1. **The catalog.** Decision 1: `AppToolsConfig`, `CatalogConfig.app`, `app/<tool>` resolved into `Resolved.app`
   with its marks, `tool.unknown`, the run's `tool.invalid` for `Resolved.app`. Verify: "An app tool", "No secret",
   "An app tool the catalog does not list", "A host policy's bad app section", a bad URL failing to load.
-- [ ] 2. **The door's server.** Decision 2: the door step's server `app` at the run's route; the door's `http` rule for
+- [x] 2. **The door's server.** Decision 2: the door step's server `app` at the run's route; the door's `http` rule for
   `app` alone (`cicada-sandbox`). Verify: "The app's server" with and without a trailing `/`, "The app over HTTP",
   "Another server over HTTP".
 - [ ] 3. **Docker and the route's loose ends.** Decision 4: the unusable secret logged at most once a minute, the

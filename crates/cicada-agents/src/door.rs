@@ -73,7 +73,8 @@ pub struct DoorRequest {
     /// request saved before 0.37.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<EgressEntry>,
-    /// The run's MCP servers, each with the tools the run may call ([`Resolved::tools`](crate::Resolved::tools)), which
+    /// The run's MCP servers, each with the tools the run may call ([`Resolved::tools`](crate::Resolved::tools)), and
+    /// the app's tools ([`Resolved::app`](crate::Resolved::app)) last as the server `app` at the run's own route, which
     /// the door serves at its `/mcp`; none by default, and for a request saved before 0.37.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<ResolvedServer>,

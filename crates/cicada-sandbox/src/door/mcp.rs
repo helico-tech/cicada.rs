@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{below_input, url_rule};
 
+/// The name of the app's own tools, whose server may be plain HTTP to any host: the app's own node.
+const APP: &str = "app";
+
 /// The most characters of a server's name.
 const NAME_CHARS: usize = 32;
 
@@ -40,7 +43,8 @@ pub struct McpServer {
     /// it.
     pub name: String,
     /// The URL of the server's MCP endpoint, used as written: `https`, or `http` only to a loopback address, for tests,
-    /// with a host and no user, query or fragment.
+    /// with a host and no user, query or fragment. The server named `app`, the app's own node, may be `http` to any
+    /// host.
     pub url: String,
     /// The file of the server's credential, relative to the input folder; its trailing whitespace is trimmed. None by
     /// default, and not written when there is none: the server is called with no `Authorization`.
@@ -69,7 +73,8 @@ impl McpServer {
     }
 
     /// `Err` with why, unless the name is 1 to 32 lowercase letters, digits and `-`, the URL passes the upstream's
-    /// rule ([`upstream_base`](super::upstream_base)), a credential file is a path below the input folder, and there
+    /// rule ([`upstream_base`](super::upstream_base)), or for the server `app` is `http` to any host too, a credential
+    /// file is a path below the input folder, and there
     /// is at least one tool, each of 1 to 64 of `A-Z a-z 0-9 _ -` and given once.
     pub fn check(&self) -> Result<(), String> {
         let name = &self.name;
@@ -81,7 +86,7 @@ impl McpServer {
                 "door.json's mcp server {name:?} is not named by 1 to {NAME_CHARS} lowercase letters, digits and -"
             ));
         }
-        url_rule(&format!("mcp server {name:?}'s url"), &self.url)?;
+        url_rule(&format!("mcp server {name:?}'s url"), &self.url, name == APP)?;
         if let Some(file) = self.credential_file.as_deref().filter(|file| !below_input(file)) {
             return Err(format!(
                 "door.json's mcp server {name:?} has a credentialFile {} that is not a path below the input folder",
@@ -196,6 +201,27 @@ mod tests {
         for (needle, mcp) in cases {
             let error = parse(mcp.clone()).unwrap_err();
             assert!(error.contains(needle), "{mcp}: {error}");
+        }
+    }
+
+    /// Scenarios: The app over HTTP, and Another server over HTTP. The server `app` may be plain HTTP to any host, with
+    /// the rest of the rule kept; another server may not.
+    #[test]
+    fn only_the_app_may_be_plain_http_to_any_host() {
+        let app = json!({"name": "app", "url": "http://node:8080/agent-runs/agent-run/r1/mcp",
+            "credentialFile": "mcp-app.key", "tools": ["lookup"]});
+        assert_eq!(parse(json!([app.clone(), github()])).unwrap().mcp[0].url, app["url"]);
+        let error = parse(json!([{"name": "github", "url": "http://example.com/mcp", "tools": ["a"]}])).unwrap_err();
+        assert!(error.contains("is not https, nor http to a loopback address"), "{error}");
+        for (url, needle) in [
+            ("ftp://node/mcp", "is not https"),
+            ("http://user@node:8080/mcp", "has a user"),
+            ("http://node:8080/mcp?run=1", "query or a fragment"),
+        ] {
+            let mut app = app.clone();
+            app["url"] = json!(url);
+            let error = parse(json!([app])).unwrap_err();
+            assert!(error.contains(needle), "{url}: {error}");
         }
     }
 
