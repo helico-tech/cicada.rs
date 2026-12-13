@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.38.1 — unreleased
+## 0.38.1 — 2026-12-13
 
 The door lets Claude Code's `system` messages through again: Claude Code 2.1.346 adds `output_config` with an
 `effort` to them on every request, which the door refused, so every real Claude Code run failed at its first request.
