@@ -10,8 +10,9 @@ specs are `specs/agent-run` and `specs/sandbox-runner`. Builds on `sandbox-mcp-c
   `tools/list` reach the listener's `/mcp` directly with the bearer token; the protocol version, `GET /mcp`, and
   whether it waits for the list are written down. If it does not reach the listener directly, stop and report.
 - [ ] 2. **The credentials and the door's servers.** Decisions 2 and 3: the `secret` step for each server's secret,
-  the key files, `IN_BYTES` over every key, `DoorRequest.mcp` into `/in/door.json`. Verify: "The door gets the
-  servers", "A missing credential", "A server without a secret", inputs over `IN_BYTES`, a replay.
+  the key files, `IN_BYTES` over every key, `DoorRequest.mcp` into `/in/door.json`, `tool.invalid` for a server or a tool given twice. Verify: "The door
+  gets the servers", "A missing credential", "A server without a secret", inputs over `IN_BYTES`, a replay, a host
+  policy's server or tool given twice refused at the run's check.
 - [ ] 3. **Claude Code's config.** Decision 4: the server `door` beside `cicada`. Verify: "A run with a door", "A run
   without a door".
 - [ ] 4. **The end and E2E.** Decisions 5 and 6: `DoorRead::Read.mcp`, `RunEnd.mcp`, `ToolCalls`. Verify: "The end

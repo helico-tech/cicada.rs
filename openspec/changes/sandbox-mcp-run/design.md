@@ -23,9 +23,11 @@ Crates: `cicada-agents`, `cicada-sandbox`, `cicada-e2e`. Version: the unreleased
    inputs' bound, `IN_BYTES`, covers `door.json` and every key: over it, the run ends `notStarted` (`door`) naming
    the size, and its comment says so (round 1, note 4).
 
-3. **The door's servers.** `DoorRequest.mcp: Vec<ResolvedServer>` (default empty), from `Resolved.tools`, converted
-   to the door's `McpServer` with its `credential_file` by `DoorContainer::inputs` and written into `/in/door.json`.
-   The run's journal already holds `Resolved`, so a replay writes the same servers.
+3. **The door's servers.** `DoorRequest.mcp: Vec<ResolvedServer>` (default empty), from `Resolved.tools`, converted to
+   the door's `McpServer` with its `credential_file` by `DoorContainer::inputs` and written into `/in/door.json`. The
+   run's journal already holds `Resolved`, so a replay writes the same servers. `ResolvedServer::check`, the run's
+   `tool.invalid`, also refuses a server given twice and a tool given twice in one server, as the door would exit 2 on
+   them (`sandbox-mcp-catalog`'s code review 1, note 2).
 
 4. **Claude Code's config.** For every run with a door, the runner adds the server `door` to Claude Code's MCP config
    beside `cicada`: `{"type": "http", "url": "<door url>/mcp", "headers": {"Authorization": "Bearer <token>"}}`.
