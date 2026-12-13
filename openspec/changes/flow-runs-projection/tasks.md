@@ -13,7 +13,7 @@ and `app-projections` (the projection API), landed before this.
 - [x] 2. **The worked example.** `examples/src/flow_runs.rs`: hosts a flow, fails a run and reads it from the
   projection, run as a test of `cicada-examples`. Verify: `cargo test -p cicada-examples`; if the skill test needs a
   route for the new example, report `Docs: blocked` with the route in the handoff.
-- [ ] 3. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
+- [x] 3. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p cicada-actors`;
   `cargo test -p cicada-examples`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-actors --no-deps`; `bash
   scripts/ci/feature-builds.sh`; `openspec validate flow-runs-projection --strict`. Commit.

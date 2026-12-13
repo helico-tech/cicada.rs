@@ -9,9 +9,30 @@ moves: a correction is a new version.
 
 ## 0.37.1 — unreleased
 
-A call of an `ActorTools` tool whose request is dropped no longer leaves its inbox without an end, and a call that
-could not read its inbox says so instead of saying that no answer came. The `failed` event of a run's transcript over
-HTTP names only the kind of failure, never a store's own error text, and the node logs the error.
+A host of flows can list their runs without code of its own: the ready-made projection `cicada.flow-runs` holds one
+row per run of the flow types the host names, with its status, failure, start, end and open wait, so a run that failed
+for good, which tells no watcher and leaves no dead letter, is one read away. A call of an `ActorTools` tool whose
+request is dropped no longer leaves its inbox without an end, and a call that could not read its inbox says so instead
+of saying that no answer came. The `failed` event of a run's transcript over HTTP names only the kind of failure, never
+a store's own error text, and the node logs the error.
+
+### Added
+
+- `cicada-actors`: `FlowRuns`, the projection `cicada.flow-runs` (ADR 0102), declared with `App::project` or
+  `ActorSystemBuilder::project` and built with `FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>()`, each source
+  named by the flow's `Flow::TYPE`; a flow added twice counts once. One row per run, key `run`, ordered by the run's
+  creation time in milliseconds, so a descending read is newest first. The row, `FlowRunRow` with `FlowRunStatus`,
+  holds `type`, `status` (`running`, `cancelling`, `done`, `cancelled`, `failed`), `failure` (at most 1000 characters),
+  `startedAt`, `endedAt` (`FlowState::ended_at`, null for a run that ended before 0.37.0), `waiting` (the id of
+  `FlowState::open_wait`, null in a sleep), `parent` and `labels`; a read filters on `type` and `status`, as in
+  `cicada get rows cicada.flow-runs --filter status=failed`. Its `VERSION` is Cicada's, 1; the row's schema is pinned
+  with it in `crates/cicada-actors/tests/contracts/cicada.flow-runs.json`, so a changed row without a raise fails a
+  test. A node with a second `FlowRuns`, or one without a flow, refuses to start. A state that is not a flow run's is
+  that actor's error. A flow type no longer added keeps its rows until the projection is removed with
+  `cicada delete projection cicada.flow-runs`. Covered by `crates/cicada-actors/tests/flow_runs.rs` and
+  `the_row_of_the_flow_runs_matches_its_snapshot_at_its_version` in `crates/cicada-actors/tests/wire_formats.rs`.
+- `cicada-examples`: example 23, `examples/src/flow_runs.rs`: a build flow whose run that does not compile fails for
+  good and is read from `cicada.flow-runs`, newest first with its failure and end (`examples/tests/flow_runs.rs`).
 
 ### Fixed
 
