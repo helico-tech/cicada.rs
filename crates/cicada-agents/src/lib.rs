@@ -20,7 +20,8 @@
 //!   [`RunEnd`]. [`AgentRuns`] gives a host both actor types, the archiver of their containers' logs, and a reader of
 //!   a run's [`Transcript`] (ADR 0103), also as Server-Sent Events from a router the host merges.
 //! - [`ToolProvider`]: the app's own tools ([`ToolDef`], [`ToolCall`], [`ToolError`]), which
-//!   [`AgentRuns::tools_router`] serves as MCP over HTTP to the runs' doors, behind a secret.
+//!   [`AgentRuns::tools_router`] serves as MCP over HTTP to the runs' doors, behind a secret. [`ActorTools`] is the
+//!   ready-made one: each call is a message to an actor, whose [`ToolReply`] to the call's [`ToolInbox`] is the answer.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -42,6 +43,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod actor_tools;
 mod catalog;
 mod container;
 mod door;
@@ -59,6 +61,7 @@ mod tools;
 mod transcript;
 mod usage;
 
+pub use actor_tools::{ActorTools, ToolInbox, ToolInboxActor, ToolInboxMsg, ToolInboxState, ToolReply};
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
 pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
 pub use door::{DoorContainer, DoorRequest};

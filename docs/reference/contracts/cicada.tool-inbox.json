@@ -1,0 +1,102 @@
+{
+  "messages": {
+    "error": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A target's error; kept when it is the inbox's first reply, else ignored.",
+      "properties": {
+        "message": {
+          "description": "The error's text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "error",
+      "type": "object"
+    },
+    "expire": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Stops the inbox, which [`ActorTools`] sends it delayed by the tool's limit and ten minutes.",
+      "properties": {},
+      "title": "expire",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A target's value; kept when it is the inbox's first reply, else ignored.",
+      "properties": {
+        "value": {
+          "description": "The tool's value."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "result",
+      "type": "object"
+    }
+  },
+  "state": {
+    "$defs": {
+      "ToolReply": {
+        "description": "What a target answers a tool call with, sent through the [`ReplyRoute`] its message carries:\n`{\"type\": \"result\", \"value\": …}` or `{\"type\": \"error\", \"message\": \"…\"}`.",
+        "oneOf": [
+          {
+            "description": "The tool's value, which the agent gets as the tool's answer.",
+            "properties": {
+              "type": {
+                "const": "result",
+                "type": "string"
+              },
+              "value": {
+                "description": "Any JSON value: a string as text, an object also as structured content."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The tool's error, which the agent gets as a tool error with its text.",
+            "properties": {
+              "message": {
+                "description": "What went wrong, for the agent to read; never a secret.",
+                "type": "string"
+              },
+              "type": {
+                "const": "error",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "message"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The state of a [`ToolInbox`]: the first reply, none yet when `null` or absent.",
+    "properties": {
+      "reply": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolReply"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The first reply the inbox got."
+      }
+    },
+    "title": "ToolInboxState",
+    "type": "object"
+  },
+  "type": "cicada.tool-inbox"
+}
