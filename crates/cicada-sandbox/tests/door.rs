@@ -1428,6 +1428,28 @@ async fn a_cut_answer_is_counted_by_its_own_prompt() {
 }
 
 #[tokio::test]
+async fn an_answer_under_way_past_the_step_counts_its_input_at_the_step_for_the_budget() {
+    // 150,000 tokens of input under way: $0.015 at Haiku's own price, $0.075 at the step's; the budget, $0.05, sits
+    // between, so only the step's price spends it.
+    let (upstream, pieces) = Upstream::streaming().await;
+    let mut config = stepped(&upstream.url);
+    config["budget"] = json!(0.05);
+    let door = serve(config).await;
+    let mut body = haiku_request();
+    body["stream"] = json!(true);
+    let mut response = open(&door.url, &body).await;
+    pieces.send(message_start(json!({"input_tokens": 150_000, "output_tokens": 1}))).unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    assert_eq!(post(&door, "/v1/messages", &haiku_request()).await.status, StatusCode::FORBIDDEN);
+    pieces.send(message_stop()).unwrap();
+    drop(pieces);
+    while response.chunk().await.unwrap().is_some() {}
+    let usage = door.end().await;
+    assert_eq!((usage.refusals["budget"], usage.requests["/v1/messages"]), (1, 1));
+    assert_eq!(haiku(&usage).cost_nano_usd, 150_000 * 500 + 2_500);
+}
+
+#[tokio::test]
 async fn the_budget_is_spent_and_the_next_request_refused_but_token_counting() {
     let upstream = Upstream::json().await;
     // The budget is one answer's cost.
