@@ -1181,6 +1181,36 @@ fn a_run_with_a_door_points_the_program_at_its_proxy() {
     }
 }
 
+/// Scenarios: A run with a door, and A run without a door. With a door, Claude Code's MCP config holds the server
+/// `door`, the door's `/mcp` over HTTP with the run token as bearer, beside `cicada`; without one only `cicada`.
+#[test]
+fn claude_codes_mcp_config_holds_the_door_with_a_door() {
+    let run = Run::new();
+    let (url, _) = fake_door(&run, |_| 204);
+    run.claude(KEEPS_ITS_CONFIG).input_file("skills/review/SKILL.md", "Review.").file(json!({"format": 1,
+        "harness": {"kind": "claudeCode"}, "prompt": "", "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let config: Value = serde_json::from_str(&fs::read_to_string(run.work().join("mcp.json")).unwrap()).unwrap();
+    let names: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["cicada", "door"]);
+    assert_eq!(config["mcpServers"]["cicada"]["type"], "stdio");
+    assert_eq!(
+        config["mcpServers"]["door"],
+        json!({"type": "http", "url": format!("{url}/mcp"), "headers": {"Authorization": "Bearer run-token"}})
+    );
+
+    let run = Run::new();
+    run.claude(KEEPS_ITS_CONFIG)
+        .input_file("skills/review/SKILL.md", "Review.")
+        .file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let config: Value = serde_json::from_str(&fs::read_to_string(run.work().join("mcp.json")).unwrap()).unwrap();
+    let names: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["cicada"]);
+}
+
 /// Scenario: A run with a door, for the image's no-proxy lists. Only `NO_PROXY`, only `no_proxy`, both, or neither:
 /// both names get the one merged list, with the loopback names and the door's host.
 #[test]

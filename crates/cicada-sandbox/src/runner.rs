@@ -5,9 +5,10 @@
 //! no config of the image's (`badInput` when any of it fails, the file asks for changes without a checkout, or its
 //! door's URL is not `http://<host>:<port>`, before the program starts); for Claude Code writes a config folder of the
 //! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
-//! `submit_result`, `report_progress`, `add_artifact`), and with a door sets `ANTHROPIC_BASE_URL` to the door and
-//! `ANTHROPIC_API_KEY` to the run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of
-//! the image's is used; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their
+//! `submit_result`, `report_progress`, `add_artifact`), and with a door also the server `door`, the door's `/mcp`
+//! over HTTP with the run token as bearer, and sets `ANTHROPIC_BASE_URL` to the door and `ANTHROPIC_API_KEY` to the
+//! run token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of the image's is used; with
+//! a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their
 //! lowercase names at the door's proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the image's
 //! own entries of both, the loopback names and the door's host, and waits for its `GET /ready` to answer `204`, asking
 //! every 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the
@@ -33,12 +34,15 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::changes::{self, Git, cut, safe_directory};
 use crate::ready::READY_LIMIT;
 use crate::{
-    AgentEvent, ChangesEnd, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec,
-    Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
+    AgentEvent, ChangesEnd, ClaudeCode, Command, DoorAccess, Draft, EventBody, EventSink, Harness, HarnessError,
+    HarnessSpec, Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
 };
 
 /// The most bytes of one stdout line, its line end included: Docker splits a log line at 16 KiB.
 pub const LINE_CAP: usize = 15 * 1024;
+
+/// The name of the door's MCP server in Claude Code's config.
+const DOOR_SERVER: &str = "door";
 
 /// How long the program and what it started get after SIGTERM before SIGKILL, when the runner is process 1.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -76,7 +80,10 @@ pub struct Folders {
 ///
 /// **The MCP server.** For Claude Code, `mcp.json` registers [`std::env::current_exe`] with the argument `mcp` as the
 /// server `cicada`: a host that calls `run` from a binary of its own makes that binary the server, so it must answer
-/// `mcp` as `cicada-sandbox mcp` does ([`crate::mcp::Server`]).
+/// `mcp` as `cicada-sandbox mcp` does ([`crate::mcp::Server`]). With a door it also registers the server `door`:
+/// `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`, the door's MCP endpoint,
+/// which lists the run's tools of remote MCP servers, none when it has none; Claude Code names them
+/// `mcp__door__<server>__<tool>`.
 pub async fn run(folders: Folders) -> RunnerEnd {
     let output = folders.output.clone();
     let end = match tokio::spawn(execute(folders)).await {
@@ -337,7 +344,7 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
             Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
         }
         HarnessSpec::ClaudeCode { model, max_turns } => {
-            let config = claude_config(&instructions, folders, schema.is_some())
+            let config = claude_config(&instructions, folders, schema.is_some(), door.as_ref().map(|(_, door)| *door))
                 .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
             let mcp_config = config.path().join("mcp.json");
             let mut harness = ClaudeCode::new()
@@ -481,8 +488,14 @@ async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink
 /// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json` (nonessential traffic
 /// and WebFetch's preflight off, permissions bypassed), `CLAUDE.md` from the
 /// instructions with an import of the checkout's `CLAUDE.md` and, with a schema, a last line on `submit_result`;
-/// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`: this binary's `mcp` with the run's folders.
-fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) -> io::Result<tempfile::TempDir> {
+/// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`, this binary's `mcp` with the run's folders,
+/// and with a door the server `door`, its `/mcp` with the run token.
+fn claude_config(
+    instructions: &[String],
+    folders: &Folders,
+    with_schema: bool,
+    door: Option<&DoorAccess>,
+) -> io::Result<tempfile::TempDir> {
     let config = tempfile::Builder::new().prefix("cicada-sandbox-claude-").tempdir()?;
     let settings = json!({
         "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
@@ -517,7 +530,13 @@ fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) 
         "command": std::env::current_exe()?,
         "args": ["mcp", "--in", folder(&folders.input)?, "--out", folder(&folders.output)?, "--work", folder(&folders.work)?],
     });
-    let mcp = json!({"mcpServers": {crate::mcp::SERVER_NAME: server}});
+    let mut mcp = json!({"mcpServers": {crate::mcp::SERVER_NAME: server}});
+    if let Some(door) = door {
+        // The door's own MCP endpoint, reached straight as `NO_PROXY` names its host; the token is the agent's anyway.
+        let authorization = format!("Bearer {}", door.token);
+        mcp["mcpServers"][DOOR_SERVER] =
+            json!({"type": "http", "url": format!("{}/mcp", door.url), "headers": {"Authorization": authorization}});
+    }
     fs::write(config.path().join("mcp.json"), serde_json::to_string_pretty(&mcp)? + "\n")?;
     Ok(config)
 }
