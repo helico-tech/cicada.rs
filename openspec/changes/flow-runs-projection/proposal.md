@@ -38,7 +38,7 @@ as a projection's filters are constant.
 
 ## Order
 
-After `flow-ended-at`. Before `transcript-failed-detail`.
+After `flow-ended-at`. Before `actor-tool-inbox-cleanup`.
 
 ## Impact
 
