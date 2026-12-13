@@ -28,14 +28,24 @@ longer be amended. On the change loop's word this overrides the design's Breakag
 
 ## 1. The errors of an actor tool
 
-**Where.** `docs/guide/agents.md`, the planned subsection `An actor as a tool` of item 1 of `sandbox-actor-tool`'s
-handoff (`openspec/changes/archive/2026-12-13-sandbox-actor-tool/docs-handoff.md`), not written yet; its `Errors`
-point and its caveats.
-**Text.** Add to the list of errors an agent may get:
-- `the tool lookup could not read its call's inbox; see the node's log`: the limit passed while the call could not
-  read its inbox (the store failed, or the inbox's state did not decode). The target may have answered; look in the
-  node's log for the cause.
-- `the tool lookup could not create its inbox; see the node's log` also covers a setup that panicked.
+**Where.** `docs/guide/agents.md`, the `ActorTools` subsection (planned as `An actor as a tool` in item 1 of
+`openspec/changes/archive/2026-12-13-sandbox-actor-tool/docs-handoff.md`, not written yet), as a short list of the
+errors a call can answer.
+**Text.** The errors a call of an actor tool can answer (`lookup` stands for the tool's name):
+- the target's own error reply, with its text, such as `no such order`;
+- whatever `ToolError` the tool's closure returns, as it is; nothing is sent;
+- `the app has no tool "other"`, for a name the provider does not have;
+- `no answer came within 30 seconds` (the tool's limit): the inbox was read and had no reply in time;
+- `the tool lookup could not read its call's inbox; see the node's log` (new): the limit passed while the last read
+  of the inbox failed (the store failed, or the inbox's state did not decode). The target may have answered; the
+  node's log has the cause;
+- `the tool lookup could not create its inbox; see the node's log`: the create failed, or (new) the setup task
+  panicked;
+- `the tool lookup could not start its call; see the node's log`: the inbox's `expire` could not be sent, so the
+  inbox was deleted;
+- `the tool lookup could not send its message to shop.order-desk/desk; see the node's log`: the send to the target
+  failed;
+- `the tool lookup lost its call's inbox; see the node's log`: the inbox was gone before its reply.
 
 **Caveats.**
 - `no answer came within 30 seconds` now means that the inbox was read and had no reply: the target did not answer in

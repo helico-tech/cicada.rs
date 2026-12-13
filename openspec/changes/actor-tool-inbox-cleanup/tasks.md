@@ -12,3 +12,4 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
   section says. `cargo fmt --all --check`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D
   warnings`; `cargo test -p cicada-agents --all-features`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents
   --no-deps`; `bash scripts/ci/feature-builds.sh`; `openspec validate actor-tool-inbox-cleanup --strict`. Commit.
+  Decided in the loop: 0.37.0 was released first, so a `Fixed` section of 0.37.1 took the amended `Added` entry's place.
