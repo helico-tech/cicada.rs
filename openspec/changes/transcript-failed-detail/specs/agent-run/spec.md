@@ -5,7 +5,7 @@
 `AgentRuns::transcript_router` SHALL serve `GET /agent-runs/{type}/{key}/transcript` as
 Server-Sent Events: each event with its `seq` as `id`, from `from` or after `Last-Event-ID`, then `end` at the
 transcript's end, or `failed` when the reader or the run's lookup fails. A `failed` event SHALL name only the kind of
-failure, never the error's own text, and the route SHALL log the error with the run's type and key.
+failure, never the error's own text, and the route SHALL log the error with the run's type and address.
 
 #### Scenario: A late viewer
 
@@ -31,12 +31,13 @@ failure, never the error's own text, and the route SHALL log the error with the 
 
 - **WHEN** the reader's stream ends with an error of the output store whose text names the store's bucket
 - **THEN** the client gets `failed` with `{"message": "the output store failed; see the node's log"}`, the response
-  ends, and the node's log holds the error's text with the run's type and key
+  ends, and the node's log holds the error's text with the run's type and address
 
 #### Scenario: The lookup fails
 
 - **WHEN** the store answers `Unavailable` while the route looks up the run
-- **THEN** the answer is 200 with one `failed` event, and the response ends
+- **THEN** the answer is 200 with one `failed` event, `{"message": "the actors' store failed; see the node's log"}`,
+  the response ends, and the node's log holds the error with the run's address
 
 #### Scenario: Bad numbers
 
