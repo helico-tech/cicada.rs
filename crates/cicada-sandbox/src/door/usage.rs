@@ -209,15 +209,24 @@ pub fn decimal(value: f64, places: u32) -> Result<u64, String> {
     digits.parse::<u64>().map_err(|_| "is too large".to_owned())
 }
 
-/// A model's price in micro-dollars: per million tokens, and per server-tool request.
+/// A model's token prices in micro-dollars per million tokens.
 #[cfg(feature = "door")]
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Rates {
+struct TokenRates {
     input: u64,
     output: u64,
     cache_write_5m: u64,
     cache_write_1h: u64,
     cache_read: u64,
+}
+
+/// A model's price in micro-dollars: per million tokens, past a prompt size too, and per server-tool request.
+#[cfg(feature = "door")]
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Rates {
+    tokens: TokenRates,
+    /// The step: the prompt size and the token rates past it.
+    above: Option<(u64, TokenRates)>,
     server_tool_request: u64,
     /// The tokens of the model's context window.
     pub(super) context_tokens: u64,
@@ -228,26 +237,50 @@ impl Rates {
     /// The rates of a checked `price`.
     pub(super) fn of(price: &Price) -> Result<Rates, String> {
         let micro = |rate: f64| decimal(rate, PRICE_PLACES);
+        let above = match &price.above {
+            Some(step) => Some((
+                step.tokens,
+                TokenRates {
+                    input: micro(step.input)?,
+                    output: micro(step.output)?,
+                    cache_write_5m: micro(step.cache_write_5m)?,
+                    cache_write_1h: micro(step.cache_write_1h)?,
+                    cache_read: micro(step.cache_read)?,
+                },
+            )),
+            None => None,
+        };
         Ok(Rates {
-            input: micro(price.input)?,
-            output: micro(price.output)?,
-            cache_write_5m: micro(price.cache_write_5m)?,
-            cache_write_1h: micro(price.cache_write_1h)?,
-            cache_read: micro(price.cache_read)?,
+            tokens: TokenRates {
+                input: micro(price.input)?,
+                output: micro(price.output)?,
+                cache_write_5m: micro(price.cache_write_5m)?,
+                cache_write_1h: micro(price.cache_write_1h)?,
+                cache_read: micro(price.cache_read)?,
+            },
+            above,
             server_tool_request: micro(price.server_tool_request)?,
             context_tokens: price.context_tokens,
         })
     }
 
     /// What `usage` costs, in nano-dollars: each token counter's rate times its tokens divided by 1,000, rounded up,
-    /// and each server-tool request's rate times 1,000; the sum saturates.
+    /// and each server-tool request's rate times 1,000; the sum saturates. The token rates are the step's when the
+    /// prompt, the input, cache-write and cache-read tokens together, is above the step's size.
     pub(super) fn cost(&self, usage: &ModelUsage) -> u64 {
+        let prompt = [usage.cache_write_5m_tokens, usage.cache_write_1h_tokens, usage.cache_read_tokens]
+            .into_iter()
+            .fold(usage.input_tokens, u64::saturating_add);
+        let rates = match self.above {
+            Some((size, above)) if prompt > size => above,
+            _ => self.tokens,
+        };
         let tokens = |rate: u64, tokens: u64| (u128::from(rate) * u128::from(tokens)).div_ceil(1_000);
-        let total = tokens(self.input, usage.input_tokens)
-            + tokens(self.output, usage.output_tokens)
-            + tokens(self.cache_write_5m, usage.cache_write_5m_tokens)
-            + tokens(self.cache_write_1h, usage.cache_write_1h_tokens)
-            + tokens(self.cache_read, usage.cache_read_tokens);
+        let total = tokens(rates.input, usage.input_tokens)
+            + tokens(rates.output, usage.output_tokens)
+            + tokens(rates.cache_write_5m, usage.cache_write_5m_tokens)
+            + tokens(rates.cache_write_1h, usage.cache_write_1h_tokens)
+            + tokens(rates.cache_read, usage.cache_read_tokens);
         let requests = u128::from(self.server_tool_request).saturating_mul(u128::from(usage.server_tool_requests));
         u64::try_from(total.saturating_add(requests.saturating_mul(1_000))).unwrap_or(u64::MAX)
     }
@@ -288,8 +321,66 @@ mod tests {
             cache_read: 0.5,
             server_tool_request: 0.01,
             context_tokens: 200_000,
+            above: None,
         };
         Rates::of(&price).unwrap()
+    }
+
+    /// Claude Haiku 5.5's prices: $0.10 and $0.50 up to 100,000 tokens of prompt, five times that past it.
+    #[cfg(feature = "door")]
+    fn haiku() -> Rates {
+        let price = Price {
+            input: 0.1,
+            output: 0.5,
+            cache_write_5m: 0.125,
+            cache_write_1h: 0.2,
+            cache_read: 0.01,
+            server_tool_request: 0.01,
+            context_tokens: 1_000_000,
+            above: Some(super::super::Step {
+                tokens: 100_000,
+                input: 0.5,
+                output: 2.5,
+                cache_write_5m: 0.625,
+                cache_write_1h: 1.0,
+                cache_read: 0.05,
+            }),
+        };
+        Rates::of(&price).unwrap()
+    }
+
+    #[cfg(feature = "door")]
+    #[test]
+    fn an_answer_is_counted_at_the_step_only_when_its_prompt_is_above_it() {
+        let rates = haiku();
+        // Scenario: A prompt within the size; 95,000 tokens of prompt at $0.10 and $0.01, 1,000 of output at $0.50.
+        let within = ModelUsage {
+            input_tokens: 90_000,
+            cache_read_tokens: 5_000,
+            output_tokens: 1_000,
+            server_tool_requests: 1,
+            ..ModelUsage::default()
+        };
+        assert_eq!(rates.cost(&within), 90_000 * 100 + 5_000 * 10 + 1_000 * 500 + 10_000_000);
+        // At the size exactly: still the model's own.
+        let at = ModelUsage { input_tokens: 100_000, ..ModelUsage::default() };
+        assert_eq!(rates.cost(&at), 100_000 * 100);
+        // Scenario: A prompt past the size; every token at the step's prices, the server tool at the model's.
+        let past = ModelUsage {
+            input_tokens: 2_000,
+            cache_write_5m_tokens: 60_000,
+            cache_read_tokens: 50_000,
+            output_tokens: 1_000,
+            server_tool_requests: 1,
+            ..ModelUsage::default()
+        };
+        assert_eq!(rates.cost(&past), 2_000 * 500 + 60_000 * 625 + 50_000 * 50 + 1_000 * 2_500 + 10_000_000);
+        // The 1-hour write counts toward the prompt too.
+        let written = ModelUsage { cache_write_1h_tokens: 100_001, ..ModelUsage::default() };
+        assert_eq!(rates.cost(&written), 100_001 * 1_000);
+        // Output alone never makes a prompt.
+        let output = ModelUsage { output_tokens: 200_000, ..ModelUsage::default() };
+        assert_eq!(rates.cost(&output), 200_000 * 500);
     }
 
     #[cfg(feature = "door")]

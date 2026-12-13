@@ -306,6 +306,7 @@ impl ModelPrices {
             cache_read: dollars(self.cache_read),
             server_tool_request: dollars(self.server_tool_request),
             context_tokens: self.context_tokens,
+            above: None,
         }
     }
 }

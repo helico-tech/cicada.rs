@@ -60,6 +60,15 @@
 //!     "serverToolRequest": 0.01, "contextTokens": 200000}}}"#).unwrap();
 //! assert!(file.has_llm() && file.has_model("claude-opus-5-5"));
 //!
+//! // A step: past 100,000 tokens of prompt, each answer is counted at five times the price.
+//! let file = DoorFile::parse(r#"{"format": 1, "token": "run-token", "upstream": "https://api.anthropic.com",
+//!     "keyFile": "anthropic.key", "budget": 20, "prices": {"claude-haiku-5-5": {"input": 0.1, "output": 0.5,
+//!     "cacheWrite5m": 0.125, "cacheWrite1h": 0.2, "cacheRead": 0.01, "serverToolRequest": 0.01,
+//!     "contextTokens": 1000000, "above": {"tokens": 100000, "input": 0.5, "output": 2.5, "cacheWrite5m": 0.625,
+//!     "cacheWrite1h": 1, "cacheRead": 0.05}}}}"#).unwrap();
+//! let price: Price = file.prices.unwrap()["claude-haiku-5-5"];
+//! assert_eq!(price.above.unwrap().tokens, 100_000);
+//!
 //! // A subscription's token: `keyKind` is written for it only, and not for an API key.
 //! let file = DoorFile::new("run-token", "https://api.anthropic.com", "anthropic.key", 20.0);
 //! assert!(!serde_json::to_string(&file.clone().key_kind(KeyKind::ApiKey)).unwrap().contains("keyKind"));
@@ -156,8 +165,8 @@ pub enum KeyKind {
 ///
 /// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
 /// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
-/// at most 6 decimal places, with a `contextTokens` above 0, a `keyFile` relative to the input folder and below it,
-/// no empty server-tool prefix or beta, egress hosts that pass [`EgressHost::check`], and MCP servers that pass
+/// at most 6 decimal places, with a `contextTokens` above 0 and a step that keeps the rule of [`Step`], a `keyFile`
+/// relative to the input folder and below it, no empty server-tool prefix or beta, egress hosts that pass [`EgressHost::check`], and MCP servers that pass
 /// [`McpServer::check`], each named once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -204,8 +213,14 @@ pub struct DoorFile {
 }
 
 /// What a model costs, in USD per million tokens, per server-tool request, and how many tokens its context holds.
-/// Each rate is read exactly, to the micro-dollar; give the model's highest price tier, so that the cost the door
-/// counts is not lower than the bill.
+/// Each rate is read exactly, to the micro-dollar. Give the model its prices, and a step ([`Price::above`]) where its
+/// price rises past a prompt size; without a step, its highest tier, so that the cost the door counts is not lower than
+/// the bill.
+///
+/// The door counts each answer by its own prompt, its input, cache-write and cache-read tokens together: above the
+/// step's [`tokens`](Step::tokens), all its tokens at the step's prices, else at the model's own. A server tool's
+/// request price and the context window stay the model's own. A cut answer that saw no input counts `contextTokens`
+/// as 1-hour cache writes, so at the step's price when the context window is above the step.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Price {
@@ -224,6 +239,29 @@ pub struct Price {
     pub server_tool_request: f64,
     /// The tokens of the model's context window: a cut answer's input when it saw none, and the most output it counts.
     pub context_tokens: u64,
+    /// The prices past a prompt size, or none when the model has one price at every size. Not written when none, so
+    /// that a door older than 0.40.0 still reads the file of a model without a step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<Step>,
+}
+
+/// The token prices of a model past a prompt size, in USD per million tokens: [`Price::above`]. Each is of at most 6
+/// decimal places and not lower than the model's own, and `tokens` is above 0 and below the model's `contextTokens`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Step {
+    /// The prompt size: an answer whose prompt has more tokens than this is counted at these prices.
+    pub tokens: u64,
+    /// Per million input tokens.
+    pub input: f64,
+    /// Per million output tokens.
+    pub output: f64,
+    /// Per million tokens written to the cache for 5 minutes.
+    pub cache_write_5m: f64,
+    /// Per million tokens written to the cache for 1 hour.
+    pub cache_write_1h: f64,
+    /// Per million tokens read from the cache.
+    pub cache_read: f64,
 }
 
 impl DoorFile {
@@ -335,7 +373,8 @@ impl DoorFile {
 
     /// Checks what the types do not: a token; the LLM part whole or absent, and with it a budget above 0 of at most 9
     /// decimal places, at least one model, every price's rates finite, not negative and of at most 6 decimal places,
-    /// with a `contextTokens` above 0, and a `keyFile` below the input folder; no `keyKind`, `serverTools` or `betas`
+    /// with a `contextTokens` above 0 and a step that keeps the rule of [`Step`], and a `keyFile` below the input
+    /// folder; no `keyKind`, `serverTools` or `betas`
     /// without it, no empty server-tool prefix or beta, every egress host by [`EgressHost::check`], and every MCP
     /// server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
     pub fn check(&self) -> Result<(), String> {
@@ -426,6 +465,39 @@ fn check_llm(upstream: &str, key_file: &Path, budget: f64, prices: &BTreeMap<Str
         }
         if price.context_tokens == 0 {
             return Err(format!("door.json's price of {model} has contextTokens 0"));
+        }
+        if let Some(step) = &price.above {
+            check_step(model, price, step)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks the step of `model`'s checked `price`: its `tokens` above 0 and below `contextTokens`, and each price of at
+/// most 6 decimal places and not lower than the model's own.
+fn check_step(model: &str, price: &Price, step: &Step) -> Result<(), String> {
+    if step.tokens == 0 || step.tokens >= price.context_tokens {
+        return Err(format!(
+            "door.json's price of {model} has above.tokens {}, which is not above 0 and below its contextTokens {}",
+            step.tokens, price.context_tokens
+        ));
+    }
+    let rates = [
+        ("input", step.input, price.input),
+        ("output", step.output, price.output),
+        ("cacheWrite5m", step.cache_write_5m, price.cache_write_5m),
+        ("cacheWrite1h", step.cache_write_1h, price.cache_write_1h),
+        ("cacheRead", step.cache_read, price.cache_read),
+    ];
+    for (name, rate, own) in rates {
+        let micros = usage::decimal(rate, usage::PRICE_PLACES)
+            .map_err(|why| format!("door.json's price of {model} has above.{name} {rate}, which {why}"))?;
+        // The model's own rate passed the same rule just before.
+        if micros < usage::decimal(own, usage::PRICE_PLACES).unwrap_or(0) {
+            return Err(format!(
+                "door.json's price of {model} has above.{name} {rate}, lower than its own {own}: a step only raises \
+                 the price"
+            ));
         }
     }
     Ok(())
