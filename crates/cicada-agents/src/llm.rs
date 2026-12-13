@@ -376,9 +376,9 @@ impl Default for DoorLimits {
 }
 
 /// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret and its
-/// kind, the egress network, the prices of every model of the section (the door lets through only priced models, and a subagent
-/// may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent
-/// runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
+/// kind, the egress network, the prices of every model of the section (the door lets through only priced models, and a
+/// subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model
+/// the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
 /// the run's journal, so a run keeps the section it started with.
 ///
 /// Built checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a

@@ -51,8 +51,9 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// claiming the three types; 5 since 0.39.0, which gives a `command` run with an egress profile a door without the
 /// LLM part, the door's request's [`without_llm`](DoorRequest::without_llm), and adds a Claude Code spec's
 /// [`effort`](HarnessSpec::ClaudeCode::effort) and the LLM section's [`key_kind`](crate::ResolvedLlm::key_kind): a node
-/// whose code gives a `command` run no door, and would not replay one that has it, cannot read a spec with `effort`
-/// or a resolved run with `keyKind`, stops claiming the three types.
+/// whose code gives a `command` run no door, and would not replay one that has it, cannot read a spec with `effort`,
+/// and would read a resolved run with `keyKind` but drop the kind, so that its door sent a subscription's token as
+/// `x-api-key` and got 401, stops claiming the three types, which keeps such runs off it.
 pub const AGENTS_VERSION: u32 = 5;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of

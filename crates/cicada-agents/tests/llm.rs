@@ -297,7 +297,10 @@ fn the_kind_of_key_reaches_the_run() {
     let mut saved = serde_json::to_value(&llm).unwrap();
     assert_eq!(saved.get("keyKind"), None, "not written");
     saved["keyKind"] = json!("apiKey");
-    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap(), llm);
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved.clone()).unwrap(), llm);
+    // A run saved before 0.39.0 has no `keyKind`: it reads as `apiKey`.
+    saved.as_object_mut().unwrap().remove("keyKind");
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap().key_kind, KeyKind::ApiKey);
 }
 
 /// Scenario: Another kind. A `keyKind` that is not one fails the catalog, naming the kinds.

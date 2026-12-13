@@ -150,9 +150,9 @@ pub enum KeyKind {
 /// door's container.
 ///
 /// The LLM part's four fields `upstream`, `keyFile`, `budget` and `prices` are given all together or not at all, and
-/// `keyKind`, `serverTools` and `betas` only with them. A door without the LLM part ([`DoorFile::without_llm`]) serves `/ready`,
-/// its proxy and its MCP endpoint, answers the LLM endpoints with 404 as any other path, reads no key, and counts no
-/// request.
+/// `keyKind`, `serverTools` and `betas` only with them. A door without the LLM part ([`DoorFile::without_llm`]) serves
+/// `/ready`, its proxy and its MCP endpoint, answers the LLM endpoints with 404 as any other path, reads no key, and
+/// counts no request.
 ///
 /// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
 /// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
