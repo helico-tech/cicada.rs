@@ -582,14 +582,16 @@ async fn a_redirect_or_a_large_answer_is_a_tool_error() {
 #[tokio::test]
 async fn an_unreachable_server_is_a_tool_error() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", closed.local_addr().unwrap());
+    // Some providers put a key in the URL's path: the tool error holds no part of it.
+    let url = format!("http://{}/mcp/sk-secret-one", closed.local_addr().unwrap());
     drop(closed);
     let servers = json!([{"name": "closed", "url": url, "tools": ["search"]},
-        {"name": "nowhere", "url": "https://nowhere.invalid/mcp", "tools": ["search"]}]);
+        {"name": "nowhere", "url": "https://nowhere.invalid/mcp/sk-secret-two", "tools": ["search"]}]);
     let door = serve(config(servers)).await;
     for name in ["closed__search", "nowhere__search"] {
         let why = tool_error(&call(&door, name, json!({})).await);
-        assert!(why.contains("cannot reach the server"), "{name}: {why}");
+        assert!(why.contains("cannot reach the server: "), "{name}: {why}");
+        assert!(!why.contains("sk-secret") && !why.contains("/mcp/"), "{name}: {why}");
     }
     let usage = door.end().await;
     assert_eq!(tool_usage(&usage, "closed/search"), (1, 1));
@@ -681,4 +683,45 @@ async fn the_usage_has_mcp_before_ready_and_none_without_a_server() {
     door.end().await;
     let without = serve(config(json!([]))).await;
     assert_eq!(without.end().await.mcp, None);
+}
+
+#[tokio::test]
+async fn a_call_still_under_way_after_the_stop_grace_is_counted_as_an_error() {
+    let github = Fake::github().await;
+    github.set(|state| state.calls = Calls::Hang);
+    let door = serve(config(json!([github_entry(&github, &["create_issue"])]))).await;
+    let (client, url) = (door.client.clone(), door.url.clone());
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "github__create_issue"}});
+    let _hanging = tokio::spawn(async move { post(&client, &url, &body).await });
+    for _ in 0..500 {
+        if github.methods().contains(&"tools/call".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let start = std::time::Instant::now();
+    let usage = door.end().await;
+    assert!(start.elapsed() >= Duration::from_secs(5), "the grace: {:?}", start.elapsed());
+    assert_eq!(tool_usage(&usage, "github/create_issue"), (1, 1));
+}
+
+#[tokio::test]
+async fn a_call_whose_client_goes_away_is_no_error() {
+    let github = Fake::github().await;
+    github.set(|state| state.calls = Calls::Gated);
+    let door = serve(config(json!([github_entry(&github, &["create_issue"])]))).await;
+    let (client, url) = (door.client.clone(), door.url.clone());
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "github__create_issue"}});
+    let gone = tokio::spawn(async move { post(&client, &url, &body).await });
+    for _ in 0..500 {
+        if github.methods().contains(&"tools/call".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    gone.abort();
+    let _ = gone.await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let usage = door.end().await;
+    assert_eq!(tool_usage(&usage, "github/create_issue"), (1, 0));
 }

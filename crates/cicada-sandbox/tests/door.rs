@@ -1729,3 +1729,42 @@ async fn a_final_write_that_fails_exits_1() {
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("at the end"), "{stderr}");
 }
+
+/// Posts the JSON-RPC message `body` to the door's MCP endpoint at `address` with the run token: its answer.
+async fn post_mcp(address: SocketAddr, body: Value) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/mcp"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log() {
+    // Nothing listens there; some providers put a key in the path.
+    let url = format!("http://{}/mcp/sk-secret-in-the-path", free_address());
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &with_mcp(json!([{"name": "closed", "url": url, "tools": ["search"]}])));
+    let address = free_address();
+    let mut child = start_door(input.path(), &address.to_string());
+    let stderr = follow_stderr(&mut child);
+    wait_ready(address).await;
+    let listed = post_mcp(address, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert_eq!(listed["result"]["tools"], json!([]), "{listed}");
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "closed__search"}});
+    let called = post_mcp(address, call).await;
+    let text = called["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("the door cannot reach the server: "), "{text}");
+    assert!(!called.to_string().contains("sk-secret"), "{called}");
+    stderr_shows(&stderr, "tools/call closed__search 200").await;
+    sigterm(&child);
+    let (code, _) = wait_end(child, Duration::from_secs(10));
+    assert_eq!(code, Some(0));
+    let log = stderr.lock().unwrap().clone();
+    assert!(log.contains("is left out of tools/list: the door cannot reach the server"), "{log}");
+    assert!(!log.contains("sk-secret"), "{log}");
+}

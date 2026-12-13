@@ -358,29 +358,31 @@ the runner of an older image does not know the run file's `door` and ends every 
   `credential_file` as `credentialFile`, optional, and `tools`), not written when empty, so `door.json` stays format 1;
   `DoorFile::mcp` adds one, `McpServer::new`, `credential_file` and `tool` build one. The door exits 2 for a name that
   is not 1 to 32 lowercase letters, digits and `-`, a name given twice, a URL that breaks `upstream_base`'s rule (used
-  as written), a credential file that is not below the input folder or cannot be read, no tools, a tool that is not 1
-  to 64 of `A-Z a-z 0-9 _ -`, or a tool given twice; `McpServer::check` holds the rule outside the feature `door`. On
-  its listener `POST /mcp` speaks MCP's streamable HTTP transport, `2025-06-18` and `2025-03-26`, answering JSON
-  only, with no session of its own: `initialize`, `ping`, `tools/list` and `tools/call`; a notification is `202`;
-  another method JSON-RPC `-32601`, `GET` and other HTTP methods `405`, an `MCP-Protocol-Version` it does not speak
-  `400`, none of them counted. The run token goes as `Authorization: Bearer` only: without it or with another `401`
-  (`mcpToken`). A body over 4 MiB is `413` and one that is not one JSON-RPC message `400` (`body`). `tools/list` holds
-  only the run's tools, each named `<server>__<tool>` with the server's own definition; the servers whose tools the
-  door does not hold yet are asked all at once within 30 seconds, at most 10 pages each, and each list it got is kept
-  for the run; a server that fails is left out, logged, and asked again at the next list, and a tool a server does not
-  offer is left out and logged. A `tools/call` of a name outside the run's tools is JSON-RPC `-32602` (`mcpTool`);
-  else it goes to its server under the server's own name with the arguments as they came and the credential, its
-  trailing whitespace trimmed, as `Authorization: Bearer` (none without a credential file), and the server's result or
-  JSON-RPC error comes back as it came. Each server has one MCP session for the run, opened on first use; when it
-  answers `404` to the session, the door opens a new one and sends the request again, once. A server's answer may be
-  JSON or an SSE stream, read to the response; its notifications are dropped. At most `door::MCP_PLACES`, 8, calls
-  run at once, more wait; after the stop none starts (`503`, `stopping`) and one under way gets the 5-second grace. A
-  server the door cannot reach, a redirect (never followed), an answer over 4 MiB or a call over 120 seconds is a
-  tool error naming the cause (`isError: true`). `DoorUsage.mcp`, per `<server>/<tool>`, an `McpToolUsage` with
-  `calls` and `errors` (the door's own tool errors), is there once the config lists a server, and read as none when
-  absent. The `404` of another path names `/mcp` too. Covered by the unit tests of `door/mcp.rs`, by
-  `tests/mcp.rs` (15 tests, on loopback before fake MCP servers; the 30-second and 120-second limits on a paused
-  clock), and by `a_bad_config_exits_2_before_it_listens` in `tests/door.rs`.
+  as written), a credential file that is not below the input folder or cannot be read, no tools, a tool that is not 1 to
+  64 of `A-Z a-z 0-9 _ -`, or a tool given twice; `McpServer::check` holds the rule outside the feature `door`. On its
+  listener `POST /mcp` speaks MCP's streamable HTTP transport, `2025-06-18` and `2025-03-26`, answering JSON only, with
+  no session of its own: `initialize`, `ping`, `tools/list` and `tools/call`; a notification is `202`; another method
+  JSON-RPC `-32601`, `GET` and other HTTP methods `405`, an `MCP-Protocol-Version` it does not speak `400`, none of them
+  counted. The run token goes as `Authorization: Bearer` only: without it or with another `401` (`mcpToken`). A body
+  over 4 MiB is `413` and one that is not one JSON-RPC message `400` (`body`). `tools/list` holds only the run's tools,
+  each named `<server>__<tool>` with the server's own definition; the servers whose tools the door does not hold yet are
+  asked all at once within 30 seconds, at most 10 pages each, and each list it got is kept for the run; a server that
+  fails is left out, logged, and asked again at the next list, and a tool a server does not offer is left out and
+  logged. A `tools/call` of a name outside the run's tools is JSON-RPC `-32602` (`mcpTool`); else it goes to its server
+  under the server's own name with the arguments as they came and the credential, its trailing whitespace trimmed, as
+  `Authorization: Bearer` (none without a credential file), and the server's result or JSON-RPC error comes back as it
+  came. Each server has one MCP session for the run, opened on first use; when it answers `404` to the session, the door
+  opens a new one and sends the request again, once. A server's answer may be JSON or an SSE stream, read to the
+  response; its notifications are dropped. At most `door::MCP_PLACES`, 8, calls run at once, more wait; after the stop
+  none starts (`503`, `stopping`) and one under way gets the 5-second grace, after which it is counted among its tool's
+  errors. A server the door cannot reach, a redirect (never followed), an answer over 4 MiB or a call over 120 seconds
+  is a tool error naming the cause (`isError: true`); neither a tool error nor the log holds the server's URL, whose
+  path may hold a key, and a server's own error is cut in the log. `DoorUsage.mcp`, per `<server>/<tool>`, an
+  `McpToolUsage` with `calls` and `errors` (the door's own tool errors), is there once the config lists a server, and
+  read as none when absent. The `404` of another path names `/mcp` too. Covered by the unit tests of `door/mcp.rs`, by
+  `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the 30-second and 120-second limits on a paused clock),
+  and by `a_bad_config_exits_2_before_it_listens` and `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in
+  `tests/door.rs`.
 
 ## 0.36.3 — 2026-12-12
 

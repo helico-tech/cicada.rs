@@ -274,13 +274,16 @@ impl Flight {
     }
 }
 
-/// The run's account: the usage so far and the exchanges under way, with the prices and the budget.
+/// The run's account: the usage so far, the exchanges and tool calls under way, with the prices and the budget.
 #[derive(Debug)]
 pub(super) struct Ledger {
     /// What `usage.json` holds.
     pub(super) usage: DoorUsage,
     flights: HashMap<u64, Flight>,
     next: u64,
+    /// The tool calls under way, by id: each one's `<server>/<tool>`.
+    calls: HashMap<u64, String>,
+    next_call: u64,
     rates: BTreeMap<String, Rates>,
     budget: u64,
 }
@@ -288,7 +291,15 @@ pub(super) struct Ledger {
 impl Ledger {
     /// An empty account at `rates`, with `budget` nano-dollars to spend.
     pub(super) fn new(rates: BTreeMap<String, Rates>, budget: u64) -> Ledger {
-        Ledger { usage: DoorUsage::new(), flights: HashMap::new(), next: 0, rates, budget }
+        Ledger {
+            usage: DoorUsage::new(),
+            flights: HashMap::new(),
+            next: 0,
+            calls: HashMap::new(),
+            next_call: 0,
+            rates,
+            budget,
+        }
     }
 
     /// The cost so far: every counted answer, and each answer under way at its last input.
@@ -355,6 +366,36 @@ impl Ledger {
             usage.server_tool_requests,
             usage.cost_nano_usd,
         ))
+    }
+
+    /// Counts a tool call of `key`, `<server>/<tool>`, that starts: its id.
+    pub(super) fn start_call(&mut self, key: &str) -> u64 {
+        let usage = self.usage.mcp_mut().entry(key.to_owned()).or_default();
+        usage.calls = usage.calls.saturating_add(1);
+        self.next_call += 1;
+        self.calls.insert(self.next_call, key.to_owned());
+        self.next_call
+    }
+
+    /// Ends the tool call `id`, counted among its tool's errors when `error`; nothing when it ended already.
+    pub(super) fn end_call(&mut self, id: u64, error: bool) {
+        if let Some(key) = self.calls.remove(&id)
+            && error
+        {
+            let usage = self.usage.mcp_mut().entry(key).or_default();
+            usage.errors = usage.errors.saturating_add(1);
+        }
+    }
+
+    /// Ends every tool call still under way as an error of the door's own, at the door's stop: their tools.
+    pub(super) fn cut_calls(&mut self) -> Vec<String> {
+        let mut ids: Vec<u64> = self.calls.keys().copied().collect();
+        ids.sort_unstable();
+        let keys: Vec<String> = ids.iter().filter_map(|id| self.calls.get(id).cloned()).collect();
+        for id in ids {
+            self.end_call(id, true);
+        }
+        keys
     }
 
     /// Ends every exchange still under way as failed, at the door's stop: their log lines.

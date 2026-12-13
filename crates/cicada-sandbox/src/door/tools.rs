@@ -6,6 +6,7 @@
 //! Toward each server it keeps one MCP session for the run, opened on first use, and opened again once per request
 //! when the server answers `404` to it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,9 +184,10 @@ impl Remote {
                 request = request.header(SESSION_ID, id.clone());
             }
         }
-        // The error names the URL, never a header.
-        let response =
-            request.send().await.map_err(|why| Failure::Other(format!("the door cannot reach the server: {why}")))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|why| Failure::Other(format!("the door cannot reach the server: {}", cause(why))))?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND && session.is_some_and(|session| session.id.is_some()) {
             return Err(Failure::Gone);
@@ -300,7 +302,9 @@ async fn read_reply(mut response: reqwest::Response, id: u64) -> Result<Reply, S
     let mut read = 0;
     let mut sse = Sse::default();
     let mut body = Vec::new();
-    while let Some(bytes) = response.chunk().await.map_err(|why| format!("the server's answer broke off: {why}"))? {
+    while let Some(bytes) =
+        response.chunk().await.map_err(|why| format!("the server's answer broke off: {}", cause(why)))?
+    {
         read += bytes.len();
         if read > MAX_MESSAGE {
             return Err(format!("the server's answer is over {} MiB", MAX_MESSAGE >> 20));
@@ -334,10 +338,29 @@ fn reply_of(message: Value, id: u64) -> Option<Reply> {
     message.remove("result").map(Reply::Result)
 }
 
-/// A server's JSON-RPC error, short and escaped, for a log line or a message.
+/// A server's JSON-RPC error, short and escaped, for a log line or a message: its code as it is when it is a whole
+/// number, else escaped and cut as its message is.
 fn brief(error: &Value) -> String {
+    let code = match error.get("code") {
+        Some(Value::Number(code)) if code.is_i64() => code.to_string(),
+        Some(code) => logged(&code.to_string(), false),
+        None => "-".to_owned(),
+    };
     let message = error.get("message").and_then(Value::as_str).unwrap_or_default();
-    format!("{} {}", error.get("code").unwrap_or(&Value::Null), logged(message, false))
+    format!("{code} {}", logged(message, false))
+}
+
+/// A reqwest error without its URL, whose path may hold a key, and with its causes, for a log line or a tool error.
+fn cause(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(why) = source {
+        text.push_str(": ");
+        text.push_str(&why.to_string());
+        source = why.source();
+    }
+    text
 }
 
 /// A request to `/mcp`, with one line on stderr: the method, what it asked, the status and, for a call that failed,
@@ -453,16 +476,27 @@ async fn list(run: &Run) -> Vec<Value> {
     let deadline = tokio::time::Instant::now() + LIST_TIME;
     let count = run.door.remotes().len();
     let mut tasks = JoinSet::new();
+    let mut servers = HashMap::new();
     for at in 0..count {
         let door = run.door.clone();
-        tasks.spawn(async move {
+        let task = tasks.spawn(async move {
             let remote = &door.remotes()[at];
             (at, tokio::time::timeout_at(deadline, remote.list(door.client())).await)
         });
+        servers.insert(task.id(), at);
     }
     let mut lists = vec![Vec::new(); count];
     while let Some(joined) = tasks.join_next().await {
-        let Ok((at, listed)) = joined else { continue };
+        let (at, listed) = match joined {
+            Ok(joined) => joined,
+            Err(failed) => {
+                let name = servers.get(&failed.id()).map_or("?", |at| run.door.remotes()[*at].name.as_str());
+                eprintln!(
+                    "cicada-sandbox door: warning: the list of the MCP server {name} failed: {failed}; it is left out"
+                );
+                continue;
+            }
+        };
         let why = match listed {
             Ok(Ok(tools)) => {
                 lists[at] = tools;
@@ -503,10 +537,7 @@ async fn call(run: &Arc<Run>, id: Value, params: &Value, asked: String) -> (Resp
         );
     };
     let key = format!("{}/{tool}", remote.name);
-    run.account(|ledger| {
-        let usage = ledger.usage.mcp_mut().entry(key.clone()).or_default();
-        usage.calls = usage.calls.saturating_add(1);
-    });
+    let underway = Underway { run, id: run.account(|ledger| ledger.start_call(&key)) };
     let mut forwarded = Map::new();
     forwarded.insert("name".to_owned(), Value::String(tool.to_owned()));
     if let Some(arguments) = params.get("arguments") {
@@ -516,21 +547,43 @@ async fn call(run: &Arc<Run>, id: Value, params: &Value, asked: String) -> (Resp
         tokio::time::timeout(CALL_TIME, remote.request(run.door.client(), "tools/call", forwarded.into())).await;
     drop(place);
     let why = match called {
-        Ok(Ok(Reply::Result(answer))) => return (result(&id, answer), asked, String::new()),
+        Ok(Ok(Reply::Result(answer))) => {
+            underway.end(false);
+            return (result(&id, answer), asked, String::new());
+        }
         Ok(Ok(Reply::Error(error))) => {
+            underway.end(false);
             let note = format!(" the server's error {}", brief(&error));
             return (rpc_error(&id, error), asked, note);
         }
         Ok(Err(why)) => why,
         Err(_) => format!("the server did not answer within {} seconds", CALL_TIME.as_secs()),
     };
-    run.account(|ledger| {
-        let usage = ledger.usage.mcp_mut().entry(key).or_default();
-        usage.errors = usage.errors.saturating_add(1);
-    });
+    underway.end(true);
     let text = format!("the door could not call {name}: {why}");
     let answer = json!({"content": [{"type": "text", "text": text}], "isError": true});
     (result(&id, answer), asked, format!(" error: {why}"))
+}
+
+/// A tool call under way in the ledger, until it ends; dropped with its client, it ends without an error. One still
+/// under way when the door's stop grace ends is counted as an error there.
+struct Underway<'a> {
+    run: &'a Run,
+    id: u64,
+}
+
+impl Underway<'_> {
+    /// Ends the call, counted among its tool's errors when `error`.
+    fn end(self, error: bool) {
+        self.run.account(|ledger| ledger.end_call(self.id, error));
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Underway<'_> {
+    fn drop(&mut self) {
+        self.run.account(|ledger| ledger.end_call(self.id, false));
+    }
 }
 
 /// A JSON-RPC response with `result`.
@@ -550,4 +603,21 @@ fn failed(status: StatusCode, code: i64, text: &str) -> Response {
 
 fn message(status: StatusCode, body: Value) -> Response {
     (status, [(CONTENT_TYPE, "application/json")], Body::from(body.to_string())).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_error_is_cut_for_the_log_and_the_tool_error() {
+        assert_eq!(brief(&json!({"code": -32000, "message": "no such repo"})), "-32000 \"no such repo\"");
+        let long = "x".repeat(10_000);
+        let cut = brief(&json!({"code": long, "message": long}));
+        assert!(cut.len() < 200, "{} bytes", cut.len());
+        assert!(!cut.contains('\n'));
+        let lines = brief(&json!({"code": {"a": "b\nc"}, "message": "one\ntwo"}));
+        assert!(!lines.contains('\n'), "{lines}");
+        assert_eq!(brief(&json!({})), "- \"\"");
+    }
 }

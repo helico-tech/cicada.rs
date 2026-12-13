@@ -373,6 +373,9 @@ pub async fn serve_all(
         for line in ledger.settle_all() {
             eprintln!("cicada-sandbox door: {line} at the stop");
         }
+        for key in ledger.cut_calls() {
+            eprintln!("cicada-sandbox door: POST /mcp tools/call {key} cut at the stop, counted as an error");
+        }
         ledger.usage.clone()
     };
     // The writer ends after the write under way, if one is: the last write is this one.
@@ -493,10 +496,9 @@ impl Refusal {
 }
 
 /// One request: a `CONNECT`, the proxy's; one in absolute form, plain HTTP, refused (403); `/ready`; `/mcp`, the MCP
-/// endpoint's; then the token
-/// (401), the endpoint (404), the body (413, 400), the rules (403), a place (503 once the door stops) and the budget
-/// (403), and the upstream's answer, or 502. One line on stderr per request: a refusal's at once, an exchange's at its
-/// end, with what it counted.
+/// endpoint's; then the token (401), the endpoint (404), the body (413, 400), the rules (403), a place (503 once the
+/// door stops) and the budget (403), and the upstream's answer, or 502. One line on stderr per request: a refusal's at
+/// once, an exchange's at its end, with what it counted.
 async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
     if request.method() == Method::CONNECT {
         return proxy::connect(&run, request).await;
