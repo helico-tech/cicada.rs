@@ -19,11 +19,11 @@
   answer by its own prompt's size; without one, one price as today.
 - The examples' Opus 5.5 prices are corrected.
 
-## To decide
+## Decided
 
-- The shape: a second set of prices with its threshold, or a factor past a threshold.
-- What counts as the prompt's size for the step (input with cache reads and writes, as the price page counts it).
-- The version: a catalog and door file field.
+- The shape (a second set of prices past a size), what counts as the prompt, the catalog's check and the version
+  (`AGENTS_VERSION` 6, 0.40.0): design, decisions 1 to 5. The E2E suite's bound stays a note: no real run is in the
+  suite.
 
 ## Order
 
@@ -31,4 +31,4 @@ After `door-subscription-token`.
 
 ## Impact
 
-Crates: cicada-agents, cicada-sandbox, cicada-e2e.
+Crates: cicada-agents, cicada-sandbox, cicada-e2e. **BREAKING**: `AGENTS_VERSION` 6.
