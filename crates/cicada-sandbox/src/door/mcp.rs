@@ -72,10 +72,10 @@ impl McpServer {
         self
     }
 
-    /// `Err` with why, unless the name is 1 to 32 lowercase letters, digits and `-`, the URL passes the upstream's
-    /// rule ([`upstream_base`](super::upstream_base)), or for the server `app` is `http` to any host too, a credential
-    /// file is a path below the input folder, and there
-    /// is at least one tool, each of 1 to 64 of `A-Z a-z 0-9 _ -` and given once.
+    /// `Err` with why, unless the name is 1 to 32 lowercase letters, digits and `-`, the URL passes the upstream's rule
+    /// ([`upstream_base`](super::upstream_base)), or for the server `app` is `http` to any host too, a credential file
+    /// is a path below the input folder, and there is at least one tool, each of 1 to 64 of `A-Z a-z 0-9 _ -` and given
+    /// once.
     pub fn check(&self) -> Result<(), String> {
         let name = &self.name;
         let fits = !name.is_empty()

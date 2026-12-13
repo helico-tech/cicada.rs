@@ -18,8 +18,11 @@ specs are `specs/agent-spec`, `specs/agent-run` and `specs/sandbox-door`. Builds
 - [x] 4. **`sandbox-mcp-run`'s loose ends.** Decision 5 (a) in the door and the route, (b) and (c) in the `secret`
   step. Verify: `server/discover` with `MCP-Protocol-Version: 2025-11-25` answered `-32601` by both; an empty secret
   and inputs over `IN_BYTES` by their pages ending `notStarted` (`door`) before the pools.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries and the images' line in the upgrade notes; the
   contract snapshots recorded again (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the
   tool refuses). `docs-handoff.md` as the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace
   --all-targets -- -D warnings`; `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate
   sandbox-app-tools-run --strict`; the E2E class `AgentRunDockerTest`. Commit.
+  Note: the new step `the_apps_tools_go_through_its_doors_mcp` passed in both runs of the class; the full
+  `AgentRunDockerTest` waits for the fix of the door-end flake (a door's end not coming within 2 minutes, seen on `main`
+  too), a change of its own that the batch gate runs after.

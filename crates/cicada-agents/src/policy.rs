@@ -199,8 +199,8 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool, no app tool
-    /// and no marks.
+    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool, no app
+    /// tool and no marks.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
         Resolved {
             image,

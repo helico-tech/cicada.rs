@@ -59,22 +59,22 @@ trifecta rule.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
-Docker's message. Each running run holds one bridge network, so Docker's default address pools, about 30 networks,
-bound the runs one daemon runs at once unless the operator widens them. The agent run and container types' version
-rises (`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
+Docker's message. Each running run holds one bridge network, so Docker's default address pools, about 30 networks, bound
+the runs one daemon runs at once unless the operator widens them. The agent run and container types' version rises
+(`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
 (`CICADA_UPDATE_CONTRACTS=true`). A Claude Code run is refused without an LLM section (`llm.missing`): give the catalog
 its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`. A host of Claude Code runs hosts
 `runs.door()` beside `runs.containers()`, and gives every node that hosts either the run or the door type its secret
 store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
-without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0:
-the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
-`badInput`. Rebuild the door and agent images together: a door image older than the door's `/mcp` refuses a
-`door.json` with `mcp` and exits 2, so a run with tools fails (`door`), and an agent image older than its MCP server
-`door` runs without it, so the run's tools are silently missing; a door image older than the app's tools refuses the
-server `app` over plain HTTP and exits 2, so a run with app tools fails (`door`). Each MCP server's secret goes into the secret store of
-every node that hosts the runs: without it a run that asks for one of its tools ends `notStarted` (`door`). Host code
-that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes
-the spec's budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
+without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0: the
+runner of an older image does not know the run file's `door` and ends every Claude Code run that has one `badInput`.
+Rebuild the door and agent images together: a door image older than the door's `/mcp` refuses a `door.json` with `mcp`
+and exits 2, so a run with tools fails (`door`), and an agent image older than its MCP server `door` runs without it, so
+the run's tools are silently missing; a door image older than the app's tools refuses the server `app` over plain HTTP
+and exits 2, so a run with app tools fails (`door`). Each MCP server's secret goes into the secret store of every node
+that hosts the runs: without it a run that asks for one of its tools ends `notStarted` (`door`). Host code that builds
+`HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes the spec's
+budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
 
 ### Changed
 
@@ -357,22 +357,22 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   cause, whatever the harness. The run's and the agent container's contracts change; their snapshots are recorded
   again at the same version. Covered by `tests/mcp.rs`, `a_host_policys_bad_server_is_refused_with_the_cause` in
   `tests/run.rs`, and the rustdoc example of `McpServerConfig`.
-- `cicada-agents`: the app's own tools (ADR 0097, parts 7 and 9). A host implements `ToolProvider` (`tools()`, a
-  list of `ToolDef`, each with its name, 1 to 64 of `A-Z a-z 0-9 _ -` checked by `ToolDef::new`, its description and
-  its input schema; and `call(ToolCall)`, with the run's address, the tool and its input, answering a value or a
-  `ToolError`), and merges `AgentRuns::tools_router(provider, secret)`: `POST /agent-runs/<type>/<key>/mcp`, which
-  serves the provider's tools to the run's door as MCP over streamable HTTP (`2025-06-18` and `2025-03-26`), JSON
-  only and without a session. `tools/list` gives all of the provider's tools; `tools/call` calls one with the run
-  from the path, the key decoded once, and answers its value as a text content, an object also as
-  `structuredContent`, and its error with `isError: true`; an unknown tool is JSON-RPC `-32602`, another method
-  `-32601`, `GET` `405` and a body over 4 MiB `413`; a request whose `MCP-Protocol-Version` it does not speak is
-  answered by its method, as if absent. The route reads the secret from the store of `with_secrets` at each request,
-  trimmed at both ends, and takes it as `Authorization: Bearer`, compared in constant time, else `401`; a store that
-  fails, has no such secret or holds one under 32 characters gives `503`, logged without the value at most once a
-  minute, and without `with_secrets`, or with a secret's name that `FolderSecrets` would refuse, every request is
-  `503`, logged when the router is built. A key the run type refuses is `404`, saying so. A call may arrive twice, so a tool
-  is kept safe to repeat. Covered by `tests/app_tools.rs` and the rustdoc examples of `ToolProvider` and
-  `tools_router`.
+- `cicada-agents`: the app's own tools (ADR 0097, parts 7 and 9). A host implements `ToolProvider` (`tools()`, a list of
+  `ToolDef`, each with its name, 1 to 64 of `A-Z a-z 0-9 _ -` checked by `ToolDef::new`, its description and its input
+  schema; and `call(ToolCall)`, with the run's address, the tool and its input, answering a value or a `ToolError`), and
+  merges `AgentRuns::tools_router(provider, secret)`: `POST /agent-runs/<type>/<key>/mcp`, which serves the provider's
+  tools to the run's door as MCP over streamable HTTP (`2025-06-18` and `2025-03-26`), JSON only and without a session.
+  `tools/list` gives all of the provider's tools; `tools/call` calls one with the run from the path, the key decoded
+  once, and answers its value as a text content, an object also as `structuredContent`, and its error with `isError:
+  true`; an unknown tool is JSON-RPC `-32602`, another method `-32601`, `GET` `405` and a body over 4 MiB `413`; a
+  request whose `MCP-Protocol-Version` it does not speak is answered by its method, as if absent. The route reads the
+  secret from the store of `with_secrets` at each request, trimmed at both ends, and takes it as `Authorization:
+  Bearer`, compared in constant time, else `401`; a store that fails, has no such secret or holds one under 32
+  characters gives `503`, logged without the value at most once a minute, and without `with_secrets` every request is
+  `503`, logged when the router is built; a secret's name that `FolderSecrets` would refuse is logged when the router is
+  built too, and with `FolderSecrets` the store's own read then refuses it, so each request gets `503`. A key the run
+  type refuses is `404`, saying so. A call may arrive twice, so a tool is kept safe to repeat. Covered by
+  `tests/app_tools.rs` and the rustdoc examples of `ToolProvider` and `tools_router`.
 - `cicada-sandbox`: the door's MCP endpoint (ADR 0097, part 7). `DoorFile.mcp` lists `McpServer`s (`name`, `url`,
   `credential_file` as `credentialFile`, optional, and `tools`), not written when empty, so `door.json` stays format 1;
   `DoorFile::mcp` adds one, `McpServer::new`, `credential_file` and `tool` build one. The door exits 2 for a name that
@@ -383,26 +383,27 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   no session of its own: `initialize`, `ping`, `tools/list` and `tools/call`; a notification is `202`; another method
   JSON-RPC `-32601`, `GET` and other HTTP methods `405`, none of them counted; a request whose `MCP-Protocol-Version` it
   does not speak is answered by its method, as if absent, so the pinned Claude Code's first request, `server/discover`
-  asking `2025-11-25`, is `-32601` and it goes on to `initialize`. The run token goes as `Authorization: Bearer` only: without it or with another `401` (`mcpToken`). A body
-  over 4 MiB is `413` and one that is not one JSON-RPC message `400` (`body`). `tools/list` holds only the run's tools,
-  each named `<server>__<tool>` with the server's own definition; the servers whose tools the door does not hold yet are
-  asked all at once within 30 seconds, at most 10 pages each, and each list it got is kept for the run; a server that
-  fails is left out, logged, and asked again at the next list, and a tool a server does not offer is left out and
-  logged. A `tools/call` of a name outside the run's tools is JSON-RPC `-32602` (`mcpTool`); else it goes to its server
-  under the server's own name with the arguments as they came and the credential, its trailing whitespace trimmed, as
-  `Authorization: Bearer` (none without a credential file), and the server's result or JSON-RPC error comes back as it
-  came. Each server has one MCP session for the run, opened on first use; when it answers `404` to the session, the door
-  opens a new one and sends the request again, once. A server's answer may be JSON or an SSE stream, read to the
-  response; its notifications are dropped. At most `door::MCP_PLACES`, 8, calls run at once, more wait; after the stop
-  none starts (`503`, `stopping`) and one under way gets the 5-second grace, after which it is counted among its tool's
-  errors. A server the door cannot reach, a redirect (never followed), an answer over 4 MiB or a call over 120 seconds
-  is a tool error naming the cause (`isError: true`); neither a tool error nor the log holds the server's URL, whose
-  path may hold a key, and a server's own error is cut in the log. `DoorUsage.mcp`, per `<server>/<tool>`, an
-  `McpToolUsage` with `calls` and `errors` (the door's own tool errors), is there once the config lists a server, and
-  read as none when absent. The `404` of another path names `/mcp` too. Covered by the unit tests of `door/mcp.rs`, by
-  `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the time limits shortened in real time through the
-  door's hidden `Door::with_mcp_times`), and by `a_bad_config_exits_2_before_it_listens` and
-  `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in `tests/door.rs`.
+  asking `2025-11-25`, is `-32601` and it goes on to `initialize`. The run token goes as `Authorization: Bearer` only:
+  without it or with another `401` (`mcpToken`). A body over 4 MiB is `413` and one that is not one JSON-RPC message
+  `400` (`body`). `tools/list` holds only the run's tools, each named `<server>__<tool>` with the server's own
+  definition; the servers whose tools the door does not hold yet are asked all at once within 30 seconds, at most 10
+  pages each, and each list it got is kept for the run; a server that fails is left out, logged, and asked again at the
+  next list, and a tool a server does not offer is left out and logged. A `tools/call` of a name outside the run's tools
+  is JSON-RPC `-32602` (`mcpTool`); else it goes to its server under the server's own name with the arguments as they
+  came and the credential, its trailing whitespace trimmed, as `Authorization: Bearer` (none without a credential file),
+  and the server's result or JSON-RPC error comes back as it came. Each server has one MCP session for the run, opened
+  on first use; when it answers `404` to the session, the door opens a new one and sends the request again, once. A
+  server's answer may be JSON or an SSE stream, read to the response; its notifications are dropped. At most
+  `door::MCP_PLACES`, 8, calls run at once, more wait; after the stop none starts (`503`, `stopping`) and one under way
+  gets the 5-second grace, after which it is counted among its tool's errors. A server the door cannot reach, a redirect
+  (never followed), an answer over 4 MiB or a call over 120 seconds is a tool error naming the cause (`isError: true`);
+  neither a tool error nor the log holds the server's URL, whose path may hold a key, and a server's own error is cut in
+  the log. `DoorUsage.mcp`, per `<server>/<tool>`, an `McpToolUsage` with `calls` and `errors` (the door's own tool
+  errors), is there once the config lists a server, and read as none when absent. The `404` of another path names `/mcp`
+  too. Covered by the unit tests of `door/mcp.rs`, by `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the
+  time limits shortened in real time through the door's hidden `Door::with_mcp_times`), and by
+  `a_bad_config_exits_2_before_it_listens` and `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in
+  `tests/door.rs`.
 - `cicada-containers`: `Inputs::stored`, a list of `StoredCopy` (`outputs`, `path`, `to`, `bytes`): files of the
   actor's output store copied into the container. The create step reads each with `read_file` after the spec and the
   inputs are built and before anything is pulled, ensured or created, and writes it with the other files, mode
@@ -435,18 +436,19 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   saved before has none) holds the run's `ResolvedServer`s from its saved check; the door's `door.json` lists each with
   its tools and, for one with a secret, `credentialFile` `mcp-<server>.key`, and the door gets `/in/mcp-<server>.key`,
   the secret's value trimmed of whitespace at both ends, as a secret file beside the key. The `secret` step reads the
-  key and each server's secret once, without keeping them; a store without one, or that fails, or a secret that is empty once
-  trimmed, ends the run `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its
-  `/in` together, each counted in whole 4 KiB pages of that tmpfs, naming their size, before any pool is asked. The run's check also refuses a server given twice and a tool given twice in
-  one server (`tool.invalid`), which the door would refuse. `RunEnd.mcp`, a `RunMcp` whose `tools` map each
-  `<server>/<tool>` to `ToolCalls` (`calls`, `errors`), comes from the door's `usage.json` (not written when none); a
-  `doorRead` saved before reads as none. The run's and the door's contracts change; their snapshots are recorded again
-  at the same version. Covered by `the_door_gets_the_servers_and_their_credentials`,
-  `a_missing_credential_ends_the_run_before_its_pools`, `door_inputs_over_their_bound_end_the_run_before_its_pools`,
+  key and each server's secret once, without keeping them; a store without one, or that fails, or a secret that is empty
+  once trimmed, ends the run `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its
+  `/in` together, each counted in whole 4 KiB pages of that tmpfs, naming their size, before any pool is asked. The
+  run's check also refuses a server given twice and a tool given twice in one server (`tool.invalid`), which the door
+  would refuse. `RunEnd.mcp`, a `RunMcp` whose `tools` map each `<server>/<tool>` to `ToolCalls` (`calls`, `errors`),
+  comes from the door's `usage.json` (not written when none); a `doorRead` saved before reads as none. The run's and the
+  door's contracts change; their snapshots are recorded again at the same version. Covered by
+  `the_door_gets_the_servers_and_their_credentials`, `a_missing_credential_ends_the_run_before_its_pools`,
+  `door_inputs_over_their_bound_end_the_run_before_its_pools`,
   `door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pools`,
-  `an_empty_secret_ends_the_run_before_its_pools`,
-  `a_replayed_run_gives_its_door_the_saved_servers`, `a_host_policys_bad_server_is_refused_with_the_cause` and
-  `the_ends_mcp_is_what_the_door_called` in `tests/run.rs`, and `a_doors_mcp_calls_are_read_per_tool` in `usage.rs`.
+  `an_empty_secret_ends_the_run_before_its_pools`, `a_replayed_run_gives_its_door_the_saved_servers`,
+  `a_host_policys_bad_server_is_refused_with_the_cause` and `the_ends_mcp_is_what_the_door_called` in `tests/run.rs`,
+  and `a_doors_mcp_calls_are_read_per_tool` in `usage.rs`.
 - `cicada-sandbox`: with a door, the runner adds the server `door` to Claude Code's MCP config beside `cicada`:
   `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`; without a door only
   `cicada`. Claude Code names the door's tools `mcp__door__<server>__<tool>`. The pinned Claude Code was recorded

@@ -445,13 +445,14 @@ impl<R: Runs> AgentRuns<R> {
     ///
     /// **The secret is its auth.** At each request the router reads `secret` from the store and trims it at both ends.
     /// A store that fails, has no such secret, or holds one under 32 characters makes it answer `503`, logged with the
-    /// cause and never the value, at most once a minute; without [`with_secrets`](Self::with_secrets), or with a
-    /// secret's name that [`FolderSecrets`](crate::FolderSecrets) would refuse, it answers every request `503` and logs
-    /// an error when built. Otherwise a request needs `Authorization: Bearer <secret>`, compared in constant time, or
-    /// gets `401`. `App::tokens` does not cover a route a host merges (ADR 0087), and the door cannot sign in to the
-    /// host's own auth: merge the router outside that layer. Whoever holds the secret can call any of the provider's
-    /// tools as any run, so give it to the nodes that host the runs and to nobody else; at least 32 random characters,
-    /// such as `openssl rand -hex 32`.
+    /// cause and never the value, at most once a minute; without [`with_secrets`](Self::with_secrets) it answers every
+    /// request `503` and logs an error when built. It also logs an error when built for a secret's name that
+    /// [`FolderSecrets`](crate::FolderSecrets) would refuse; with `FolderSecrets` the store's own read then refuses it,
+    /// so each request gets `503`, while a store of the host's that takes the name serves as usual. Otherwise a request
+    /// needs `Authorization: Bearer <secret>`, compared in constant time, or gets `401`. `App::tokens` does not cover a
+    /// route a host merges (ADR 0087), and the door cannot sign in to the host's own auth: merge the router outside
+    /// that layer. Whoever holds the secret can call any of the provider's tools as any run, so give it to the nodes
+    /// that host the runs and to nobody else; at least 32 random characters, such as `openssl rand -hex 32`.
     ///
     /// **The wire.** JSON answers only, no session and no stream. `initialize` answers the version asked when it is one
     /// of the two, else `2025-06-18`; `ping` answers `{}`; `tools/list` lists all of the provider's tools (the door

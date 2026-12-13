@@ -237,8 +237,8 @@ impl std::error::Error for CatalogError {}
 /// [`McpToolConfig::marks`](crate::McpToolConfig::marks), [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)),
 /// for every author and harness (`trifecta`), once every part is looked up; [`Resolved::marks`] names the parts that
 /// brought each mark, [`Resolved::egress`] holds the profile's hosts, and [`Resolved::tools`] the spec's tools under
-/// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into [`Resolved::app`].
-/// A tool given twice is used once.
+/// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into
+/// [`Resolved::app`]. A tool given twice is used once.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
@@ -257,9 +257,9 @@ impl Catalog {
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
     /// mount's target, an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
-    /// (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives
-    /// doors that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the
-    /// start of another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
+    /// (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives doors
+    /// that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the start of
+    /// another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
     /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
     /// upstream's host on any port: the agent would reach the LLM around its door and its budget. It refuses an MCP
     /// server whose name is not 1 to 32 lowercase letters, digits and `-` or is `app`, whose URL the door would refuse
@@ -267,8 +267,8 @@ impl Catalog {
     /// and a tool whose name is not 1 to 64 letters, digits, `_` and `-`, or whose name in Claude Code,
     /// `mcp__door__<server>__<tool>`, is over 64 characters (`mcp.<server>`, `mcp.<server>.tools.<tool>`); a tool
     /// without marks fails to parse. It refuses an app section whose URL is not `http` or `https`, or has no host, a
-    /// user, a query or a fragment, whose secret's name is not one, or that has no tool, and a tool of it by the rules of
-    /// a server's (`app`, `app.tools.<tool>`); an app section without a secret or tools fails to parse.
+    /// user, a query or a fragment, whose secret's name is not one, or that has no tool, and a tool of it by the rules
+    /// of a server's (`app`, `app.tools.<tool>`); an app section without a secret or tools fails to parse.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
