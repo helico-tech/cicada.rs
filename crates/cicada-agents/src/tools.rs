@@ -210,8 +210,8 @@ pub(crate) fn router<R: Runs>(
         tracing::error!(
             runs = R::TYPE,
             secret = %secret,
-            "the app's tools answer every request 503: AgentRuns has no secret store (with_secrets) to read the route's \
-             secret from"
+            "the app's tools answer every request 503: AgentRuns has no secret store (with_secrets) to read the \
+             route's secret from"
         );
     }
     let route = Arc::new(Route::<R> { provider, secret, secrets, runs: PhantomData });

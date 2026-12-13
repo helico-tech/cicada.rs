@@ -13,7 +13,7 @@ transcript's (`src/route.rs`, `AgentRuns::transcript_router`).
 - [x] 3. **The bearer.** Decision 3: the secret read and trimmed at each request, `503` and its log, the constant-time
   comparison. Verify: "A wrong bearer", "No usable secret" (missing, under 32 characters, empty, a failing store), a
   `FolderSecrets` file ending in a newline accepted, no `with_secrets` `503`, no log line with the value.
-- [ ] 4. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
+- [x] 4. **Changelog, handoff and finishing checks.** `Added` entries; `docs-handoff.md` as the Breakage section says.
   `cargo fmt --all --check`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D warnings`;
   `cargo test -p cicada-agents --all-features`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents --no-deps`;
   `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-app-tools --strict`. Commit.

@@ -41,7 +41,9 @@ Claude Code spec may ask for with its new `serverTools`, such as `web_search`, e
 catalog marks it otherwise; the door lets through those the run asked, and the trifecta rule, now the catalog's last,
 counts them. The catalog also names MCP servers, each with its URL, the secret that holds its credential and the
 tools a run may use, every tool with the marks the host must give it; a Claude Code spec asks for tools as
-`<server>/<tool>` with its new `tools`, and the trifecta rule counts each one's marks.
+`<server>/<tool>` with its new `tools`, and the trifecta rule counts each one's marks. An app can offer its agents
+tools of its own: a host implements the new `ToolProvider` and merges `AgentRuns::tools_router`, which serves them as
+MCP over HTTP to each run's door, behind a secret of the host's.
 
 **BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
 need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
@@ -335,6 +337,20 @@ the runner of an older image does not know the run file's `door` and ends every 
   cause, whatever the harness. The run's and the agent container's contracts change; their snapshots are recorded
   again at the same version. Covered by `tests/mcp.rs`, `a_host_policys_bad_server_is_refused_with_the_cause` in
   `tests/run.rs`, and the rustdoc example of `McpServerConfig`.
+- `cicada-agents`: the app's own tools (ADR 0097, parts 7 and 9). A host implements `ToolProvider` (`tools()`, a
+  list of `ToolDef`, each with its name, 1 to 64 of `A-Z a-z 0-9 _ -` checked by `ToolDef::new`, its description and
+  its input schema; and `call(ToolCall)`, with the run's address, the tool and its input, answering a value or a
+  `ToolError`), and merges `AgentRuns::tools_router(provider, secret)`: `POST /agent-runs/<type>/<key>/mcp`, which
+  serves the provider's tools to the run's door as MCP over streamable HTTP (`2025-06-18` and `2025-03-26`), JSON
+  only and without a session. `tools/list` gives all of the provider's tools; `tools/call` calls one with the run
+  from the path, the key decoded once, and answers its value as a text content, an object also as
+  `structuredContent`, and its error with `isError: true`; an unknown tool is JSON-RPC `-32602`, another method
+  `-32601`, `GET` `405` and a body over 4 MiB `413`. The route reads the secret from the store of `with_secrets` at
+  each request, trimmed at both ends, and takes it as `Authorization: Bearer`, compared in constant time, else `401`;
+  a store that fails, has no such secret or holds one under 32 characters gives `503`, logged without the value, and
+  without `with_secrets` every request is `503`, logged when the router is built. A call may arrive twice, so a tool
+  is kept safe to repeat. Covered by `tests/app_tools.rs` and the rustdoc examples of `ToolProvider` and
+  `tools_router`.
 
 ## 0.36.3 — 2026-12-12
 
