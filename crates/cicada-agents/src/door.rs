@@ -112,11 +112,11 @@ impl DoorRequest {
 /// of each server's secret trimmed of whitespace at both ends. The keys are read from the host's secret store at each
 /// create. Without a store, without a secret, with a secret that is empty once trimmed, or with files over 1 MiB
 /// together, each counted in whole 4 KiB pages, the container ends `failed` as `notStarted`; the run's `secret` step
-/// checks the same before it asks for the door. Its outputs: `/out`,
-/// copied into the host's output store at its end under its container's name, at most 16 entries and 2 MiB, from which
-/// the run reads `usage.json` ([`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress)); they
-/// go away as the agent's do. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its
-/// job's network is the run's, which the last container of the run removes.
+/// checks the same before it asks for the door. Its outputs: `/out`, copied into the host's output store at its end
+/// under its container's name, at most 16 entries and 2 MiB, from which the run reads `usage.json`
+/// ([`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress)); they go away as the agent's do.
+/// Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its job's network is the
+/// run's, which the last container of the run removes.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`]; one turn may take [`CONTAINER_MAX_TURN`].
 pub struct DoorContainer<R> {

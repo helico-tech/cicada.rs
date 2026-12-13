@@ -49,7 +49,9 @@ lists only the run's tools of each, as `<server>__<tool>` with the server's own 
 server with the server's credential, which the agent never sees. A Claude Code run now uses its tools: the node reads
 each server's secret before the pools, gives the door the run's servers and tools with each credential as a secret
 file, the runner adds the door's `/mcp` to Claude Code's MCP config as the server `door`, and the run's end counts each
-tool's calls and errors (`mcp`). A spec can name stored inputs with its new
+tool's calls and errors (`mcp`). The catalog's new `app` section names the app's own tools with their marks, the URL
+of the node's tool route, plain HTTP allowed, and the route's secret; a spec asks for them as `app/<tool>`, and the run
+gives its door the server `app` at the run's own route of `tools_router`. A spec can name stored inputs with its new
 `storedInputs`, files of an earlier agent run's `/out` that the node copies into `/in` before the program starts
 (ADR 0104), up to the catalog's new `inputBytes`: each run records itself under its outputs key as
 `/cicada/run.json`, and a stored input brings the `private` and `untrusted` marks of the run that made it to the
@@ -68,7 +70,8 @@ without the door type each such run waits 2 minutes for a door that never ends. 
 the runner of an older image does not know the run file's `door` and ends every Claude Code run that has one
 `badInput`. Rebuild the door and agent images together: a door image older than the door's `/mcp` refuses a
 `door.json` with `mcp` and exits 2, so a run with tools fails (`door`), and an agent image older than its MCP server
-`door` runs without it, so the run's tools are silently missing. Each MCP server's secret goes into the secret store of
+`door` runs without it, so the run's tools are silently missing; a door image older than the app's tools refuses the
+server `app` over plain HTTP and exits 2, so a run with app tools fails (`door`). Each MCP server's secret goes into the secret store of
 every node that hosts the runs: without it a run that asks for one of its tools ends `notStarted` (`door`). Host code
 that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes
 the spec's budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
@@ -362,10 +365,12 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   only and without a session. `tools/list` gives all of the provider's tools; `tools/call` calls one with the run
   from the path, the key decoded once, and answers its value as a text content, an object also as
   `structuredContent`, and its error with `isError: true`; an unknown tool is JSON-RPC `-32602`, another method
-  `-32601`, `GET` `405` and a body over 4 MiB `413`. The route reads the secret from the store of `with_secrets` at
-  each request, trimmed at both ends, and takes it as `Authorization: Bearer`, compared in constant time, else `401`;
-  a store that fails, has no such secret or holds one under 32 characters gives `503`, logged without the value, and
-  without `with_secrets` every request is `503`, logged when the router is built. A call may arrive twice, so a tool
+  `-32601`, `GET` `405` and a body over 4 MiB `413`; a request whose `MCP-Protocol-Version` it does not speak is
+  answered by its method, as if absent. The route reads the secret from the store of `with_secrets` at each request,
+  trimmed at both ends, and takes it as `Authorization: Bearer`, compared in constant time, else `401`; a store that
+  fails, has no such secret or holds one under 32 characters gives `503`, logged without the value at most once a
+  minute, and without `with_secrets`, or with a secret's name that `FolderSecrets` would refuse, every request is
+  `503`, logged when the router is built. A key the run type refuses is `404`, saying so. A call may arrive twice, so a tool
   is kept safe to repeat. Covered by `tests/app_tools.rs` and the rustdoc examples of `ToolProvider` and
   `tools_router`.
 - `cicada-sandbox`: the door's MCP endpoint (ADR 0097, part 7). `DoorFile.mcp` lists `McpServer`s (`name`, `url`,
@@ -376,8 +381,9 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   64 of `A-Z a-z 0-9 _ -`, or a tool given twice; `McpServer::check` holds the rule outside the feature `door`. On its
   listener `POST /mcp` speaks MCP's streamable HTTP transport, `2025-06-18` and `2025-03-26`, answering JSON only, with
   no session of its own: `initialize`, `ping`, `tools/list` and `tools/call`; a notification is `202`; another method
-  JSON-RPC `-32601`, `GET` and other HTTP methods `405`, an `MCP-Protocol-Version` it does not speak `400`, none of them
-  counted. The run token goes as `Authorization: Bearer` only: without it or with another `401` (`mcpToken`). A body
+  JSON-RPC `-32601`, `GET` and other HTTP methods `405`, none of them counted; a request whose `MCP-Protocol-Version` it
+  does not speak is answered by its method, as if absent, so the pinned Claude Code's first request, `server/discover`
+  asking `2025-11-25`, is `-32601` and it goes on to `initialize`. The run token goes as `Authorization: Bearer` only: without it or with another `401` (`mcpToken`). A body
   over 4 MiB is `413` and one that is not one JSON-RPC message `400` (`body`). `tools/list` holds only the run's tools,
   each named `<server>__<tool>` with the server's own definition; the servers whose tools the door does not hold yet are
   asked all at once within 30 seconds, at most 10 pages each, and each list it got is kept for the run; a server that
@@ -429,14 +435,16 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   saved before has none) holds the run's `ResolvedServer`s from its saved check; the door's `door.json` lists each with
   its tools and, for one with a secret, `credentialFile` `mcp-<server>.key`, and the door gets `/in/mcp-<server>.key`,
   the secret's value trimmed of whitespace at both ends, as a secret file beside the key. The `secret` step reads the
-  key and each server's secret once, without keeping them; a store without one, or that fails, ends the run
-  `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its `/in` together, naming
-  their size, before any pool is asked. The run's check also refuses a server given twice and a tool given twice in
+  key and each server's secret once, without keeping them; a store without one, or that fails, or a secret that is empty once
+  trimmed, ends the run `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its
+  `/in` together, each counted in whole 4 KiB pages of that tmpfs, naming their size, before any pool is asked. The run's check also refuses a server given twice and a tool given twice in
   one server (`tool.invalid`), which the door would refuse. `RunEnd.mcp`, a `RunMcp` whose `tools` map each
   `<server>/<tool>` to `ToolCalls` (`calls`, `errors`), comes from the door's `usage.json` (not written when none); a
   `doorRead` saved before reads as none. The run's and the door's contracts change; their snapshots are recorded again
   at the same version. Covered by `the_door_gets_the_servers_and_their_credentials`,
   `a_missing_credential_ends_the_run_before_its_pools`, `door_inputs_over_their_bound_end_the_run_before_its_pools`,
+  `door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pools`,
+  `an_empty_secret_ends_the_run_before_its_pools`,
   `a_replayed_run_gives_its_door_the_saved_servers`, `a_host_policys_bad_server_is_refused_with_the_cause` and
   `the_ends_mcp_is_what_the_door_called` in `tests/run.rs`, and `a_doors_mcp_calls_are_read_per_tool` in `usage.rs`.
 - `cicada-sandbox`: with a door, the runner adds the server `door` to Claude Code's MCP config beside `cicada`:
@@ -450,6 +458,29 @@ the spec's budget as a third argument; a caller that matches on `RunOutcome` mee
   which now asks the door's `/mcp` from its MCP config when its prompt says `mcp` (`e2e/images/fake-claude/mcp.mjs`),
   sees no tool listed, a tool error for the listed tool and `-32602` for another; the end counts the call, its error
   and the refusal.
+- `cicada-agents`: the app's tools in the catalog and the run (ADR 0097, parts 7 and 9). `CatalogConfig.app`, an
+  `AppToolsConfig` (`url`, `secret`, `tools`), not written when none: `url` is `http` or `https` to any host, the app's
+  own node on the host's network, with no user, query or fragment; `secret` is required, a secret's name, and the same
+  the host gives `tools_router`; `tools` holds at least one tool with its marks, by the rules of an MCP server's
+  (Claude Code names them `mcp__door__app__<tool>`). `Catalog::new` refuses a bad one (`app`, `app.tools.<tool>`); one
+  without a secret or tools fails to parse. A spec's `app/<tool>` resolves from the section into `Resolved.app`, a
+  `ResolvedServer` named `app` with the section's URL and secret and the tools asked, apart from `Resolved.tools`; a
+  tool the section does not list, or a catalog without one, is `tool.unknown`; each tool's marks count as
+  `tool app/<tool>`. The run's check refuses app tools that break the section's rules, a missing secret and a URL with
+  a query included, with `tool.invalid`, whatever the harness. The run gives its door the server `app` last in
+  `DoorRequest.mcp`, at `<url>/agent-runs/<type>/<key>/mcp`, the URL's trailing `/` dropped and the key
+  percent-encoded, with the app's secret as `mcp-app.key`. The run's, the agent container's and the door's contracts
+  change; their snapshots are recorded again at the same version. Covered by the app tests of `tests/mcp.rs`, and by
+  `a_host_policys_bad_app_section_is_refused_with_the_cause` and `the_door_gets_the_apps_server_at_the_runs_route` in
+  `tests/run.rs`, and the rustdoc example of `AppToolsConfig`.
+- `cicada-sandbox`: the door takes plain HTTP to any host for the MCP server named `app`, the app's own node; every
+  other server keeps `upstream_base`'s rule. Covered by `only_the_app_may_be_plain_http_to_any_host` in
+  `door/mcp.rs`.
+- `e2e`: the step `the_apps_tools_go_through_its_doors_mcp` of `AgentRunDockerTest`: the test process serves
+  `tools_router` with a provider of `echo` and `other` on its loopback, which the door reaches at
+  `host.docker.internal` (Docker Desktop and OrbStack); the catalog's app section names `echo`, and the fake `claude`
+  sees only `app__echo`, gets its answer with the run's address, and `-32602` for `app__other`, which never reaches the
+  app; the end counts the call under `app/echo`.
 
 ## 0.36.3 — 2026-12-12
 
