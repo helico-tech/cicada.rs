@@ -8,8 +8,8 @@ one such run (R1, agreed by the owner on 2026-12-12, after `sandbox-door-llm`): 
 
 ## What Changes
 
-- One recorded Claude Code run through the door against the real API, with a small budget (at most $1), on this
-  Mac's Docker; `recording.md` says what was run and seen, with no key, raw system prompt or raw request in it.
+- Four recorded Claude Code runs through the door against the real API, one at a time, their budgets $0.61 and a stop
+  rule at $0.80 (design, decision 3), on this Mac's Docker; `recording.md` says what was run and seen, with no key, raw system prompt or raw request in it.
 - It checks: the answer streams through unchanged; the door's counted cost against the bill the API reports
   (the catalog's prices, flagged unverified in `sandbox-door-catalog`); a budget refusal ends the run
   `budgetExceeded`; WebSearch with `web_search` allowed, and whether the API answers it with `pause_turn`, so that
@@ -24,4 +24,4 @@ After `door-outputs-end`. It waits for the owner's key and must not hold up the 
 
 Crates: none.
 
-Needs the owner's API key (K1, given 2026-12-13). Spends at most $1, by four runs' budgets (design, decision 3).
+Needs the owner's API key (K1, given 2026-12-13). Spends about the runs' budgets, $0.61, with a stop rule at $0.80 (design, decision 3).
