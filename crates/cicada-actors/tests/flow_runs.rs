@@ -1,7 +1,7 @@
 //! The ready-made list of flow runs, `FlowRuns` (`flow-runs-projection`), on virtual time with `TestActors`: a failed
 //! run with its failure and times, a run parked in a wait, a run in a sleep, the filters `type` and `status`, the order
 //! newest first, a run that ended before its end was recorded, a child's parent and labels, a state that is not a flow
-//! run's, and the refusals at start.
+//! run's, and the refusal of a second list at start.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,7 +110,7 @@ async fn node() -> TestActors {
             node.host(FlowActor::new(review))
                 .host(FlowActor::new(Chore))
                 .host(FlowActor::new(Other))
-                .project(FlowRuns::new().flow::<Review>().flow::<Chore>().flow::<Review>())
+                .project(FlowRuns::of::<Review>().flow::<Chore>().flow::<Review>())
         })
         .build()
         .await
@@ -311,7 +311,7 @@ impl Flow for NotAFlow {
 #[tokio::test(start_paused = true)]
 async fn a_state_that_is_no_flow_runs_is_that_actors_error() {
     let test = TestActors::builder()
-        .with(|node| node.host(NoteActor).project(FlowRuns::new().flow::<NotAFlow>()))
+        .with(|node| node.host(NoteActor).project(FlowRuns::of::<NotAFlow>()))
         .build()
         .await
         .unwrap();
@@ -323,35 +323,25 @@ async fn a_state_that_is_no_flow_runs_is_that_actors_error() {
     assert!(rows(&test, &[], false).await.is_empty());
 }
 
-/// The refusals at start: a list without a flow, and a second list.
+/// The refusal at start of a second list. A list without a flow cannot be built: `FlowRuns::of` takes the first.
 #[tokio::test(start_paused = true)]
-async fn a_list_without_a_flow_and_a_second_list_are_refused_at_start() {
-    let problems = |projections: Vec<FlowRuns>| async move {
-        let error = TestActors::builder()
-            .with(move |node| {
-                projections.into_iter().fold(node.host(FlowActor::new(Chore)), |node, list| node.project(list))
-            })
-            .build()
-            .await
-            .err()
-            .expect("refused");
-        error.problems.iter().map(ToString::to_string).collect::<Vec<_>>()
-    };
-    let none = problems(vec![FlowRuns::new()]).await;
-    assert_eq!(none.len(), 1, "{none:?}");
-    assert!(
-        none[0].starts_with(
-            "Projection cicada.flow-runs: source '(none: add a flow with FlowRuns::flow)' is no type name"
-        ),
-        "{none:?}"
-    );
-    let twice = problems(vec![FlowRuns::new().flow::<Chore>(), FlowRuns::new().flow::<Review>()]).await;
-    assert_eq!(twice, ["Projection cicada.flow-runs: declared twice"]);
+async fn a_second_list_is_refused_at_start() {
+    let error = TestActors::builder()
+        .with(|node| {
+            node.host(FlowActor::new(Chore)).project(FlowRuns::of::<Chore>()).project(FlowRuns::of::<Review>())
+        })
+        .build()
+        .await
+        .err()
+        .expect("refused");
+    let problems: Vec<String> = error.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(problems, ["Projection cicada.flow-runs: declared twice"]);
 }
 
 #[test]
 fn a_flow_added_twice_counts_once_and_the_list_is_cicadas() {
-    let list = FlowRuns::new().flow::<Review>().flow::<Chore>().flow::<Review>();
+    assert_eq!(FlowRuns::of::<Review>().sources(), ["review"]);
+    let list = FlowRuns::of::<Review>().flow::<Chore>().flow::<Review>();
     assert_eq!(list.sources(), ["review", "chore"]);
     assert_eq!(
         (FlowRuns::NAME, FlowRuns::VERSION, FlowRuns::FILTERS),

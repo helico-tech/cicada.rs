@@ -16,7 +16,7 @@
 //! # fn app<C: Compiler>(compiler: C) -> cicada_app::App {
 //! cicada_app::App::new()
 //!     .host(FlowActor::new(BuildFlow { compiler }))
-//!     .project(FlowRuns::new().flow::<BuildFlow<C>>())
+//!     .project(FlowRuns::of::<BuildFlow<C>>())
 //! # }
 //! ```
 

@@ -14,7 +14,7 @@ of flows wants the same first list, and it should not need code. The owner agree
   App::new()
       .host(FlowActor::new(review))
       .host(FlowActor::new(run))
-      .project(FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>())
+      .project(FlowRuns::of::<ReviewFlow>().flow::<RunFlow>())
   ```
 
   ```text

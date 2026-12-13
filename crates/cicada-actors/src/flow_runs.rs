@@ -14,11 +14,8 @@ use crate::flow::{Flow, FlowState, FlowStatus};
 /// The longest failure a row holds, in characters: a run's own limit.
 const MAX_FAILURE: usize = 1_000;
 
-/// The source a [`FlowRuns`] without a flow names: no type name, so the node refuses to start, and the refusal says
-/// what is missing.
-const NO_FLOW: &str = "(none: add a flow with FlowRuns::flow)";
-
-/// The projection `cicada.flow-runs`: one [`FlowRunRow`] per run of the flow types added with [`FlowRuns::flow`], keyed
+/// The projection `cicada.flow-runs`: one [`FlowRunRow`] per run of the flow types it names, the first given to
+/// [`FlowRuns::of`] and more added with [`FlowRuns::flow`], so a list without a flow cannot be built; keyed
 /// `run` and ordered by the run's creation time in milliseconds, so a descending read is newest first. A read filters
 /// on `type` and `status`. Declare it with `App::project` or
 /// [`ActorSystemBuilder::project`](cicada::runtime::ActorSystemBuilder::project); nothing declares it on its own.
@@ -40,12 +37,11 @@ const NO_FLOW: &str = "(none: add a flow with FlowRuns::flow)";
 /// }
 ///
 /// # fn node(store: cicada::Store) -> cicada::ActorSystem {
-/// cicada::ActorSystem::builder(store).host(FlowActor::new(Review)).project(FlowRuns::new().flow::<Review>()).build()
+/// cicada::ActorSystem::builder(store).host(FlowActor::new(Review)).project(FlowRuns::of::<Review>()).build()
 /// # }
 /// ```
 ///
-/// A node declares it once: a second is refused at start as a name declared twice, and so is one without a flow, as a
-/// projection without a source. A flow added twice counts once. Each run's state is read as JSON, so the list needs
+/// A node declares it once: a second is refused at start as a name declared twice. A flow added twice counts once. Each run's state is read as JSON, so the list needs
 /// no input or output type, and a state that is not a flow run's is that run's error, kept from the list and tried
 /// again later.
 ///
@@ -53,15 +49,15 @@ const NO_FLOW: &str = "(none: add a flow with FlowRuns::flow)";
 /// the list. A flow type added later fills in its runs while reads still say `complete: true`, as the version is the
 /// same. A type no longer added keeps the rows of its runs, as the runner reads only the types named: to drop them,
 /// deploy once without `FlowRuns`, run `cicada delete projection cicada.flow-runs`, and declare it again.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FlowRuns {
     sources: Vec<&'static str>,
 }
 
 impl FlowRuns {
-    /// The list of no flow: add each with [`Self::flow`].
-    pub fn new() -> Self {
-        Self::default()
+    /// The list of the runs of the flow `F`, under its [`Flow::TYPE`]; add more flows with [`Self::flow`].
+    pub fn of<F: Flow>() -> Self {
+        Self { sources: vec![F::TYPE] }
     }
 
     /// Adds the runs of the flow `F`, under its [`Flow::TYPE`]; a flow added twice counts once.
@@ -80,7 +76,7 @@ impl Projection for FlowRuns {
     type Row = FlowRunRow;
 
     fn sources(&self) -> &[&str] {
-        if self.sources.is_empty() { &[NO_FLOW] } else { &self.sources }
+        &self.sources
     }
 
     async fn rows(&self, run: &SourceActor) -> Result<Rows<FlowRunRow>, HandlerError> {

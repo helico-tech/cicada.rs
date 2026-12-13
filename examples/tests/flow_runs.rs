@@ -21,7 +21,7 @@ async fn a_build_that_fails_for_good_is_in_the_list_of_failed_runs_newest_first(
     let test = TestActors::builder()
         .with(|node| {
             node.host(FlowActor::new(BuildFlow { compiler: FakeCompiler }))
-                .project(FlowRuns::new().flow::<BuildFlow<FakeCompiler>>())
+                .project(FlowRuns::of::<BuildFlow<FakeCompiler>>())
         })
         .build()
         .await

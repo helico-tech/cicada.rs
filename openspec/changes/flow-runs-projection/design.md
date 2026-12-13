@@ -6,13 +6,14 @@ Version: the batch's unreleased version; nothing breaks.
 
 ## Decisions
 
-1. **Only when asked, by type** (to decide 1). `FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>()` in
+1. **Only when asked, by type** (to decide 1). `FlowRuns::of::<ReviewFlow>().flow::<RunFlow>()` in
    `cicada-actors`, declared with `App::project` or `ActorSystemBuilder::project`, takes each source's name from
    `F::TYPE`, so a type that is no flow cannot be named (review note 2). Nothing adds it on its own, as a host may host
    many flows and want a list of few. `NAME` is `cicada.flow-runs`, as every ready-made type is named `cicada.*`, so a
    host's own list can be `flow-runs` (Q1 of round 2, decided in the loop); `VERSION` 1, one per node: a second is
-   refused as a name declared twice. `FlowRuns::new()` with no flow is refused at start as a projection without
-   sources, and a flow named twice counts once. It reads each run's state as JSON, so it needs no input or output
+   refused as a name declared twice. The first flow is given at construction, `FlowRuns::of::<F>()`, so a list
+   without a flow cannot be built (decided in the loop: the first flow at construction, so none is impossible), and a
+   flow named twice counts once. It reads each run's state as JSON, so it needs no input or output
    type. A newly added type's runs fill in while reads still say `complete: true`, as the version is the same; the
    rustdoc says so (round 2, notes 3 and 4).
 

@@ -7,9 +7,10 @@ Version: 0.37.1. Refresh the dependency pins of `docs/how-to/install.md` once it
 A ready-made list of flow runs (additive, nothing breaks): `cicada_actors::FlowRuns`, the projection
 `cicada.flow-runs` (ADR 0102), with its row `FlowRunRow` and `FlowRunStatus`.
 
-- Declared by the host, by flow type: `App::new().host(FlowActor::new(review)).project(FlowRuns::new()
-  .flow::<ReviewFlow>().flow::<RunFlow>())`, or `ActorSystemBuilder::project`. Each source is the flow's `Flow::TYPE`;
-  a flow added twice counts once. Nothing declares it on its own.
+- Declared by the host, by flow type: `App::new().host(FlowActor::new(review)).project(FlowRuns::of::<ReviewFlow>()
+  .flow::<RunFlow>())`, or `ActorSystemBuilder::project`. Each source is the flow's `Flow::TYPE`. The first flow is
+  given to `FlowRuns::of`, so a list without a flow cannot be built; more are added with `.flow::<F>()`, and a flow
+  added twice counts once. Nothing declares it on its own.
 - One row per run, key `run`, `ord` the run's creation time in milliseconds, so a descending read is newest first.
 - The row: `type`, `status` (`running`, `cancelling`, `done`, `cancelled`, `failed`), `failure` (the state's, at most
   1000 characters; also on a cancelling run whose main code failed), `startedAt` (the creation time), `endedAt`
@@ -20,10 +21,7 @@ A ready-made list of flow runs (additive, nothing breaks): `cicada_actors::FlowR
 - Filters: `type` and `status`. No label filters: a projection's filters are constant, and label names are the
   host's; the row carries the labels, and a host that filters on one writes its own projection.
 - One per node: a second `FlowRuns` is refused at start as a name declared twice (`Projection cicada.flow-runs:
-  declared twice`). `FlowRuns::new()` with no flow is refused at start too, through its one source, which is no type
-  name: `Projection cicada.flow-runs: source '(none: add a flow with FlowRuns::flow)' is no type name: …` (under
-  `App`: `projection cicada.flow-runs: its source (none: add a flow with FlowRuns::flow) is a type that no App::host
-  names`).
+  declared twice`).
 - A state that is not a flow run's JSON is that actor's error: no row, listed in the projection's failing actors and
   tried again later.
 - `VERSION` is Cicada's, 1: a host cannot raise it to rebuild the list; Cicada raises it when the row changes. The
@@ -35,7 +33,7 @@ A ready-made list of flow runs (additive, nothing breaks): `cicada_actors::FlowR
 Proved by `crates/cicada-actors/tests/flow_runs.rs` (one test per scenario of the spec: a failed run with its failure,
 start and end; a run parked in the wait `approval`; a run in a sleep, running and while its next step retries; the
 `type` filter with a hosted flow not added; newest first; a run that ended before `endedAt`; plus a child's parent and
-labels, a state that is no flow run's, the refusals and a flow added twice), by
+labels, a state that is no flow run's, the refusal of a second list and a flow added twice), by
 `the_row_of_the_flow_runs_matches_its_snapshot_at_its_version` and
 `a_changed_row_needs_a_new_version_and_a_reworded_one_does_not` in `crates/cicada-actors/tests/wire_formats.rs`, by the
 doctest on `FlowRuns`, and by example 23, `examples/src/flow_runs.rs` with `examples/tests/flow_runs.rs`.
@@ -55,7 +53,7 @@ next to the flows:
 App::new()
     .host(FlowActor::new(review))
     .host(FlowActor::new(run))
-    .project(FlowRuns::new().flow::<ReviewFlow>().flow::<RunFlow>())
+    .project(FlowRuns::of::<ReviewFlow>().flow::<RunFlow>())
 ```
 
 (compiled form: the `no_run` block in `examples/src/flow_runs.rs`, with `BuildFlow`; or the doctest on `FlowRuns` with
@@ -70,7 +68,7 @@ runs.run/b09x3tq8w5ne  run  1765449840000  {"type":"runs.run","status":"failed",
 and the host with `system.rows::<FlowRuns>().filter("status", "failed").descending().page()` (example 23). A table of
 the row's fields as in What changed, the filters `type` and `status`, and the order (creation time, newest first
 descending).
-**Caveats.** One `FlowRuns` per node; one without a flow refuses the start. No label filters. `VERSION` is Cicada's: a
+**Caveats.** One `FlowRuns` per node; it always names at least one flow. No label filters. `VERSION` is Cicada's: a
 type added later fills in while reads say `complete: true`; a type dropped keeps its rows until the projection is
 removed (deploy without it, `cicada delete projection cicada.flow-runs`, declare again). `endedAt` is null for a run
 that ended before 0.37.0. Rows lag the commit a little, like every projection. The list holds no input, output or
