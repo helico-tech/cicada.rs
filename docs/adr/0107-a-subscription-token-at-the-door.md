@@ -4,7 +4,7 @@ Date: 2026-12-13
 
 ## Status
 
-Proposed (`door-subscription-token`). Amends [ADR 0097](0097-an-agent-sandbox.md)'s list of what the first version
+Accepted (2026-12-13, `door-subscription-token`, 0.39.0). Amends [ADR 0097](0097-an-agent-sandbox.md)'s list of what the first version
 leaves out: subscription tokens at the door.
 
 ## Context
