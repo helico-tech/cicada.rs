@@ -334,3 +334,23 @@ with `tool.unknown` an app tool it does not list.
 - **WHEN** a spec asks for `app/delete`, and the catalog's `app` section does not list it, or the catalog has no `app`
   section
 - **THEN** the run is refused with `tool.unknown`
+
+### Requirement: A Claude Code spec's effort
+
+A `claudeCode` spec SHALL take an optional `effort`, one of `low`, `medium`, `high`, `xhigh` and `max`, and the run
+SHALL give it to Claude Code; without it, Claude Code's own default.
+
+#### Scenario: An effort
+
+- **WHEN** a `claudeCode` spec names `effort` `high`
+- **THEN** its run file's harness names `effort` `high`
+
+#### Scenario: No effort
+
+- **WHEN** a `claudeCode` spec names no `effort`
+- **THEN** its run file's harness has no `effort`, as before
+
+#### Scenario: A level Claude Code does not take
+
+- **WHEN** a spec names `effort` `extreme`
+- **THEN** the spec does not parse, naming the levels
