@@ -443,7 +443,7 @@
         "type": "object"
       },
       "Marks": {
-        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by value bring none: they are\nthe author's own.",
+        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by\nvalue bring none: they are the author's own.",
         "properties": {
           "exit": {
             "description": "The parts that are a way out.",
@@ -772,6 +772,13 @@
               "$ref": "#/$defs/ResolvedMount"
             },
             "type": "array"
+          },
+          "tools": {
+            "description": "The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.\nThe run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.",
+            "items": {
+              "$ref": "#/$defs/ResolvedServer"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -845,7 +852,7 @@
         "type": "object"
       },
       "ResolvedLlm": {
-        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a\nsubagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the\nmodel the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run\nkeeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
+        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a subagent\nmay ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent\nruns, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in\nthe run's journal, so a run keeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
         "properties": {
           "betas": {
             "description": "The `anthropic-beta` names the run may send.",
@@ -943,6 +950,39 @@
         ],
         "type": "object"
       },
+      "ResolvedServer": {
+        "description": "An MCP server a run gets, with the tools its spec asked for, for the node to give the run's door.",
+        "properties": {
+          "name": {
+            "description": "The server's name in the catalog.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "The name of the secret that holds its credential; none for a server without one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools": {
+            "description": "The tools the run may use, in the catalog's order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "Its URL, as the catalog has it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "tools"
+        ],
+        "type": "object"
+      },
       "RunNetwork": {
         "description": "The own network of a run, which its agent container joins: `internal` and `isolated`, so it has no route out and\ncannot reach the Docker host, with the label [`RUN_LABEL`] set to the run's address.",
         "properties": {
@@ -963,7 +1003,7 @@
       },
       "RunSpec": {
         "additionalProperties": false,
-        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the mounts\nand the egress profile are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
+        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the\nmounts, the egress profile and the tools are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
         "properties": {
           "changes": {
             "description": "Whether the run gives back its changes in `/work` as one patch against the checked-out commit, in\n`/out/changes/changes.patch` (ADR 0105); only with a checkout.",
@@ -1036,6 +1076,13 @@
             },
             "description": "Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.",
             "type": "object"
+          },
+          "tools": {
+            "description": "The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;\na tool given twice is used once. Only a `claudeCode` run has a door to reach them through.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

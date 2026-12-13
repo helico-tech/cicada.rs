@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::egress::{Marks, ResolvedEgress};
 use crate::llm::ResolvedLlm;
+use crate::mcp::ResolvedServer;
 use crate::spec::RunSpec;
 
 /// The host's policy for runs: checks a spec for its author and resolves its catalog names into what the run needs.
@@ -67,6 +68,8 @@ impl From<Refusal> for PolicyError {
 /// | `checkout.mount` | a checkout on a mount the spec does not list |
 /// | `egress.name` | an egress profile name that is not such a name |
 /// | `egress.harness` | a `command` spec with an egress profile: only a `claudeCode` run has a door |
+/// | `tool.name` | a tool that is not `<server>/<tool>`, the server 1 to 32 lowercase letters, digits and `-`, the tool 1 to 64 letters, digits, `_` and `-` |
+/// | `tool.harness` | a `command` spec with tools: only a `claudeCode` run has a door |
 /// | `changes.checkout` | a spec that asks for changes without a checkout |
 /// | `schema.invalid` | an output schema that does not compile (draft 2020-12) |
 ///
@@ -77,6 +80,7 @@ impl From<Refusal> for PolicyError {
 /// | `image.unknown` | an image the catalog does not list |
 /// | `mount.unknown` | a mount the catalog does not list |
 /// | `egress.unknown` | an egress profile the catalog does not list |
+/// | `tool.unknown` | a tool whose server the catalog does not list, or that its server does not list |
 /// | `limits.time` | a time over the author's maximum, or zero |
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
@@ -84,7 +88,7 @@ impl From<Refusal> for PolicyError {
 /// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
 /// | `llm.serverTool` | a `claudeCode` spec's server tool that the catalog's LLM section does not name |
 /// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
-/// | `trifecta` | a spec whose mounts, egress profile and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
+/// | `trifecta` | a spec whose mounts, egress profile, tools and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
 ///
 /// Then the run's own, in its `check` step, whatever the policy:
 ///
@@ -93,6 +97,7 @@ impl From<Refusal> for PolicyError {
 /// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
 /// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
 /// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
+/// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, with the cause |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -161,6 +166,10 @@ pub struct Resolved {
     /// The egress profile, whose hosts the run may reach besides the LLM. None for no host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<ResolvedEgress>,
+    /// The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.
+    /// The run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ResolvedServer>,
     /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets
     /// none, and in a run checked before 0.37.0.
     #[serde(default, skip_serializing_if = "Marks::is_empty")]
@@ -168,9 +177,19 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile and no marks.
+    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool and no
+    /// marks.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
-        Resolved { image, mounts: Vec::new(), checkout: None, limits, llm: None, egress: None, marks: Marks::new() }
+        Resolved {
+            image,
+            mounts: Vec::new(),
+            checkout: None,
+            limits,
+            llm: None,
+            egress: None,
+            tools: Vec::new(),
+            marks: Marks::new(),
+        }
     }
 }
 

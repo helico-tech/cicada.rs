@@ -25,6 +25,7 @@ use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest};
 use crate::egress::upstream_host;
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::llm::ResolvedLlm;
+use crate::mcp::ResolvedServer;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
 use crate::secret::{SecretStore, read_secret};
@@ -449,12 +450,14 @@ impl<R: Runs> AgentRuns<R> {
 ///
 /// Its steps: `setup` saves the host's pools and a random container id of 32 hex digits, so a host that changes its
 /// pools, or a run key used again, changes no running run; `check` runs the spec's own check, then the policy, then its
-/// own rules of the LLM section and the egress profile, and saves the answer: a `command` spec's section is dropped,
-/// unchecked, and a `claudeCode` spec without one is refused (`llm.missing`), as is one whose section fails
-/// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
-/// refuse, or the upstream's host (`egress.invalid`). A refusal answers `refused`, and a policy that
-/// cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run whose check
-/// was saved before 0.37.0 keeps it: no section, and its run file names the spec's model.
+/// own rules of the LLM section, the egress profile and the MCP servers, and saves the answer: a `command` spec's
+/// section is dropped, unchecked, and a `claudeCode` spec without one is refused (`llm.missing`), as is one whose
+/// section fails [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its
+/// door would refuse, or the upstream's host (`egress.invalid`); then a spec of either harness whose MCP servers
+/// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse (`tool.invalid`). A refusal answers
+/// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
+/// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
+/// model.
 ///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret once from
 /// the host's [`SecretStore`] ([`AgentRuns::with_secrets`]), without keeping it, and saves a random run token; without
@@ -556,11 +559,23 @@ impl Checked {
             return Checked::Refused { refusal };
         }
         match policy.check(spec, author).await {
-            Ok(resolved) => Checked::llm(spec, resolved),
+            Ok(resolved) => match Checked::llm(spec, resolved) {
+                Checked::Resolved { resolved } => Checked::tools(resolved),
+                other => other,
+            },
             Err(PolicyError::Refused(refusal)) => {
                 Checked::Refused { refusal: Refusal::new(clean(&refusal.rule), clean(&refusal.message)) }
             }
             Err(PolicyError::Unavailable(why)) => Checked::Unavailable { message: clean(&why) },
+        }
+    }
+
+    /// The run's own rule of the policy's MCP servers, whatever the harness: each passes the catalog's rules, the
+    /// reserved name `app` included (`tool.invalid`).
+    fn tools(resolved: Box<Resolved>) -> Checked {
+        match resolved.tools.iter().try_for_each(ResolvedServer::check) {
+            Ok(()) => Checked::Resolved { resolved },
+            Err(why) => Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) },
         }
     }
 

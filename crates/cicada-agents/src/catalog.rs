@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
 use crate::llm::{LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
+use crate::mcp::{McpServerConfig, ResolvedServer, check_server, check_tool, split_tool};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
@@ -24,9 +25,10 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 /// The runner's own folders in the container, which no mount may be, hold or lie in.
 const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
-/// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the limits per group
-/// of authors, and the LLM of Claude Code runs ([`LlmConfig`], which has its own example). camelCase, and unknown
-/// fields refused, so a host builds it in Rust or reads it from any format serde reads, such as TOML:
+/// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the MCP servers
+/// ([`McpServerConfig`], which has its own example), the limits per group of authors, and the LLM of Claude Code runs
+/// ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host builds it in Rust or
+/// reads it from any format serde reads, such as TOML:
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -67,6 +69,9 @@ pub struct CatalogConfig {
     /// The egress profiles by the name a spec gives.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub egress: BTreeMap<String, EgressProfile>,
+    /// The MCP servers by name, whose tools a spec asks for as `<server>/<tool>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp: BTreeMap<String, McpServerConfig>,
     /// The default and the maximum of every limit.
     pub limits: LimitsConfig,
     /// The groups of authors by name, each with its own maxima.
@@ -78,13 +83,14 @@ pub struct CatalogConfig {
 }
 
 impl CatalogConfig {
-    /// A config with `limits` and no image, mount, egress profile, group or LLM; add them to its maps, and set its
-    /// `llm`.
+    /// A config with `limits` and no image, mount, egress profile, MCP server, group or LLM; add them to its maps, and
+    /// set its `llm`.
     pub fn new(limits: LimitsConfig) -> Self {
         CatalogConfig {
             images: BTreeMap::new(),
             mounts: BTreeMap::new(),
             egress: BTreeMap::new(),
+            mcp: BTreeMap::new(),
             limits,
             groups: BTreeMap::new(),
             llm: None,
@@ -207,20 +213,21 @@ impl std::error::Error for CatalogError {}
 /// The ready-made [`RunPolicy`]: images, mounts and egress profiles by name, open to every author, and limits per
 /// group of authors.
 ///
-/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`, the
-/// limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is refused over the
-/// author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0, `cpuMillis` at least
-/// 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`, `limits.output`). An author's
-/// maximum per limit is the largest of their groups' that set it, else the catalog's; a limit the spec does not set
-/// takes the lower of the default and that maximum. So a group with a lower maximum lowers it for its members: put
-/// guests in no other group that sets the limit. A host that keeps an image, a mount or an egress profile for some
-/// authors wraps the catalog in its own policy.
+/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`,
+/// `tool.unknown`, the limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is
+/// refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0,
+/// `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`,
+/// `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else the catalog's; a
+/// limit the spec does not set takes the lower of the default and that maximum. So a group with a lower maximum lowers
+/// it for its members: put guests in no other group that sets the limit. A host that keeps an image, a mount, an
+/// egress profile or a tool for some authors wraps the catalog in its own policy.
 ///
-/// The trifecta rule refuses a spec whose mounts, egress profile and server tools together bring private data,
+/// The trifecta rule refuses a spec whose mounts, egress profile, tools and server tools together bring private data,
 /// untrusted content and a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`],
-/// [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)), for every author and harness (`trifecta`), once every
-/// part is looked up; [`Resolved::marks`] names the parts that brought each mark, and [`Resolved::egress`] holds the
-/// profile's hosts.
+/// [`McpToolConfig::marks`](crate::McpToolConfig::marks), [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)),
+/// for every author and harness (`trifecta`), once every part is looked up; [`Resolved::marks`] names the parts that
+/// brought each mark, [`Resolved::egress`] holds the profile's hosts, and [`Resolved::tools`] the spec's tools under
+/// their servers. A tool given twice is used once.
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
@@ -243,7 +250,12 @@ impl Catalog {
     /// doors that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the
     /// start of another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
     /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
-    /// upstream's host on any port: the agent would reach the LLM around its door and its budget.
+    /// upstream's host on any port: the agent would reach the LLM around its door and its budget. It refuses an MCP
+    /// server whose name is not 1 to 32 lowercase letters, digits and `-` or is `app`, whose URL the door would refuse
+    /// ([`upstream_base`](cicada_sandbox::door::upstream_base)), whose secret's name is not one, or that has no tool,
+    /// and a tool whose name is not 1 to 64 letters, digits, `_` and `-`, or whose name in Claude Code,
+    /// `mcp__door__<server>__<tool>`, is over 64 characters (`mcp.<server>`, `mcp.<server>.tools.<tool>`); a tool
+    /// without marks fails to parse.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
@@ -313,6 +325,18 @@ impl Catalog {
                 entry.check(upstream.as_deref()).map_err(error)?;
             }
         }
+        for (name, server) in &config.mcp {
+            let entry = format!("mcp.{name}");
+            check_server(name, &server.url, server.secret.as_deref())
+                .map_err(|message| CatalogError { entry: entry.clone(), message })?;
+            if server.tools.is_empty() {
+                return Err(CatalogError { entry, message: "it lists no tool".into() });
+            }
+            for tool in server.tools.keys() {
+                check_tool(name, tool)
+                    .map_err(|message| CatalogError { entry: format!("{entry}.tools.{tool}"), message })?;
+            }
+        }
         Ok(Catalog { config })
     }
 
@@ -346,6 +370,23 @@ impl Catalog {
             }
             None => None,
         };
+        // The spec's tools by server, in the catalog's order, and each once in the spec's order for its marks.
+        let mut servers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut tools = Vec::new();
+        for tool in &spec.tools {
+            let (server, name) = split_tool(tool).expect("the spec's own check passed");
+            let config = self.config.mcp.get(server).ok_or_else(|| {
+                let message = format!("tool {}: server {} is not in the catalog", quoted(tool), quoted(server));
+                Refusal::new("tool.unknown", message)
+            })?;
+            let marked = config.tools.get(name).ok_or_else(|| {
+                let message = format!("tool {}: not one of server {}'s tools", quoted(tool), quoted(server));
+                Refusal::new("tool.unknown", message)
+            })?;
+            if servers.entry(server).or_default().insert(name) {
+                tools.push((tool, marked));
+            }
+        }
         let checkout = spec
             .checkout
             .as_ref()
@@ -360,6 +401,11 @@ impl Catalog {
         if let Some((name, profile)) = egress {
             for mark in profile.counted_marks() {
                 marks.add(mark, format!("egress {name}"));
+            }
+        }
+        for (tool, config) in tools {
+            for mark in &config.marks {
+                marks.add(*mark, format!("tool {tool}"));
             }
         }
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
@@ -390,7 +436,16 @@ impl Catalog {
         // Last, so that every part is looked up before the marks are judged.
         marks.check()?;
         let egress = egress.map(|(name, profile)| ResolvedEgress::new(name, profile.hosts.iter().cloned()));
-        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, marks })
+        let tools = servers
+            .into_iter()
+            .map(|(name, tools)| {
+                let config = &self.config.mcp[name];
+                let mut server = ResolvedServer::new(name, &config.url, tools);
+                server.secret.clone_from(&config.secret);
+                server
+            })
+            .collect();
+        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, tools, marks })
     }
 
     /// The limits for an author in `groups` who asks for `asked`.

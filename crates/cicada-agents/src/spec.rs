@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mcp::split_tool;
 use crate::policy::Refusal;
 
 /// The most bytes of a spec's JSON, all of it, as it lives in the run's state: 256 KiB.
@@ -22,8 +23,8 @@ const MAX_SKILL_PATH_DEPTH: usize = 4;
 const QUOTED_CHARS: usize = 100;
 
 /// The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a
-/// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the mounts
-/// and the egress profile are names in the host's catalog. A field it does not know fails to parse.
+/// [`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the
+/// mounts, the egress profile and the tools are names in the host's catalog. A field it does not know fails to parse.
 ///
 /// ```
 /// use cicada_agents::RunSpec;
@@ -66,6 +67,10 @@ pub struct RunSpec {
     /// lists. None for no host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<String>,
+    /// The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;
+    /// a tool given twice is used once. Only a `claudeCode` run has a door to reach them through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
     /// The limits the author asks for; an unset one takes the policy's default.
     #[serde(default, skip_serializing_if = "PartialLimits::is_unset")]
     pub limits: PartialLimits,
@@ -167,6 +172,7 @@ impl RunSpec {
             mounts: Vec::new(),
             checkout: None,
             egress: None,
+            tools: Vec::new(),
             limits: PartialLimits::default(),
             output_schema: None,
             changes: false,
@@ -176,8 +182,8 @@ impl RunSpec {
     /// The spec's own check, which needs no policy: the first rule it breaks, in this order, as a [`Refusal`] whose
     /// message names the item. `spec.size`, `spec.text` and `spec.depth`; then per input `input.name` and
     /// `input.reserved`, per instruction `instruction.name`, per skill `skill.name` and `skill.path`; then
-    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`, `changes.checkout` and
-    /// `schema.invalid`. See the crate's list of rules.
+    /// `harness.argv`, `checkout.commit`, `checkout.mount`, `egress.name`, `egress.harness`, `tool.name`,
+    /// `tool.harness`, `changes.checkout` and `schema.invalid`. See the crate's list of rules.
     pub fn check(&self) -> Result<(), Refusal> {
         let json = serde_json::to_value(self).expect("a spec has string keys and no float that JSON cannot hold");
         let bytes = json.to_string().len();
@@ -235,6 +241,19 @@ impl RunSpec {
                     format!("egress profile {}: only a claudeCode run has a door to reach it through", quoted(profile)),
                 ));
             }
+        }
+        for tool in &self.tools {
+            if split_tool(tool).is_none() {
+                let why = "a tool is <server>/<tool>, the server 1 to 32 lowercase letters, digits and '-', the tool 1 \
+                           to 64 letters, digits, '_' and '-'";
+                return Err(Refusal::new("tool.name", format!("tool {}: {why}", quoted(tool))));
+            }
+        }
+        if let (HarnessSpec::Command { .. }, Some(tool)) = (&self.harness, self.tools.first()) {
+            return Err(Refusal::new(
+                "tool.harness",
+                format!("tool {}: only a claudeCode run has a door to reach it through", quoted(tool)),
+            ));
         }
         if self.changes && self.checkout.is_none() {
             return Err(Refusal::new("changes.checkout", "the spec asks for changes and has no checkout"));

@@ -1367,6 +1367,58 @@ async fn a_host_policys_bad_server_tool_is_refused_with_the_cause() {
     }
 }
 
+/// A host's own policy that answers the catalog's resolution with `tools` as its MCP servers.
+struct WithTools(Value);
+
+#[async_trait]
+impl RunPolicy for WithTools {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog().resolve(spec, author)?).unwrap();
+        resolved["tools"] = self.0.clone();
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// Scenario: A host's policy gives a bad server. A server named `app`, or one whose URL the door would refuse, is
+/// refused by the run's check (`tool.invalid`) with the cause, before its door starts, for either harness; so are a
+/// bad secret's name, a server without tools and a bad tool. A good one passes.
+#[tokio::test(start_paused = true)]
+async fn a_host_policys_bad_server_is_refused_with_the_cause() {
+    let good = json!({"name": "github", "url": "https://api.githubcopilot.com/mcp/", "tools": ["get_issue"]});
+    let with = |field: &str, value: Value| {
+        let mut server = good.clone();
+        server[field] = value;
+        server
+    };
+    let cases = [
+        (with("name", json!("app")), r#"server "app": "app" is kept for the app's own tools"#),
+        (with("url", json!("http://mcp.example.com/")), r#"server "github": url "http://mcp.example.com/": the door"#),
+        (with("secret", json!("..")), r#"server "github": secret "..": not a secret's name"#),
+        (with("tools", json!([])), r#"server "github": it has no tool"#),
+        (with("tools", json!(["get issue"])), r#"server "github": tool "get issue": not a tool's name"#),
+    ];
+    for (harness, extra) in [("claudeCode", json!({"harness": {"kind": "claudeCode"}})), ("command", json!({}))] {
+        for (server, message) in &cases {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let policy = Arc::new(WithTools(json!([good, server])));
+            let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+            start(&test, "r1", spec(extra.clone())).await;
+            let end = output(&test, "r1").await;
+            assert_eq!(end.outcome, RunOutcome::Refused);
+            let refusal = end.refusal.unwrap();
+            assert_eq!(refusal.rule, "tool.invalid", "{harness}");
+            assert!(refusal.message.starts_with(message), "{harness}: {refusal:?}");
+            assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+            assert_eq!(creates(&fake), 0);
+        }
+    }
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithTools(json!([good])));
+    let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "secret"], "past the check");
+}
+
 /// Scenario: The run file names the door. A `claudeCode` run's agent gets the door's URL and the token its `secret`
 /// step saved in `/in/run.json`, and no part of the real key in its request, its environment or any of its files.
 #[tokio::test(start_paused = true)]
