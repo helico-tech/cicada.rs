@@ -70,15 +70,15 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 /// - [`copy_in`](ContainerRuntime::copy_in) writes with a read-only root only below a volume or bind mount. It never
 ///   writes at or below a tmpfs, which Docker mounts only at start, over the file, and never onto a mount target.
 /// - A container made with [`secret_files`](ContainerSpec::secret_files) has stdin open once and an entrypoint that
-///   runs a fixed `/bin/sh` script before the command Docker would otherwise run (the spec's or the image's
-///   entrypoint, then the spec's command, or the image's when the spec sets no entrypoint); a spec and image with
-///   nothing to run fail `create` with `InvalidSpec`. [`start_with_files`](ContainerRuntime::start_with_files)
-///   attaches to stdin, starts the container and writes each file's mode, length and path, its bytes, and an end line.
-///   The script writes each file onto the tmpfs with its mode, then runs the command in its place, with stdin at its
-///   end. If stdin ends before the end line, as when the host dies between start and write, or a file cannot be
-///   written, the container exits 1 with a message that starts with `cicada:` on stderr, before its command runs; its
-///   logs tell that from the command's own exit 1. The contents travel only over the attach stream: never in the
-///   container's config, command line, logs or a layer.
+///   runs a fixed `/bin/sh` script before the command Docker would otherwise run (the spec's or the image's entrypoint,
+///   then the spec's command, or the image's when the spec sets no entrypoint); a spec and image with nothing to run
+///   fail `create` with `InvalidSpec`. [`start_with_files`](ContainerRuntime::start_with_files) attaches to stdin,
+///   starts the container and writes each file's mode, length and path, its bytes, and an end line, then closes its
+///   side of stdin and returns, without waiting for the attach to end. The script writes each file onto the tmpfs with
+///   its mode, then runs the command in its place, with stdin at its end. If stdin ends before the end line, as when
+///   the host dies between start and write, or a file cannot be written, the container exits 1 with a message that
+///   starts with `cicada:` on stderr, before its command runs; its logs tell that from the command's own exit 1. The
+///   contents travel only over the attach stream: never in the container's config, command line, logs or a layer.
 /// - [`make_dirs`](ContainerRuntime::make_dirs) asks Docker's archive stat for each part of a named folder from the
 ///   root, follows links itself, and uploads a tar of only the missing folders under their paths without links, owned
 ///   by uid and gid 0, so no existing folder's owner or mode changes. Docker's stat answers a link with its target
@@ -331,7 +331,7 @@ impl DockerRuntime {
         let mounts = map::mount_targets(found.info.mounts.as_deref().unwrap_or_default(), tmpfs);
         let paths = secret_paths(name, files, &mounts)?;
         let options = AttachContainerOptionsBuilder::new().stdin(true).stream(true).build();
-        let AttachContainerResults { mut output, mut input } =
+        let AttachContainerResults { output, mut input } =
             docker.attach_container(&found.id, Some(options)).await.map_err(|e| fail("start", name, &e))?;
         match docker.start_container(&found.id, None::<StartContainerOptions>).await {
             Ok(()) => {}
@@ -344,10 +344,11 @@ impl DockerRuntime {
         };
         input.write_all(&map::secret_stdin(files, &paths)).await.map_err(write_failed)?;
         input.shutdown().await.map_err(write_failed)?;
-        // Docker ends the attach once it has copied stdin; the container closes its stdin then (`StdinOnce`).
-        while let Some(frame) = output.next().await {
-            frame.map_err(|e| fail("start", name, &e))?;
-        }
+        // Docker copies what it got into the container's stdin and closes it (`StdinOnce`), but may hold the attach
+        // open until the container stops (`daemon/attach.go`), so reading it to its end could wait as long as the
+        // command runs. A stdin-only attach sends nothing back: drop it here. Files that did not arrive are the
+        // wrapper's to report, with exit 1 before the command.
+        drop(output);
         Ok(())
     }
 
