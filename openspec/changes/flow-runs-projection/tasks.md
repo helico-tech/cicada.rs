@@ -4,7 +4,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 section). Follow `design.md`; the spec is `specs/` of this change. Builds on `flow-ended-at` (`FlowState::ended_at`)
 and `app-projections` (the projection API), landed before this.
 
-- [ ] 1. **`FlowRuns` and its row.** Decisions 1 to 4: `FlowRuns` with `.flow::<F>()`, `NAME` `cicada.flow-runs`,
+- [x] 1. **`FlowRuns` and its row.** Decisions 1 to 4: `FlowRuns` with `.flow::<F>()`, `NAME` `cicada.flow-runs`,
   `VERSION` 1, the refusals (none named, declared twice), a flow named twice counted once; `FlowRunRow` and
   `FlowRunStatus`, the filters `type` and `status`; the row's schema pinned in
   `crates/cicada-actors/tests/contracts/cicada.flow-runs.json` with its check; the rustdoc on a new type filling in and

@@ -17,6 +17,7 @@
 //! | [`NodeDownMonitorActor`] | `cicada.node-down` | Publishes one `NodeDown` to a topic for each node row it sees silent for two minutes |
 //! | [`EventActor`] | `cicada.event` | Creates and starts one run of each subscribed flow for each publication, in one commit |
 //! | [`FlowActor`] | chosen by the [`Flow`] | Runs a multi-step job written as async code, one step or durable sleep per turn, replaying saved results |
+//! | [`FlowRuns`] | | A projection, `cicada.flow-runs`: one row per run of the flows a host names, with its status, failure, start, end and open wait |
 //! | [`ReplyRoute`] | | A reply field for requests from flows and actors |
 //! | [`StoredMessage`] | | A message an actor keeps to send later: a type name and a JSON payload, built from a typed ref |
 //! | [`Schedule`] | | When a recurring job runs next |
@@ -30,6 +31,7 @@ pub mod debouncer;
 mod error;
 pub mod event;
 pub mod flow;
+pub mod flow_runs;
 mod headers;
 pub mod heartbeat_watch;
 pub mod job_graph;
@@ -55,6 +57,7 @@ pub use flow::{
     Cleanup, CreateKind, Flow, FlowActor, FlowMsg, FlowOutcome, FlowReply, FlowRun, FlowState, FlowStatus,
     JournalEntry, MainReply, ReplyTo, Request, Step, Target, WaitMode, WaitOutcome, Waited,
 };
+pub use flow_runs::{FlowRunRow, FlowRunStatus, FlowRuns};
 pub use heartbeat_watch::{
     HeartbeatStatus, HeartbeatWatch, HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, InvalidHeartbeat,
 };
