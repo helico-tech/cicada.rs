@@ -6,7 +6,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
 - [x] 1. **The setup on its own task.** Decision 1 in `ActorTools::call`, the panicked or cancelled task's text, the
   rustdoc's crash gap. Verify: the dropped-call test of the Tests section; `cargo test -p cicada-agents --test
   actor_tools`.
-- [ ] 2. **A failed read said.** Decision 2 in `ActorTools::wait`, and the rustdoc paragraph "A call." naming the new
+- [x] 2. **A failed read said.** Decision 2 in `ActorTools::wait`, and the rustdoc paragraph "A call." naming the new
   text. Verify: the undecodable-state test with a stand-in inbox type, and the silent-target test.
 - [ ] 3. **Changelog, handoff and finishing checks.** The `Added` entry amended; `docs-handoff.md` as the Breakage
   section says. `cargo fmt --all --check`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D

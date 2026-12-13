@@ -139,7 +139,9 @@ struct ActorTool {
 /// ten minutes, the two on a task of their own, so that a request dropped in between (the door's connection closes)
 /// still leaves the inbox its expiry; then it sends the target its message. It reads the inbox every 200 ms: a
 /// [`ToolReply::Result`] is the tool's value, a [`ToolReply::Error`] a tool error with its text, and no reply within
-/// the limit the tool error `no answer came within 30 seconds`, for a limit of 30 seconds. A create or a send that
+/// the limit the tool error `no answer came within 30 seconds`, for a limit of 30 seconds; when the last read before
+/// the limit failed, or found a state it could not decode, the error says so instead: `the tool lookup could not read
+/// its call's inbox; see the node's log`, where the first failed read is logged. A create or a send that
 /// fails is a tool error naming what failed (`the tool lookup could not create its inbox; see the node's log`), as is
 /// a setup task that panicked; the cause is in the node's log, never in the answer.
 ///
@@ -244,18 +246,19 @@ impl ActorTools {
         Ok(self)
     }
 
-    /// Waits for the first reply in `inbox` until `tool`'s limit.
+    /// Waits for the first reply in `inbox` until `tool`'s limit. At the limit, a call whose last read failed says it
+    /// could not read the inbox, not that no answer came.
     async fn wait(&self, tool: &ActorTool, call: &ToolCall, inbox: &ActorAddress) -> Result<Value, ToolError> {
         let deadline = tokio::time::Instant::now() + tool.limit;
         let mut logged = false;
         loop {
-            match self.system.get_actor(inbox).await {
+            let read = match self.system.get_actor(inbox).await {
                 Ok(Some(snapshot)) => match serde_json::from_value::<ToolInboxState>(snapshot.state) {
                     Ok(ToolInboxState { reply: Some(ToolReply::Result { value }) }) => return Ok(value),
                     Ok(ToolInboxState { reply: Some(ToolReply::Error { message }) }) => {
                         return Err(ToolError::new(message));
                     }
-                    Ok(ToolInboxState { reply: None }) => {}
+                    Ok(ToolInboxState { reply: None }) => true,
                     Err(why) => log_read(&mut logged, call, inbox, &why.to_string()),
                 },
                 Ok(None) => {
@@ -264,10 +267,14 @@ impl ActorTools {
                     return Err(ToolError::new(format!("the tool {tool} lost its call's inbox; see the node's log")));
                 }
                 Err(why) => log_read(&mut logged, call, inbox, &why.to_string()),
-            }
+            };
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                return Err(ToolError::new(format!("no answer came within {}", seconds(tool.limit))));
+                return Err(ToolError::new(if read {
+                    format!("no answer came within {}", seconds(tool.limit))
+                } else {
+                    format!("the tool {} could not read its call's inbox; see the node's log", call.tool)
+                }));
             }
             tokio::time::sleep(POLL.min(deadline - now)).await;
         }
@@ -339,12 +346,14 @@ fn failed(call: &ToolCall, step: &str, cause: &str) -> ToolError {
     ToolError::new(format!("the tool {} could not {step}; see the node's log", call.tool))
 }
 
-/// Logs a failed read of `inbox`, the first per call; the wait goes on until the limit.
-fn log_read(logged: &mut bool, call: &ToolCall, inbox: &ActorAddress, cause: &str) {
+/// Logs a failed read of `inbox`, the first per call, and answers `false`, a read that failed; the wait goes on until
+/// the limit.
+fn log_read(logged: &mut bool, call: &ToolCall, inbox: &ActorAddress, cause: &str) -> bool {
     if !std::mem::replace(logged, true) {
         let (tool, run) = (&call.tool, &call.run);
         tracing::warn!(%tool, %run, %inbox, %cause, "a tool call could not read its inbox; it reads on to its limit");
     }
+    false
 }
 
 /// Why a send was not accepted, or `None` when it was.

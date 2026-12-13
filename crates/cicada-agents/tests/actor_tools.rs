@@ -300,6 +300,63 @@ async fn a_call_dropped_after_one_poll_leaves_no_inbox_after_its_expiry() {
     assert!(test.failures().await.is_empty(), "{:?}", test.failures().await);
 }
 
+/// A stand-in for the inbox type that keeps a reply as a state `ActorTools` cannot decode: `{"reply": "garbled"}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GarbledInbox(String);
+
+impl ActorRef for GarbledInbox {
+    const TYPE: &'static str = "cicada.tool-inbox";
+    type Message = GarbledMsg;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum GarbledMsg {
+    Result { value: Value },
+    Expire,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+struct GarbledState {
+    #[serde(default)]
+    reply: Option<Value>,
+}
+
+struct GarbledActor;
+
+impl Actor for GarbledActor {
+    type Ref = GarbledInbox;
+    type State = GarbledState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: GarbledMsg) -> HandlerResult {
+        match message {
+            GarbledMsg::Result { .. } => turn.state_mut().reply = Some(json!("garbled")),
+            GarbledMsg::Expire => turn.stop(),
+        }
+        Ok(())
+    }
+}
+
+/// Scenario: An inbox that cannot be read. A state that does not decode ends the call at its limit with a tool error
+/// that says so, and the cause is logged; a silent desk with the same inbox type keeps "no answer came".
+#[tokio::test(start_paused = true)]
+async fn an_inbox_that_cannot_be_read_says_so_at_the_limit() {
+    let (log, _guard) = logging();
+    let test = TestActors::builder().with(|node| node.host(GarbledActor).host(DeskActor)).build().await.unwrap();
+    test.create(&Desk("desk".into()), &DeskState::default()).await;
+    let tools = Arc::new(desk_tools(test.system().clone()));
+    let started = tokio::time::Instant::now();
+    let answer = ask(&test, &tools, "lookup", json!({"mode": "result"})).await;
+    let text = "the tool lookup could not read its call's inbox; see the node's log";
+    assert_eq!(answer, Err(ToolError::new(text)));
+    assert!(started.elapsed() >= LIMIT, "the call reads on to its limit");
+    let log = log.text();
+    assert_eq!(log.matches("could not read its inbox").count(), 1, "the first failed read is logged: {log}");
+
+    let silent = ask(&test, &tools, "lookup", json!({"mode": "silent"})).await;
+    assert_eq!(silent, Err(ToolError::new("no answer came within 30 seconds")));
+}
+
 /// A closure's `ToolError` reaches the agent as it is, and nothing is created or sent.
 #[tokio::test(start_paused = true)]
 async fn a_closures_error_reaches_the_agent_and_sends_nothing() {
