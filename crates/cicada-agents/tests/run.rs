@@ -762,7 +762,7 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
 
 /// A store that keeps the path of every file read, and whose reads of files fail when it is `down`; and whose next
 /// `usage_failures` reads of `/out/usage.json` fail; whose listings fail when `listing_down`, and whose writes of a
-/// run's record fail when `record_down`.
+/// run's record fail when `record_down`, and whose removes fail when `remove_down`.
 #[derive(Clone, Default)]
 struct Watched {
     store: MemoryOutputStore,
@@ -771,6 +771,7 @@ struct Watched {
     usage_failures: Arc<Mutex<u32>>,
     listing_down: bool,
     record_down: bool,
+    remove_down: bool,
 }
 
 impl Watched {
@@ -827,6 +828,9 @@ impl OutputStore for Watched {
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        if self.remove_down {
+            return Err(OutputError::new(OutputErrorKind::Unavailable, "the store cannot remove"));
+        }
         self.store.remove(container).await
     }
 }
@@ -960,7 +964,8 @@ async fn a_placed_run_pins_its_container_and_gives_the_pools_back_after_its_remo
     );
 }
 
-/// Scenario: A refused pool.
+/// Scenario: A refused pool; and A pool that does not grant: the run removes its record as its last step, and its end
+/// names no outputs.
 #[tokio::test(start_paused = true)]
 async fn a_refused_pool_answers_not_started_and_creates_nothing() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -971,12 +976,90 @@ async fn a_refused_pool_answers_not_started_and_creates_nothing() {
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)));
     assert!(end.message.unwrap().contains("refused"));
     assert_eq!(creates(&fake), 0);
+    assert_eq!(end.outputs, None);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait", "forget"]);
 }
 
 /// Makes the permit pool a paused one without a queue, which refuses every request.
 async fn pause_permits(test: &TestActors) {
     test.system().delete_actor(&permits().address().unwrap()).await.unwrap();
     test.create(&permits(), &PermitsState::new(0, 0).unwrap()).await;
+}
+
+/// Makes the placement pool one without a node, which refuses every request.
+async fn empty_placement(test: &TestActors) {
+    test.system().delete_actor(&placement().address().unwrap()).await.unwrap();
+    test.create(&placement(), &PlacementState::new(secs(3600), 10, 10, 10).unwrap()).await;
+}
+
+/// Scenario: A pool that does not grant, the placement pool: the run gives its permit back, then removes its record.
+#[tokio::test(start_paused = true)]
+async fn a_placement_pool_that_does_not_grant_gives_the_permit_back_and_removes_the_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    empty_placement(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Pool), None));
+    assert!(end.message.unwrap().contains("the placement pool dockers answered refused"));
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
+    let ids = journal(&test, "r1").await;
+    assert_eq!(ids[ids.len() - 2..], ["permit:release", "forget"], "last, after the permit's release");
+    assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+}
+
+/// Scenario: The store cannot remove it. The placement pool does not grant and the store fails the remove: the end
+/// names the key, which keeps the record, and the node logs the store's error with the run's address.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_cannot_remove_the_record_has_the_end_name_it() {
+    let (log, _guard) = logging();
+    let (fake, watched) = (FakeRuntime::new(), Watched { remove_down: true, ..Watched::default() });
+    let host = Host { pooled: true, store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) };
+    let test = host.build(&fake).await;
+    empty_placement(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let (end, name) = (output(&test, "r1").await, name(&test, "r1").await);
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)), "its own reason");
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&watched.store, &name).await.is_some(), "the record stays");
+    assert_eq!(state(&test, "r1").await.result::<Value>("forget").unwrap().unwrap(), json!({"removed": false}));
+    let line = log.forget_line();
+    assert!(line.contains("WARN") && line.contains("test.agent-run/r1"), "{line}");
+    assert!(line.contains("the store cannot remove") && line.contains(&name), "{line}");
+}
+
+/// What a log subscriber wrote.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// The one log line of a failed `forget`, found by its message.
+    fn forget_line(&self) -> String {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("failed to remove the run's record")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        lines[0].to_owned()
+    }
+}
+
+/// The log of this thread, which the turns run on in a current-thread test.
+fn logging() -> (Log, tracing::subscriber::DefaultGuard) {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    (log, tracing::subscriber::set_default(subscriber))
 }
 
 /// Runs every due turn of `system`.
@@ -1198,7 +1281,8 @@ async fn the_door_is_stopped_after_the_agent_and_both_are_removed() {
 }
 
 /// Scenario: A missing secret. No secret, no store and a store's error each end the run `notStarted` (`door`), naming
-/// the secret and the error, before any pool is asked and with no container.
+/// the secret and the error, before any pool is asked and with no container; the run removes its record, and its end
+/// names no outputs.
 #[tokio::test(start_paused = true)]
 async fn a_missing_secret_ends_the_run_before_its_pools() {
     let cases = [
@@ -1211,10 +1295,11 @@ async fn a_missing_secret_ends_the_run_before_its_pools() {
         let test = Host { pooled: true, secrets, ..Host::new(&store) }.build(&fake).await;
         start(&test, "r1", claude_code(json!({}))).await;
         let end = output(&test, "r1").await;
-        assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+        assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Door), None));
         assert_eq!(end.message.as_deref(), Some(message));
-        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
         assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+        assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
     }
 }
 
@@ -1625,7 +1710,7 @@ async fn a_missing_credential_ends_the_run_before_its_pools() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
     assert_eq!(end.message.as_deref(), Some(r#"the secret store has no secret "github-token""#));
-    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
     assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
 }
 
@@ -1644,7 +1729,7 @@ async fn door_inputs_over_their_bound_end_the_run_before_its_pools() {
     let message = end.message.unwrap();
     assert!(message.starts_with("the door's inputs, door.json and its keys, take "), "{message}");
     assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
-    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
     assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
 }
 
@@ -1673,7 +1758,7 @@ async fn door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pool
             assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
             let message = end.message.unwrap();
             assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
-            assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+            assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
             assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
         } else {
             assert_eq!(journal(&test, "r1").await[..4], ["setup", "check", "secret", "permit"], "{count} fit");
@@ -1698,7 +1783,7 @@ async fn an_empty_secret_ends_the_run_before_its_pools() {
         let end = output(&test, "r1").await;
         assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)), "{name}");
         assert_eq!(end.message.unwrap(), format!("the secret {name:?} is empty once trimmed of whitespace"));
-        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
         assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
     }
 }

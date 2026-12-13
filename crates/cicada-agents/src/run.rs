@@ -69,6 +69,7 @@ const DOOR_STOP: &str = "doorStop";
 const DOOR_END: &str = "doorEnd";
 const DOOR_REMOVE: &str = "doorRemove";
 const DOOR_READ: &str = "doorRead";
+const FORGET: &str = "forget";
 
 /// The longest a run waits for its door's end after it sent the door `Stop`: 2 minutes, well past its stop grace.
 const DOOR_END_WAIT: Duration = Duration::from_secs(2 * 60);
@@ -558,9 +559,10 @@ impl<R: Runs> AgentRuns<R> {
 /// (`door`), naming the secret and the error, before any pool is asked, and so it does, naming their size, when the
 /// door's files would be over 1 MiB, each counted in whole 4 KiB pages. A run set up before 0.37.0 has no door.
 ///
-/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a run
-/// with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with the
-/// hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
+/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`), after the
+/// permit's release when the place is not granted. For a run with a door, `door` creates and starts it as the run's
+/// child, pinned to the place's node when there is one, with the hosts of the saved check's egress profile
+/// ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
 /// the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]), and its app tools
 /// ([`Resolved::app`](crate::Resolved::app)) as the server `app` at `<url>/agent-runs/<R::TYPE>/<key>/mcp`, the run's
 /// own route of [`AgentRuns::tools_router`], the URL's trailing `/` dropped and the run's key percent-encoded, with the
@@ -585,6 +587,13 @@ impl<R: Runs> AgentRuns<R> {
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's
 /// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
+///
+/// **No record of a run that does not start.** A run that ends `notStarted` (`door` or `pool`) before it asks for its
+/// container removes its outputs key, which holds only its record, as the last step of that path: `forget`, whose
+/// result is saved. When the store fails the remove, the step logs the store's error at `warn` with the run's address,
+/// and the end names the key in [`outputs`](RunEnd::outputs), for a host that deletes by it; the run keeps its own
+/// reason. One leak stays: a `check` step run again after a crash, whose earlier attempt wrote the record, and that now
+/// answers `refused` or `notStarted` (`policyUnavailable`), names no key.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
 pub struct AgentRun<R> {
@@ -640,6 +649,13 @@ impl DoorSecret {
         let missing = door_files(&request, store).err().map(|why| clean(&why));
         DoorSecret { token, missing }
     }
+}
+
+/// The saved result of the `forget` step: whether the output store removed the run's outputs key, its record with it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Forgot {
+    removed: bool,
 }
 
 /// The saved answer of the check: with the resolved run, the copies of its stored inputs, none in a check saved
@@ -842,6 +858,29 @@ impl<R: Runs> AgentRun<R> {
         Ok(())
     }
 
+    /// The step `forget`: removes the run's outputs key `outputs` from `store`, which holds only its record before the
+    /// run asks for its container. A failure is logged at `warn` with the run's address and gives the key back, for the
+    /// end to name in `outputs`; `None` once removed.
+    async fn forget(
+        step: &mut Step,
+        store: &Arc<dyn OutputStore>,
+        outputs: &str,
+    ) -> Result<Option<String>, HandlerError> {
+        let (store, key, run) = (Arc::clone(store), outputs.to_owned(), step.address().clone());
+        let forgot: Forgot = step
+            .run(FORGET, |_key| async move {
+                match store.remove(&key).await {
+                    Ok(()) => Ok(Forgot { removed: true }),
+                    Err(error) => {
+                        tracing::warn!(%run, outputs = %key, %error, "the output store failed to remove the run's record");
+                        Ok(Forgot { removed: false })
+                    }
+                }
+            })
+            .await?;
+        Ok((!forgot.removed).then(|| outputs.to_owned()))
+    }
+
     /// Gives back what the run holds: the place, then the permit.
     async fn give_back(step: &mut Step, setup: &Setup) -> HandlerResult {
         if setup.placement.is_some() {
@@ -909,7 +948,8 @@ impl<R: Runs> Flow for AgentRun<R> {
             let secret: DoorSecret =
                 step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), asked)) }).await?;
             if let Some(why) = secret.missing {
-                return Ok(RunEnd::not_started(EndReason::Door, why));
+                let left = Self::forget(step, &self.outputs, &outputs).await?;
+                return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Door, why) });
             }
             door.token = secret.token;
         }
@@ -919,7 +959,8 @@ impl<R: Runs> Flow for AgentRun<R> {
             let notice = step.take_permit(PERMIT, permits).await?;
             if notice.kind != PermitNoticeKind::Granted {
                 let why = format!("the permit pool {} answered {}", permits.pool, kind_name(notice.kind));
-                return Ok(RunEnd::not_started(EndReason::Pool, why));
+                let left = Self::forget(step, &self.outputs, &outputs).await?;
+                return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Pool, why) });
             }
         }
         let mut node = None;
@@ -934,7 +975,8 @@ impl<R: Runs> Flow for AgentRun<R> {
                         step.release(PERMIT).await?;
                     }
                     let why = format!("the placement pool {} answered {}", placement.pool, kind_name(kind));
-                    return Ok(RunEnd::not_started(EndReason::Pool, why));
+                    let left = Self::forget(step, &self.outputs, &outputs).await?;
+                    return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Pool, why) });
                 }
             }
         }

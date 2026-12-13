@@ -4,7 +4,7 @@ Normal lane, **BREAKING** (`AGENTS_VERSION` 4). Version: `python3 scripts/status
 an unreleased patch version, or nothing is unreleased, this change opens or renames it to the next minor version
 (0.38.0 after 0.37.1) and writes the section's summary. Follow `design.md`; the spec is `specs/agent-run`.
 
-- [ ] 1. **`forget` before the container.** Decisions 1 and 2: the step as the last one of the three paths (missing
+- [x] 1. **`forget` before the container.** Decisions 1 and 2: the step as the last one of the three paths (missing
   secret; permit not granted; place not granted, after `release(PERMIT)` or after `place`), its saved result, a failed
   remove logged at `warn` with the run's address and named in `outputs`. Verify: the pool, secret and failed-remove
   tests of the Tests section; `cargo test -p cicada-agents --test run`.
