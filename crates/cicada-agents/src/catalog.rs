@@ -208,13 +208,13 @@ impl std::error::Error for CatalogError {}
 /// group of authors.
 ///
 /// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`, the
-/// limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is refused over the author's maximum, or
-/// under its floor, as Docker reads 0 as no limit: time and output above 0, `cpuMillis` at least 10, `memoryBytes` at
-/// least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`, `limits.output`). An author's maximum per limit is the
-/// largest of their groups' that set it, else the catalog's; a limit the spec does not set takes the lower of the
-/// default and that maximum. So a group with a lower maximum lowers it for its members: put guests in no other group
-/// that sets the limit. A host that keeps an image, a mount or an egress profile for some authors wraps the catalog in
-/// its own policy.
+/// limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is refused over the
+/// author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0, `cpuMillis` at least
+/// 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`, `limits.output`). An author's
+/// maximum per limit is the largest of their groups' that set it, else the catalog's; a limit the spec does not set
+/// takes the lower of the default and that maximum. So a group with a lower maximum lowers it for its members: put
+/// guests in no other group that sets the limit. A host that keeps an image, a mount or an egress profile for some
+/// authors wraps the catalog in its own policy.
 ///
 /// The trifecta rule refuses a spec whose mounts, egress profile and server tools together bring private data,
 /// untrusted content and a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`],
@@ -224,10 +224,10 @@ impl std::error::Error for CatalogError {}
 ///
 /// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
 /// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
-/// server tool it does not name (`llm.serverTool`). The run's
-/// budget is the spec's, or the section's `default` when it asks none; a budget of 0, over the section's `max`, or
-/// over its `default` when it has no `max`, is refused (`llm.budget`). One cap for every author: a host that wants one
-/// per group wraps the catalog in its own policy. Without a section it answers a `claudeCode` spec without one, and
+/// server tool it does not name (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it
+/// asks none; a budget of 0, over the section's `max`, or over its `default` when it has no `max`, is refused
+/// (`llm.budget`). One cap for every author: a host that wants one per group wraps the catalog in its own policy.
+/// Without a section it answers a `claudeCode` spec without one, and looks up neither its model nor its `serverTools`:
 /// the run refuses it (`llm.missing`).
 #[derive(Clone, Debug)]
 pub struct Catalog {

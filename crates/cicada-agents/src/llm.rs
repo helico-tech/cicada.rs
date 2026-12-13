@@ -339,10 +339,10 @@ impl Default for DoorLimits {
 }
 
 /// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the
-/// egress network, the prices of every model of the section (the door lets through only priced models, and a
-/// subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
-/// model the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run
-/// keeps the section it started with.
+/// egress network, the prices of every model of the section (the door lets through only priced models, and a subagent
+/// may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent
+/// runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
+/// the run's journal, so a run keeps the section it started with.
 ///
 /// Built checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a
 /// host's policy may read one from elsewhere.
@@ -408,7 +408,9 @@ impl ResolvedLlm {
     /// [`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools) asks them; a name given twice is used once. It
     /// refuses a name `config` does not hold, as the catalog refuses it (`llm.serverTool`), and checks the result as
     /// [`check`](Self::check) does. A host's own [`RunPolicy`](crate::RunPolicy) gives a spec's server tools with it,
-    /// as the catalog does.
+    /// as the catalog does, and adds their marks to [`Resolved::marks`](crate::Resolved::marks) itself, with
+    /// [`ServerToolConfig::counted_marks`] and [`Marks::check`](crate::Marks::check): this setter adds none, and the
+    /// run checks only the marks the policy gives.
     pub fn server_tools<S: AsRef<str>>(
         mut self,
         config: &LlmConfig,

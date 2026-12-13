@@ -9,8 +9,8 @@
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
 //! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, egress profiles
 //!   ([`EgressProfile`]), limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`]) with its server
-//!   tools ([`ServerToolConfig`]), which reaches the run checked as [`ResolvedLlm`]. It refuses a run whose parts bring private data, untrusted content and a way
-//!   out together ([`Marks`], the trifecta rule).
+//!   tools ([`ServerToolConfig`]), which reaches the run checked as [`ResolvedLlm`]. It refuses a run whose parts bring
+//!   private data, untrusted content and a way out together ([`Marks`], the trifecta rule).
 //! - [`SecretStore`]: where the host keeps secrets by name, such as the LLM's real key; [`FolderSecrets`] reads
 //!   Docker's and Kubernetes' secret folders.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
