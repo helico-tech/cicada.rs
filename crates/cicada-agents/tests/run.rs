@@ -12,8 +12,8 @@ use cicada::actor::contract_of;
 use cicada::prelude::*;
 use cicada::runtime::ActorSystem;
 use cicada_actors::{
-    FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsState, Placement, PlacementActor,
-    PlacementMsg, PlacementState,
+    FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsMsg, PermitsState, Placement,
+    PlacementActor, PlacementMsg, PlacementState,
 };
 use cicada_agents::{
     AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, DoorContainer, DoorRequest,
@@ -2046,6 +2046,67 @@ async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"), "last");
 }
 
+/// A main journal as 0.37.0 left it, waiting for its permit, replays through to `forget` once the pool answers
+/// otherwise than `granted`: the step comes after every entry such a journal holds (ADR 0100).
+#[tokio::test(start_paused = true)]
+async fn a_main_journal_of_0_37_waiting_for_its_permit_replays_to_forget() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait"], "what 0.37.0 saved too");
+    let waiting: PermitsState = test.state(&permits()).await;
+    test.send(&permits(), PermitsMsg::Cancel { request: waiting.waiting[0].request.clone() }).await;
+    test.run_until_idle().await;
+
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Pool), None));
+    assert!(end.message.unwrap().contains("answered cancelled"));
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
+}
+
+/// A cleanup journal as 0.37.0 left it, parked at `permit:wait` with the pool's mailbox paused, or at `doorEnd` with
+/// the door's, replays through to `forget` once the answer comes.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_journal_of_0_37_parked_at_a_wait_replays_to_forget() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let pool = permits().address().unwrap();
+    test.system().pause_mailbox(&pool).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait"], "parked");
+    test.system().resume_mailbox(&pool).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    test.create(&run("r1"), &FlowRun::<Run>::initial(RunRequest::new(claude_code(json!({})), author()))).await;
+    test.send(&run("r1"), FlowMsg::Continue).await;
+    while journal(&test, "r1").await.last().map(String::as_str) != Some("door") {
+        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(&test, "r1").await);
+    }
+    let armed = state(&test, "r1").await.armed.unwrap();
+    test.system().cancel(&armed).await.unwrap();
+    let door = door(&test, "r1").await.address().unwrap();
+    test.run_until_idle().await;
+    test.system().pause_mailbox(&door).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(cleanup_journal(&test, "r1").await, ["doorStop", "doorEnd"], "parked");
+    test.system().resume_mailbox(&door).await.unwrap();
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"));
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
+}
+
 /// Scenario: The door after the agent, on cancel. A run cancelled while both run stops both, waits for both ends,
 /// and removes both.
 #[tokio::test(start_paused = true)]
@@ -2443,12 +2504,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 3);
-    assert_eq!((flow.version(), job.version(), door.version()), (4, 4, 4));
+    assert_eq!(AGENTS_VERSION, 4);
+    assert_eq!((flow.version(), job.version(), door.version()), (5, 5, 5));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (5, 5, 5));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (6, 6, 6));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

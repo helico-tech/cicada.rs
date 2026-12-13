@@ -14,7 +14,7 @@ an unreleased patch version, or nothing is unreleased, this change opens or rena
 - [x] 3. **`forget` in the cleanup.** Decision 3: last in `on_cancel` when `setup` is saved and no `start`, a failure
   logged and the cleanup ending well. Verify: the cancel tests (waiting for a permit, between door and start, after the
   start, a failed remove) and the run failed for good before its container.
-- [ ] 4. **`AGENTS_VERSION` 4.** Decision 4: the constant, its rustdoc, the contract snapshots recorded again
+- [x] 4. **`AGENTS_VERSION` 4.** Decision 4: the constant, its rustdoc, the contract snapshots recorded again
   (`CICADA_UPDATE_CONTRACTS=true`), and the replays of a 0.37.0 main and cleanup journal through to `forget`. The tests
   that assert an exact journal and `the_run_and_its_container_have_their_contracts` change with it: a behaviour change.
   Verify: `cargo test -p cicada-agents --all-features`.

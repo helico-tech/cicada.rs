@@ -46,8 +46,9 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// [`budget`](HarnessSpec::ClaudeCode::budget), [`RunEnd::llm`], the outcome
 /// [`BudgetExceeded`](crate::RunOutcome::BudgetExceeded), the spec's [`stored_inputs`](RunSpec::stored_inputs), the
 /// limits' [`input_bytes`](Limits::input_bytes), the container request's [`stored`](ContainerRequest::stored) and the
-/// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable).
-pub const AGENTS_VERSION: u32 = 3;
+/// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable); 4 since 0.38.0, which added the run's step `forget`,
+/// so that a node whose code has none, and would refuse a journal that holds it, stops claiming the three types.
+pub const AGENTS_VERSION: u32 = 4;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
