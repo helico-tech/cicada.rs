@@ -308,8 +308,8 @@ impl Run {
 ///
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
 /// or a tool call that waits for a place answers 503. It waits up to 5 seconds for the exchanges, tool calls and
-/// tunnels under way, counts each exchange still under way as cut and cuts each tunnel still open, writes the usage
-/// and answers it.
+/// tunnels under way, counts each exchange still under way as cut, each tool call still under way as an error of its
+/// tool, and cuts each tunnel still open, writes the usage and answers it.
 ///
 /// The exchanges counted as cut are not aborted when `serve` returns: their tasks run on in the runtime. In the
 /// binary, the process's exit ends them; a host that runs `serve` in its own process ends them by ending its runtime.

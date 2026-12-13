@@ -54,14 +54,16 @@ door calls each remote server with its credential, which the agent never sees. T
 ## Tests
 
 In `cicada-sandbox`, with the door's `serve` and fake MCP servers on loopback (`http` to loopback, as the upstream's
-rule allows): `initialize` and `tools/list` list only the run's tools under the door's names with the servers'
-schemas, across two pages; a server that fails its list is left out and asked again at the next `tools/list`, the
-others listed; a call reaches the server under its own name with the credential and its answer comes back; an SSE
-answer is read to its response; a tool outside the list is `-32602`; no token is `401`; a `404` to the session opens a
-new one and sends the call again, once; a slow server ends the call as a tool error after 120 s on virtual time, a
-too-large answer too; a redirect is not followed; the ninth call waits for a place; each bad `mcp` entry of decision 1
-fails `DoorFile::parse`; a file without `mcp` parses and writes as before; `usage.json` counts calls and errors per
-tool; `/mcp` is no longer `404`, another path still is.
+rule allows): `initialize` and `tools/list` list only the run's tools under the door's names with the servers' schemas,
+across two pages; a server that fails its list is left out and asked again at the next `tools/list`, the others listed;
+a call reaches the server under its own name with the credential and its answer comes back; an SSE answer is read to its
+response; a tool outside the list is `-32602`; no token is `401`; a `404` to the session opens a new one and sends the
+call again, once; a slow server ends the call as a tool error at the call's limit, a too-large answer too, and a server
+that does not list within the list's limit is left out, both limits shortened through the hidden `Door::with_mcp_times`
+and waited for in real time, as a paused clock also jumps to the time-outs of the connections a test opens, with a unit
+test pinning the defaults of 30 and 120 s; a redirect is not followed; the ninth call waits for a place; each bad `mcp`
+entry of decision 1 fails `DoorFile::parse`; a file without `mcp` parses and writes as before; `usage.json` counts calls
+and errors per tool; `/mcp` is no longer `404`, another path still is.
 
 ## Breakage
 

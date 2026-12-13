@@ -64,8 +64,8 @@ pub struct McpToolUsage {
     /// The calls the door sent on, or began to: each one that passed its rules and found a place.
     pub calls: u64,
     /// The calls that ended in a tool error of the door's own: a time-out, an answer too large, a redirect, a server
-    /// it cannot reach or whose answer it cannot read. A server's own error, or its result with `isError`, is not
-    /// counted here.
+    /// it cannot reach or whose answer it cannot read; and a call still under way when the door's stop grace ends. A
+    /// server's own error, or its result with `isError`, is not counted here.
     pub errors: u64,
 }
 

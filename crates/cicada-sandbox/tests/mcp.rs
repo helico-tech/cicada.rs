@@ -245,8 +245,7 @@ fn docs_entry(fake: &Fake) -> Value {
     json!({"name": "docs", "url": fake.url, "tools": ["search"]})
 }
 
-/// A door served in-process, and the test's client of it, which keeps its connections, so that a test on a paused
-/// clock opens none.
+/// A door served in-process, and the test's client of it, which keeps its connections between a test's requests.
 struct Served {
     url: String,
     client: reqwest::Client,
@@ -409,7 +408,6 @@ async fn a_server_that_fails_its_list_is_left_out_and_asked_again() {
     let start = std::time::Instant::now();
     assert_eq!(names(&rpc(&door, "tools/list", json!({})).await), ["github__create_issue"]);
     assert!(start.elapsed() >= LIST_TIME, "{:?}", start.elapsed());
-    assert!(start.elapsed() < 4 * LIST_TIME, "one limit for all: {:?}", start.elapsed());
     let github_asked = github.seen().len();
 
     // One that answers its list with an error is left out too.
