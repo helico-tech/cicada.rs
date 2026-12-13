@@ -67,3 +67,10 @@ stale bases. Notes taken: the result under a schema in place of the transcript (
 mirror with two branches that differ only in case (2), no version parsing (3), and the proposal brought up to date (4).
 Note 5 is gone with the pin. The question whether Factory's runs use `changes: true` needs no answer: the test covers
 both clones. No second round: decision 2 got simpler and the test sharper, and nothing else changed.
+
+## Landing
+
+Code review round 1 passed. Its note 2 was checked at landing, outside the suite: the host's git 2.54 made a bare
+`--mirror --ref-format=reftable` mirror with branches `mr/Fix` and `mr/fix`. Mounted read-only, `debian:bookworm-slim`
+(git 2.39.5) refuses to clone it with `unknown repository extension found: refstorage`, while `debian:trixie-slim`
+(git 2.47.3) clones it and resolves `HEAD`. Note 1, a long line in `e2e/README.md`, was dropped: it is wording only.
