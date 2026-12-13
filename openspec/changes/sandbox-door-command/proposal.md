@@ -15,7 +15,7 @@ with `egress.harness`). ADR 0097 suggests a setup run, a `command` run with netw
 
 ## Order
 
-After `transcript-failed-detail`. Before `sandbox-real-run`.
+After `run-record-not-started`. Before `sandbox-real-run`.
 
 ## Impact
 

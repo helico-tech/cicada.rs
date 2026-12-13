@@ -13,7 +13,7 @@ error text, and `cicada-agents` logs it nowhere. `cicada-axum` logs store errors
 
 ## Order
 
-After `flow-runs-projection`. Before `sandbox-door-command`.
+After `flow-runs-projection`. Before `run-record-not-started`.
 
 ## Impact
 
