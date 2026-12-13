@@ -19,7 +19,8 @@ one such run (R1, agreed by the owner on 2026-12-12, after `sandbox-door-llm`): 
 
 ## Order
 
-After `door-outputs-end`. It waits for the owner's key and must not hold up the changes after it.
+After `door-system-output-config`, whose door fix it waits for (its first runs on 2026-12-13 were all refused by the
+door). It waits for the owner's key and must not hold up the changes after it.
 
 ## Impact
 
