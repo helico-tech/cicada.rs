@@ -21,15 +21,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use crate::container::{AgentContainer, ContainerRequest, RunNetwork};
-use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest};
+use crate::door::{DOOR_STOP_GRACE, DoorContainer, DoorRequest, door_files};
 use crate::egress::upstream_host;
 use crate::end::{EndReason, RunEnd, clean, read_end};
 use crate::inputs::{self, Unchecked};
 use crate::llm::ResolvedLlm;
-use crate::mcp::ResolvedServer;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
 use crate::route;
-use crate::secret::{SecretStore, read_secret};
+use crate::secret::SecretStore;
 use crate::spec::{HarnessSpec, RunSpec, quoted};
 use crate::tools::{self, ToolProvider};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
@@ -541,15 +540,17 @@ impl<R: Runs> AgentRuns<R> {
 /// a retry. Runs have no owner: any author the policy lets in may name any run's outputs. A run whose check was saved
 /// before 0.37.0 writes no record, so its outputs cannot be named.
 ///
-/// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret once from
-/// the host's [`SecretStore`] ([`AgentRuns::with_secrets`]), without keeping it, and saves a random run token; without
-/// a store, without the secret or on the store's error the run answers `notStarted` (`door`), naming the secret and
-/// the error, before any pool is asked. A run set up before 0.37.0 has no door.
+/// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret and the
+/// secret of each of its MCP servers that has one once from the host's [`SecretStore`] ([`AgentRuns::with_secrets`]),
+/// without keeping them, and saves a random run token; without a store, without a secret or on the store's error the
+/// run answers `notStarted` (`door`), naming the secret and the error, before any pool is asked, and so it does, naming
+/// their size, when the door's files would be over 1 MiB. A run set up before 0.37.0 has no door.
 ///
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a
 /// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with
 /// the hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be
-/// up. `start` creates the container as the run's child, pinned so too, on the
+/// up; the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]). `start` creates the container as the
+/// run's child, pinned so too, on the
 /// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
 /// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at
 /// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door,
@@ -617,10 +618,12 @@ struct DoorSecret {
 }
 
 impl DoorSecret {
-    /// Reads the secret `name` of `store` and drops it, and makes a run token.
-    fn read(store: Option<&dyn SecretStore>, name: &str) -> DoorSecret {
-        let missing = read_secret(store, name).err().map(|why| clean(&why));
+    /// Makes a run token and builds the door's files of `request` with it, reading its secrets from `store`, then
+    /// drops them: `missing` says why they could not be built, a secret that cannot be read or files too large.
+    fn read(store: Option<&dyn SecretStore>, mut request: DoorRequest) -> DoorSecret {
         let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        request.token.clone_from(&token);
+        let missing = door_files(&request, store).err().map(|why| clean(&why));
         DoorSecret { token, missing }
     }
 }
@@ -692,12 +695,18 @@ impl Checked {
     }
 
     /// The run's own rule of the policy's MCP servers, whatever the harness: each passes the catalog's rules, the
-    /// reserved name `app` included (`tool.invalid`).
+    /// reserved name `app` included, and is given once (`tool.invalid`), as the door would refuse its config otherwise.
     fn tools(resolved: Box<Resolved>) -> Checked {
-        match resolved.tools.iter().try_for_each(ResolvedServer::check) {
-            Ok(()) => Checked::Resolved { resolved, stored: Vec::new() },
-            Err(why) => Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) },
+        let mut names = std::collections::BTreeSet::new();
+        for server in &resolved.tools {
+            let why = match server.check() {
+                Ok(()) if names.insert(&server.name) => continue,
+                Ok(()) => format!("server {}: given twice", quoted(&server.name)),
+                Err(why) => why,
+            };
+            return Checked::Refused { refusal: Refusal::new("tool.invalid", clean(&why)) };
         }
+        Checked::Resolved { resolved, stored: Vec::new() }
     }
 
     /// The run's own rules of the policy's LLM section and egress profile, whatever the policy: a `command` spec's
@@ -865,17 +874,24 @@ impl<R: Runs> Flow for AgentRun<R> {
                 return Ok(RunEnd::not_started(EndReason::OutputsUnavailable, message));
             }
         };
-        let door_llm = Self::door_llm(&setup, &request.spec, &resolved);
-        let mut token = None;
-        if let Some(llm) = &door_llm {
-            let (secrets, name) = (self.secrets.clone(), llm.key_secret.clone());
+        let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
+        // From the saved check, so every replay gives the door the same hosts and servers; its token comes next.
+        let mut door_request = Self::door_llm(&setup, &request.spec, &resolved).map(|llm| {
+            let mut door = DoorRequest::new(network.clone(), String::new(), llm, resolved.limits.time);
+            door.egress = resolved.egress.as_ref().map(|egress| egress.hosts.clone()).unwrap_or_default();
+            door.mcp.clone_from(&resolved.tools);
+            door
+        });
+        if let Some(door) = &mut door_request {
+            let (secrets, asked) = (self.secrets.clone(), door.clone());
             let secret: DoorSecret =
-                step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), &name)) }).await?;
+                step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), asked)) }).await?;
             if let Some(why) = secret.missing {
                 return Ok(RunEnd::not_started(EndReason::Door, why));
             }
-            token = Some(secret.token);
+            door.token = secret.token;
         }
+        let token = door_request.as_ref().map(|door| door.token.clone());
 
         if let Some(permits) = &setup.permits {
             let notice = step.take_permit(PERMIT, permits).await?;
@@ -903,12 +919,8 @@ impl<R: Runs> Flow for AgentRun<R> {
 
         let deadline = end_deadline(&resolved.limits);
         let runtime = resolved.image.runtime.clone();
-        let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
         let mut door = None;
-        if let (Some(llm), Some(token)) = (door_llm, token.clone()) {
-            let mut door_request = DoorRequest::new(network.clone(), token, llm, resolved.limits.time);
-            // From the saved check, so every replay gives the door the same hosts.
-            door_request.egress = resolved.egress.as_ref().map(|egress| egress.hosts.clone()).unwrap_or_default();
+        if let Some(door_request) = door_request {
             let initial = ContainerState::new(door_request);
             let door_container = Self::door(&setup);
             let mut target = Target::child(&door_container, &initial);

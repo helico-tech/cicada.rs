@@ -11,11 +11,13 @@ use cicada_containers::{
     ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, NetworkAttachment, NetworkSpec, Networking, Outputs,
     Tmpfs,
 };
+use cicada_sandbox::door::McpServer;
 use serde::{Deserialize, Serialize};
 
 use crate::container::{CONTAINER_MAX_TURN, PIDS_LIMIT, RunNetwork, pull_policy};
 use crate::egress::EgressEntry;
 use crate::llm::ResolvedLlm;
+use crate::mcp::ResolvedServer;
 use crate::run::{AGENTS_VERSION, END_ROOM, Runs};
 use crate::secret::{SecretStore, read_secret};
 use crate::usage::MAX_USAGE_BYTES;
@@ -29,7 +31,8 @@ const DOOR_ALIAS: &str = "door";
 /// The door's input folder, a tmpfs that holds its secret files.
 const IN: &str = "/in";
 
-/// The size of the door's input tmpfs: 1 MiB, room for `door.json` and the key.
+/// The size of the door's input tmpfs: 1 MiB, the bound of `door.json` and every key together. Files over it end the
+/// run `notStarted` (`door`) at its `secret` step, naming their size, before the door is asked for.
 const IN_BYTES: u64 = 1024 * 1024;
 
 /// The file of the real key in the input folder, as `door.json` names it.
@@ -70,13 +73,17 @@ pub struct DoorRequest {
     /// request saved before 0.37.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<EgressEntry>,
+    /// The run's MCP servers, each with the tools the run may call ([`Resolved::tools`](crate::Resolved::tools)), which
+    /// the door serves at its `/mcp`; none by default, and for a request saved before 0.37.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<ResolvedServer>,
 }
 
 impl DoorRequest {
     /// The door of the run on `network` with the token `token`, the section `llm` and the time limit `time`, and no
-    /// egress host.
+    /// egress host or MCP server.
     pub fn new(network: RunNetwork, token: impl Into<String>, llm: ResolvedLlm, time: Duration) -> Self {
-        DoorRequest { network, token: token.into(), llm, time, egress: Vec::new() }
+        DoorRequest { network, token: token.into(), llm, time, egress: Vec::new(), mcp: Vec::new() }
     }
 }
 
@@ -93,10 +100,13 @@ impl DoorRequest {
 /// init process. The image owns its command: the `door` target's entrypoint listens on `door:8080` and writes
 /// `/out/usage.json`, so an operator's own image needs both.
 ///
-/// Its inputs are two secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
+/// Its inputs are secret files on a tmpfs at `/in` owned by 10001, written at its start and never stored:
 /// `/in/door.json`, the door's config with the run token, `keyFile` `key`, the section's server tools as its
-/// `serverTools` and the request's egress hosts, and `/in/key`, the real key, read from the host's secret store at each
-/// create. Without a store, or without the secret, the container ends `failed` as `notStarted`. Its outputs: `/out`,
+/// `serverTools`, the request's egress hosts, and its MCP servers ([`DoorRequest::mcp`]) with their tools and, for one
+/// with a secret, `credentialFile` `mcp-<server>.key`; `/in/key`, the real key; and `/in/mcp-<server>.key`, the value
+/// of each server's secret trimmed of whitespace at both ends. The keys are read from the host's secret store at each
+/// create. Without a store, without a secret, or with files over 1 MiB together, the container ends `failed` as
+/// `notStarted`; the run's `secret` step checks the same before it asks for the door. Its outputs: `/out`,
 /// copied into the host's output store at its end under its container's name, at most 16 entries and 2 MiB, from which
 /// the run reads `usage.json` ([`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress)); they
 /// go away as the agent's do. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its
@@ -166,18 +176,48 @@ impl<R: Runs> ContainerJob for DoorContainer<R> {
     }
 
     fn inputs(&self, _name: &str, request: &DoorRequest) -> Result<Inputs, String> {
-        let llm = &request.llm;
-        let key = read_secret(self.secrets.as_deref(), &llm.key_secret)?;
-        let mut door = llm.door_file(&request.token, KEY_FILE);
-        door.egress = request.egress.iter().map(EgressEntry::door_host).collect();
-        let door = serde_json::to_vec(&door).map_err(|e| format!("door.json does not encode: {e}"))?;
         let mut inputs = Inputs::default();
-        for (path, contents) in [(format!("{IN}/door.json"), door), (format!("{IN}/{KEY_FILE}"), key.expose().to_vec())]
-        {
-            let mut file = CopyFile::new(path, contents);
-            file.mode = 0o400;
-            inputs.secret_files.push(file);
-        }
+        inputs.secret_files = door_files(request, self.secrets.as_deref())?;
         Ok(inputs)
     }
+}
+
+/// The file of the MCP server `server`'s credential in the door's input folder.
+fn credential_file(server: &str) -> String {
+    format!("mcp-{server}.key")
+}
+
+/// The door's secret files for `request`, with the keys read from `secrets`: `door.json`, the LLM key, and the key of
+/// each MCP server with a secret, trimmed of whitespace at both ends. `Err` naming the secret that cannot be read, or
+/// the files' size when they are over [`IN_BYTES`] together. The run's `secret` step calls it too, and drops the files.
+pub(crate) fn door_files(request: &DoorRequest, secrets: Option<&dyn SecretStore>) -> Result<Vec<CopyFile>, String> {
+    let llm = &request.llm;
+    let key = read_secret(secrets, &llm.key_secret)?;
+    let mut door = llm.door_file(&request.token, KEY_FILE);
+    door.egress = request.egress.iter().map(EgressEntry::door_host).collect();
+    let mut files = vec![(KEY_FILE.to_owned(), key.expose().to_vec())];
+    for server in &request.mcp {
+        let mut door_server = McpServer::new(&server.name, &server.url);
+        if let Some(secret) = &server.secret {
+            let file = credential_file(&server.name);
+            files.push((file.clone(), read_secret(secrets, secret)?.expose().trim_ascii().to_vec()));
+            door_server = door_server.credential_file(file);
+        }
+        for tool in &server.tools {
+            door_server = door_server.tool(tool);
+        }
+        door.mcp.push(door_server);
+    }
+    let door = serde_json::to_vec(&door).map_err(|e| format!("door.json does not encode: {e}"))?;
+    files.insert(0, ("door.json".to_owned(), door));
+    let size: u64 = files.iter().map(|(_, contents)| contents.len() as u64).sum();
+    if size > IN_BYTES {
+        return Err(format!("the door's inputs, door.json and its keys, are {size} bytes, over {IN_BYTES}"));
+    }
+    let secret_file = |(name, contents): (String, Vec<u8>)| {
+        let mut file = CopyFile::new(format!("{IN}/{name}"), contents);
+        file.mode = 0o400;
+        file
+    };
+    Ok(files.into_iter().map(secret_file).collect())
 }

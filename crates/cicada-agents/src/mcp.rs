@@ -118,15 +118,21 @@ impl ResolvedServer {
         }
     }
 
-    /// Checks it by the catalog's rules, the reserved name `app` included; `Err` with why, naming the server.
+    /// Checks it by the catalog's rules, the reserved name `app` included, and each tool given once; `Err` with why,
+    /// naming the server.
     pub(crate) fn check(&self) -> Result<(), String> {
         let server = |why: String| format!("server {}: {why}", quoted(&self.name));
         check_server(&self.name, &self.url, self.secret.as_deref()).map_err(server)?;
         if self.tools.is_empty() {
             return Err(server("it has no tool".into()));
         }
+        let mut seen = BTreeSet::new();
         for tool in &self.tools {
-            check_tool(&self.name, tool).map_err(|why| server(format!("tool {}: {why}", quoted(tool))))?;
+            let tool_error = |why: String| server(format!("tool {}: {why}", quoted(tool)));
+            check_tool(&self.name, tool).map_err(tool_error)?;
+            if !seen.insert(tool) {
+                return Err(tool_error("given twice".into()));
+            }
         }
         Ok(())
     }

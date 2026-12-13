@@ -157,6 +157,8 @@ struct Host {
     store: Arc<dyn OutputStore>,
     pooled: bool,
     secrets: Option<Keys>,
+    /// A store of its own, in place of `secrets`.
+    vault: Option<Arc<Vault>>,
     stop_grace: Duration,
 }
 
@@ -167,6 +169,7 @@ impl Host {
             store: Arc::new(store.clone()),
             pooled: false,
             secrets: Some(Keys::Holds),
+            vault: None,
             stop_grace: secs(10),
         }
     }
@@ -176,7 +179,9 @@ impl Host {
         settings.stop_grace = self.stop_grace;
         let mut runs =
             AgentRuns::new(Arc::clone(&self.policy), Arc::new(fake.clone()), settings, Arc::clone(&self.store));
-        if let Some(keys) = self.secrets {
+        if let Some(vault) = &self.vault {
+            runs = runs.with_secrets(Arc::clone(vault) as Arc<dyn SecretStore>);
+        } else if let Some(keys) = self.secrets {
             runs = runs.with_secrets(Arc::new(keys));
         }
         if self.pooled {
@@ -1393,7 +1398,8 @@ impl RunPolicy for WithTools {
 
 /// Scenario: A host's policy gives a bad server. A server named `app`, or one whose URL the door would refuse, is
 /// refused by the run's check (`tool.invalid`) with the cause, before its door starts, for either harness; so are a
-/// bad secret's name, a server without tools and a bad tool. A good one passes.
+/// bad secret's name, a server without tools, a bad tool, a tool given twice and a server given twice, which the door
+/// would refuse. A good one passes.
 #[tokio::test(start_paused = true)]
 async fn a_host_policys_bad_server_is_refused_with_the_cause() {
     let good = json!({"name": "github", "url": "https://api.githubcopilot.com/mcp/", "tools": ["get_issue"]});
@@ -1408,6 +1414,8 @@ async fn a_host_policys_bad_server_is_refused_with_the_cause() {
         (with("secret", json!("..")), r#"server "github": secret "..": not a secret's name"#),
         (with("tools", json!([])), r#"server "github": it has no tool"#),
         (with("tools", json!(["get issue"])), r#"server "github": tool "get issue": not a tool's name"#),
+        (with("tools", json!(["a", "b", "a"])), r#"server "github": tool "a": given twice"#),
+        (with("url", json!("https://other.example.com/mcp")), r#"server "github": given twice"#),
     ];
     for (harness, extra) in [("claudeCode", json!({"harness": {"kind": "claudeCode"}})), ("command", json!({}))] {
         for (server, message) in &cases {
@@ -1429,6 +1437,137 @@ async fn a_host_policys_bad_server_is_refused_with_the_cause() {
     let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
     start(&test, "r1", claude_code(json!({}))).await;
     assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "secret"], "past the check");
+}
+
+/// A secret store that holds the given secrets and records each name it is asked for.
+#[derive(Default)]
+struct Vault {
+    held: Vec<(&'static str, Vec<u8>)>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Vault {
+    /// A store of the LLM key and `more`.
+    fn holding(more: &[(&'static str, &[u8])]) -> Arc<Vault> {
+        let mut held = vec![("anthropic-key", KEY.as_bytes().to_vec())];
+        held.extend(more.iter().map(|(name, value)| (*name, value.to_vec())));
+        Arc::new(Vault { held, asked: Mutex::default() })
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl SecretStore for Vault {
+    fn get(&self, name: &str) -> Result<Option<Secret>, SecretError> {
+        self.asked.lock().unwrap().push(name.to_owned());
+        Ok(self.held.iter().find(|(held, _)| *held == name).map(|(_, value)| Secret::new(value.clone())))
+    }
+}
+
+/// The GitHub token in the test's vault, with whitespace at both ends, which the door's file leaves out.
+const GITHUB_TOKEN: &[u8] = b" \tghp-the-github-token\n";
+
+/// A host policy's MCP servers: `github` with the secret `github-token` and `docs` without one.
+fn servers() -> Value {
+    json!([
+        {"name": "github", "url": "https://api.githubcopilot.com/mcp/", "secret": "github-token",
+            "tools": ["create_issue"]},
+        {"name": "docs", "url": "https://docs.example.com/mcp", "tools": ["search"]}
+    ])
+}
+
+/// `door.json`'s `mcp` for [`servers`].
+fn door_servers() -> Value {
+    json!([
+        {"name": "github", "url": "https://api.githubcopilot.com/mcp/", "credentialFile": "mcp-github.key",
+            "tools": ["create_issue"]},
+        {"name": "docs", "url": "https://docs.example.com/mcp", "tools": ["search"]}
+    ])
+}
+
+/// Scenarios: The door gets the servers, and A server without a secret. The run's `secret` step reads the LLM key and
+/// GitHub's secret and no other; the door's request holds the servers, and its files `door.json` with the servers,
+/// GitHub's with its credential file, the key and GitHub's token trimmed at both ends; `docs` gets no file. No secret
+/// is in a state or a journal.
+#[tokio::test(start_paused = true)]
+async fn the_door_gets_the_servers_and_their_credentials() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let vault = Vault::holding(&[("github-token", GITHUB_TOKEN)]);
+    let policy = Arc::new(WithTools(servers()));
+    let test = Host { policy, vault: Some(Arc::clone(&vault)), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    assert_eq!(&vault.asked()[..2], ["anthropic-key", "github-token"], "at the secret step");
+    assert!(vault.asked().iter().all(|name| name == "anthropic-key" || name == "github-token"), "none for docs");
+
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert_eq!(serde_json::to_value(&state.request.mcp).unwrap(), servers());
+    let files = fake.secret_files(&door_name(&test, "r1").await);
+    let paths: Vec<(&str, u32)> = files.iter().map(|file| (file.path.as_str(), file.mode)).collect();
+    assert_eq!(paths, [("/in/door.json", 0o400), ("/in/key", 0o400), ("/in/mcp-github.key", 0o400)]);
+    assert_eq!(door_json(&test, &fake, "r1").await["mcp"], door_servers());
+    assert_eq!(files[2].contents, b"ghp-the-github-token");
+    let states = states_json(&test, "r1").await;
+    assert!(!states.contains("ghp-the-github-token") && !states.contains(KEY), "no secret in a state or journal");
+}
+
+/// Scenario: A missing credential. A store without GitHub's secret ends the run `notStarted` (`door`), naming it,
+/// before its pools and with no container.
+#[tokio::test(start_paused = true)]
+async fn a_missing_credential_ends_the_run_before_its_pools() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let policy = Arc::new(WithTools(servers()));
+    let vault = Some(Vault::holding(&[]));
+    let test = Host { policy, vault, pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+    assert_eq!(end.message.as_deref(), Some(r#"the secret store has no secret "github-token""#));
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+}
+
+/// Scenario: Inputs over 1 MiB. A credential that makes the door's files larger than its input folder ends the run
+/// `notStarted` (`door`), naming their size, before its pools.
+#[tokio::test(start_paused = true)]
+async fn door_inputs_over_their_bound_end_the_run_before_its_pools() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let large = vec![b'x'; 1024 * 1024];
+    let policy = Arc::new(WithTools(servers()));
+    let vault = Some(Vault::holding(&[("github-token", &large)]));
+    let test = Host { policy, vault, pooled: true, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+    let message = end.message.unwrap();
+    assert!(message.starts_with("the door's inputs, door.json and its keys, are "), "{message}");
+    assert!(message.ends_with(" bytes, over 1048576"), "{message}");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+}
+
+/// Scenario: A replay. A run whose journal holds its check with servers and its `secret` step gives its door the same
+/// servers, the saved token and GitHub's credential.
+#[tokio::test(start_paused = true)]
+async fn a_replayed_run_gives_its_door_the_saved_servers() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let vault = Some(Vault::holding(&[("github-token", GITHUB_TOKEN)]));
+    let test = Host { vault, ..Host::new(&store) }.build(&fake).await;
+    let spec = claude_code(json!({}));
+    let mut resolved = serde_json::to_value(catalog().resolve(&spec, &author()).unwrap()).unwrap();
+    resolved["tools"] = servers();
+    let container = "0123456789abcdef0123456789abcdef";
+    let journal = [
+        ("setup", json!({"container": container, "door": true})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+        ("secret", json!({"token": "the-saved-token"})),
+    ];
+    create_with(&test, "r1", spec, &journal).await;
+    let files = fake.secret_files(&format!("{PREFIX}door-{container}"));
+    let door_json: Value = serde_json::from_slice(&files[0].contents).unwrap();
+    assert_eq!((door_json["token"].clone(), door_json["mcp"].clone()), (json!("the-saved-token"), door_servers()));
+    assert_eq!(files[2].contents, b"ghp-the-github-token");
 }
 
 /// Scenario: The run file names the door. A `claudeCode` run's agent gets the door's URL and the token its `secret`
