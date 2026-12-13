@@ -500,3 +500,12 @@ kind is lower than the model's own, or whose price has more than 6 decimal place
 
 - **WHEN** a model's `above` has `tokens` 0, or an `input` lower than the model's own
 - **THEN** the door exits 2 with the cause on stderr and never listens
+
+### Requirement: A door without the LLM is ready
+
+A door whose file has no LLM part SHALL answer `GET /ready` once it listens, as a door with it does.
+
+#### Scenario: Ready without the LLM
+
+- **WHEN** a door starts from a `door.json` with only `format`, `token` and `egress`
+- **THEN** `GET /ready` answers 204 once it listens, and it read no key file
