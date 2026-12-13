@@ -7,6 +7,25 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.37.1 — unreleased
+
+A call of an `ActorTools` tool whose request is dropped no longer leaves its inbox without an end, and a call that
+could not read its inbox says so instead of saying that no answer came.
+
+### Fixed
+
+- `cicada-agents`: `ActorTools` created a call's inbox and then sent it `expire`; a request dropped between the two
+  (the door's connection closes) left the inbox for good. The two now run on a task of their own that the call waits
+  for, so a dropped request still gives the inbox its expiry, and sends the target nothing more. A node that stops or
+  crashes between the two still leaves the inbox, as the rustdoc of `ActorTools` says. A setup task that panics
+  answers `the tool <tool> could not create its inbox; see the node's log`. Covered by
+  `a_call_dropped_after_one_poll_leaves_no_inbox_after_its_expiry`.
+- `cicada-agents`: an `ActorTools` call whose reads of its inbox failed, or found a state it could not decode,
+  answered `no answer came within N seconds` at its limit, as if the target had not answered. When the last read
+  before the limit failed, the tool error is now `the tool <tool> could not read its call's inbox; see the node's
+  log`, where the first failed read is logged; a target that did not answer keeps the old text. Covered by
+  `an_inbox_that_cannot_be_read_says_so_at_the_limit`.
+
 ## 0.37.0 — 2026-12-13
 
 Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of

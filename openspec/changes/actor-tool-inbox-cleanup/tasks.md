@@ -8,7 +8,7 @@ Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `rele
   actor_tools`.
 - [x] 2. **A failed read said.** Decision 2 in `ActorTools::wait`, and the rustdoc paragraph "A call." naming the new
   text. Verify: the undecodable-state test with a stand-in inbox type, and the silent-target test.
-- [ ] 3. **Changelog, handoff and finishing checks.** The `Added` entry amended; `docs-handoff.md` as the Breakage
+- [x] 3. **Changelog, handoff and finishing checks.** The `Added` entry amended; `docs-handoff.md` as the Breakage
   section says. `cargo fmt --all --check`; `cargo clippy -p cicada-agents --all-targets --all-features -- -D
   warnings`; `cargo test -p cicada-agents --all-features`; `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents
   --no-deps`; `bash scripts/ci/feature-builds.sh`; `openspec validate actor-tool-inbox-cleanup --strict`. Commit.
