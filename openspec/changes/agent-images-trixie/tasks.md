@@ -13,7 +13,7 @@ brief has every version place). Follow `design.md`; the spec is in `specs/`. No 
   git 2.45 when `--ref-format=reftable` fails; one command run on each image with `"changes": true` and the result
   under a schema; registered in the class. The host-git need in `e2e/README.md`, next to the other prerequisites of
   `AgentRunDockerTest`. Verify: the scenario of `specs/agent-image`.
-- [ ] 3. **Changelog, handoff and finishing checks.** The CHANGELOG line and `docs-handoff.md` as the Breakage section
+- [x] 3. **Changelog, handoff and finishing checks.** The CHANGELOG line and `docs-handoff.md` as the Breakage section
   says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p
   cicada-examples --test skill`; `CICADA_E2E=1 CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e --
   --nocapture` (E2E class `AgentRunDockerTest`); `openspec validate agent-images-trixie --strict`. Commit.

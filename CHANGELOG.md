@@ -7,6 +7,22 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.40.1 — unreleased
+
+The agent images' git reads a mirror made with `--ref-format=reftable`, so such a run checks out.
+
+### Fixed
+
+- Agent image: the `command` target of `images/agent/Dockerfile` builds on `debian:trixie-slim` and `claude-code` on
+  `node:24-trixie-slim`, both on Debian bookworm before. The runner checks a run's commit out of the mounted mirror with
+  the image's own git, and the changes step clones it with that git too; bookworm's git 2.39 cannot read a mirror made
+  with `--ref-format=reftable`, which git reads from 2.45 on, so no run of such a mirror could check out. Trixie's git
+  is 2.47. Claude Code stays at 2.1.346, and the `sandbox` and `door` targets do not change. An image built `FROM` the
+  `command` or `claude-code` target gets trixie's packages; the bases stay tags, so a build takes the packages of its
+  day, with no fixed versions. Covered by the step `a_run_checks_out_of_a_reftable_mirror_on_both_images` of
+  `AgentRunDockerTest`: a bare reftable mirror, with two branches whose names differ only in case, checks out with
+  changes on both images. That step needs the host's git 2.45 or later.
+
 ## 0.40.0 — 2026-12-13
 
 A model's prices in the catalog's LLM section can step up past a prompt size: `above = { tokens, input, output,
