@@ -32,7 +32,7 @@ FROM scratch AS sandbox
 COPY --from=build /usr/local/bin/cicada-sandbox /usr/local/bin/cicada-sandbox
 
 # ---- command: a program of the run's argv, on Debian with git ----
-FROM debian:bookworm-slim AS command
+FROM debian:trixie-slim AS command
 # git checks out the run's commit; CA certificates for a program that reaches a network the run is given.
 # The user `agent` (uid 10001) is not root and has a home folder, as git and Claude Code write under $HOME; it owns
 # /work, where the program runs, and /out, where the runner writes the transcript, the result and end.json.
@@ -49,7 +49,7 @@ WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/cicada-sandbox", "run"]
 
 # ---- claude-code: Claude Code, pinned, on Node with git ----
-FROM node:24-bookworm-slim AS claude-code
+FROM node:24-trixie-slim AS claude-code
 # The version the Claude Code harness is tested on (crates/cicada-sandbox/tests/recordings); raising it is a change of
 # its own, with new recordings.
 RUN apt-get update \
