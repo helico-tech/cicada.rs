@@ -52,8 +52,8 @@ logged.
 
 ### Requirement: A container that was not made names its outputs
 
-A `notStarted` end whose agent container was not made SHALL name the outputs' key in `outputs`, and the agent types'
-version SHALL rise with this change, so that nodes without its new step stop claiming their runs.
+A `notStarted` end whose agent container was not made, and one whose output store could not answer while the run
+checked or wrote its record (`outputsUnavailable`), SHALL name the outputs' key in `outputs`.
 
 #### Scenario: A container that is not made
 
@@ -61,8 +61,17 @@ version SHALL rise with this change, so that nodes without its new step stop cla
 - **THEN** the run ends `notStarted` with the reason `container`, and its end's `outputs` names the key, which still
   holds the record
 
+#### Scenario: The store cannot answer the check
+
+- **WHEN** the output store fails while the run writes its record
+- **THEN** the run ends `notStarted` with the reason `outputsUnavailable`, and its end's `outputs` names the key
+
+### Requirement: The agent types' version is 4
+
+`AGENTS_VERSION` SHALL be 4, as the agent run's journal can hold the step `forget`, so that nodes whose code has no
+such step stop claiming the agent run, container and door types once a node of this version has registered.
+
 #### Scenario: A rolling upgrade
 
-- **WHEN** nodes of the previous version and of this one run together
-- **THEN** the agent run, container and door types' version is one higher, and only the nodes of this version claim
-  their turns once one has registered
+- **WHEN** nodes with `AGENTS_VERSION` 3 and nodes with 4 run together
+- **THEN** only the nodes with 4 claim the turns of the agent run, container and door types once one has registered

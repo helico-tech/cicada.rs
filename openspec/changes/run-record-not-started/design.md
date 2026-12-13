@@ -18,16 +18,17 @@ and that end names no `outputs` either. Version: the unreleased one, a minor one
    each path that ends `notStarted` before the run asks for its container, as the path's **last** step, because a flow
    replays its steps by position and a step put before an existing one would break a run that 0.37.0 left in flight
    (round 1, B3): after the `secret` step when the secret is missing; after `take_permit` when the permit pool does not
-   grant; after `release(PERMIT)` when the placement pool does not grant. Not taken: only naming `outputs` in those
-   ends, which a host that relies on `output_retention` never acts on, as no container actor exists; writing the
-   record later, just before the container, which goes against ADR 0104's "inside its `check` step" and needs a
-   superseding ADR.
+   grant; after `release(PERMIT)`, or after the `place` step when the run has no permit pool, when the placement pool
+   does not grant. Not taken: only naming `outputs` in those ends, which a host that relies on `output_retention` never
+   acts on, as no container actor exists; writing the record later, just before the container, which goes against ADR
+   0104's "inside its `check` step" and needs a superseding ADR.
 
-1a. **A container that was not made names its key** (round 1, B2; Q1, decided in the loop: the same leak; round 3,
-   note 2). On the `container` end the container actor exists: its removal lets `output_retention` delete the key, and
-   the key may hold log lines the archiver kept of a container refused at its start. So that end names `outputs`, as a
-   started run's end does, and removes nothing: no new step on that path. Not taken: `forget` there, which deletes
-   those log lines and can race the archiver's writes after it.
+1a. **A container that was not made names its key** (round 1, B2; Q1, decided in the loop: the same leak; round 3, note
+   2). On the `container` end the container actor exists: its removal lets `output_retention` delete the key, and the
+   key may hold log lines the archiver kept of a container refused at its start. So that end names `outputs`, as a
+   started run's end does, and removes nothing: no new step on that path. `outputs` is set inside `decide`, the saved
+   `read` step's result, so a 0.37.0 journal replays its saved end unchanged (round 4, note 2). Not taken: `forget`
+   there, which deletes those log lines and can race the archiver's writes after it.
 
 2. **A failed remove is named, not retried.** When `remove` fails, the step logs the store's error at `warn` with the
    run's address and the end names the key in `outputs`, so a host that deletes by `outputs` still finds it; the run
@@ -52,9 +53,10 @@ and that end names no `outputs` either. Version: the unreleased one, a minor one
 
 5. **What else changes or stays** (round 2, notes 2 to 4). The cleanup also runs after the main code failed for good,
    so `forget` removes the record of a run that failed before its container too. A later run that names a not-started
-   run's outputs as a stored input is now refused with `input.outputs` (no record) rather than `input.missing`. Two
-   leaks stay, accepted: a record write that landed but answered an error (`outputsUnavailable`), and a `check` step
-   run again after a crash that now answers refused; both are rare and named in the rustdoc.
+   run's outputs as a stored input is now refused with `input.outputs` (no record) rather than `input.missing`. The
+   `outputsUnavailable` end names `outputs` too, one line in the main code, which closes the leak of a record write
+   that landed but answered an error (round 4, Q1). One leak stays, accepted: a `check` step run again after a crash
+   that now answers refused; it is rare and named in the rustdoc.
 
 ## Tests
 
@@ -64,10 +66,12 @@ helper), one per scenario of the spec: the permit and placement pools that refus
 fake runtime refuses to create (its end names `outputs`, the record stays), a store that fails the remove (a store
 wrapper the test owns, as `check_output_store` tests do) on an end and on a cancel, a cancel while the run waits for
 its permit, a cancel between the door and the start, a cancel after the start that keeps the record, a run whose main
-code fails for good before its container, and a journal as 0.37.0 left it, waiting for its permit, that the new code
-replays through to `forget` (ADR 0100's promise for a raised version). Tests that assert a run's exact journal, such as
-`["setup", "check", "secret"]` in `tests/run.rs` and the cancel tests, change with the new step: a behaviour change,
-named in the tasks.
+code fails for good before its container, the `outputsUnavailable` end naming `outputs`, a main journal as 0.37.0
+left it, waiting for its permit, and a cleanup journal as 0.37.0 left it, parked at `permit:wait` or `doorEnd`, that
+the new code replays through to `forget` (ADR 0100's promise for a raised version). Tests that change with the new
+step or field, a behaviour change named in the tasks: those that assert a run's exact journal, such as
+`["setup", "check", "secret"]` in `tests/run.rs` and the cancel tests; `end.rs`'s `the_containers_end_decides_first`
+(`outputs: None`); `tests/run.rs`'s `the_run_and_its_container_have_their_contracts` (`AGENTS_VERSION == 3`).
 
 ## Breakage
 
@@ -76,8 +80,9 @@ may now be set on a `notStarted` end, which its rustdoc says; `RunEnd`'s fields 
 of `docs/architecture.md` (`AGENTS_VERSION` and the cancel sentence); the agents guide's table of ends (the `notStarted`
 row's fields: `outputs` for a container that was not made, or when the record could not be removed) and its line "Every
 run whose container started also has `outputs`"; the agents guide's `Versions` section (`AGENTS_VERSION` 4 and why); the
-upgrade guide's note on recording the snapshots again and on `input.outputs` for a not-started run's outputs (decisions
-4 and 5).
+upgrade guide's note on recording the snapshots again and on `input.outputs` for a not-started run's outputs, and its
+paragraph on the rolling upgrade and no rollback (decisions 4 and 5); the agents guide's "Pools and cancel" section and
+its bullet "The record".
 
 ## Design review
 
@@ -96,3 +101,8 @@ Round 3 (`run-record-not-started.design.3`, not yet): B1 the opening's "nothing 
 version. Notes taken: the `container` end names `outputs` instead of a removal (decision 1a), the out-of-scope lines
 in the proposal, the architecture row in the handoff, tests for a run failed for good before its container and for a
 0.37.0 journal in flight, the existing journal tests named as behaviour changes.
+
+Round 4 (`run-record-not-started.design.4`, ready for tasks): notes taken: the version's own requirement naming
+`AGENTS_VERSION` 4, `outputs` set inside `decide` and the two tests that change, a 0.37.0 cleanup journal replayed to
+`forget`, the `place` wording, three more places in the handoff; Q1, decided in the loop: the `outputsUnavailable` end
+names `outputs` too, closing the first accepted leak without a step.

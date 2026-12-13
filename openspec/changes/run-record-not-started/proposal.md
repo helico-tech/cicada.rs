@@ -24,8 +24,7 @@ remove it, and `RunEnd::not_started` gives no `outputs` key, so the host cannot 
 ## Out of scope
 
 - A door's outputs, never named by `RunEnd::outputs`: `door-outputs-end`.
-- Two leaks accepted (design, decision 5): a record write that landed but answered an error, and a `check` step run
-  again after a crash that answers refused.
+- One leak accepted (design, decision 5): a `check` step run again after a crash that answers refused.
 
 ## Order
 
