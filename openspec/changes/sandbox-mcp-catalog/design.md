@@ -7,7 +7,8 @@ one.
 ## Decisions
 
 1. **The servers.** `CatalogConfig.mcp: BTreeMap<String, McpServerConfig { url, secret, tools }>`, keyed by 1 to 32
-   lowercase letters, digits, `-` and `_`, not `app`, which is kept for the app's own tools (`sandbox-app-tools`); a
+   lowercase letters, digits and `-` (no `_`, so the first `__` of the door's `<server>__<tool>` ends the server;
+   `sandbox-door-mcp`'s design review 1), not `app`, which is kept for the app's own tools (`sandbox-app-tools`); a
    short plain name leaves room for the door to name each tool within the API's limit on tool names (round 1, note
    2). `url` is checked by the door's `upstream_base` rule (`https`, or `http` to a loopback address for tests) and
    kept as written, a trailing `/` included (GitHub's ends in `/mcp/`). `secret`: an optional secret name
