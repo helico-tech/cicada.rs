@@ -166,8 +166,8 @@ pub enum KeyKind {
 /// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
 /// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
 /// at most 6 decimal places, with a `contextTokens` above 0 and a step that keeps the rule of [`Step`], a `keyFile`
-/// relative to the input folder and below it, no empty server-tool prefix or beta, egress hosts that pass [`EgressHost::check`], and MCP servers that pass
-/// [`McpServer::check`], each named once.
+/// relative to the input folder and below it, no empty server-tool prefix or beta, egress hosts that pass
+/// [`EgressHost::check`], and MCP servers that pass [`McpServer::check`], each named once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
@@ -374,9 +374,8 @@ impl DoorFile {
     /// Checks what the types do not: a token; the LLM part whole or absent, and with it a budget above 0 of at most 9
     /// decimal places, at least one model, every price's rates finite, not negative and of at most 6 decimal places,
     /// with a `contextTokens` above 0 and a step that keeps the rule of [`Step`], and a `keyFile` below the input
-    /// folder; no `keyKind`, `serverTools` or `betas`
-    /// without it, no empty server-tool prefix or beta, every egress host by [`EgressHost::check`], and every MCP
-    /// server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
+    /// folder; no `keyKind`, `serverTools` or `betas` without it, no empty server-tool prefix or beta, every egress
+    /// host by [`EgressHost::check`], and every MCP server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());

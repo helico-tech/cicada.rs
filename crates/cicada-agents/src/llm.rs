@@ -43,8 +43,12 @@ const CHECK_TOKEN: &str = "check";
 ///
 /// The pinned Claude Code runs the model a spec names, else `defaultModel`; its subagents may ask for
 /// `claude-haiku-5-5`, so price that one too. It sends the ten betas below, and every request asks `max_tokens`
-/// 128,000: an answer cut short costs up to that output and the model's whole context as input, so one cut on
-/// `claude-opus-5-5` below counts up to about $13, which the budget must leave room for.
+/// 128,000: an answer cut short costs up to that output and the model's whole context as input, at the 1-hour cache
+/// write's price, so one cut on `claude-opus-5-5` below counts up to about $10.56, which the budget must leave room
+/// for; one on `claude-haiku-5-5`, whose context is above its step, counts at the step's prices, about $1.32.
+///
+/// The prices below are Anthropic's of 2026-12-13: Claude Haiku 5.5 costs five times as much past 100,000 tokens of
+/// prompt, its step.
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -71,11 +75,11 @@ const CHECK_TOKEN: &str = "check";
 ///     budget = { default = 20 }
 ///     doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
 ///     [llm.models.claude-opus-5-5]
-///     input = 5
-///     output = 25
-///     cacheWrite5m = 6.25
-///     cacheWrite1h = 10
-///     cacheRead = 0.5
+///     input = 4
+///     output = 20
+///     cacheWrite5m = 5
+///     cacheWrite1h = 8
+///     cacheRead = 0.2
 ///     serverToolRequest = 0.01
 ///     contextTokens = 1000000
 ///     [llm.models.claude-haiku-5-5]
@@ -86,11 +90,13 @@ const CHECK_TOKEN: &str = "check";
 ///     cacheRead = 0.01
 ///     serverToolRequest = 0.01
 ///     contextTokens = 1000000
+///     above = { tokens = 100000, input = 0.5, output = 2.5, cacheWrite5m = 0.625, cacheWrite1h = 1, cacheRead = 0.05 }
 ///     [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
 /// "#)?;
 /// let catalog = Catalog::new(config)?;
 /// let llm = catalog.config().llm.as_ref().unwrap();
-/// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 6_250_000, "micro-dollars");
+/// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 5_000_000, "micro-dollars");
+/// assert_eq!(llm.models["claude-haiku-5-5"].above.unwrap().tokens, 100_000);
 /// assert_eq!(llm.budget.default, 20_000_000);
 /// assert!(llm.server_tools.contains_key("web_search"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
