@@ -146,6 +146,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `remove(name)` | Removes it by force, with its anonymous volumes; a missing one is `Ok` |
 | `list(&label)` | The containers with that label whose status it can report |
 | `ensure_network(&spec)`, `ensure_volume(&spec)` | Makes a named network or volume unless it exists |
+| `remove_network(name)` | Removes the network named exactly `name` (from 0.37.0): `Removed`, `Absent` when there is none, or `InUse`, keeping it, while a running container is attached |
 | `inspect_network(name)` | Reads a network's `internal` and `isolated` flags and labels as a `NetworkInfo`, or `None` when there is none; creates nothing |
 | `sweep(&label)` | Removes the containers, then networks, then volumes with that label, best effort |
 | `info()` | The machine; see [The runtime's machine](#the-runtimes-machine) |
@@ -208,7 +209,11 @@ containers must not reach the Docker host and its published ports through this b
 then leaves the bridge without a host address, with its IPv4 and IPv6 gateway modes set to `isolated`; the option is off
 by default. `ensure_network` returns `InvalidSpec` for `isolated` without `internal`, `Unsupported` when the Docker API
 is too old, and `Conflict` when either flag differs on an existing network: Docker cannot change them in place, so
-remove the old network first.
+remove the old network first. From 0.37.0 it also returns `Conflict` when Docker's address pools are used up.
+
+`remove_network` (from 0.37.0) answers a `NetworkRemoval`. A created or exited container keeps no network, as on
+Docker, so only a running one makes it `InUse`. An id, or a prefix of one, removes nothing: the Docker backend inspects
+the name and deletes the id it found. Docker's 403 and 409 for active endpoints are `InUse`.
 
 **Check a network name before trusting it.** When a caller names a network that its containers must join, read it
 with `inspect_network(name)` (from 0.28.1) and refuse it unless it is `Some` with the flags and labels you need, such
@@ -300,6 +305,9 @@ stream: never in the config, the command line, the logs or a layer.
   before its command runs, with a `cicada:` message on stderr; the container actor sees that as the command's own
   exit 1, and the logs tell them apart.
 - The command keeps the image's umask, and its stdin is at its end, not a terminal or a pipe it can read.
+- `start_with_files` returns once the files are written and stdin is closed; it does not wait for the command. Before
+  0.37.0 (from 0.28.1) a start of a container that kept running could last until the container stopped, and its actor
+  could not stop it meanwhile.
 - Rotating a secret in a running container, and secret stores, are not covered.
 
 ### Follow a log
@@ -511,7 +519,22 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   `Inputs::default()`. From 0.28.1 `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
   with any, the actor sets `secret_files` on the spec and starts with `start_with_files`, and a poll that finds the
   container still `Created` builds them again, so it never runs without them. A file the runtime refuses, or a runtime
-  without `start_with_files`, ends the container `failed` as `notStarted` at once.
+  without `start_with_files`, ends the container `failed` as `notStarted` at once. From 0.37.0 `Inputs::stored` lists
+  files of the actor's output store (`with_store`), such as another container's outputs:
+  `StoredCopy::new(outputs, path, to, bytes)` writes the file `path` of the key `outputs` at `to`, with the other
+  files, mode `0o644`. The actor reads each with `read_file` before it pulls, ensures or creates anything. A file gone,
+  one of another size than `bytes`, a read the store refuses (`Invalid`) and an actor without a store end the container
+  `failed` as `notStarted`, naming the file; another store error counts and backs off as a runtime error does.
+- `networks(request)`, optional (from 0.37.0), names the networks the actor owns for the container, none by default;
+  the job's `spec` attaches the container to them (`Networking::Attach`). The create step ensures each after it built
+  the spec and the inputs and before the create, again when the step runs again. `Unsupported` (such as Docker before
+  28 for an isolated network), `InvalidSpec` and `Conflict` (other flags under that name, used-up address pools) end the
+  container `failed` as `notStarted` at once, with the runtime's message, and nothing is created; another error counts
+  and backs off. After `Remove` removed the container, the actor removes each network: `InUse` and `Absent` are no
+  errors, so when containers share a network, the last one removes it. Once the container is gone, a network's removal
+  counts its errors from 0 and, at `max_errors`, logs a warning naming the network and ends `Removed`, leaving the
+  network to the operator. The networks come from the request, so `CONTAINER_VERSION` stays; a host that adds networks
+  to a request raises its own `VERSION`.
 - `timeout(request, settings)`, optional, returns the request's time limit; the default returns the settings'
   `timeout`, and `None` is no limit.
 - `outputs(request)`, optional (from 0.23.0), names the output folder the actor keeps at the end; see
@@ -1390,11 +1413,13 @@ otherwise. The container actor ends a container `notStarted` only when `make_dir
 `start_with_files` for a container with secret files. Report a container killed for lack of memory as
 `ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
 `ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the
-flag and create a weaker network.
+flag and create a weaker network. `remove_network` (from 0.37.0) is required, with no default, as one that removes
+nothing would leave a network behind for each container of a job that has one; a test runtime that keeps no networks
+can answer `Ok(NetworkRemoval::Absent)`.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
 forward `info`, `logs_since`, `follow_logs`, `copy_out`, `make_dirs`, `inspect_network` and `start_with_files` too;
-otherwise the trait's defaults answer `Unsupported`.
+otherwise the trait's defaults answer `Unsupported`. It forwards `remove_network` like the other required methods.
 
 ## Test with the fake
 

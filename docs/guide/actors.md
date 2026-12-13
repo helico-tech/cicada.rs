@@ -19,6 +19,7 @@ They use ordinary actor guarantees, watches and control effects from the [core](
 | Run a graph of jobs given as data | `JobGraphActor` / `cicada.job-graph` | [job graph tests](../../crates/cicada-actors/tests/job_graph.rs) |
 | Run a durable multi-step job | `FlowActor<F>` / host-chosen name | [flow_onboarding](../../examples/src/flow_onboarding.rs) |
 | Start flows from a publication | `EventActor` / `cicada.event` | [flow_events](../../examples/src/flow_events.rs) |
+| Answer an agent's tool call with an actor (in `cicada-agents`) | `ToolInboxActor` / `cicada.tool-inbox` | [an actor as a tool](agents.md#an-actor-as-a-tool) |
 
 ## Shared conventions
 
@@ -1311,9 +1312,10 @@ From 0.34.0 a flow has `const VERSION: u32` (default 1), its type's [version](co
 ([ADR 0100](../adr/0100-a-version-per-type.md)). Cicada's own part of the contract, the messages and the journal in
 the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
 that part changes; a host never does. 0.34.0 kept every flow's hash (`FLOW_VERSION` 0); 0.35.0 raised `FLOW_VERSION`
-to 1 ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)), so every flow's hash changes once and its
-contract replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow
-snapshots again after the upgrade: they show `"baseVersion": 1`. The test flow `RaisedSignUpFlow` in
+to 1 ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)) and 0.37.0 to 2
+([ADR 0106](../adr/0106-a-flow-run-records-its-end.md)). Each raise changes every flow's hash once, and its contract
+replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow snapshots again
+after the upgrade: they show `"baseVersion": 2`. The test flow `RaisedSignUpFlow` in
 [wire_formats.rs](../../crates/cicada-actors/tests/wire_formats.rs) sets `VERSION`. A version does not help a changed
 step order or id: running runs still fail their replay, so drain them or use a new type name.
 
@@ -1816,6 +1818,14 @@ From 0.30.1 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route 
 `FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. A client that reads a
 run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
 Output>` to get a typed output.
+
+From 0.37.0 an ended run's state holds `ended_at` (`endedAt` on the wire), the store time of the turn that ended it
+([ADR 0106](../adr/0106-a-flow-run-records-its-end.md)): the turn that returned the output for `done`, and the
+cleanup's last turn for `cancelled` and `failed`. It is saved once: a later `Continue`, a late reply, the turn that
+sends the outcome to the caller and the removal leave it, so a list of runs shows each run's end from its state alone.
+It is `None` while the run is running or cancelling, and on a run that ended before 0.37.0. It is not the time the
+caller got the outcome, which goes in a later turn. The tests are `every_end_records_its_time_once` in
+[flow_keep.rs](../../crates/cicada-actors/tests/flow_keep.rs).
 
 An ended run keeps its state until it is deleted, or, from 0.35.0, until its flow's keep passed
 ([removing ended runs](#removing-ended-runs)).

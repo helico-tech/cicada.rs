@@ -72,7 +72,19 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `private` and `public-only.e2e.test` without, both on port 8080: the fake asks for both and `unlisted.e2e.test`
   with `curl -p` through the proxy the runner gives it, the first passes, the second is refused `egressPrivate`, the
   third `egressHost`, and the run's end counts one tunnel and the two refused names. The server,
-  `cicada-rs-e2e-egress-target`, carries the suite's label. Each checks that no container and no run network is
+  `cicada-rs-e2e-egress-target`, carries the suite's label; and a Claude Code run that asks for the tool `search` of
+  the catalog's MCP server `remote`, at a `.invalid` host, whose door gets the server's secret trimmed as
+  `/in/mcp-remote.key` and whose Claude Code MCP config holds the server `door` with the run token: the fake's
+  `tools/list` is empty, as the server cannot be reached, a call of `remote__search` is a tool error naming the cause,
+  one of `remote__other` is refused (`-32602`), and the end counts the call, its error and the refusal; and a Claude
+  Code run of the app's own tools, whose catalog's app section names the route the test process serves with an
+  `ActorTools` of a desk actor on its loopback at `http://host.docker.internal:<port>`: the fake lists only `app__echo`
+  and `app__lookup`, gets the desk's answer with the run's address from `echo` and its error reply as a tool error from
+  `lookup`, `app__other` is refused and never reaches the app, and the end counts both calls under `app/<tool>` with no
+  error. That step needs a Docker that gives containers the name `host.docker.internal` for the host (Docker Desktop,
+  OrbStack); on one without it, such as Linux's Docker Engine, it fails, as the door cannot reach the route; and a
+  command run whose `/out/result.json` a second run names as its stored input `prev.json`, which its program reads at
+  `/in/prev.json`, mode 644, and copies into its own result. Each checks that no container and no run network is
   left. Agent containers and doors carry no label, so everything is named
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack

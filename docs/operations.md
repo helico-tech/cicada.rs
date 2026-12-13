@@ -178,6 +178,9 @@ maintenance window, following the [0.32.0 procedure](how-to/upgrading.md#upgrade
 Version 0.35.0 has no migration. It raises Cicada's base version of flows, so the first 0.35 node replaces the
 registration of every flow type in a rolling upgrade; every node and worker runs 0.34 first. Give a flow a keep only
 once every node runs 0.35; follow the [0.35.0 procedure](how-to/upgrading.md#upgrade-to-0350).
+Version 0.37.0 has no migration. It raises Cicada's base version of flows again, so the first 0.37 node replaces the
+registration of every flow type in a rolling upgrade, and older nodes stop claiming flow turns. It also raises the
+agent types' version, and agent runs need Docker 28; follow the [0.37.0 procedure](how-to/upgrading.md#upgrade-to-0370).
 
 ## Releasing
 
@@ -297,6 +300,47 @@ before deleting a container actor; leftovers carry the spec's labels, so `sweep`
 A node that serves the [transcripts](guide/agents.md#reading-a-transcript) of agent runs on its own Docker holds one
 Docker log stream per live viewer, at most 32 per `AgentRuns`. Viewers on other nodes, or past that cap, see events at
 the archiver's interval (2 s by default), later while it backs off.
+
+### Agent runs and their doors
+
+From 0.37.0 each [agent run](guide/agents.md#running-a-run) has a bridge network of its own, and each Claude Code run
+a [door](guide/agents.md#the-runs-door) container beside its agent.
+
+- **Docker 28** or later on every daemon that runs agent containers (isolated networks); the container runtime alone
+  needs 25. On an older Docker a run ends `notStarted` with Docker's message.
+- **Address pools.** Each run in progress holds one network, from its create until its `Remove`, the read of `/out`
+  included. Docker's default address pools give about 30 (31 /16 and /20 subnets, minus the networks the daemon already
+  has), so they bound the runs one daemon has in progress at once; a run past them ends `notStarted` at once with
+  Docker's "all predefined address pools have been fully subnetted". Widen them with `default-address-pools` in the
+  daemon's `daemon.json`: `{"base": "10.200.0.0/16", "size": 24}` gives 256 networks, as a run needs only a few
+  addresses.
+- **Left networks.** A network whose removal kept failing is logged as a warning naming it and left: `docker network
+  prune --filter label=cicada.agent-run` removes those no container uses.
+- **The secret store.** Every node that hosts the run type or the door type gets the same `SecretStore`, such as
+  `FolderSecrets` on `/run/secrets`, holding the LLM key under the catalog's `keySecret`, each MCP server's secret, and
+  the app tool route's secret. Without the store or a secret, or with an empty one, a run ends `notStarted` (`door`)
+  naming the secret. The door's `/in` holds `door.json` and every key, at most 1 MiB together counted in 4 KiB pages,
+  else the run ends `notStarted` (`door`) naming the size.
+- **The egress network.** Create the catalog's `egressNetwork` on each Docker host before the first run; a missing one
+  fails each door's create until the door ends `failed`. It must route out to the LLM upstream, the hosts of the egress
+  profiles and the MCP servers. A host on a private address (a registry in the operator's network, a service on the
+  egress network) needs `private = true` on its profile entry, or the door refuses it (`egressPrivate`). The door
+  looks names up as absolute names, so a name only in the door's `/etc/hosts` does not resolve: give it in DNS (on
+  Docker, a network alias on the egress network resolves).
+- **The app's tools.** A door reaches the node of the catalog's `[app]` URL from the egress network, so that URL must
+  resolve and connect from there on every node that hosts doors. Where the door and the node are on different machines,
+  put the route behind the host's own TLS and name it `https`. Whoever holds the route's secret can call any of the
+  app's tools as any run; an unusable secret makes the route answer `503`, logged at most once a minute.
+- **The door's wait.** A Claude Code run's agent waits at most 5 minutes for its door's `GET /ready`, room for the pull
+  of the door's image on a new node; pre-pull it to keep the wait short. A door that stopped on its own (exited,
+  failed or timed out) ends the run `failed` with the reason `door`, with the door's exit code, failure kind, message
+  and log tail: start from that tail (a bad key file, a config the door refused, an upstream it cannot reach). A door
+  still starting, or running but unreachable, when the wait ran out ends the run `failed` with `runnerFailed` and "the
+  door did not answer GET /ready within 5 minutes", without a door log tail; the door's container
+  (`<prefix>door-<id>`) is stopped and removed with the run, so look before it goes, or at the node's log, the image's
+  pull and the run's network.
+- **Images.** Rebuild the door and agent images together at each release
+  ([build an agent image](guide/agents.md#build-an-agent-image)).
 
 ### Projections
 

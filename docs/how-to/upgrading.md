@@ -281,6 +281,87 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Upgrade to 0.37.0
+
+Version 0.37.0 has no migration, and the guarantees do not change. It gives each agent run a network of its own and
+each Claude Code run its [door](../guide/agents.md#the-runs-door), with the LLM section, egress profiles, server tools,
+MCP servers and the app's own tools in the catalog, adds [stored inputs](../guide/agents.md#stored-inputs), and makes
+a flow run record when it ended. It breaks Rust code in a few places, below.
+
+**Every flow's contract changes once, in a rolling upgrade.** Cicada's base version of flows
+(`cicada_actors::flow::FLOW_VERSION`) goes from 1 to 2, as the flow state gains `endedAt`
+([ADR 0106](../adr/0106-a-flow-run-records-its-end.md); [how a run ends](../guide/actors.md#how-a-run-ends)). The
+first 0.37 node to start replaces each flow type's registration; the host raises no `VERSION`. From then on, 0.36
+nodes claim no more turns of the type, and a 0.36 worker over HTTP leases nothing until it restarts with 0.37
+([changing a contract](../operations.md#changing-a-contract)). As for 0.35.0, every node must already run 0.34 or
+later. 0.37 reads every flow state saved since 0.17. A run that ended before the upgrade, its last turn on a 0.36 node
+during the upgrade included, has no `endedAt`; nothing fills it in. Record the contract snapshots of flows again with
+`CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 2` and the field `endedAt`.
+
+**`FlowState` gains a field.** A `FlowState` literal with all its fields adds `ended_at: None`, or `..`, and a pattern
+that names every field adds `..`.
+
+**A `ContainerRuntime` of your own implements `remove_network(name)`**, such as a test runtime or a wrapper of
+`DockerRuntime`: a wrapper forwards it, and a test runtime that keeps no networks can answer
+`Ok(NetworkRemoval::Absent)` ([write or wrap a runtime](../guide/containers.md#write-or-wrap-a-runtime)). A container
+job's `networks` is new and empty by default: other jobs do not change.
+
+**The agent types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 2 to 3, so the run and
+container types' versions rise and the new nodes take them over; the new door type registers at the same version.
+Record the contract snapshots of your agent types again with `CICADA_UPDATE_CONTRACTS=true`. A run saved before keeps
+no network and no door until it ends, and a run checked before keeps its saved check. A rollback below 0.37.0 while runs
+are under way cannot take the raised types back, as for any version raise.
+
+**Agent runs need Docker 28 or later** on every daemon that runs agent containers. Each run in progress holds one
+bridge network, so Docker's default address pools, about 30 networks, bound the runs one daemon runs at once unless the
+operator widens them ([agent runs and their doors](../operations.md#agent-runs-and-their-doors)).
+
+**A Claude Code run is refused without an LLM section** (`llm.missing`). With the ready-made `Catalog`, add the
+[`llm` section](../guide/agents.md#the-llm-section). A host's own `RunPolicy` sets `Resolved.llm` for a `claudeCode`
+spec with `ResolvedLlm::new(&llm_config, model, budget)`, which takes the spec's budget as its third argument, or
+`None` for the section's default; the run checks it again (`llm.invalid`) and drops it for a `command` spec. Claude
+Code runs could not reach the LLM before either, so no working run breaks.
+
+**Host the doors and give the runs their secrets.** A host of Claude Code runs hosts `runs.door()` beside
+`runs.containers()`, and gives every node that hosts the run or the door type its secret store with
+`AgentRuns::with_secrets(Arc::new(FolderSecrets::new("/run/secrets")))`. Put the LLM's key in the store under the
+catalog's `keySecret`, each MCP server's secret before runs ask for its tools, and create the catalog's egress network
+on each Docker host. Without the store or a secret a Claude Code run ends `notStarted` (`door`); without the door type
+each such run waits 2 minutes for a door that never ends. A host that watches its agent containers with an
+`OrphanWatch` adds one of `DoorContainer<R>` with the prefix `<prefix>door-`.
+
+**Rebuild the agent and door images together at 0.37.0**
+([build an agent image](../guide/agents.md#build-an-agent-image)):
+
+- The runner of an older agent image does not know the run file's `door` and ends every Claude Code run with a door
+  `badInput` ("run.json does not match format 1: unknown field `door`").
+- An agent image older than the door's MCP server runs Claude Code without the server `door`, so the run's tools are
+  silently missing, and sets no proxy variable, so the agent reaches no host of its profile.
+- A door image older than the door's `/mcp` refuses a `door.json` with `mcp` and exits 2, so a run with tools fails
+  (`door`); one older than the app's tools refuses the server `app` over plain HTTP, so a run with app tools fails too.
+
+**Rust code of agent runs.** Host code that builds `HarnessSpec::ClaudeCode` field by field adds its `budget` and
+`server_tools` (`None` and an empty `Vec` for none). A `match` on `RunOutcome` meets `BudgetExceeded`, and one on
+`EndReason` meets `Door` and `OutputsUnavailable`; both are `non_exhaustive`. Code that matches on `Refusal.rule` meets
+`llm.missing`, `llm.invalid`, `llm.model`, `llm.serverTool`, `llm.budget`, `egress.name`, `egress.harness`,
+`egress.unknown`, `egress.invalid`, `tool.name`, `tool.harness`, `tool.unknown`, `tool.invalid`, `input.count`,
+`input.outputs`, `input.path`, `input.missing`, `input.size`, `limits.input` and `trifecta`, which is the catalog's
+last rule: a spec with both a bad model and the three marks is refused `llm.model`. A host's own policy that wants
+profiles, server tools or tools sets `Resolved.egress`, `ResolvedLlm::server_tools`, `Resolved.tools` or
+`Resolved.app`, and their marks in `Resolved.marks`, itself; `Resolved::new` sets none, and `Marks::check` runs the
+rule. A policy that builds `Limits` with `Limits::new` gives 16 MiB of stored inputs.
+
+**Every run writes its record.** Each agent run now writes `/cicada/run.json` under its outputs key in its check step:
+a host that lists or counts a run's files sees one more, and a store that refuses the write ends the run `notStarted`
+(`outputsUnavailable`). Outputs of runs from before 0.37.0 cannot be named as stored inputs. Nothing to do for an
+existing catalog or spec: a mount's default mark `private` matters only beside a profile, a tool or a server tool,
+which are new.
+
+**A start with secret files no longer hangs.** On 0.28.1 to 0.36.3 a start of a long-running Docker container with
+secret files could last until the container exited, and its actor could not stop it or enforce its deadline
+meanwhile. 0.37.0 fixes it; nothing to change. A container actor stuck in such a start on an older node is freed only
+when the container ends or the turn limit (35 minutes) passes.
+
 ## Upgrade to 0.36.3
 
 Version 0.36.3 breaks no Rust code, and the guarantees do not change. It adds
