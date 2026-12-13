@@ -557,9 +557,12 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     assert_eq!(refused, [("path", 1), ("token", 1)], "{llm:?}");
     assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
     assert_eq!((llm.cost_nano_usd, llm.budget_exceeded), (0, false));
-    let usage = node.outputs.read_file(&door, "/out/usage.json").await.unwrap().expect("the door's usage.json");
+    // Scenario: A run with a door: its end names the door's outputs, which hold its `usage.json`.
+    let door_outputs = end.door_outputs.as_deref().unwrap_or_else(|| panic!("the door's outputs: {end:?}"));
+    assert_eq!(door_outputs, door, "the door's container's name");
+    let usage = node.outputs.read_file(door_outputs, "/out/usage.json").await.unwrap().expect("the door's usage.json");
     let usage: Value = serde_json::from_slice(&usage.contents).unwrap();
-    assert_eq!(usage["format"], 1, "kept under the door's name: {usage}");
+    assert_eq!(usage["format"], 1, "kept under the key the end names: {usage}");
     no_container_left().await;
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
