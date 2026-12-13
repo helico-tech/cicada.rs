@@ -549,8 +549,9 @@ impl<R: Runs> AgentRuns<R> {
 /// [`marks`](Resolved::marks) and those its stored inputs brought, under its outputs key, so a later run can name its
 /// outputs; `copy_out` stores only paths under `/out`, so an agent cannot write it, and a host that lists a run's files
 /// sees it. A store that cannot answer, there or in the listings, answers `notStarted` (`outputsUnavailable`), without
-/// a retry. Runs have no owner: any author the policy lets in may name any run's outputs. A run whose check was saved
-/// before 0.37.0 writes no record, so its outputs cannot be named.
+/// a retry, naming the key in [`RunEnd::outputs`], as a write that answered an error may have landed. Runs have no
+/// owner: any author the policy lets in may name any run's outputs. A run whose check was saved before 0.37.0 writes no
+/// record, so its outputs cannot be named.
 ///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret and the
 /// secret of each of its MCP servers that has one, the app's included, once from the host's [`SecretStore`]
@@ -593,7 +594,9 @@ impl<R: Runs> AgentRuns<R> {
 /// result is saved. When the store fails the remove, the step logs the store's error at `warn` with the run's address,
 /// and the end names the key in [`outputs`](RunEnd::outputs), for a host that deletes by it; the run keeps its own
 /// reason. One leak stays: a `check` step run again after a crash, whose earlier attempt wrote the record, and that now
-/// answers `refused` or `notStarted` (`policyUnavailable`), names no key.
+/// answers `refused` or `notStarted` (`policyUnavailable`), names no key. A run whose container was not made ends
+/// `notStarted` (`container`) naming the key, and removes nothing: the container actor's removal lets its output
+/// retention delete the key, which may also hold log lines of the container.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
 pub struct AgentRun<R> {
@@ -872,7 +875,12 @@ impl<R: Runs> AgentRun<R> {
                 match store.remove(&key).await {
                     Ok(()) => Ok(Forgot { removed: true }),
                     Err(error) => {
-                        tracing::warn!(%run, outputs = %key, %error, "the output store failed to remove the run's record");
+                        tracing::warn!(
+                            %run,
+                            outputs = %key,
+                            %error,
+                            "the output store failed to remove the run's record"
+                        );
                         Ok(Forgot { removed: false })
                     }
                 }
@@ -929,7 +937,9 @@ impl<R: Runs> Flow for AgentRun<R> {
             Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
             Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
             Checked::OutputsUnavailable { message } => {
-                return Ok(RunEnd::not_started(EndReason::OutputsUnavailable, message));
+                // The record's write may have landed and answered an error: the end names the key.
+                let end = RunEnd::not_started(EndReason::OutputsUnavailable, message);
+                return Ok(RunEnd { outputs: Some(outputs), ..end });
             }
         };
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());

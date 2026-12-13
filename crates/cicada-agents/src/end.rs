@@ -46,6 +46,9 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `invalidOutput`: `message`;
 /// - every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's
 ///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`;
+/// - `notStarted` with `outputs` too, the key of the run's record (`/cicada/run.json`) for the host to delete: when the
+///   container was not made (`container`), when the store could not answer the check (`outputsUnavailable`), and when
+///   the store failed to remove the record of a run that ended before it asked for its container (`door` or `pool`);
 /// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
 ///   `changes`, from the runner's `end.json` once it matched the container's exit;
 /// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
@@ -89,7 +92,8 @@ pub struct RunEnd {
     /// The model the program used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The output store's key of the run's `/out`: its container's name.
+    /// The output store's key of the run's `/out`: its container's name. On a `notStarted` end, the key that still
+    /// holds the run's record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<String>,
     /// The `seq` of the last event in `/out/transcript.jsonl`.
@@ -429,7 +433,8 @@ fn not_started(end: &ContainerEnd) -> bool {
 /// How a run ended, from its container's `end`, the `files` read from `/out` (or why they could not be), the spec's
 /// output `schema`, the output store's key `outputs` and the container's OCI `runtime`; the first that applies:
 ///
-/// 1. the container `failed` as `notStarted`: `notStarted` (`container`);
+/// 1. the container `failed` as `notStarted`: `notStarted` (`container`), with `outputs`, as the key holds the run's
+///    record and may hold log lines of the container;
 /// 2. another `failed`: `failed` (`container`) with its kind; `timedOut`: `timedOut`; `stopped`: `stopped`;
 /// 3. for an exited container: the files not read: `failed` (`outputs`); `end.json` missing, over 64 KiB or not a
 ///    runner's end: `failed` (`noEndFile`), whose message, when `end.json` is missing and the image named a runtime,
@@ -450,7 +455,9 @@ pub(crate) fn decide(
     runtime: Option<&str>,
 ) -> RunEnd {
     if not_started(end) {
-        return RunEnd::not_started(EndReason::Container, clean(&end.reason)).with_container(end);
+        // The container actor exists: its removal's output retention finds the key, which holds the record.
+        let not_started = RunEnd::not_started(EndReason::Container, clean(&end.reason));
+        return RunEnd { outputs: Some(outputs.to_owned()), ..not_started }.with_container(end);
     }
     let (files, unread) = match files {
         Ok(files) => (files, None),
@@ -680,7 +687,8 @@ mod tests {
         let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
         let end = decide(&not_started, Ok(Files::default()), None, OUTPUTS, None);
         assert_eq!(reason(&end), (RunOutcome::NotStarted, Some(EndReason::Container)));
-        assert_eq!((end.kind, end.message.as_deref(), end.outputs), (Some(FailureKind::NotStarted), Some("why"), None));
+        let named = (end.kind, end.message.as_deref(), end.outputs.as_deref());
+        assert_eq!(named, (Some(FailureKind::NotStarted), Some("why"), Some(OUTPUTS)), "the key holds the record");
 
         let oom = container(ContainerOutcome::Failed, Some(137), Some(FailureKind::OutOfMemory));
         let end = decide(&oom, files(Some(runner("completed", 0)), None), None, OUTPUTS, None);

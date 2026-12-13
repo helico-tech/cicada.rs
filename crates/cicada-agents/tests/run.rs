@@ -22,9 +22,10 @@ use cicada_agents::{
 };
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
-    ContainerState, ContainerStatus, CopyFile, CopyLimits, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
-    MemoryOutputStore, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome,
-    OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile, StoredLine,
+    ContainerState, ContainerStatus, CopyFile, CopyLimits, ErrorKind, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
+    MemoryOutputStore, Method, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch,
+    Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile,
+    StoredLine,
 };
 use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -452,7 +453,8 @@ async fn a_request_saved_without_a_network_keeps_none() {
     assert_eq!(state.phase, Phase::Removed);
 }
 
-/// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it.
+/// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it. Scenario: A
+/// container that is not made: the end names the key, which still holds the record, and the run removes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -463,6 +465,24 @@ async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
     assert!(end.message.unwrap().contains("not an absolute path"));
     assert_eq!(creates(&fake), 0);
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+    let name = name(&test, "r1").await;
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&store, &name).await.is_some(), "the record stays");
+    assert!(!journal(&test, "r1").await.contains(&"forget".to_owned()));
+}
+
+/// Scenario: A container that is not made, by the runtime: its create fails.
+#[tokio::test(start_paused = true)]
+async fn a_container_the_runtime_does_not_create_names_its_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
+    let name = name(&test, "r1").await;
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&store, &name).await.is_some(), "the record stays");
 }
 
 /// Scenario: An image under runsc. A missing `end.json` then says that the runtime may keep the container's writes.
@@ -2497,7 +2517,8 @@ async fn stored_inputs_over_input_bytes_are_refused() {
 }
 
 /// Scenario: The store cannot answer: its listing fails while the run checks its stored inputs, or the write of its
-/// record fails; either ends the run `notStarted` (`outputsUnavailable`) without a container.
+/// record fails; either ends the run `notStarted` (`outputsUnavailable`) without a container, its end naming the key,
+/// as a write that answered an error may have landed.
 #[tokio::test(start_paused = true)]
 async fn a_store_that_cannot_answer_ends_the_run_not_started() {
     for (watched, fields) in [
@@ -2511,6 +2532,7 @@ async fn a_store_that_cannot_answer_ends_the_run_not_started() {
         assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::OutputsUnavailable)));
         assert!(end.message.unwrap().contains("the store is down"));
         assert_eq!(creates(&fake), 0);
+        assert_eq!(end.outputs, Some(name(&test, "r1").await));
     }
 }
 

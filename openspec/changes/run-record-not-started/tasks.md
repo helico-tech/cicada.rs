@@ -8,7 +8,7 @@ an unreleased patch version, or nothing is unreleased, this change opens or rena
   secret; permit not granted; place not granted, after `release(PERMIT)` or after `place`), its saved result, a failed
   remove logged at `warn` with the run's address and named in `outputs`. Verify: the pool, secret and failed-remove
   tests of the Tests section; `cargo test -p cicada-agents --test run`.
-- [ ] 2. **Ends that name their key.** Decisions 1a and 5: `outputs` on the `container` end inside `decide`, and on
+- [x] 2. **Ends that name their key.** Decisions 1a and 5: `outputs` on the `container` end inside `decide`, and on
   the `outputsUnavailable` end. Verify: the container-not-made and store-cannot-answer tests; `end.rs`'s
   `the_containers_end_decides_first` changed to the new `outputs`.
 - [ ] 3. **`forget` in the cleanup.** Decision 3: last in `on_cancel` when `setup` is saved and no `start`, a failure
