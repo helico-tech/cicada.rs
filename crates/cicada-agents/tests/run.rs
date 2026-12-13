@@ -27,7 +27,7 @@ use cicada_containers::{
     Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile,
     StoredLine,
 };
-use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
+use cicada_sandbox::{DoorAccess, Effort, HarnessSpec, RunFile};
 use cicada_test::TestActors;
 use serde_json::{Value, json};
 
@@ -732,6 +732,36 @@ async fn a_spec_without_a_model_runs_the_default_model() {
     assert_eq!(job.request.resolved.llm.unwrap().model, "claude-opus-5-5");
     let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: None };
     assert_eq!(run_file(&fake).harness, expected);
+}
+
+/// Scenarios: An effort; no effort. The run file names the spec's effort, and has none without it.
+#[tokio::test(start_paused = true)]
+async fn the_run_file_names_the_specs_effort_and_none_without_it() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "effort": "high"}}))).await;
+    container(&test, "r1").await;
+    let expected =
+        HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: Some(Effort::High) };
+    assert_eq!(run_file(&fake).harness, expected);
+    start(&test, "r2", claude_code(json!({}))).await;
+    container(&test, "r2").await;
+    let written: Vec<Value> = fake
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            Call::CopyIn { files, .. } => Some(serde_json::from_slice(&files[0].contents).unwrap()),
+            _ => None,
+        })
+        .collect();
+    let harnesses: Vec<&Value> = written.iter().map(|file| &file["harness"]).collect();
+    assert_eq!(
+        harnesses,
+        [
+            &json!({"kind": "claudeCode", "model": "claude-opus-5-5", "effort": "high"}),
+            &json!({"kind": "claudeCode", "model": "claude-opus-5-5"})
+        ]
+    );
 }
 
 /// Scenario: A command spec with a section. Good or bad, a host policy's section is dropped unchecked, and the

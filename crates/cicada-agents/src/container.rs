@@ -11,12 +11,12 @@ use cicada_containers::{
     ContainerJob, ContainerSpec, CopyFile, CopyLimits, Inputs, Mount, MountKind as ContainerMountKind,
     NetworkAttachment, NetworkSpec, Networking, Outputs, PullPolicy, StoredCopy,
 };
-use cicada_sandbox::{HarnessSpec as SandboxHarness, RunFile};
+use cicada_sandbox::{Effort as SandboxEffort, HarnessSpec as SandboxHarness, RunFile};
 use serde::{Deserialize, Serialize};
 
 use crate::policy::{MountKind, Pull, Resolved};
 use crate::run::{AGENTS_VERSION, Runs};
-use crate::spec::{HarnessSpec, RunSpec};
+use crate::spec::{Effort, HarnessSpec, RunSpec};
 
 /// The most processes and threads in an agent container.
 pub const PIDS_LIMIT: u64 = 512;
@@ -43,6 +43,17 @@ const END_ROOM_BYTES: u64 = 64 * 1024;
 /// The most bytes of a run's patch of its changes: a quarter of its `outputBytes`.
 pub(crate) fn changes_max_bytes(resolved: &Resolved) -> u64 {
     resolved.limits.output_bytes / 4
+}
+
+/// The spec's effort as the run file writes it.
+fn runner_effort(effort: Effort) -> SandboxEffort {
+    match effort {
+        Effort::Low => SandboxEffort::Low,
+        Effort::Medium => SandboxEffort::Medium,
+        Effort::High => SandboxEffort::High,
+        Effort::Xhigh => SandboxEffort::Xhigh,
+        Effort::Max => SandboxEffort::Max,
+    }
 }
 
 /// What one agent container runs: the run's spec and what the policy resolved it into. It is the request of
@@ -219,13 +230,13 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     fn inputs(&self, _name: &str, request: &ContainerRequest) -> Result<Inputs, String> {
         let spec = &request.spec;
         let harness = match &spec.harness {
-            HarnessSpec::ClaudeCode { model, max_turns, .. } => {
+            HarnessSpec::ClaudeCode { model, max_turns, effort, .. } => {
                 // The model the door prices; the spec's only for a request checked before the LLM section.
                 let model = match &request.resolved.llm {
                     Some(llm) => Some(llm.model.clone()),
                     None => model.clone(),
                 };
-                SandboxHarness::ClaudeCode { model, max_turns: *max_turns, effort: None }
+                SandboxHarness::ClaudeCode { model, max_turns: *max_turns, effort: effort.map(runner_effort) }
             }
             HarnessSpec::Command { argv } => SandboxHarness::Command { argv: argv.clone() },
         };

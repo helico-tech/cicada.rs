@@ -236,6 +236,36 @@
         },
         "type": "object"
       },
+      "Effort": {
+        "description": "How much effort Claude Code spends on a turn, as its `--effort` takes it and the API's `output_config.effort`: the\nlevels of the pinned Claude Code, lowercase in JSON.",
+        "oneOf": [
+          {
+            "const": "low",
+            "description": "`low`.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "`medium`, Claude Code's default on Claude Opus 5.5.",
+            "type": "string"
+          },
+          {
+            "const": "high",
+            "description": "`high`.",
+            "type": "string"
+          },
+          {
+            "const": "xhigh",
+            "description": "`xhigh`.",
+            "type": "string"
+          },
+          {
+            "const": "max",
+            "description": "`max`.",
+            "type": "string"
+          }
+        ]
+      },
       "EgressEntry": {
         "additionalProperties": false,
         "description": "One host of an [`EgressProfile`], as the door's [`EgressHost`] lists it, with a schema for the resolved run.\n\n`host` is a DNS name, or `*.` and a name, which matches every name below that name but not the name itself. `port`\nis 443 by default. `private` lets the name's private addresses be used besides its global ones; it is refused on a\n`*.` entry. The catalog checks each entry by the door's own check ([`EgressHost::check`]) when it is made.",
@@ -356,6 +386,17 @@
                   "number",
                   "null"
                 ]
+              },
+              "effort": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Effort"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The effort, as Claude Code's `--effort` takes it, or Claude Code's own default (`medium` on Claude Opus\n5.5). A higher level thinks longer and uses more tokens of the budget. It needs an agent image of 0.39.0\nor later."
               },
               "kind": {
                 "const": "claudeCode",

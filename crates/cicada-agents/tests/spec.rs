@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cicada_agents::{Checkout, HarnessSpec, RunSpec, StoredInput};
+use cicada_agents::{Checkout, Effort, HarnessSpec, RunSpec, StoredInput};
 use serde_json::{Value, json};
 
 /// The spec of the design, every field set.
@@ -64,9 +64,36 @@ fn the_designs_spec_reads_back_and_passes_its_check() {
             model: Some("opus".into()),
             max_turns: Some(20),
             budget: None,
-            server_tools: Vec::new()
+            server_tools: Vec::new(),
+            effort: None
         }
     );
+}
+
+/// Scenarios: An effort; a level Claude Code does not take.
+#[test]
+fn a_claude_code_spec_takes_each_effort_level_and_refuses_another_naming_them() {
+    let levels = [
+        ("low", Effort::Low),
+        ("medium", Effort::Medium),
+        ("high", Effort::High),
+        ("xhigh", Effort::Xhigh),
+        ("max", Effort::Max),
+    ];
+    for (name, level) in levels {
+        let json = json!({"harness": {"kind": "claudeCode", "effort": name}, "image": "i", "prompt": "p"});
+        let read = spec(json.clone());
+        let HarnessSpec::ClaudeCode { effort, .. } = &read.harness else { panic!("{:?}", read.harness) };
+        assert_eq!(*effort, Some(level));
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+        assert!(read.check().is_ok());
+    }
+    let json = json!({"harness": {"kind": "claudeCode", "effort": "extreme"}, "image": "i", "prompt": "p"});
+    let error = serde_json::from_value::<RunSpec>(json).unwrap_err().to_string();
+    for (name, _) in levels {
+        assert!(error.contains(&format!("`{name}`")), "{error}");
+    }
+    assert!(error.contains("extreme"), "{error}");
 }
 
 #[test]

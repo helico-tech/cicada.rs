@@ -160,6 +160,36 @@
           }
         ]
       },
+      "Effort": {
+        "description": "How much effort Claude Code spends on a turn, as its `--effort` takes it and the API's `output_config.effort`: the\nlevels of the pinned Claude Code, lowercase in JSON.",
+        "oneOf": [
+          {
+            "const": "low",
+            "description": "`low`.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "`medium`, Claude Code's default on Claude Opus 5.5.",
+            "type": "string"
+          },
+          {
+            "const": "high",
+            "description": "`high`.",
+            "type": "string"
+          },
+          {
+            "const": "xhigh",
+            "description": "`xhigh`.",
+            "type": "string"
+          },
+          {
+            "const": "max",
+            "description": "`max`.",
+            "type": "string"
+          }
+        ]
+      },
       "EndReason": {
         "description": "Why a run did not start or failed, in [`RunEnd::reason`].",
         "oneOf": [
@@ -317,6 +347,17 @@
                   "number",
                   "null"
                 ]
+              },
+              "effort": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Effort"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The effort, as Claude Code's `--effort` takes it, or Claude Code's own default (`medium` on Claude Opus\n5.5). A higher level thinks longer and uses more tokens of the budget. It needs an agent image of 0.39.0\nor later."
               },
               "kind": {
                 "const": "claudeCode",

@@ -114,12 +114,35 @@ pub enum HarnessSpec {
         /// `web_search`; a name given twice is used once. None by default.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         server_tools: Vec<String>,
+        /// The effort, as Claude Code's `--effort` takes it, or Claude Code's own default (`medium` on Claude Opus
+        /// 5.5). A higher level thinks longer and uses more tokens of the budget. It needs an agent image of 0.39.0
+        /// or later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
     },
     /// A plain command.
     Command {
         /// The program and its arguments; not empty.
         argv: Vec<String>,
     },
+}
+
+/// How much effort Claude Code spends on a turn, as its `--effort` takes it and the API's `output_config.effort`: the
+/// levels of the pinned Claude Code, lowercase in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Effort {
+    /// `low`.
+    Low,
+    /// `medium`, Claude Code's default on Claude Opus 5.5.
+    Medium,
+    /// `high`.
+    High,
+    /// `xhigh`.
+    Xhigh,
+    /// `max`.
+    Max,
 }
 
 /// The Git checkout of a run: a commit from a repository on one of the spec's mounts.

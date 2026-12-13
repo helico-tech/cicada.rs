@@ -49,8 +49,9 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable); 4 since 0.38.0, which added the run's step `forget`
 /// and [`RunEnd::door_outputs`]: a node whose code has no `forget`, and would refuse a journal that holds it, stops
 /// claiming the three types; 5 since 0.39.0, which gives a `command` run with an egress profile a door without the
-/// LLM part, the door's request's [`without_llm`](DoorRequest::without_llm): a node whose code gives a `command` run
-/// no door, and would not replay one that has it, stops claiming the three types.
+/// LLM part, the door's request's [`without_llm`](DoorRequest::without_llm), and adds a Claude Code spec's
+/// [`effort`](HarnessSpec::ClaudeCode::effort): a node whose code gives a `command` run no door, and would not replay
+/// one that has it, stops claiming the three types.
 pub const AGENTS_VERSION: u32 = 5;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
