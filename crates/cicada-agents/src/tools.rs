@@ -4,7 +4,8 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -12,7 +13,7 @@ use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use cicada::{ActorAddress, ActorRef};
@@ -23,7 +24,7 @@ use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::run::{AgentRun, Runs};
-use crate::secret::{SecretStore, read_secret};
+use crate::secret::{SecretStore, check_secret_name, read_secret};
 
 /// The most characters of a tool's name, as the catalog's.
 const MAX_TOOL_CHARS: usize = 64;
@@ -34,11 +35,11 @@ const MIN_SECRET_CHARS: usize = 32;
 /// The MCP versions the route speaks, its own first, as the door's.
 const VERSIONS: [&str; 2] = ["2025-06-18", "2025-03-26"];
 
+/// How often the route logs that its secret is not usable, at most: once a minute, so requests cannot flood the log.
+const UNUSABLE_LOG_EVERY: Duration = Duration::from_secs(60);
+
 /// The most bytes of a request: 4 MiB, as the door's.
 const MAX_MESSAGE: usize = 4 << 20;
-
-/// The header of the MCP version of a session.
-const PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
 
 /// JSON-RPC's error codes the route answers with.
 const PARSE_ERROR: i64 = -32700;
@@ -190,7 +191,23 @@ struct Route<R> {
     /// The secret's name in `secrets`.
     secret: String,
     secrets: Option<Arc<dyn SecretStore>>,
+    /// When the route last logged that its secret is not usable.
+    unusable_logged: Mutex<Option<tokio::time::Instant>>,
     runs: PhantomData<fn() -> R>,
+}
+
+impl<R> Route<R> {
+    /// Whether to log now that the secret is not usable: the first time, then at most once per
+    /// [`UNUSABLE_LOG_EVERY`].
+    fn log_unusable(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut last = self.unusable_logged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|last| now.duration_since(last) < UNUSABLE_LOG_EVERY) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
 }
 
 /// The path's parameter, by name, so that a host may nest the router under a path with parameters of its own.
@@ -200,7 +217,7 @@ struct KeyPath {
 }
 
 /// The router of `provider`'s tools for the runs `R`, behind the secret `secret` of `secrets`; without a store, it
-/// answers `503` and logs an error now.
+/// answers `503` and logs an error now, as it does for a secret's name that `FolderSecrets` would refuse.
 pub(crate) fn router<R: Runs>(
     provider: Arc<dyn ToolProvider>,
     secret: String,
@@ -214,7 +231,11 @@ pub(crate) fn router<R: Runs>(
              route's secret from"
         );
     }
-    let route = Arc::new(Route::<R> { provider, secret, secrets, runs: PhantomData });
+    if let Err(why) = check_secret_name(&secret) {
+        tracing::error!(runs = R::TYPE, secret = %secret, "the app's tools answer every request 503: the route's secret is {why}");
+    }
+    let route =
+        Arc::new(Route::<R> { provider, secret, secrets, unusable_logged: Mutex::new(None), runs: PhantomData });
     Router::new().route(&format!("/agent-runs/{}/{{key}}/mcp", R::TYPE), any(handle::<R>)).with_state(route)
 }
 
@@ -228,7 +249,13 @@ async fn handle<R: Runs>(
         Ok(secret) => secret,
         Err(None) => return unavailable(),
         Err(Some(cause)) => {
-            tracing::error!(runs = R::TYPE, %cause, "the app's tools answer 503: the route's secret is not usable");
+            if route.log_unusable() {
+                tracing::error!(
+                    runs = R::TYPE,
+                    %cause,
+                    "the app's tools answer 503: the route's secret is not usable; logged at most once a minute"
+                );
+            }
             return unavailable();
         }
     };
@@ -241,17 +268,14 @@ async fn handle<R: Runs>(
         response.headers_mut().insert(ALLOW, HeaderValue::from_static("POST"));
         return response;
     }
-    if let Some(version) = request.headers().get(PROTOCOL_VERSION)
-        && !VERSIONS.iter().any(|known| version.as_bytes() == known.as_bytes())
-    {
-        let versions = VERSIONS.join(" and ");
-        let text = format!("the app's tools speak MCP {versions}, not the version of the MCP-Protocol-Version header");
-        return failed(StatusCode::BAD_REQUEST, INVALID_REQUEST, &text);
-    }
+    // An `MCP-Protocol-Version` the route does not speak is answered by its method, as if absent, as the door does.
     // Decoded once by axum, as the transcript's key; one that does not decode, or that the run type refuses, is no run.
     let run = match key.ok().and_then(|Path(KeyPath { key })| FlowRun::<AgentRun<R>>::named(key).address().ok()) {
         Some(run) => run,
-        None => return failed(StatusCode::NOT_FOUND, INVALID_REQUEST, &format!("the key names no run of {}", R::TYPE)),
+        None => {
+            let text = format!("the key is not one the run type {} takes", R::TYPE);
+            return failed(StatusCode::NOT_FOUND, INVALID_REQUEST, &text);
+        }
     };
     let bytes = match Limited::new(request.into_body(), MAX_MESSAGE).collect().await {
         Ok(collected) => collected.to_bytes(),

@@ -19,7 +19,7 @@ use crate::egress::EgressEntry;
 use crate::llm::ResolvedLlm;
 use crate::mcp::ResolvedServer;
 use crate::run::{AGENTS_VERSION, END_ROOM, Runs};
-use crate::secret::{SecretStore, read_secret};
+use crate::secret::{Secret, SecretStore, read_secret};
 use crate::usage::MAX_USAGE_BYTES;
 
 /// The uid the door runs as, whatever its image says: the user `door` of the image's `door` target, who owns `/out`.
@@ -31,9 +31,13 @@ const DOOR_ALIAS: &str = "door";
 /// The door's input folder, a tmpfs that holds its secret files.
 const IN: &str = "/in";
 
-/// The size of the door's input tmpfs: 1 MiB, the bound of `door.json` and every key together. Files over it end the
-/// run `notStarted` (`door`) at its `secret` step, naming their size, before the door is asked for.
+/// The size of the door's input tmpfs: 1 MiB, the bound of `door.json` and every key together, each counted in whole
+/// pages of [`PAGE_BYTES`]. Files over it end the run `notStarted` (`door`) at its `secret` step, naming their size,
+/// before the door is asked for.
 const IN_BYTES: u64 = 1024 * 1024;
+
+/// A page of the door's in-memory input folder: 4 KiB, the least a file takes there, an empty one too.
+const PAGE_BYTES: u64 = 4096;
 
 /// The file of the real key in the input folder, as `door.json` names it.
 const KEY_FILE: &str = "key";
@@ -106,8 +110,9 @@ impl DoorRequest {
 /// `serverTools`, the request's egress hosts, and its MCP servers ([`DoorRequest::mcp`]) with their tools and, for one
 /// with a secret, `credentialFile` `mcp-<server>.key`; `/in/key`, the real key; and `/in/mcp-<server>.key`, the value
 /// of each server's secret trimmed of whitespace at both ends. The keys are read from the host's secret store at each
-/// create. Without a store, without a secret, or with files over 1 MiB together, the container ends `failed` as
-/// `notStarted`; the run's `secret` step checks the same before it asks for the door. Its outputs: `/out`,
+/// create. Without a store, without a secret, with a secret that is empty once trimmed, or with files over 1 MiB
+/// together, each counted in whole 4 KiB pages, the container ends `failed` as `notStarted`; the run's `secret` step
+/// checks the same before it asks for the door. Its outputs: `/out`,
 /// copied into the host's output store at its end under its container's name, at most 16 entries and 2 MiB, from which
 /// the run reads `usage.json` ([`RunEnd::llm`](crate::RunEnd::llm) and [`RunEnd::egress`](crate::RunEnd::egress)); they
 /// go away as the agent's do. Its timeout is the run's time limit plus [`END_ROOM`], as long as the agent may live; its
@@ -188,12 +193,23 @@ fn credential_file(server: &str) -> String {
     format!("mcp-{server}.key")
 }
 
+/// The secret `name` of `secrets`, or why the door cannot use it: it cannot be read, or it is empty once trimmed of
+/// whitespace at both ends.
+fn filled_secret(secrets: Option<&dyn SecretStore>, name: &str) -> Result<Secret, String> {
+    let secret = read_secret(secrets, name)?;
+    if secret.expose().trim_ascii().is_empty() {
+        return Err(format!("the secret {name:?} is empty once trimmed of whitespace"));
+    }
+    Ok(secret)
+}
+
 /// The door's secret files for `request`, with the keys read from `secrets`: `door.json`, the LLM key, and the key of
-/// each MCP server with a secret, trimmed of whitespace at both ends. `Err` naming the secret that cannot be read, or
-/// the files' size when they are over [`IN_BYTES`] together. The run's `secret` step calls it too, and drops the files.
+/// each MCP server with a secret, trimmed of whitespace at both ends. `Err` naming the secret that cannot be read or is
+/// empty once trimmed, which the door would refuse at its start, or the files' size when they are over [`IN_BYTES`]
+/// together, each counted in whole pages. The run's `secret` step calls it too, and drops the files.
 pub(crate) fn door_files(request: &DoorRequest, secrets: Option<&dyn SecretStore>) -> Result<Vec<CopyFile>, String> {
     let llm = &request.llm;
-    let key = read_secret(secrets, &llm.key_secret)?;
+    let key = filled_secret(secrets, &llm.key_secret)?;
     let mut door = llm.door_file(&request.token, KEY_FILE);
     door.egress = request.egress.iter().map(EgressEntry::door_host).collect();
     let mut files = vec![(KEY_FILE.to_owned(), key.expose().to_vec())];
@@ -201,7 +217,7 @@ pub(crate) fn door_files(request: &DoorRequest, secrets: Option<&dyn SecretStore
         let mut door_server = McpServer::new(&server.name, &server.url);
         if let Some(secret) = &server.secret {
             let file = credential_file(&server.name);
-            files.push((file.clone(), read_secret(secrets, secret)?.expose().trim_ascii().to_vec()));
+            files.push((file.clone(), filled_secret(secrets, secret)?.expose().trim_ascii().to_vec()));
             door_server = door_server.credential_file(file);
         }
         for tool in &server.tools {
@@ -211,9 +227,13 @@ pub(crate) fn door_files(request: &DoorRequest, secrets: Option<&dyn SecretStore
     }
     let door = serde_json::to_vec(&door).map_err(|e| format!("door.json does not encode: {e}"))?;
     files.insert(0, ("door.json".to_owned(), door));
-    let size: u64 = files.iter().map(|(_, contents)| contents.len() as u64).sum();
+    // Each file takes whole pages of the tmpfs, at least one.
+    let size: u64 =
+        files.iter().map(|(_, contents)| (contents.len() as u64).div_ceil(PAGE_BYTES).max(1) * PAGE_BYTES).sum();
     if size > IN_BYTES {
-        return Err(format!("the door's inputs, door.json and its keys, are {size} bytes, over {IN_BYTES}"));
+        return Err(format!(
+            "the door's inputs, door.json and its keys, take {size} bytes in pages of {PAGE_BYTES}, over {IN_BYTES}"
+        ));
     }
     let secret_file = |(name, contents): (String, Vec<u8>)| {
         let mut file = CopyFile::new(format!("{IN}/{name}"), contents);

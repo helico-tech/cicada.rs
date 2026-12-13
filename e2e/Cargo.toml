@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The app's tools that the agent run class serves to its doors: a provider, and the route on a local port.
+async-trait.workspace = true
+axum.workspace = true
 # The Azurite account key the object store class makes up, and the signature of its container create.
 base64.workspace = true
 chrono.workspace = true

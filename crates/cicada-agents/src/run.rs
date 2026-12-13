@@ -445,7 +445,8 @@ impl<R: Runs> AgentRuns<R> {
     ///
     /// **The secret is its auth.** At each request the router reads `secret` from the store and trims it at both ends.
     /// A store that fails, has no such secret, or holds one under 32 characters makes it answer `503`, logged with the
-    /// cause and never the value; without [`with_secrets`](Self::with_secrets) it answers every request `503` and logs
+    /// cause and never the value, at most once a minute; without [`with_secrets`](Self::with_secrets), or with a
+    /// secret's name that [`FolderSecrets`](crate::FolderSecrets) would refuse, it answers every request `503` and logs
     /// an error when built. Otherwise a request needs `Authorization: Bearer <secret>`, compared in constant time, or
     /// gets `401`. `App::tokens` does not cover a route a host merges (ADR 0087), and the door cannot sign in to the
     /// host's own auth: merge the router outside that layer. Whoever holds the secret can call any of the provider's
@@ -458,9 +459,10 @@ impl<R: Runs> AgentRuns<R> {
     /// decoded once, and answers its value as a text content (a string as it is, another value as JSON), with the value
     /// as `structuredContent` when it is an object, or its error with `isError: true` and the error's text. A tool the
     /// provider does not have is the JSON-RPC error `-32602`, another method `-32601`, and a notification is `202`. A
-    /// method other than `POST` is `405`, a body over 4 MiB `413`, and an `MCP-Protocol-Version` of another version
-    /// `400`. A key the run type refuses is `404`: one that is not UTF-8 once decoded, is empty, or is `.` or `..`, the
-    /// rules of [`ActorAddress::of`](cicada::ActorAddress::of); the router looks no run up, so any other key is taken.
+    /// method other than `POST` is `405` and a body over 4 MiB `413`; a request whose `MCP-Protocol-Version` it does
+    /// not speak is answered by its method, as if the header were absent. A key the run type refuses is `404`: one that
+    /// is not UTF-8 once decoded, is empty, or is `.` or `..`, the rules of
+    /// [`ActorAddress::of`](cicada::ActorAddress::of); the router looks no run up, so any other key is taken.
     ///
     /// ```
     /// # use std::sync::Arc;
@@ -544,10 +546,10 @@ impl<R: Runs> AgentRuns<R> {
 ///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret and the
 /// secret of each of its MCP servers that has one, the app's included, once from the host's [`SecretStore`]
-/// ([`AgentRuns::with_secrets`]), without keeping them, and saves a random run token; without a store, without a secret
-/// or on the store's error the run answers `notStarted` (`door`), naming the secret and the error, before any pool is
-/// asked, and so it does, naming their size, when the door's files would be over 1 MiB. A run set up before 0.37.0 has
-/// no door.
+/// ([`AgentRuns::with_secrets`]), without keeping them, and saves a random run token; without a store, without a
+/// secret, with one that is empty once trimmed of whitespace, or on the store's error the run answers `notStarted`
+/// (`door`), naming the secret and the error, before any pool is asked, and so it does, naming their size, when the
+/// door's files would be over 1 MiB, each counted in whole 4 KiB pages. A run set up before 0.37.0 has no door.
 ///
 /// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a run
 /// with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with the

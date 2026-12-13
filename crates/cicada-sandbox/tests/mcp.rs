@@ -504,8 +504,17 @@ async fn no_token_is_401_and_the_endpoint_is_mcp_only() {
     assert_eq!(unknown["error"]["code"], -32601);
     let large = client.post(&mcp).bearer_auth(TOKEN).body(vec![b' '; (4 << 20) + 1]).send().await.unwrap();
     assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // A version the door does not speak is answered by the method, as if absent: the pinned Claude Code's first
+    // request, `server/discover` asking `2025-11-25`, is `-32601`, and a ping is answered.
+    let discover = json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}});
+    let version = client.post(&mcp).bearer_auth(TOKEN).header("mcp-protocol-version", "2025-11-25").json(&discover);
+    let answer = version.send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.json::<Value>().await.unwrap()["error"]["code"], -32601);
     let version = client.post(&mcp).bearer_auth(TOKEN).header("mcp-protocol-version", "2024-11-05").json(&ping);
-    assert_eq!(version.send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let answer = version.send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.json::<Value>().await.unwrap()["result"], json!({}));
     let other = client.post(format!("{}/v1/files", door.url)).header("x-api-key", TOKEN).json(&ping);
     assert_eq!(other.send().await.unwrap().status(), StatusCode::NOT_FOUND, "another path is still 404");
     let usage = door.end().await;

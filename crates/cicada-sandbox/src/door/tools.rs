@@ -388,15 +388,8 @@ async fn answer(run: &Arc<Run>, request: Request) -> (Response, String, String) 
         response.headers_mut().insert(ALLOW, HeaderValue::from_static("POST"));
         return plain(response);
     }
-    if let Some(version) = request.headers().get(PROTOCOL_VERSION)
-        && !VERSIONS.iter().any(|known| version.as_bytes() == known.as_bytes())
-    {
-        let message = format!(
-            "the door speaks MCP {}, not the version of the MCP-Protocol-Version header",
-            VERSIONS.join(" and ")
-        );
-        return plain(failed(StatusCode::BAD_REQUEST, INVALID_REQUEST, &message));
-    }
+    // An `MCP-Protocol-Version` the door does not speak is answered by its method, as if absent: a newer client's
+    // first request, such as `server/discover`, gets `-32601` and the client falls back to `initialize`.
     let bytes = match Limited::new(request.into_body(), MAX_MESSAGE).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(why) => {

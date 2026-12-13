@@ -1642,10 +1642,65 @@ async fn door_inputs_over_their_bound_end_the_run_before_its_pools() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
     let message = end.message.unwrap();
-    assert!(message.starts_with("the door's inputs, door.json and its keys, are "), "{message}");
-    assert!(message.ends_with(" bytes, over 1048576"), "{message}");
+    assert!(message.starts_with("the door's inputs, door.json and its keys, take "), "{message}");
+    assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
     assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
     assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+}
+
+/// Scenario: Inputs over 1 MiB by their pages. 260 servers with small secrets are well under 1 MiB in bytes, but each
+/// file takes a 4 KiB page of the door's input folder: the run ends `notStarted` (`door`) before its pools, as the
+/// door's create would fail after them. 200 such servers fit.
+#[tokio::test(start_paused = true)]
+async fn door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pools() {
+    let servers = |count: usize| {
+        let list: Vec<Value> = (0..count)
+            .map(|n| {
+                json!({"name": format!("s{n}"), "url": "https://mcp.example.com/", "secret": "small",
+                "tools": ["t"]})
+            })
+            .collect();
+        Value::Array(list)
+    };
+    for (count, refused) in [(260, true), (200, false)] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithTools(servers(count)));
+        let vault = Some(Vault::holding(&[("small", b"s3cret")]));
+        let test = Host { policy, vault, pooled: true, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        if refused {
+            let end = output(&test, "r1").await;
+            assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+            let message = end.message.unwrap();
+            assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
+            assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+            assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+        } else {
+            assert_eq!(journal(&test, "r1").await[..4], ["setup", "check", "secret", "permit"], "{count} fit");
+        }
+    }
+}
+
+/// Scenario: An empty secret. The LLM key or a server's secret that is empty once trimmed ends the run `notStarted`
+/// (`door`) at its `secret` step, naming it, before its pools, as the door would refuse it at its start.
+#[tokio::test(start_paused = true)]
+async fn an_empty_secret_ends_the_run_before_its_pools() {
+    let cases = [
+        ("anthropic-key", [("anthropic-key", b"\n".to_vec()), ("github-token", GITHUB_TOKEN.to_vec())]),
+        ("github-token", [("anthropic-key", KEY.as_bytes().to_vec()), ("github-token", b" \n\t".to_vec())]),
+    ];
+    for (name, stored) in cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithTools(servers()));
+        let vault = Arc::new(Vault { held: stored.to_vec(), asked: Mutex::default() });
+        let test = Host { policy, vault: Some(vault), pooled: true, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)), "{name}");
+        assert_eq!(end.message.unwrap(), format!("the secret {name:?} is empty once trimmed of whitespace"));
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+    }
 }
 
 /// Scenario: A replay. A run whose journal holds its check with servers and its `secret` step gives its door the same

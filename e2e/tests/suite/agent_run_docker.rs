@@ -6,16 +6,17 @@
 //! of their own, so everything is named `cicada-rs-e2e-agent-*` (a door `cicada-rs-e2e-agent-door-*`), its run's
 //! network too: the hooks remove that, and the suite's teardown too.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use cicada::ActorRef;
 use cicada::runtime::ActorSystem;
 use cicada::store::{SqliteOptions, Store};
 use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_agents::{
     AgentRun, AgentRuns, Author, Catalog, CatalogConfig, DoorContainer, FolderSecrets, PatchState, RunEnd, RunOutcome,
-    RunRequest, RunSpec, Runs, Transcript,
+    RunRequest, RunSpec, Runs, ToolCall, ToolDef, ToolError, ToolProvider, Transcript,
 };
 use cicada_containers::{Container, ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
 use cicada_e2e::cluster::eventually;
@@ -47,6 +48,7 @@ pub fn class() -> Class {
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
                 step!(a_runs_tools_go_through_its_doors_mcp),
+                step!(the_apps_tools_go_through_its_doors_mcp),
                 step!(one_run_feeds_the_next),
             ],
         )
@@ -99,8 +101,9 @@ impl Node {
         Node::with_config(mounts, llm, json!({})).await
     }
 
-    /// A node as [`Node::with_catalog`] gives, whose catalog has the fields of `more` too, such as its egress profiles
-    /// or MCP servers; its secret folder holds [`REMOTE_SECRET`] as `remote-token` too.
+    /// A node as [`Node::with_catalog`] gives, whose catalog has the fields of `more` too, such as its egress profiles,
+    /// MCP servers or app tools; its secret folder holds [`REMOTE_SECRET`] as `remote-token` and [`APP_SECRET`] as
+    /// `app-tools` too.
     async fn with_config(mounts: Value, llm: Option<Value>, more: Value) -> Node {
         let dir = tempfile::tempdir().unwrap();
         let mut images: serde_json::Map<String, Value> = AGENT_IMAGES
@@ -119,6 +122,7 @@ impl Node {
         std::fs::create_dir(&secrets).unwrap();
         std::fs::write(secrets.join("anthropic-key"), format!("{TEST_KEY}\n")).unwrap();
         std::fs::write(secrets.join("remote-token"), format!("  {REMOTE_SECRET}\n")).unwrap();
+        std::fs::write(secrets.join(APP_SECRET_NAME), format!("{APP_SECRET}\n")).unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
         let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
@@ -717,6 +721,89 @@ async fn a_runs_tools_go_through_its_doors_mcp() {
     assert_eq!((calls.tools.len(), search.calls, search.errors), (1, 1, 1), "{calls:?}");
     assert_eq!(end.llm.as_ref().unwrap().refusals.get("mcpTool"), Some(&1), "{end:?}");
     no_container_left().await;
+    let removed = docker_blocking(&["network", "rm", EGRESS]);
+    assert!(removed.ok(), "{}", removed.text);
+    node.stop().await;
+}
+
+/// The route's secret of the app tools test, 64 hex digits, in the node's secret folder as [`APP_SECRET_NAME`].
+const APP_SECRET: &str = "9e2d4c6b8a0f1e3d5c7b9a8f6e4d2c0b1a3f5e7d9c8b6a4f2e0d1c3b5a7f9e8d";
+
+/// The name of the app's secret, which the catalog's app section and the route both name.
+const APP_SECRET_NAME: &str = "app-tools";
+
+/// The app's tools of the test: `echo` answers its `query` and the run that asked; `other` is not the run's. Keeps the
+/// names of the tools called.
+#[derive(Default)]
+struct EchoApp {
+    called: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ToolProvider for EchoApp {
+    fn tools(&self) -> Vec<ToolDef> {
+        let schema = json!({"type": "object", "properties": {"query": {"type": "string"}}});
+        ["echo", "other"]
+            .into_iter()
+            .map(|name| ToolDef::new(name, format!("The {name} tool"), schema.clone()).unwrap())
+            .collect()
+    }
+
+    async fn call(&self, call: ToolCall) -> Result<Value, ToolError> {
+        self.called.lock().unwrap().push(call.tool.clone());
+        let query = call.input["query"].as_str().unwrap_or_default();
+        Ok(Value::String(format!("{query} from {}", call.run)))
+    }
+}
+
+/// Scenario: The app's tools through the door, on Docker. The test process serves the node's tool route
+/// (`AgentRuns::tools_router`) with [`EchoApp`] on a port of the Mac's loopback, which the door reaches at
+/// `host.docker.internal`, the name Docker Desktop and OrbStack give the host; another Docker needs that name. The
+/// catalog's app section names that URL over plain HTTP, the secret `app-tools` the route has too, and the tool `echo`.
+/// A run that asks for `app/echo` gives its door the server `app` at the run's route: the fake `claude` lists only
+/// `app__echo`, calls it and gets its answer with the run's address; `app__other` is refused (`-32602`) and never
+/// reaches the app. The end counts the call under `app/echo`.
+async fn the_apps_tools_go_through_its_doors_mcp() {
+    create_egress_network();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = json!({"url": format!("http://host.docker.internal:{port}/"), "secret": APP_SECRET_NAME,
+        "tools": {"echo": {"marks": []}}});
+    let node = Node::with_config(json!({}), Some(llm_section()), json!({"app": app})).await;
+    let provider = Arc::new(EchoApp::default());
+    let router = node.runs.tools_router(Arc::clone(&provider) as Arc<dyn ToolProvider>, APP_SECRET_NAME);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "tools": ["app/echo"],
+        "prompt": "Use the tools mcp app__echo app__other"});
+    let run = FlowRun::named("app-tools");
+    let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
+    assert!(run.start(&node.system, request).await.unwrap());
+
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    let mcp_err = read("/out/mcp.err").await;
+    let answers: Value = serde_json::from_str(&read("/out/mcp.json").await)
+        .unwrap_or_else(|e| panic!("the fake's answers: {e}; {mcp_err}; {end:?}"));
+    let listed: Vec<&str> =
+        answers[1]["body"]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let door_state = node.door_state(&run).await;
+    assert_eq!(listed, ["app__echo"], "only the run's tool: {answers}; {door_state}");
+    let called = &answers[2]["body"]["result"];
+    assert_eq!(called["isError"], Value::Null, "{answers}");
+    assert_eq!(called["content"][0]["text"], "cicada from e2e.agent-run/app-tools", "{answers}");
+    assert_eq!(answers[3]["body"]["error"]["code"], -32602, "{answers}");
+    assert_eq!(*provider.called.lock().unwrap(), ["echo"], "app__other never reached the app");
+
+    let door_read: Option<Value> = node.state(&run).await.unwrap().result("doorRead").and_then(Result::ok);
+    let calls = end.mcp.as_ref().unwrap_or_else(|| panic!("the door's calls: {door_read:?}; {door_state}; {end:?}"));
+    let echo = calls.tools["app/echo"];
+    assert_eq!((calls.tools.len(), echo.calls, echo.errors), (1, 1, 0), "{calls:?}");
+    no_container_left().await;
+    server.abort();
     let removed = docker_blocking(&["network", "rm", EGRESS]);
     assert!(removed.ok(), "{}", removed.text);
     node.stop().await;

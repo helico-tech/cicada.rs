@@ -270,15 +270,25 @@ async fn a_get_a_big_body_and_bad_requests_are_refused() {
     let (status, body) = send(&host, post(PATH, Some(SECRET), "[]")).await;
     assert_eq!((status, body["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32600)));
 
+    // A version the route does not speak is answered by the method, as if absent: the pinned Claude Code's first
+    // request, `server/discover` asking `2025-11-25`, is `-32601`, and a ping is answered.
+    let mut versioned = post(PATH, Some(SECRET), rpc("server/discover", json!({})));
+    versioned.headers_mut().insert("mcp-protocol-version", "2025-11-25".parse().unwrap());
+    let (status, body) = send(&host, versioned).await;
+    assert_eq!((status, body["error"]["code"].clone()), (StatusCode::OK, json!(-32601)));
     let mut versioned = post(PATH, Some(SECRET), rpc("ping", json!({})));
     versioned.headers_mut().insert("mcp-protocol-version", "2024-11-05".parse().unwrap());
-    assert_eq!(send(&host, versioned).await.0, StatusCode::BAD_REQUEST);
+    let (status, body) = send(&host, versioned).await;
+    assert_eq!((status, body["result"].clone()), (StatusCode::OK, json!({})));
     let mut versioned = post(PATH, Some(SECRET), rpc("ping", json!({})));
     versioned.headers_mut().insert("mcp-protocol-version", "2025-03-26".parse().unwrap());
     assert_eq!(send(&host, versioned).await.0, StatusCode::OK);
 
-    let refused = "/agent-runs/test.agent-run/%FF/mcp";
-    assert_eq!(send(&host, post(refused, Some(SECRET), rpc("ping", json!({})))).await.0, StatusCode::NOT_FOUND);
+    for refused in ["/agent-runs/test.agent-run/%FF/mcp", "/agent-runs/test.agent-run/%2E/mcp"] {
+        let (status, body) = send(&host, post(refused, Some(SECRET), rpc("ping", json!({})))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(body["error"]["message"], "the key is not one the run type test.agent-run takes", "{refused}");
+    }
 }
 
 /// Scenario: A wrong bearer.
@@ -341,6 +351,44 @@ async fn no_usable_secret_is_503_logged_without_the_value() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let log = log.text();
     assert!(log.contains("the vault is sealed"), "{log}");
+}
+
+/// An unusable secret is logged once for many requests within a minute, and again after it.
+#[tokio::test(start_paused = true)]
+async fn an_unusable_secret_is_logged_at_most_once_a_minute() {
+    let host = host_with(None);
+    let errors = |log: &Log| log.text().matches("the route's secret is not usable").count();
+    for _ in 0..20 {
+        assert_eq!(send(&host, post(PATH, None, rpc("ping", json!({})))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(errors(&host.log), 1, "{}", host.log.text());
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    send(&host, post(PATH, None, rpc("ping", json!({})))).await;
+    assert_eq!(errors(&host.log), 1, "within the minute");
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    send(&host, post(PATH, None, rpc("ping", json!({})))).await;
+    assert_eq!(errors(&host.log), 2, "past the minute");
+}
+
+/// A secret's name that `FolderSecrets` would refuse is logged when the router is built.
+#[tokio::test]
+async fn a_bad_secret_name_is_logged_when_built() {
+    for name in ["../app-tools", "", "app tools"] {
+        let (log, _guard) = logging();
+        let folder = tempfile::tempdir().unwrap();
+        let router = runs()
+            .with_secrets(Arc::new(FolderSecrets::new(folder.path())))
+            .tools_router(Arc::new(Provider::default()), name);
+        let built = log.text();
+        assert!(built.contains("ERROR") && built.contains("not a secret's name"), "{name:?}: {built}");
+        let response = router.oneshot(post(PATH, Some(SECRET), rpc("ping", json!({})))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let (log, _guard) = logging();
+    let _router = runs()
+        .with_secrets(Arc::new(FolderSecrets::new("/run/secrets")))
+        .tools_router(Arc::new(Provider::default()), NAME);
+    assert_eq!(log.text(), "", "a good name logs nothing when built");
 }
 
 #[tokio::test]

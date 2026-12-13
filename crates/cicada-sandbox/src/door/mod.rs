@@ -33,7 +33,8 @@
 //! each named `<server>__<tool>` with the server's own definition, and `tools/call`, sent to its server under the
 //! server's own name with the server's credential, which the agent never sees, and the server's result or error
 //! answered as it came. It answers JSON only: `GET` is 405, another method JSON-RPC `-32601`, a body over 4 MiB 413
-//! (`body`), and a tool outside the run's list JSON-RPC `-32602` (`mcpTool`).
+//! (`body`), and a tool outside the run's list JSON-RPC `-32602` (`mcpTool`). A request whose `MCP-Protocol-Version`
+//! it does not speak is answered by its method, as if the header were absent.
 //! It lists the servers whose tools it does not hold yet all at once, within 30 seconds, and keeps each list it got for
 //! the run; a server that fails is left out and asked again at the next list. It keeps one MCP session per server for
 //! the run, opened again once per request when the server answers `404` to it. At most [`MCP_PLACES`] calls run at
