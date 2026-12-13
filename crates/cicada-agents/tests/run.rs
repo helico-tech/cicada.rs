@@ -52,6 +52,7 @@ fn secs(n: u64) -> Duration {
 }
 
 /// The catalog's LLM section: two models, the default `claude-opus-5-5`, and `claude-sonnet-5-5` with a step.
+/// These are test prices, not real ones: the step (200k tokens, twice the price) is made up.
 fn llm_section() -> Value {
     let price = json!({"input": 3, "output": 15, "cacheWrite5m": 3.75, "cacheWrite1h": 6, "cacheRead": 0.3,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000});
@@ -1716,10 +1717,11 @@ impl RunPolicy for WithTools {
     }
 }
 
-/// Scenario: A host's policy gives a bad server. A server named `app`, or one whose URL the door would refuse, is
-/// refused by the run's check (`tool.invalid`) with the cause, before its door starts, for either harness; so are a
-/// bad secret's name, a server without tools, a bad tool, a tool given twice and a server given twice, which the door
-/// would refuse. A good one passes.
+/// Scenarios: A host's policy gives a bad server, and A command run's bad server. A server named `app`, or one whose
+/// URL the door would refuse, is refused by the run's check of a `claudeCode` spec (`tool.invalid`) with the cause,
+/// before its door starts; so are a bad secret's name, a server without tools, a bad tool, a tool given twice and a
+/// server given twice, which the door would refuse. A good one passes. A `command` spec's check drops them, unchecked,
+/// and passes with no server saved.
 #[tokio::test(start_paused = true)]
 async fn a_host_policys_bad_server_is_refused_with_the_cause() {
     let good = json!({"name": "github", "url": "https://api.githubcopilot.com/mcp/", "tools": ["get_issue"]});
@@ -1737,20 +1739,27 @@ async fn a_host_policys_bad_server_is_refused_with_the_cause() {
         (with("tools", json!(["a", "b", "a"])), r#"server "github": tool "a": given twice"#),
         (with("url", json!("https://other.example.com/mcp")), r#"server "github": given twice"#),
     ];
-    for (harness, extra) in [("claudeCode", json!({"harness": {"kind": "claudeCode"}})), ("command", json!({}))] {
-        for (server, message) in &cases {
-            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
-            let policy = Arc::new(WithTools(json!([good, server])));
-            let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
-            start(&test, "r1", spec(extra.clone())).await;
-            let end = output(&test, "r1").await;
-            assert_eq!(end.outcome, RunOutcome::Refused);
-            let refusal = end.refusal.unwrap();
-            assert_eq!(refusal.rule, "tool.invalid", "{harness}");
-            assert!(refusal.message.starts_with(message), "{harness}: {refusal:?}");
-            assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
-            assert_eq!(creates(&fake), 0);
-        }
+    for (server, message) in &cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithTools(json!([good, server])));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!(end.outcome, RunOutcome::Refused);
+        let refusal = end.refusal.unwrap();
+        assert_eq!(refusal.rule, "tool.invalid");
+        assert!(refusal.message.starts_with(message), "{refusal:?}");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+        assert_eq!(creates(&fake), 0);
+
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithTools(json!([good, server])));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", spec(json!({}))).await;
+        let checked = checked(&test, "r1").await;
+        assert_eq!(checked["kind"], "resolved", "{message}");
+        assert_eq!(checked["resolved"].get("tools"), None, "dropped before it is saved");
+        assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "start"], "past the check, without a door");
     }
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let policy = Arc::new(WithTools(json!([good])));
@@ -1777,8 +1786,9 @@ fn app_server() -> Value {
 }
 
 /// Scenario: A host policy's bad app section. App tools without a secret, with a URL that has a query, or that the app
-/// section's other rules refuse, are refused by the run's check (`tool.invalid`) with the cause, before any container,
-/// for either harness. Plain HTTP to any host passes.
+/// section's other rules refuse, are refused by the run's check of a `claudeCode` spec (`tool.invalid`) with the
+/// cause, before any container. Plain HTTP to any host passes. A `command` spec's check drops them, unchecked, and
+/// passes with no app section saved.
 #[tokio::test(start_paused = true)]
 async fn a_host_policys_bad_app_section_is_refused_with_the_cause() {
     let with = |field: &str, value: Value| {
@@ -1799,20 +1809,27 @@ async fn a_host_policys_bad_app_section_is_refused_with_the_cause() {
         (with("tools", json!(["look up"])), r#"app: tool "look up": not a tool's name"#),
         (with("tools", json!(["a", "a"])), r#"app: tool "a": given twice"#),
     ];
-    for (harness, extra) in [("claudeCode", json!({"harness": {"kind": "claudeCode"}})), ("command", json!({}))] {
-        for (app, message) in &cases {
-            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
-            let policy = Arc::new(WithApp(app.clone()));
-            let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
-            start(&test, "r1", spec(extra.clone())).await;
-            let end = output(&test, "r1").await;
-            assert_eq!(end.outcome, RunOutcome::Refused);
-            let refusal = end.refusal.unwrap();
-            assert_eq!(refusal.rule, "tool.invalid", "{harness}");
-            assert!(refusal.message.starts_with(message), "{harness}: {refusal:?}");
-            assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
-            assert_eq!(creates(&fake), 0);
-        }
+    for (app, message) in &cases {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithApp(app.clone()));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        let end = output(&test, "r1").await;
+        assert_eq!(end.outcome, RunOutcome::Refused);
+        let refusal = end.refusal.unwrap();
+        assert_eq!(refusal.rule, "tool.invalid");
+        assert!(refusal.message.starts_with(message), "{refusal:?}");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check"], "before the door");
+        assert_eq!(creates(&fake), 0);
+
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let policy = Arc::new(WithApp(app.clone()));
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", spec(json!({}))).await;
+        let checked = checked(&test, "r1").await;
+        assert_eq!(checked["kind"], "resolved", "{message}");
+        assert_eq!(checked["resolved"].get("app"), None, "dropped before it is saved");
+        assert_eq!(journal(&test, "r1").await[..3], ["setup", "check", "start"], "past the check, without a door");
     }
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let policy = Arc::new(WithApp(with("url", json!("http://10.1.2.3:8080/base"))));
@@ -1931,6 +1948,48 @@ async fn the_door_gets_the_apps_server_at_the_runs_route() {
         assert_eq!(paths, ["/in/door.json", "/in/key", "/in/mcp-app.key"]);
         assert_eq!(files[2].contents, APP_SECRET.trim_ascii());
     }
+}
+
+/// A host's own policy that answers every spec with the catalog's resolution, [`servers`], [`app_server`] and the mark
+/// `untrusted` of the part `tool github/create_issue`.
+struct WithEverything;
+
+#[async_trait]
+impl RunPolicy for WithEverything {
+    async fn check(&self, spec: &RunSpec, author: &Author) -> Result<Resolved, PolicyError> {
+        let mut resolved = serde_json::to_value(catalog().resolve(spec, author)?).unwrap();
+        resolved["tools"] = servers();
+        resolved["app"] = app_server();
+        resolved["marks"]["untrusted"] = json!(["tool github/create_issue"]);
+        Ok(serde_json::from_value(resolved).expect("a host deserializes its answer"))
+    }
+}
+
+/// Scenario: A host's policy gives a command run tools. A `command` spec with a profile, which a host's policy answers
+/// with MCP servers and an app section: the saved check has neither but keeps the policy's marks, the door's request
+/// has no `mcp`, and the secret step reads no secret, of a server or of the app (here the store holds none).
+#[tokio::test(start_paused = true)]
+async fn a_command_runs_door_gets_no_tools() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let vault = Arc::new(Vault::default());
+    let policy = Arc::new(WithEverything);
+    let test = Host { policy, vault: Some(Arc::clone(&vault)), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "web"}))).await;
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "door", "start", "end"]);
+    let checked = checked(&test, "r1").await;
+    assert_eq!((checked["resolved"].get("tools"), checked["resolved"].get("app")), (None, None), "{checked}");
+    let marks = json!({"untrusted": ["tool github/create_issue"], "exit": ["egress web"]});
+    assert_eq!(checked["resolved"]["marks"], marks, "the marks kept");
+    assert!(vault.asked().is_empty(), "no secret read: {:?}", vault.asked());
+    let secret: Value = state(&test, "r1").await.result("secret").unwrap().unwrap();
+    assert_eq!(secret, json!({"token": token(&test, "r1").await}), "the token only");
+
+    let state: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
+    assert!(state.request.mcp.is_empty() && state.request.without_llm, "{:?}", state.request.mcp);
+    let files = fake.secret_files(&door_name(&test, "r1").await);
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["/in/door.json"], "no key, no tool's credential");
+    assert_eq!(door_json(&test, &fake, "r1").await.get("mcp"), None);
 }
 
 /// Scenario: A missing credential. A store without GitHub's secret ends the run `notStarted` (`door`), naming it,

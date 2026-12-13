@@ -542,9 +542,10 @@ impl<R: Runs> AgentRuns<R> {
 /// (`llm.missing`), as is a `claudeCode` spec, or a `command` spec with a profile, whose section fails
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
 /// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
-/// takes its settings from it (`egress.door`); then a spec of either harness whose MCP servers
+/// takes its settings from it (`egress.door`); then a `claudeCode` spec whose MCP servers
 /// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
-/// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`). A refusal answers
+/// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`), while a `command` spec
+/// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers
 /// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
 /// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
 /// model.
@@ -729,7 +730,7 @@ impl Checked {
         };
         let mut resolved = match policy.check(spec, author).await {
             Ok(resolved) => match Checked::llm(spec, resolved) {
-                Checked::Resolved { resolved, .. } => match Checked::tools(resolved) {
+                Checked::Resolved { resolved, .. } => match Checked::tools(spec, resolved) {
                     Checked::Resolved { resolved, .. } => resolved,
                     other => return other,
                 },
@@ -750,10 +751,16 @@ impl Checked {
         Checked::Resolved { resolved, stored }
     }
 
-    /// The run's own rule of the policy's MCP servers and app tools, whatever the harness: each server passes the
-    /// catalog's rules, the reserved name `app` included, and is given once, and the app's tools pass the app section's
-    /// (`tool.invalid`), as the door would refuse its config otherwise.
-    fn tools(resolved: Box<Resolved>) -> Checked {
+    /// The run's own rule of the policy's MCP servers and app tools: a `command` spec has both dropped, unchecked, so
+    /// its door serves no tools and its `secret` step reads no tool's secret, the marks kept; for a `claudeCode` spec
+    /// each server passes the catalog's rules, the reserved name `app` included, and is given once, and the app's
+    /// tools pass the app section's (`tool.invalid`), as the door would refuse its config otherwise.
+    fn tools(spec: &RunSpec, mut resolved: Box<Resolved>) -> Checked {
+        if matches!(spec.harness, HarnessSpec::Command { .. }) {
+            resolved.tools.clear();
+            resolved.app = None;
+            return Checked::Resolved { resolved, stored: Vec::new() };
+        }
         let mut names = std::collections::BTreeSet::new();
         for server in &resolved.tools {
             let why = match server.check() {
