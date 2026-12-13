@@ -2009,8 +2009,8 @@ fn a_flow_has_its_version_and_cicadas_base_version() {
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
-/// The hash of the test flow's contract since 0.37.0: the field `endedAt` of the state and the base version 2 (ADR 0106)
-/// changed it from [`FLOW_HASH_OF_0_35_0`].
+/// The hash of the test flow's contract since 0.37.0: the field `endedAt` of the state and the base version 2 (ADR
+/// 0106) changed it from [`FLOW_HASH_OF_0_35_0`].
 const FLOW_HASH_OF_0_37_0: &str = "sha256:958295f1014770b3db6a8a46849eb428318d9055b4eba00c9e6b95769a1d0633";
 
 /// The hash of the test flow's contract in 0.35.0 and 0.36: the message `Remove`, the field `removesAt` of the state

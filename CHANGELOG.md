@@ -79,8 +79,34 @@ that hosts the runs: without it a run that asks for one of its tools ends `notSt
 `HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes the spec's
 budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
 
+A flow run records when it ended (ADR 0106): the turn that marks it done, cancelled or failed saves its store time as
+`endedAt`, once, and a later turn of the ended run leaves it, so a list of runs can show each run's end from its state
+alone. The field changes the contract of every flow, so Cicada's base version of flows (`FLOW_VERSION`) goes from 1 to
+2 and every flow type replaces its registration in a rolling upgrade, with no change in the host's code; a 0.36 node
+stops claiming flow turns once a 0.37 node has registered, until it is upgraded. A run that ended before, its last turn
+on an older node during the upgrade included, has no `endedAt`. 0.37 reads every flow state saved since 0.17.
+
+**BREAKING** for Rust code that builds `FlowState` by all its fields, or matches it exhaustively: add
+`ended_at: None`, or `..`. Record the contract snapshots of flows again (`CICADA_UPDATE_CONTRACTS=true`): each shows
+base version 2.
+
 ### Changed
 
+- **BREAKING** `cicada-actors`: `FlowState` gains `ended_at: Option<Timestamp>`, `endedAt` on the wire as an RFC 3339
+  string, written only when set (ADR 0106). The turn that moves a run to `done`, `cancelled` or `failed` sets it to that
+  turn's time, the store time of its claim, once; a later `Continue`, a late reply, the turn that sends the outcome to
+  the caller and `Remove` leave it. The typed check refuses it on a running or cancelling run; an ended run without it
+  is valid, as every run that ended before 0.37.0 has none. `cicada_actors::flow::FLOW_VERSION` is 2, so the contract
+  of every flow type changes and replaces a registration of 0.36 or earlier at a node's start, by the version rule of
+  ADR 0100; the host raises nothing. Covered by `ended_at_belongs_to_ended_runs_and_round_trips`,
+  `every_end_records_its_time_once` in `tests/flow_keep.rs`, `a_flow_has_its_version_and_cicadas_base_version` and the
+  contract fixture `tests/contracts/test.sign-up.json` of `cicada-actors`, the snapshots `e2e.flow.json` and
+  `flows.onboarding.json` of the sample service and `test.agent-run.json` of `cicada-agents`, and in
+  `examples/tests/flow_onboarding.rs` `an_upgraded_binary_replaces_a_registration_at_base_version_1`, with the new
+  fixture `examples/tests/fixtures/flows.onboarding-0.35.json`, next to the cases of 0.17 and base version 0.
+- `cicada-actors`: the rustdoc of `FlowRun::start`, `start_in` and `start_child_in` is rewrapped at 120 columns,
+  `FlowMsg`'s names `Remove`, and `Flow::keep`'s says that a run whose saved route belongs to a flow (`reply.run` set)
+  has no removal either.
 - **BREAKING** `cicada-containers`: `ContainerRuntime` gains the required `remove_network(name)`, which removes the
   network named exactly `name` and answers `NetworkRemoval::Removed`, `Absent` when there is none, or `InUse`, keeping
   it, while a running container is attached; a created or exited container keeps no network, as on Docker. The Docker

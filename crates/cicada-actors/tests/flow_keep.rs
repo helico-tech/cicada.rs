@@ -1,8 +1,8 @@
 //! A flow run removes itself after its keep (ADR 0101), on virtual time with `TestActors`: the removal armed in the
 //! turn that gives the caller its outcome, or in the turn that ends a run without a caller, for every end; none without
 //! a keep, past `MAX_INSTANT` or for a run a flow requested; the children that go with the run; a `Remove` that acts
-//! only when it is due; a purged removal; a keep changed later; and the key of a removed run starting a new run. Also the
-//! time an ended run records (ADR 0106), set by every end and left by later turns.
+//! only when it is due; a purged removal; a keep changed later; and the key of a removed run starting a new run. Also
+//! the time an ended run records (ADR 0106), set by every end and left by later turns.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

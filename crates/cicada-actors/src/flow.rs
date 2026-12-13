@@ -821,17 +821,17 @@ impl JournalEntry {
 /// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,
 /// when an ended run removes itself, is written only when set (ADR 0101), and so is `endedAt`, when the run ended (ADR
 /// 0106). Each entry of both journals holds `at`, the store time of the turn that saved it, or that closed it for a
-/// wait, such as
-/// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
-/// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
-/// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
-/// deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name
-/// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
-/// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
-/// with a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only
-/// an ended run has a removal time or an end time. The schema describes field types, presence, lengths, patterns and names; the checks
-/// across fields are typed checks, not part of it. A journal given at the create is trusted as progress: replay checks
-/// its order and result types against the flow's code, not whether its effects happened.
+/// wait, such as `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when
+/// set, and an entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks
+/// never read it. A decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids,
+/// sleeps and deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and
+/// replies name earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any
+/// open wait, only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason,
+/// only a run with a route has replied, an ended run has an armed `Continue` only while its route waits for the
+/// outcome, and only an ended run has a removal time or an end time. The schema describes field types, presence,
+/// lengths, patterns and names; the checks across fields are typed checks, not part of it. A journal given at the
+/// create is trusted as progress: replay checks its order and result types against the flow's code, not whether its
+/// effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",

@@ -174,11 +174,11 @@ fn contract_of_0_35() -> Contract {
     Contract::from_json(&json).unwrap()
 }
 
-/// A store where an earlier release registered `flows.onboarding` with `old`, at Cicada's base version `base`, and saved
-/// bob's run as `saved`, after its first step: a binary of this release takes the registration over, as Cicada's base
-/// version of flows went up (ADR 0101, ADR 0106), and finishes the old run after a host `Continue`, without running its
-/// saved step again. The old contract is refused from then on, so a node that still has it claims no more turns of the
-/// type.
+/// A store where an earlier release registered `flows.onboarding` with `old`, at Cicada's base version `base`, and
+/// saved bob's run as `saved`, after its first step: a binary of this release takes the registration over, as Cicada's
+/// base version of flows went up (ADR 0101, ADR 0106), and finishes the old run after a host `Continue`, without
+/// running its saved step again. The old contract is refused from then on, so a node that still has it claims no more
+/// turns of the type.
 async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_json::Value) {
     assert_eq!((old.version(), old.base_version()), (1, base), "a registration before base versions went up");
     assert!(base < cicada_actors::flow::FLOW_VERSION);
