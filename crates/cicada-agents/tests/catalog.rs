@@ -49,13 +49,17 @@ fn a_resolved_and_a_refusal_round_trip_as_json() {
     );
     resolved.mounts.push(ResolvedMount::new("mirror", MountKind::Volume, "factory-mirror", "/mnt/mirror"));
     resolved.checkout = Some(ResolvedCheckout::new("/mnt/mirror", "4f2a9c1"));
-    let sample = json!({
+    let mut sample = json!({
         "image": {"reference": "registry.example.com/agents/node@sha256:abc", "pull": "ifMissing"},
         "mounts": [{"name": "mirror", "kind": "volume", "source": "factory-mirror", "target": "/mnt/mirror", "readOnly": true}],
         "checkout": {"target": "/mnt/mirror", "commit": "4f2a9c1"},
-        "limits": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600}
+        "limits": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600,
+            "inputBytes": 16777216}
     });
     assert_eq!(serde_json::to_value(&resolved).unwrap(), sample);
+    assert_eq!(serde_json::from_value::<Resolved>(sample.clone()).unwrap(), resolved);
+    // Saved before 0.37.0: 16 MiB.
+    sample["limits"].as_object_mut().unwrap().remove("inputBytes");
     assert_eq!(serde_json::from_value::<Resolved>(sample).unwrap(), resolved);
 
     let refusal = Refusal::new("image.unknown", r#"image "x": not in the catalog"#);
@@ -116,6 +120,39 @@ fn a_limit_of_zero_or_under_its_floor_is_refused() {
         catalog.resolve(&floors, &writer()).unwrap().limits,
         Limits::new(Duration::from_secs(1), 10, 6 * MIB, 1)
     );
+}
+
+/// Scenario: Over the author's maximum, of `inputBytes`; 16 MiB when the config leaves it out, and 0 allowed.
+#[test]
+fn input_bytes_has_a_maximum_per_author_and_may_be_zero() {
+    let catalog = catalog(sample());
+    let resolved = catalog.resolve(&spec(json!({})), &writer()).unwrap();
+    assert_eq!(resolved.limits.input_bytes, 16 * MIB, "the config leaves it out");
+    let refusal = catalog.resolve(&spec(json!({"limits": {"inputBytes": 16 * MIB + 1}})), &writer()).unwrap_err();
+    assert_eq!(refusal.rule, "limits.input");
+    assert_eq!(refusal.message, format!("inputBytes {}: over the author's maximum, {}", 16 * MIB + 1, 16 * MIB));
+    let zero = catalog.resolve(&spec(json!({"limits": {"inputBytes": 0}})), &writer()).unwrap();
+    assert_eq!(zero.limits.input_bytes, 0);
+
+    let mut config = sample();
+    config["limits"]["default"]["inputBytes"] = json!(MIB);
+    config["limits"]["max"]["inputBytes"] = json!(4 * MIB);
+    config["groups"]["admins"]["max"]["inputBytes"] = json!(64 * MIB);
+    let catalog = self::catalog(config.clone());
+    assert_eq!(catalog.resolve(&spec(json!({})), &writer()).unwrap().limits.input_bytes, MIB);
+    assert_eq!(refused(&catalog, &spec(json!({"limits": {"inputBytes": 5 * MIB}})), &writer()), "limits.input");
+    let admin = Author::new("bo", ["admins"]);
+    let asked = catalog.resolve(&spec(json!({"limits": {"inputBytes": 64 * MIB}})), &admin).unwrap();
+    assert_eq!(asked.limits.input_bytes, 64 * MIB);
+
+    config["limits"]["default"]["inputBytes"] = json!(5 * MIB);
+    let error = Catalog::new(serde_json::from_value(config).unwrap()).unwrap_err();
+    assert_eq!(error.entry, "limits.default");
+    assert_eq!(error.message, format!("inputBytes {} over the maximum {}", 5 * MIB, 4 * MIB));
+    let mut limits = Limits::new(Duration::from_secs(1), 10, 6 * MIB, 1);
+    assert_eq!(limits.input_bytes, 16 * MIB);
+    limits.input_bytes = 0;
+    assert_eq!(serde_json::to_value(&limits).unwrap()["inputBytes"], 0);
 }
 
 #[test]

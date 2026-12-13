@@ -39,8 +39,8 @@ pub const EXECUTOR_NETWORK: &str = "cicada-rs-e2e-executor";
 /// Docker backend) and on the emulators of the object store class; the teardown removes what carries it.
 pub const CONTAINER_LABEL: (&str, &str) = ("cicada-rs-e2e", "containers");
 
-/// The start of the name of every container of the agent run class: an agent container carries no label of its own,
-/// so the class's hooks and the teardown remove them by name.
+/// The start of the name of every container of the agent run class, and of its run's network (`<container>-net`): an
+/// agent container carries no label of its own, so the class's hooks and the teardown remove both by name.
 pub const AGENT_PREFIX: &str = "cicada-rs-e2e-agent-";
 
 /// A bound for every test (and every hook), so a hung fault scenario cannot stall the run.
@@ -206,7 +206,8 @@ impl Drop for Stack {
 static TORN_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Removes the compose stack (containers, network, volumes), the single containers and their volume, the executor
-/// class's containers and network, what carries [`CONTAINER_LABEL`] and the containers named [`AGENT_PREFIX`]`*`. With
+/// class's containers and network, what carries [`CONTAINER_LABEL`] and the containers and networks named
+/// [`AGENT_PREFIX`]`*`. With
 /// `final_run`, saves the compose logs first and does it only once.
 fn teardown(final_run: bool) {
     if final_run {
@@ -225,7 +226,7 @@ fn teardown(final_run: bool) {
     docker_blocking(&["volume", "rm", "-f", SQLITE_VOLUME]);
     docker_blocking(&["network", "rm", "-f", EXECUTOR_NETWORK]);
     remove_labelled();
-    remove_agent_containers();
+    remove_agent_leftovers();
 }
 
 /// The names of the containers whose name starts with [`AGENT_PREFIX`].
@@ -240,13 +241,33 @@ pub fn agent_containers() -> Vec<String> {
     listed.text.split_whitespace().map(str::to_owned).collect()
 }
 
-/// Removes every container whose name starts with [`AGENT_PREFIX`], with its anonymous volumes.
-pub fn remove_agent_containers() {
+/// The names of the networks whose name starts with [`AGENT_PREFIX`]: the runs' own networks.
+///
+/// # Panics
+///
+/// When the docker CLI fails.
+pub fn agent_networks() -> Vec<String> {
+    let filter = format!("name={AGENT_PREFIX}");
+    let listed = docker_blocking(&["network", "ls", "--filter", &filter, "--format", "{{.Name}}"]);
+    assert!(listed.ok(), "docker network ls failed (exit {}): {}", listed.code, listed.text);
+    // Docker's name filter matches a part of the name: keep the ones that start with it.
+    listed.text.split_whitespace().filter(|name| name.starts_with(AGENT_PREFIX)).map(str::to_owned).collect()
+}
+
+/// Removes every container whose name starts with [`AGENT_PREFIX`], with its anonymous volumes, then every network
+/// whose name does.
+pub fn remove_agent_leftovers() {
     let filter = format!("name=^{AGENT_PREFIX}");
     let listed = docker_blocking(&["ps", "-aq", "--filter", &filter]);
     let ids: Vec<&str> = listed.text.split_whitespace().collect();
     if listed.ok() && !ids.is_empty() {
         docker_blocking(&[&["rm", "-f", "-v"][..], &ids].concat());
+    }
+    let filter = format!("name={AGENT_PREFIX}");
+    let listed = docker_blocking(&["network", "ls", "--filter", &filter, "--format", "{{.Name}}"]);
+    let names: Vec<&str> = listed.text.split_whitespace().filter(|name| name.starts_with(AGENT_PREFIX)).collect();
+    if listed.ok() && !names.is_empty() {
+        docker_blocking(&[&["network", "rm", "-f"][..], &names].concat());
     }
 }
 

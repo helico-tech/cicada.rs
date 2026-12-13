@@ -2,17 +2,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
+use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
+use crate::llm::{LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
+use crate::mcp::{
+    APP, AppToolsConfig, McpServerConfig, ResolvedServer, check_app, check_server, check_tool, split_tool,
+};
 use crate::policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
 };
-use crate::spec::{PartialLimits, RunSpec, quoted};
+use crate::spec::{HarnessSpec, PartialLimits, RunSpec, quoted};
 
 /// The least CPU a limit may set: Docker reads 0 as no limit.
 const MIN_CPU_MILLIS: u64 = 10;
@@ -21,8 +27,11 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 /// The runner's own folders in the container, which no mount may be, hold or lie in.
 const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
-/// The config of a [`Catalog`]: the images, the mounts and the limits per group of authors. camelCase, and unknown
-/// fields refused, so a host builds it in Rust or reads it from any format serde reads, such as TOML:
+/// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the MCP servers
+/// ([`McpServerConfig`], which has its own example), the app's own tools ([`AppToolsConfig`], which has its own
+/// example), the limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`], which has its own
+/// example). camelCase, and unknown fields refused, so a host builds it in Rust or
+/// reads it from any format serde reads, such as TOML:
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -34,6 +43,13 @@ const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 ///     kind = "volume"
 ///     source = "factory-mirror"
 ///     target = "/mnt/mirror"
+///     [mounts.docs]
+///     kind = "bind"
+///     source = "/srv/public-docs"
+///     target = "/mnt/docs"
+///     marks = []
+///     [egress.registries]
+///     hosts = [{ host = "registry.npmjs.org" }, { host = "*.crates.io" }]
 ///     [limits]
 ///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
 ///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
@@ -53,17 +69,40 @@ pub struct CatalogConfig {
     /// The mounts by the name a spec gives.
     #[serde(default)]
     pub mounts: BTreeMap<String, MountConfig>,
+    /// The egress profiles by the name a spec gives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub egress: BTreeMap<String, EgressProfile>,
+    /// The MCP servers by name, whose tools a spec asks for as `<server>/<tool>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp: BTreeMap<String, McpServerConfig>,
+    /// The app's own tools, which a spec asks for as `app/<tool>`; without it, a spec that asks for one is refused
+    /// (`tool.unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppToolsConfig>,
     /// The default and the maximum of every limit.
     pub limits: LimitsConfig,
     /// The groups of authors by name, each with its own maxima.
     #[serde(default)]
     pub groups: BTreeMap<String, GroupConfig>,
+    /// The LLM of `claudeCode` specs; without it, a run of one is refused (`llm.missing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmConfig>,
 }
 
 impl CatalogConfig {
-    /// A config with `limits` and no image, mount or group; add them to its maps.
+    /// A config with `limits` and no image, mount, egress profile, MCP server, app tools, group or LLM; add them to its
+    /// maps, and set its `app` and `llm`.
     pub fn new(limits: LimitsConfig) -> Self {
-        CatalogConfig { images: BTreeMap::new(), mounts: BTreeMap::new(), limits, groups: BTreeMap::new() }
+        CatalogConfig {
+            images: BTreeMap::new(),
+            mounts: BTreeMap::new(),
+            egress: BTreeMap::new(),
+            mcp: BTreeMap::new(),
+            app: None,
+            limits,
+            groups: BTreeMap::new(),
+            llm: None,
+        }
     }
 }
 
@@ -104,13 +143,26 @@ pub struct MountConfig {
     pub source: String,
     /// Where it is in the container: an absolute, normalised path outside the runner's folders and other mounts.
     pub target: String,
+    /// Its trifecta marks: [`Mark::Private`] by default, as a host's mount holds the host's data. `[]` for a mount of
+    /// public data, `["untrusted"]` for one of content from others.
+    #[serde(default = "private", skip_serializing_if = "is_private")]
+    pub marks: BTreeSet<Mark>,
 }
 
 impl MountConfig {
-    /// The mount of `source` at `target`.
+    /// The mount of `source` at `target`, marked [`Mark::Private`].
     pub fn new(kind: MountKind, source: impl Into<String>, target: impl Into<String>) -> Self {
-        MountConfig { kind, source: source.into(), target: target.into() }
+        MountConfig { kind, source: source.into(), target: target.into(), marks: private() }
     }
+}
+
+/// A mount's default marks.
+fn private() -> BTreeSet<Mark> {
+    [Mark::Private].into()
+}
+
+fn is_private(marks: &BTreeSet<Mark>) -> bool {
+    *marks == private()
 }
 
 /// The catalog's default and maximum of every limit.
@@ -166,15 +218,35 @@ impl fmt::Display for CatalogError {
 
 impl std::error::Error for CatalogError {}
 
-/// The ready-made [`RunPolicy`]: images and mounts by name, open to every author, and limits per group of authors.
+/// The ready-made [`RunPolicy`]: images, mounts and egress profiles by name, open to every author, and limits per
+/// group of authors.
 ///
-/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown` and the limits. A limit
-/// the spec sets is refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and
-/// output above 0, `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`,
-/// `limits.memory`, `limits.output`). An author's maximum per limit is the largest of their groups' that set it, else
-/// the catalog's; a limit the spec does not set takes the lower of the default and that maximum. So a group with a
-/// lower maximum lowers it for its members: put guests in no other group that sets the limit. A host that keeps an
-/// image or a mount for some authors wraps the catalog in its own policy.
+/// Its check runs the spec's own ([`RunSpec::check`]), then `image.unknown`, `mount.unknown`, `egress.unknown`,
+/// `tool.unknown`, the limits, `llm.model`, `llm.serverTool`, `llm.budget` and `trifecta`. A limit the spec sets is
+/// refused over the author's maximum, or under its floor, as Docker reads 0 as no limit: time and output above 0,
+/// `cpuMillis` at least 10, `memoryBytes` at least 6 MiB (`limits.time`, `limits.cpu`, `limits.memory`,
+/// `limits.output`); `inputBytes`, the most bytes of the spec's stored inputs, may be 0, which refuses any stored input
+/// (`limits.input`), and is 16 MiB in the default and the maximum when the config leaves it out. An author's maximum
+/// per limit is the largest of their groups' that set it, else the catalog's; a limit the spec does not set takes the
+/// lower of the default and that maximum. So a group with a lower maximum lowers it for its members: put guests in no
+/// other group that sets the limit. A host that keeps an image, a mount, an egress profile or a tool for some authors
+/// wraps the catalog in its own policy.
+///
+/// The trifecta rule refuses a spec whose mounts, egress profile, tools and server tools together bring private data,
+/// untrusted content and a way out, by their marks ([`MountConfig::marks`], [`EgressProfile::marks`],
+/// [`McpToolConfig::marks`](crate::McpToolConfig::marks), [`ServerToolConfig::marks`](crate::ServerToolConfig::marks)),
+/// for every author and harness (`trifecta`), once every part is looked up; [`Resolved::marks`] names the parts that
+/// brought each mark, [`Resolved::egress`] holds the profile's hosts, and [`Resolved::tools`] the spec's tools under
+/// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into
+/// [`Resolved::app`]. A tool given twice is used once.
+///
+/// It gives its LLM section to a `claudeCode` spec only ([`Resolved::llm`]), with the spec's model, or the section's
+/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
+/// server tool it does not name (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it
+/// asks none; a budget of 0, over the section's `max`, or over its `default` when it has no `max`, is refused
+/// (`llm.budget`). One cap for every author: a host that wants one per group wraps the catalog in its own policy.
+/// Without a section it answers a `claudeCode` spec without one, and looks up neither its model nor its `serverTools`:
+/// the run refuses it (`llm.missing`).
 #[derive(Clone, Debug)]
 pub struct Catalog {
     config: CatalogConfig,
@@ -182,9 +254,21 @@ pub struct Catalog {
 
 impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
-    /// floor, a default over the catalog's maximum, and a mount target that is not absolute and normalised (no `.`,
-    /// `..`, `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
-    /// mount's target.
+    /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
+    /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
+    /// mount's target, an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
+    /// (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives doors
+    /// that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the start of
+    /// another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
+    /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
+    /// upstream's host on any port: the agent would reach the LLM around its door and its budget. It refuses an MCP
+    /// server whose name is not 1 to 32 lowercase letters, digits and `-` or is `app`, whose URL the door would refuse
+    /// ([`upstream_base`](cicada_sandbox::door::upstream_base)), whose secret's name is not one, or that has no tool,
+    /// and a tool whose name is not 1 to 64 letters, digits, `_` and `-`, or whose name in Claude Code,
+    /// `mcp__door__<server>__<tool>`, is over 64 characters (`mcp.<server>`, `mcp.<server>.tools.<tool>`); a tool
+    /// without marks fails to parse. It refuses an app section whose URL is not `http` or `https`, or has no host, a
+    /// user, a query or a fragment, whose secret's name is not one, or that has no tool, and a tool of it by the rules
+    /// of a server's (`app`, `app.tools.<tool>`); an app section without a secret or tools fails to parse.
     pub fn new(config: CatalogConfig) -> Result<Self, CatalogError> {
         for (name, image) in &config.images {
             if let Some(runtime) = &image.runtime {
@@ -220,6 +304,63 @@ impl Catalog {
                 )));
             }
         }
+        if let Some(llm) = &config.llm {
+            if !llm.models.is_empty() && !llm.models.contains_key(&llm.default_model) {
+                let message = format!("defaultModel {}: not one of its models", quoted(&llm.default_model));
+                return Err(CatalogError { entry: "llm.defaultModel".into(), message });
+            }
+            if let Some(max) = llm.budget.max
+                && max < llm.budget.default
+            {
+                let message = format!("max {}: under its default, {}", dollars(max), dollars(llm.budget.default));
+                return Err(CatalogError { entry: "llm.budget".into(), message });
+            }
+            ResolvedLlm::new(llm, &llm.default_model, None)
+                .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
+            for name in llm.server_tools.keys() {
+                let error = |message: String| CatalogError { entry: format!("llm.serverTools.{name}"), message };
+                check_server_tool_name(name).map_err(error)?;
+                // In the sorted map, the keys that start with this one come right after it.
+                let next = llm.server_tools.range::<String, _>((Excluded(name), Unbounded)).next();
+                if let Some((longer, _)) = next.filter(|(longer, _)| longer.starts_with(name.as_str())) {
+                    let why = "which the door would let through under its marks";
+                    return Err(error(format!("{}: the start of {}, {why}", quoted(name), quoted(longer))));
+                }
+            }
+        }
+        let upstream = config.llm.as_ref().and_then(|llm| upstream_host(&llm.upstream));
+        for (name, profile) in &config.egress {
+            let error = |message: String| CatalogError { entry: format!("egress.{name}"), message };
+            if profile.hosts.is_empty() {
+                return Err(error("it lists no host".into()));
+            }
+            for entry in &profile.hosts {
+                entry.check(upstream.as_deref()).map_err(error)?;
+            }
+        }
+        for (name, server) in &config.mcp {
+            let entry = format!("mcp.{name}");
+            check_server(name, &server.url, server.secret.as_deref())
+                .map_err(|message| CatalogError { entry: entry.clone(), message })?;
+            if server.tools.is_empty() {
+                return Err(CatalogError { entry, message: "it lists no tool".into() });
+            }
+            for tool in server.tools.keys() {
+                check_tool(name, tool)
+                    .map_err(|message| CatalogError { entry: format!("{entry}.tools.{tool}"), message })?;
+            }
+        }
+        if let Some(app) = &config.app {
+            let error = |message: String| CatalogError { entry: APP.into(), message };
+            check_app(&app.url, &app.secret).map_err(error)?;
+            if app.tools.is_empty() {
+                return Err(error("it lists no tool".into()));
+            }
+            for tool in app.tools.keys() {
+                check_tool(APP, tool)
+                    .map_err(|message| CatalogError { entry: format!("{APP}.tools.{tool}"), message })?;
+            }
+        }
         Ok(Catalog { config })
     }
 
@@ -244,14 +385,112 @@ impl Catalog {
                 mounts.push(ResolvedMount::new(name, mount.kind, &mount.source, &mount.target));
             }
         }
+        let egress = match &spec.egress {
+            Some(name) => {
+                let profile = self.config.egress.get(name).ok_or_else(|| {
+                    Refusal::new("egress.unknown", format!("egress profile {}: not in the catalog", quoted(name)))
+                })?;
+                Some((name, profile))
+            }
+            None => None,
+        };
+        // The spec's tools by server, in the catalog's order, and each once in the spec's order for its marks; the
+        // app's apart.
+        let mut servers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut app_tools: BTreeSet<&str> = BTreeSet::new();
+        let mut tools = Vec::new();
+        for tool in &spec.tools {
+            let (server, name) = split_tool(tool).expect("the spec's own check passed");
+            if server == APP {
+                let app = self.config.app.as_ref().ok_or_else(|| {
+                    let message = format!("tool {}: the catalog has no app section", quoted(tool));
+                    Refusal::new("tool.unknown", message)
+                })?;
+                let marked = app.tools.get(name).ok_or_else(|| {
+                    let message = format!("tool {}: not one of the app's tools", quoted(tool));
+                    Refusal::new("tool.unknown", message)
+                })?;
+                if app_tools.insert(name) {
+                    tools.push((tool, marked));
+                }
+                continue;
+            }
+            let config = self.config.mcp.get(server).ok_or_else(|| {
+                let message = format!("tool {}: server {} is not in the catalog", quoted(tool), quoted(server));
+                Refusal::new("tool.unknown", message)
+            })?;
+            let marked = config.tools.get(name).ok_or_else(|| {
+                let message = format!("tool {}: not one of server {}'s tools", quoted(tool), quoted(server));
+                Refusal::new("tool.unknown", message)
+            })?;
+            if servers.entry(server).or_default().insert(name) {
+                tools.push((tool, marked));
+            }
+        }
         let checkout = spec
             .checkout
             .as_ref()
             .map(|checkout| ResolvedCheckout::new(&self.config.mounts[&checkout.mount].target, &checkout.commit));
         let limits = self.limits(&spec.limits, &author.groups)?;
+        let mut marks = Marks::new();
+        for mount in &mounts {
+            for mark in &self.config.mounts[&mount.name].marks {
+                marks.add(*mark, format!("mount {}", mount.name));
+            }
+        }
+        if let Some((name, profile)) = egress {
+            for mark in profile.counted_marks() {
+                marks.add(mark, format!("egress {name}"));
+            }
+        }
+        for (tool, config) in tools {
+            for mark in &config.marks {
+                marks.add(*mark, format!("tool {tool}"));
+            }
+        }
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
         resolved_image.runtime.clone_from(&image.runtime);
-        Ok(Resolved { image: resolved_image, mounts, checkout, limits })
+        let llm = match (&spec.harness, &self.config.llm) {
+            (HarnessSpec::ClaudeCode { model, budget, server_tools, .. }, Some(config)) => {
+                let model = model.as_deref().unwrap_or(&config.default_model);
+                if !config.models.contains_key(model) {
+                    let message = format!("model {}: not one of the catalog's models", quoted(model));
+                    return Err(Refusal::new("llm.model", message));
+                }
+                for name in server_tools {
+                    let Some(tool) = config.server_tools.get(name) else {
+                        let message = format!("server tool {}: not one of the catalog's", quoted(name));
+                        return Err(Refusal::new("llm.serverTool", message));
+                    };
+                    for mark in tool.counted_marks() {
+                        marks.add(mark, format!("serverTool {name}"));
+                    }
+                }
+                config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
+                let llm =
+                    ResolvedLlm::new(config, model, *budget).and_then(|llm| llm.server_tools(config, server_tools));
+                Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
+            }
+            _ => None,
+        };
+        // Last, so that every part is looked up before the marks are judged.
+        marks.check()?;
+        let egress = egress.map(|(name, profile)| ResolvedEgress::new(name, profile.hosts.iter().cloned()));
+        let tools = servers
+            .into_iter()
+            .map(|(name, tools)| {
+                let config = &self.config.mcp[name];
+                let mut server = ResolvedServer::new(name, &config.url, tools);
+                server.secret.clone_from(&config.secret);
+                server
+            })
+            .collect();
+        let app = self.config.app.as_ref().filter(|_| !app_tools.is_empty()).map(|config| {
+            let mut app = ResolvedServer::new(APP, &config.url, app_tools);
+            app.secret = Some(config.secret.clone());
+            app
+        });
+        Ok(Resolved { image: resolved_image, mounts, checkout, limits, llm, egress, tools, app, marks })
     }
 
     /// The limits for an author in `groups` who asks for `asked`.
@@ -299,6 +538,15 @@ impl Catalog {
                 default.output_bytes,
                 max.output_bytes,
                 1,
+            )?,
+            // 0 is allowed: it refuses any stored input.
+            input_bytes: number(
+                "limits.input",
+                "inputBytes",
+                |l| l.input_bytes,
+                default.input_bytes,
+                max.input_bytes,
+                0,
             )?,
         })
     }
@@ -355,6 +603,7 @@ fn partial(limits: &Limits) -> PartialLimits {
         cpu_millis: Some(limits.cpu_millis),
         memory_bytes: Some(limits.memory_bytes),
         output_bytes: Some(limits.output_bytes),
+        input_bytes: Some(limits.input_bytes),
     }
 }
 
@@ -386,6 +635,8 @@ fn over_max(default: &Limits, max: &Limits) -> Result<(), CatalogError> {
         Some(format!("memoryBytes {} over the maximum {}", default.memory_bytes, max.memory_bytes))
     } else if default.output_bytes > max.output_bytes {
         Some(format!("outputBytes {} over the maximum {}", default.output_bytes, max.output_bytes))
+    } else if default.input_bytes > max.input_bytes {
+        Some(format!("inputBytes {} over the maximum {}", default.input_bytes, max.input_bytes))
     } else {
         None
     };

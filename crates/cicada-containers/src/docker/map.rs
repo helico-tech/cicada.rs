@@ -125,6 +125,21 @@ pub(super) fn fail(action: &str, name: &str, error: &DockerError) -> ContainerEr
     ContainerError::new(kind_of(error), format!("{action} {name}: {}", message_of(error)))
 }
 
+/// The error of a network create of `name`: Docker's answer when its address pools are used up is `Conflict`, as no
+/// retry helps until a network is removed or the operator widens the pools; every other error is as [`fail`] maps it.
+/// Docker 25 and later answer 400 with `all predefined address pools have been fully subnetted`; older ones answered
+/// 404 with `could not find an available, non-overlapping IPv4 address pool`.
+pub(super) fn create_network_failed(name: &str, error: &DockerError) -> ContainerError {
+    let message = message_of(error);
+    let used_up = message.contains("fully subnetted") || message.contains("non-overlapping");
+    match error {
+        DockerError::DockerResponseServerError { .. } if used_up => {
+            ContainerError::new(ErrorKind::Conflict, format!("create network {name}: {message}"))
+        }
+        _ => fail("create network", name, error),
+    }
+}
+
 /// The error of a log read of `name`: Docker's 501 (a logging driver that does not support reading, such as `none`)
 /// is `Unsupported`, as no retry can read that log; every other error is as [`fail`] maps it. Only the status counts:
 /// once Docker streams, its errors are text in the log.
@@ -1062,6 +1077,20 @@ mod tests {
         assert_eq!(log_read_failed("job-1", &server(500, "boom")).kind, ErrorKind::Other);
         assert_eq!(log_read_failed("job-1", &DockerError::RequestTimeoutError).kind, ErrorKind::DaemonUnavailable);
         assert_eq!(kind_of(&server(501, message)), ErrorKind::Other, "only a log read maps the 501");
+    }
+
+    #[test]
+    fn used_up_address_pools_are_a_conflict() {
+        for (status, text) in [
+            (400, "all predefined address pools have been fully subnetted"),
+            (404, "could not find an available, non-overlapping IPv4 address pool among the defaults"),
+        ] {
+            let error = create_network_failed("agent-1-net", &server(status, text));
+            assert_eq!(error.kind, ErrorKind::Conflict, "{status}");
+            assert_eq!(error.message, format!("create network agent-1-net: {text}"));
+        }
+        assert_eq!(create_network_failed("n", &server(400, "bad option")).kind, ErrorKind::InvalidSpec);
+        assert_eq!(create_network_failed("n", &server(500, "boom")).kind, ErrorKind::Other);
     }
 
     #[test]

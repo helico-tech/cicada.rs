@@ -18,7 +18,7 @@ use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secre
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
     CopyOut, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogPage, LogStream, MountKind, NetworkInfo,
-    NetworkSpec, Networking, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    NetworkRemoval, NetworkSpec, Networking, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The exit code of a container the fake stops, as Docker reports one ended by SIGTERM.
@@ -42,6 +42,8 @@ const STOPPED_CODE: i64 = 143;
 /// limit; it checks the form of a [`runtime`](ContainerSpec::runtime) and keeps it with the spec, knowing every
 /// well-formed name. A started
 /// container runs until a test ends it or [`stop`](ContainerRuntime::stop) does (exit code 143).
+/// [`remove_network`](ContainerRuntime::remove_network) counts a network in use while a running container is attached
+/// to it, as Docker does.
 #[derive(Clone, Debug, Default)]
 pub struct FakeRuntime {
     state: Arc<Mutex<State>>,
@@ -210,6 +212,8 @@ pub enum Method {
     EnsureNetwork,
     /// [`ContainerRuntime::inspect_network`].
     InspectNetwork,
+    /// [`ContainerRuntime::remove_network`].
+    RemoveNetwork,
     /// [`ContainerRuntime::ensure_volume`].
     EnsureVolume,
     /// [`ContainerRuntime::sweep`].
@@ -296,6 +300,8 @@ pub enum Call {
     EnsureNetwork(NetworkSpec),
     /// [`ContainerRuntime::inspect_network`] with the name asked for.
     InspectNetwork(String),
+    /// [`ContainerRuntime::remove_network`] with the name asked for.
+    RemoveNetwork(String),
     /// [`ContainerRuntime::ensure_volume`].
     EnsureVolume(VolumeSpec),
     /// [`ContainerRuntime::sweep`].
@@ -322,6 +328,7 @@ impl Call {
             Self::List(_) => Method::List,
             Self::EnsureNetwork(_) => Method::EnsureNetwork,
             Self::InspectNetwork(_) => Method::InspectNetwork,
+            Self::RemoveNetwork(_) => Method::RemoveNetwork,
             Self::EnsureVolume(_) => Method::EnsureVolume,
             Self::Sweep(_) => Method::Sweep,
             Self::Info => Method::Info,
@@ -491,6 +498,11 @@ fn mount_targets(spec: &ContainerSpec) -> Vec<MountTarget> {
 
 fn has(labels: &BTreeMap<String, String>, label: &Label) -> bool {
     labels.get(&label.key) == Some(&label.value)
+}
+
+/// Whether `spec` attaches its container to the network `network`.
+fn attached(spec: &ContainerSpec, network: &str) -> bool {
+    matches!(&spec.network, Networking::Attach(attached) if attached.iter().any(|a| a.name == network))
 }
 
 #[async_trait]
@@ -718,6 +730,19 @@ impl ContainerRuntime for FakeRuntime {
         }))
     }
 
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        let mut state = self.enter(Call::RemoveNetwork(name.into()))?;
+        if !state.networks.contains_key(name) {
+            return Ok(NetworkRemoval::Absent);
+        }
+        let running = |c: &FakeContainer| c.status == ContainerStatus::Running && attached(&c.spec, name);
+        if state.containers.values().any(running) {
+            return Ok(NetworkRemoval::InUse);
+        }
+        state.networks.remove(name);
+        Ok(NetworkRemoval::Removed)
+    }
+
     async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
         let mut state = self.enter(Call::EnsureVolume(spec.clone()))?;
         state.volumes.entry(spec.name.clone()).or_insert_with(|| spec.clone());
@@ -739,10 +764,10 @@ impl ContainerRuntime for FakeRuntime {
             state.end_follows(name);
         }
         let user_of_network = |network: &str| {
-            state.containers.iter().find_map(|(name, container)| match &container.spec.network {
-                Networking::Attach(attached) if attached.iter().any(|a| a.name == network) => Some(name.clone()),
-                _ => None,
-            })
+            state
+                .containers
+                .iter()
+                .find_map(|(name, container)| attached(&container.spec, network).then(|| name.clone()))
         };
         let mut networks = Vec::new();
         for (name, network) in &state.networks {
@@ -1338,6 +1363,9 @@ mod tests {
             async fn ensure_network(&self, _: &NetworkSpec) -> Result<(), ContainerError> {
                 Ok(())
             }
+            async fn remove_network(&self, _: &str) -> Result<NetworkRemoval, ContainerError> {
+                Ok(NetworkRemoval::Absent)
+            }
             async fn ensure_volume(&self, _: &VolumeSpec) -> Result<(), ContainerError> {
                 Ok(())
             }
@@ -1781,6 +1809,39 @@ mod tests {
         }
     }
 
+    /// Scenarios: A network in use, and A free network.
+    #[test]
+    fn remove_network_keeps_a_network_a_running_container_uses() {
+        let fake = FakeRuntime::new();
+        now(fake.ensure_network(&NetworkSpec::new("n"))).unwrap();
+        let mut spec = ContainerSpec::new("job-1", "alpine:3");
+        spec.network = Networking::Attach(vec![NetworkAttachment::new("n")]);
+        now(fake.create(&spec)).unwrap();
+        now(fake.start("job-1")).unwrap();
+        assert_eq!(now(fake.remove_network("n")).unwrap(), NetworkRemoval::InUse);
+        assert!(fake.lock().networks.contains_key("n"));
+        fake.exit_with("job-1", ContainerStatus::Exited { code: 0 });
+        assert_eq!(now(fake.remove_network("n")).unwrap(), NetworkRemoval::Removed, "an exited container keeps none");
+        assert_eq!(now(fake.remove_network("n")).unwrap(), NetworkRemoval::Absent);
+        assert!(fake.lock().networks.is_empty());
+    }
+
+    #[test]
+    fn remove_network_removes_only_the_exact_name_and_fails_as_scripted() {
+        let fake = FakeRuntime::new();
+        now(fake.ensure_network(&NetworkSpec::new("net-r1"))).unwrap();
+        let mut created = ContainerSpec::new("job-1", "alpine:3");
+        created.network = Networking::Attach(vec![NetworkAttachment::new("net-r1")]);
+        now(fake.create(&created)).unwrap();
+        assert_eq!(now(fake.remove_network("net-r")).unwrap(), NetworkRemoval::Absent, "only the exact name");
+        fake.fail_next(Method::RemoveNetwork, ErrorKind::DaemonUnavailable);
+        assert_eq!(kind(now(fake.remove_network("net-r1"))), ErrorKind::DaemonUnavailable);
+        assert!(fake.lock().networks.contains_key("net-r1"), "a failure has no effect");
+        assert_eq!(now(fake.remove_network("net-r1")).unwrap(), NetworkRemoval::Removed, "a created one keeps none");
+        let removals = fake.calls().into_iter().filter(|call| matches!(call, Call::RemoveNetwork(_))).count();
+        assert_eq!(removals, 3, "failed calls are recorded too");
+    }
+
     #[test]
     fn a_sweep_removes_by_label() {
         let fake = FakeRuntime::new();
@@ -2011,6 +2072,9 @@ mod tests {
         }
         async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
             self.0.ensure_network(spec).await
+        }
+        async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+            self.0.remove_network(name).await
         }
         async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
             self.0.ensure_volume(spec).await

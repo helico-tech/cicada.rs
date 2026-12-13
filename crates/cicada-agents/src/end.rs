@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::policy::Refusal;
 use crate::spec::{MAX_SPEC_DEPTH, compile, depth_without_nul, one_line};
+use crate::usage::{DoorCounts, LlmUsage, RunEgress, RunMcp};
 
 /// The most bytes of a run's `/out/result.json`: 64 KiB.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
@@ -21,10 +22,10 @@ pub const MAX_END_BYTES: usize = 64 * 1024;
 const MAX_TEXT_BYTES: usize = 1024;
 
 /// The reads of `/out` before a store error answers `failed` with the reason `outputs`.
-const READS: u32 = 3;
+pub(crate) const READS: u32 = 3;
 
 /// The pause between two reads of `/out`.
-const READ_PAUSE: Duration = Duration::from_secs(1);
+pub(crate) const READ_PAUSE: Duration = Duration::from_secs(1);
 
 /// The runner's end file in the container.
 const END_FILE: &str = "/out/end.json";
@@ -41,12 +42,15 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 /// - `completed`: `result`, when the spec has an output schema;
 /// - `refused`: `refusal`;
 /// - `notStarted` and `failed`: `reason`, `message`, and, when the container ran or failed, `code`, `kind` (the
-///   container's failure) and `logTail`;
+///   container's failure) and `logTail`; for a door that ended by itself (`door`), the door's;
 /// - `invalidOutput`: `message`;
 /// - every run whose container started: `outputs`, the output store's key of its `/out`, and from the runner's
 ///   `/out/end.json` `usage`, `session`, `model` and `lastSeq`;
 /// - `completed`, `invalidOutput`, and `failed` with the reason `programFailed`, of a run that asks for changes:
-///   `changes`, from the runner's `end.json` once it matched the container's exit.
+///   `changes`, from the runner's `end.json` once it matched the container's exit;
+/// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
+/// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its
+///   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.
 ///
 /// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -94,6 +98,19 @@ pub struct RunEnd {
     /// The changes the run gave back, when its spec asks for them and the runner's end is trusted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<RunChanges>,
+    /// What the run's door sent and spent, from its `/out/usage.json`; none for a run without a door, or whose door's
+    /// usage could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmUsage>,
+    /// What the run's door's proxy did, from its `/out/usage.json`: the tunnels and the refused names; none for a run
+    /// without a door, whose door's usage could not be read, or whose door had no egress host and was asked for no
+    /// tunnel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<RunEgress>,
+    /// The calls of the run's tools of remote MCP servers through its door, from its `/out/usage.json`; none for a run
+    /// without a door, whose door's usage could not be read, or whose door was given no MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<RunMcp>,
 }
 
 /// The changes a run gave back (ADR 0105): one patch of `/work` against `base`, in the outputs as
@@ -135,8 +152,8 @@ pub enum RunOutcome {
     Completed,
     /// The policy refused the spec; nothing ran.
     Refused,
-    /// The run did not start: the policy could not answer, a pool gave no permit or place, or the container was not
-    /// made.
+    /// The run did not start: the policy or the output store could not answer, a pool gave no permit or place, the
+    /// door's key could not be read, or the container was not made.
     NotStarted,
     /// The container ran past the run's time limit and was stopped.
     TimedOut,
@@ -147,6 +164,9 @@ pub enum RunOutcome {
     Failed,
     /// The container was stopped.
     Stopped,
+    /// The run's door refused a request for the budget, and the program then failed or gave no valid result; the end
+    /// has no `reason`, and its `llm` says what the door counted.
+    BudgetExceeded,
 }
 
 /// Why a run did not start or failed, in [`RunEnd::reason`].
@@ -175,6 +195,12 @@ pub enum EndReason {
     RunnerFailed,
     /// `notStarted` or `failed`: the container was not made, or the runtime ended it; its `kind` says how.
     Container,
+    /// `notStarted`: the real key of the run's door could not be read: no secret store, no such secret, or the store's
+    /// error; or `failed`: the door ended by itself, and its `code`, `kind`, `message` and `logTail` are the door's.
+    Door,
+    /// `notStarted`: the output store failed while the run checked its stored inputs or wrote its record
+    /// (`/cicada/run.json`); the caller may retry the run.
+    OutputsUnavailable,
 }
 
 /// The usage of a run, as the agent program reported it.
@@ -225,6 +251,9 @@ impl RunEnd {
             outputs: None,
             last_seq: None,
             changes: None,
+            llm: None,
+            egress: None,
+            mcp: None,
         }
     }
 
@@ -246,6 +275,51 @@ impl RunEnd {
     /// This end with the container's code, kind and log tail.
     fn with_container(self, end: &ContainerEnd) -> Self {
         RunEnd { code: end.code, kind: end.kind, log_tail: Some(end.logs.clone()), ..self }
+    }
+
+    /// This end, or `failed` (`door`) when the run's door ended by itself, with `door`, an end other than `stopped`,
+    /// and this end is neither `completed` nor `notStarted`: then with the door's code, kind, reason and log tail, and
+    /// this end's outputs, usage, session, model, `lastSeq` and changes. `door` is `None` for a run without a door, or
+    /// one whose end did not come.
+    pub(crate) fn with_door(self, door: Option<&ContainerEnd>) -> Self {
+        let Some(door) = door else { return self };
+        let agent_decided = matches!(self.outcome, RunOutcome::Completed | RunOutcome::NotStarted);
+        if door.outcome == ContainerOutcome::Stopped || agent_decided {
+            return self;
+        }
+        let message = clean(&format!("the run's door ended by itself: {}", door.reason));
+        RunEnd {
+            outcome: RunOutcome::Failed,
+            result: None,
+            refusal: None,
+            reason: Some(EndReason::Door),
+            message: Some(message),
+            ..self
+        }
+        .with_container(door)
+    }
+
+    /// This end with the door's `usage` as its `llm`, when the run read one: `budgetExceeded` when the usage says so
+    /// and this end is `failed` (`programFailed`) or `invalidOutput`, how the program meets the door's refusal, keeping
+    /// every field but `reason`. Every other end keeps its outcome: a `completed` run's result is valid, and the other
+    /// reasons of `failed` (`door`, `container`, `noEnd`, …) have another cause than the budget.
+    pub(crate) fn with_usage(self, usage: Option<LlmUsage>) -> Self {
+        let Some(usage) = usage else { return self };
+        let spent = usage.budget_exceeded
+            && match self.outcome {
+                RunOutcome::Failed => self.reason == Some(EndReason::ProgramFailed),
+                RunOutcome::InvalidOutput => true,
+                _ => false,
+            };
+        let end = RunEnd { llm: Some(usage), ..self };
+        if spent { RunEnd { outcome: RunOutcome::BudgetExceeded, reason: None, ..end } } else { end }
+    }
+
+    /// This end with what the run read of its door's usage, when it read it: the usage as by
+    /// [`with_usage`](Self::with_usage), what its proxy did, and its MCP calls.
+    pub(crate) fn with_door_counts(self, counts: Option<DoorCounts>) -> Self {
+        let Some(DoorCounts { usage, egress, mcp }) = counts else { return self };
+        RunEnd { egress, mcp, ..self.with_usage(Some(usage)) }
     }
 
     /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.
@@ -327,7 +401,7 @@ async fn read_once(store: &dyn OutputStore, outputs: &str, with_result: bool) ->
 }
 
 /// The file `path` of the listing `listed`, read only when it has at most `cap` bytes.
-async fn read_capped(
+pub(crate) async fn read_capped(
     store: &dyn OutputStore,
     outputs: &str,
     listed: &[StoredFile],
@@ -756,6 +830,98 @@ mod tests {
         for (outcome, code) in [("stopped", 5), ("badInput", 2), ("runnerFailed", 6)] {
             let run = decide(&exited(code), with_changes(outcome, code, written(), true), None, OUTPUTS, None);
             assert_eq!(run.changes, None, "{outcome}");
+        }
+    }
+
+    /// Scenario: A door that ends by itself, decided: only a door's end other than `stopped` changes the run's end, and
+    /// only one that is neither `completed` nor `notStarted`.
+    #[test]
+    fn a_door_that_ended_by_itself_fails_a_run_that_did_not_complete() {
+        let program_failed = decide(&exited(3), files(Some(runner("programFailed", 3)), None), None, OUTPUTS, None);
+        let mut door = exited(2);
+        door.reason = "exited with code 2".into();
+        door.logs = "cicada-sandbox door: bad door.json\n".into();
+        let failed = program_failed.clone().with_door(Some(&door));
+        assert_eq!(reason(&failed), (RunOutcome::Failed, Some(EndReason::Door)));
+        assert_eq!((failed.code, failed.kind), (Some(2), None), "the door's");
+        assert_eq!(failed.message.as_deref(), Some("the run's door ended by itself: exited with code 2"));
+        assert_eq!(failed.log_tail.as_deref(), Some("cicada-sandbox door: bad door.json\n"));
+        let kept = (failed.session.as_deref(), failed.last_seq, failed.outputs.as_deref(), failed.model.as_deref());
+        assert_eq!(kept, (Some("s-1"), Some(7), Some(OUTPUTS), Some("m")), "the agent's");
+        assert_eq!(failed.usage.unwrap().output_tokens, 2);
+
+        let timed_out = container(ContainerOutcome::TimedOut, None, None);
+        let failed_door = container(ContainerOutcome::Failed, None, Some(FailureKind::RuntimeErrors));
+        for door in [&timed_out, &failed_door] {
+            let failed = program_failed.clone().with_door(Some(door));
+            assert_eq!(reason(&failed), (RunOutcome::Failed, Some(EndReason::Door)));
+        }
+        let stopped = container(ContainerOutcome::Stopped, Some(143), None);
+        assert_eq!(program_failed.clone().with_door(Some(&stopped)), program_failed, "stopped by the run");
+        assert_eq!(program_failed.clone().with_door(None), program_failed, "no door, or no end of it");
+
+        let completed = decide(&exited(0), files(Some(runner("completed", 0)), None), None, OUTPUTS, None);
+        assert_eq!(completed.clone().with_door(Some(&door)), completed);
+        let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
+        let not_started = decide(&not_started, files(None, None), None, OUTPUTS, None);
+        assert_eq!(not_started.clone().with_door(Some(&door)), not_started, "a caller may retry it");
+        let agent_timed_out = decide(&timed_out, files(None, None), None, OUTPUTS, None);
+        assert_eq!(reason(&agent_timed_out.with_door(Some(&door))), (RunOutcome::Failed, Some(EndReason::Door)));
+    }
+
+    /// The door's usage, past its budget or not.
+    fn spent(budget_exceeded: bool) -> LlmUsage {
+        LlmUsage { cost_nano_usd: 7, budget_exceeded, ..LlmUsage::default() }
+    }
+
+    /// Scenario: A spent budget, decided: only `failed` (`programFailed`) and `invalidOutput` answer `budgetExceeded`,
+    /// with every field of the end but its reason.
+    #[test]
+    fn a_spent_budget_replaces_program_failed_and_invalid_output() {
+        let program_failed = decide(&exited(3), with_changes("programFailed", 3, written(), true), None, OUTPUTS, None);
+        let spent_end = program_failed.clone().with_usage(Some(spent(true)));
+        assert_eq!(reason(&spent_end), (RunOutcome::BudgetExceeded, None));
+        let expected = RunEnd {
+            outcome: RunOutcome::BudgetExceeded,
+            reason: None,
+            llm: Some(spent(true)),
+            ..program_failed.clone()
+        };
+        assert_eq!(spent_end, expected, "every other field kept");
+        assert!(spent_end.changes.is_some() && spent_end.log_tail.is_some() && spent_end.code == Some(3));
+        assert_eq!(serde_json::to_value(&spent_end).unwrap()["outcome"], "budgetExceeded");
+
+        let invalid = decide(&exited(4), files(Some(runner("invalidOutput", 4)), None), None, OUTPUTS, None);
+        let spent_end = invalid.clone().with_usage(Some(spent(true)));
+        assert_eq!(spent_end, RunEnd { outcome: RunOutcome::BudgetExceeded, llm: Some(spent(true)), ..invalid });
+
+        let within = program_failed.clone().with_usage(Some(spent(false)));
+        assert_eq!(within, RunEnd { llm: Some(spent(false)), ..program_failed.clone() }, "within its budget");
+        assert_eq!(program_failed.clone().with_usage(None), program_failed, "no usage read");
+    }
+
+    /// Scenarios: A completed run past its budget, and Another failure past the budget: every other end keeps its
+    /// outcome and reason, with the usage that says `budgetExceeded`.
+    #[test]
+    fn a_spent_budget_keeps_every_other_end() {
+        let oom = container(ContainerOutcome::Failed, Some(137), Some(FailureKind::OutOfMemory));
+        let mut door = exited(2);
+        door.reason = "exited with code 2".into();
+        let program_failed = || decide(&exited(3), files(Some(runner("programFailed", 3)), None), None, OUTPUTS, None);
+        let ends = [
+            decide(&exited(0), files(Some(runner("completed", 0)), Some(b"{}")), None, OUTPUTS, None),
+            decide(&oom, files(Some(runner("programFailed", 3)), None), None, OUTPUTS, None),
+            decide(&exited(6), files(Some(runner("completed", 0)), None), None, OUTPUTS, None),
+            decide(&exited(0), Err("down".into()), None, OUTPUTS, None),
+            decide(&exited(6), files(Some(runner("runnerFailed", 6)), None), None, OUTPUTS, None),
+            decide(&exited(6), Ok(Files::default()), None, OUTPUTS, None),
+            decide(&container(ContainerOutcome::TimedOut, Some(5), None), Ok(Files::default()), None, OUTPUTS, None),
+            program_failed().with_door(Some(&door)),
+            RunEnd::failed(EndReason::NoEnd, "no end"),
+        ];
+        for end in ends {
+            let spent_end = end.clone().with_usage(Some(spent(true)));
+            assert_eq!(spent_end, RunEnd { llm: Some(spent(true)), ..end.clone() }, "{:?}", reason(&end));
         }
     }
 }

@@ -7,6 +7,517 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.37.0 — unreleased
+
+Each agent run gets a network of its own, `internal` and `isolated`, which its container joins as `agent` instead of
+having none: the first piece of the run's door (ADR 0097), which will be the agent's only route out. The network holds
+the agent and, for a Claude Code run, its door, the agent's only route to the LLM, so it reaches no other host outside
+its run. A container job can now own networks: the container actor ensures them
+before it creates the container and removes them after it, the last container of a shared network removing it, through
+the new required `ContainerRuntime::remove_network`.
+
+The agent image also gains the door's own target, and `cicada-sandbox door --listen` takes a host name, so the door
+listens on the run's network only. The agents' catalog gains an LLM section, what each Claude Code run's door needs (its
+image, the upstream, the models' prices, the betas and the budget), checked by the door's own rules when the catalog
+loads and carried to the run; the real key comes from a new `SecretStore`, such as `FolderSecrets` for Docker's and
+Kubernetes' secret folders. Each Claude Code run now starts its door in a container of its own before its agent, on the
+run's network as `door` and on the catalog's egress network, with its config and the real key as secret files, and
+stops and removes it after the agent. The runner in the agent's container waits for the door's `GET /ready`, at most 5
+minutes, and starts Claude Code with the door as its `ANTHROPIC_BASE_URL` and the run token as its `ANTHROPIC_API_KEY`,
+so the agent never holds the real key. A Claude Code spec may ask a budget of its own, up to the catalog's new budget
+`max`; the run reads what its door counted into its end (`llm`), and ends `budgetExceeded` when the door refused for
+the budget and the agent then failed or gave no valid result. The door also serves an HTTP `CONNECT` proxy behind the
+run token for the hosts its config's new `egress` lists, by name and port and without breaking TLS, connecting only to
+the global addresses it resolved itself (private ones where an entry allows them) and refusing plain HTTP. The agents'
+catalog gains egress profiles, named lists of such hosts that a spec picks with its
+new `egress`, and the trifecta rule: a run whose mounts and profile together bring private data, untrusted content and
+a way out is refused (`trifecta`), for every author and harness; a mount counts as private and a profile as untrusted
+and a way out unless the catalog marks them otherwise. A Claude Code run now uses its profile: the node gives the
+door the profile's hosts, the runner points the agent's programs at the door's proxy with `HTTPS_PROXY`, `HTTP_PROXY`
+and their lowercase names, keeping loopback and the door itself in `NO_PROXY`, and turns off WebFetch's preflight, and
+the run's end counts the tunnels and the refused names (`egress`); a `command` spec with a profile is refused
+(`egress.harness`), as only a Claude Code run has a door. The catalog's LLM section names the API's server tools a
+Claude Code spec may ask for with its new `serverTools`, such as `web_search`, each untrusted and a way out unless the
+catalog marks it otherwise; the door lets through those the run asked, and the trifecta rule, now the catalog's last,
+counts them. The catalog also names MCP servers, each with its URL, the secret that holds its credential and the
+tools a run may use, every tool with the marks the host must give it; a Claude Code spec asks for tools as
+`<server>/<tool>` with its new `tools`, and the trifecta rule counts each one's marks. An app can offer its agents
+tools of its own: a host implements the new `ToolProvider` and merges `AgentRuns::tools_router`, which serves them as
+MCP over HTTP to each run's door, behind a secret of the host's. The ready-made `ActorTools` is such a provider whose
+tools are actors: each call is a message to the actor the host names, and its reply, within the tool's time limit, is
+the answer.
+The door also serves MCP at `/mcp` behind the run token for the remote MCP servers its config's new `mcp` lists: it
+lists only the run's tools of each, as `<server>__<tool>` with the server's own definition, and sends each call to its
+server with the server's credential, which the agent never sees. A Claude Code run now uses its tools: the node reads
+each server's secret before the pools, gives the door the run's servers and tools with each credential as a secret
+file, the runner adds the door's `/mcp` to Claude Code's MCP config as the server `door`, and the run's end counts each
+tool's calls and errors (`mcp`). The catalog's new `app` section names the app's own tools with their marks, the URL
+of the node's tool route, plain HTTP allowed, and the route's secret; a spec asks for them as `app/<tool>`, and the run
+gives its door the server `app` at the run's own route of `tools_router`. A spec can name stored inputs with its new
+`storedInputs`, files of an earlier agent run's `/out` that the node copies into `/in` before the program starts
+(ADR 0104), up to the catalog's new `inputBytes`: each run records itself under its outputs key as
+`/cicada/run.json`, and a stored input brings the `private` and `untrusted` marks of the run that made it to the
+trifecta rule. A start of a long-running Docker container with secret files no longer hangs until the container
+stops, as it could since 0.28.1.
+
+**BREAKING** for a host's own `ContainerRuntime`, such as a test runtime: it implements `remove_network`. Agent runs
+need Docker 28 or later, where the container runtime alone needs 25: on an older Docker a run ends `notStarted` with
+Docker's message. Each running run holds one bridge network, so Docker's default address pools, about 30 networks, bound
+the runs one daemon runs at once unless the operator widens them. The agent run and container types' version rises
+(`AGENTS_VERSION` 3), so in a rolling upgrade the new nodes take them over; record their contract snapshots again
+(`CICADA_UPDATE_CONTRACTS=true`). A Claude Code run is refused without an LLM section (`llm.missing`): give the catalog
+its `llm`, or have a host's own policy set `Resolved.llm` with `ResolvedLlm::new`. A host of Claude Code runs hosts
+`runs.door()` beside `runs.containers()`, and gives every node that hosts either the run or the door type its secret
+store with `AgentRuns::with_secrets`: without the store or the secret a Claude Code run ends `notStarted` (`door`), and
+without the door type each such run waits 2 minutes for a door that never ends. Rebuild the agent images at 0.37.0: the
+runner of an older image does not know the run file's `door` and ends every Claude Code run that has one `badInput`.
+Rebuild the door and agent images together: a door image older than the door's `/mcp` refuses a `door.json` with `mcp`
+and exits 2, so a run with tools fails (`door`), and an agent image older than its MCP server `door` runs without it, so
+the run's tools are silently missing; a door image older than the app's tools refuses the server `app` over plain HTTP
+and exits 2, so a run with app tools fails (`door`). Each MCP server's secret goes into the secret store of every node
+that hosts the runs: without it a run that asks for one of its tools ends `notStarted` (`door`). Host code that builds
+`HarnessSpec::ClaudeCode` field by field adds its `budget` and `server_tools`, and `ResolvedLlm::new` takes the spec's
+budget as a third argument; a caller that matches on `RunOutcome` meets `BudgetExceeded`.
+
+### Changed
+
+- **BREAKING** `cicada-containers`: `ContainerRuntime` gains the required `remove_network(name)`, which removes the
+  network named exactly `name` and answers `NetworkRemoval::Removed`, `Absent` when there is none, or `InUse`, keeping
+  it, while a running container is attached; a created or exited container keeps no network, as on Docker. The Docker
+  backend inspects the name and deletes the id it found, so an id or a prefix of one removes nothing; Docker's 403 and
+  409 for active endpoints are `InUse`. `FakeRuntime` implements it, with `Method::RemoveNetwork` and
+  `Call::RemoveNetwork`. A host's own runtime adds it; no default, as one that removes nothing would leave a network
+  behind for each container of a job that has one. Covered by the fake's `remove_network_…` tests and the step
+  `remove_network_keeps_one_in_use_and_never_takes_an_id_prefix` of `ContainerDockerTest`.
+- `cicada-containers`: Docker's answer to `ensure_network` when its address pools are used up (400 `all predefined
+  address pools have been fully subnetted` on Docker 25 and later, checked on Docker 29; 404 `could not find an
+  available, non-overlapping IPv4 address pool` before) is `Conflict`, so a container job ends at once instead of
+  retrying. Covered by `used_up_address_pools_are_a_conflict`.
+- **BREAKING** `cicada-agents`: an agent container joins its run's own network, `<container name>-net`, `internal` and
+  `isolated`, with the alias `agent` and the label `cicada.agent-run` (`RUN_LABEL`) set to the run's address, instead
+  of having no network; the network is removed with the container, at the run's end and on cancel. `ContainerRequest`
+  gains `network: Option<RunNetwork>` (`name`, `run`), written only when set: a container request saved before 0.37.0
+  has none and keeps no network, and no network is ensured or removed for it. `AGENTS_VERSION` is 3, so both agent
+  types' versions rise. A network left behind is the operator's to prune: `docker network prune --filter
+  label=cicada.agent-run`. Covered in `tests/run.rs` by `the_container_is_a_hardened_child_with_the_runs_inputs`,
+  `the_runs_network_is_internal_isolated_labelled_and_ensured_before_the_create` and
+  `a_request_saved_without_a_network_keeps_none`, and by the step `a_run_has_no_way_out_and_its_network_goes_with_it`
+  of `AgentRunDockerTest`, whose TCP connect to a public address fails.
+- **BREAKING** `cicada-agents`: a run refuses a `claudeCode` spec whose policy answered no LLM section, with the rule
+  `llm.missing`, and one whose section fails `ResolvedLlm::check`, with `llm.invalid` and the cause; it drops a
+  `command` spec's section unchecked. It decides this in its saved `check` step, whatever the policy, so a host's own
+  policy sets `Resolved.llm` for a `claudeCode` spec with `ResolvedLlm::new`; it could not reach the LLM before either,
+  with no network. A run checked before 0.37.0 keeps its saved check: no section, and its run file names the spec's
+  model. The run file of a run with a section names the section's `model`. The container's contract changes with
+  `Resolved`; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `a_claude_code_spec_without_an_llm_section_is_refused`, `a_host_policys_bad_llm_section_is_refused_with_the_cause`,
+  `a_command_spec_gets_no_llm_section`, `a_spec_without_a_model_runs_the_default_model` and
+  `a_run_checked_before_the_upgrade_keeps_its_check`.
+- **BREAKING** `cicada-agents`: `HarnessSpec::ClaudeCode` gains `budget: Option<u64>`, so host code that builds the
+  variant field by field adds it, and `ResolvedLlm::new(config, model, budget)` takes the spec's budget in
+  micro-dollars, or `None` for the section's `default`, under the catalog's rule (`llm.budget`). The run's and the
+  agent container's contracts change; their snapshots are recorded again at the same version.
+- `cicada-agents`: every agent run writes its record `/cicada/run.json` under its outputs key in its `check` step
+  (ADR 0104), so a host that lists a run's files sees it, and a run whose output store fails that write ends
+  `notStarted` (`outputsUnavailable`) where it ran before. Covered by
+  `a_store_that_cannot_answer_ends_the_run_not_started` in `tests/run.rs`.
+
+### Added
+
+- `cicada-sandbox`: `cicada-sandbox door --listen` takes a host name with its port as well as an address. The door
+  resolves it once at start and binds every address it gives, so a name with an IPv4 and an IPv6 address answers on
+  both; a name that does not resolve, or an address the host does not have, exits 2 with the cause before the door is
+  ready. `door::serve_all` serves on several listeners at once; `door::serve` stays, on one. Covered by
+  `a_name_binds_every_address_it_gives` and `a_name_it_cannot_use_exits_2` in `crates/cicada-sandbox/tests/door.rs`.
+- `images/agent/Dockerfile`: the target `door` (ADR 0097, part 7), Alpine pinned by digest with CA certificates for the
+  upstream and the `/bin/sh`, `dd` and `chmod` secret files need, the static `cicada-sandbox`, user 10001 and an `/out`
+  it owns; its entry point is `cicada-sandbox door --in /in --out /out --listen door:8080`, so the door answers only on
+  the network where the name `door` is its alias. No run starts it yet.
+- `cicada-containers`: `ContainerJob::networks(&request) -> Vec<NetworkSpec>`, none by default: the networks the
+  container actor owns for a container. It ensures each in its create step, after the spec and inputs are built and
+  before the create, again when the step runs again; an `Unsupported`, `InvalidSpec` or `Conflict` ends the container
+  `failed` as `notStarted` at once with the runtime's message, and any other error counts and backs off. After `Remove`
+  removed the container it removes each: `InUse` and `Absent` are no errors, so the last container of a shared network
+  removes it. The container's removal keeps trying as before; once it is gone a network's removal counts its errors
+  from 0 and, at `max_errors`, logs a warning naming the network and ends `Removed`. The actor's messages and state do
+  not change, so `CONTAINER_VERSION` stays 0; a host that gives networks raises its own `VERSION` with its request.
+  Covered by the network tests of `tests/actor.rs` and `a_network_removal_that_keeps_failing_logs_one_warning_naming_it`
+  of `tests/warnings.rs`.
+- `e2e`: the suite's teardown and the agent class's hooks remove the networks named `cicada-rs-e2e-agent-*` too
+  (`remove_agent_leftovers`, `agent_networks`).
+- `cicada-agents`: `CatalogConfig.llm`, an `LlmConfig`: the door's `image`, the `upstream`, the `keySecret` (the name
+  of the secret with the real key), the `egressNetwork`, the `models` with their `ModelPrices` by full model ID, the
+  `defaultModel`, the `betas`, the `budget` (`LlmBudget`, its `default`) and the `doorLimits` (`DoorLimits`, 500
+  thousandths of a core and 256 MiB by default, at least 100 and 64 MiB). Amounts are USD numbers of at most 6 decimal
+  places, kept as whole micro-dollars. `Catalog::new` checks it by the door's own check of the `door.json` it gives,
+  the upstream's URL rule, the image as the agents', the secret-name and Docker network-name rules and the limits'
+  floors, so a catalog that loads gives doors that start; the egress network's existence is not checked. The catalog
+  answers a `claudeCode` spec with `Resolved.llm`, a `ResolvedLlm` with every model's prices and `model`, the spec's or
+  the `defaultModel`, and refuses a model it does not price with `llm.model`; a `command` spec gets none. Covered by
+  `tests/llm.rs`, with a proptest that every amount of 6 places up to $1,000 survives `Resolved`'s JSON exactly.
+- `cicada-agents`: `SecretStore`, whose synchronous `get(name)` answers a `Secret` (printed as `Secret(..)`), none, or
+  a `SecretError`; `FolderSecrets` reads `<folder>/<name>`, for Docker's and Kubernetes' secret folders, with a name of
+  `A-Za-z0-9._-` that is not `.` or `..`. Nothing reads it yet: the door's container will. Covered by
+  `tests/secret.rs`.
+- `cicada-sandbox`: `door::decimal`, `door::upstream_base`, `door::PRICE_PLACES` and `door::BUDGET_PLACES` are public
+  and outside the feature `door`, with the `url` crate for the URL, so the node checks its catalog by the door's rules.
+  `decimal` refuses a value that is NaN or infinite ("is not a number") or negative ("is negative") by name, and the
+  door's check of its prices gives the same messages.
+
+- `cicada-agents`: the door's container (ADR 0097, part 7), `DoorContainer`, a container job whose request,
+  `DoorRequest`, holds the run's network, the run token, the run's `ResolvedLlm` and its time limit, never the key. Its
+  type is the new `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door`, joined at compile time (a compile
+  error past 128 bytes: then set it), at the version `R::VERSION` plus `AGENTS_VERSION`. `AgentRuns::door()` gives its
+  actor type with the settings of the runs' containers, the prefix followed by `door-` (`agent-door-<id>`, keyed by the
+  run's container id), so an `OrphanWatch` or a `LogArchiver` of the agents' prefix never takes a door, and a stop
+  grace of at least 10 seconds; it has no output store. The container runs the section's image as user 10001, on the
+  run's network as `door` and on the egress network, both attached at its create, with the section's door limits,
+  hardened as the agent's, its timeout the run's time limit plus `END_ROOM`; its inputs are `/in/door.json` (`keyFile`
+  `key`) and `/in/key` as secret files on a tmpfs `/in` owned by 10001, the key read from the secret store at each
+  create, so it is in no state, journal or log. A missing egress network fails its create like any runtime error the
+  runtime does not class, retried until the door ends `failed`. Covered in `tests/run.rs` by
+  `a_claude_code_run_starts_its_door_before_its_agent`, `the_door_type_defaults_to_the_runs_type_with_door`,
+  `an_orphan_watch_of_the_agents_does_not_report_a_door` and the contract snapshot `test.agent-run.door.json`.
+- `cicada-agents`: a `claudeCode` run with an LLM section has a door. `AgentRuns::with_secrets(store)` gives the runs
+  their `SecretStore`. Right after its check, the run's new step `secret` reads the section's `keySecret` once without
+  keeping it and saves a random run token, so every turn and the door's request have the same one; no store, no such
+  secret, or the store's error ends the run `notStarted` with the new `EndReason::Door` and a message naming the secret
+  and the error, before any pool is asked and with no container. After the pools, `door` creates and starts the door
+  as the run's child, pinned to the place's node like the agent, without waiting for it to be up. After the agent's
+  end, on `noEnd` and on cancel, the run stops the door (`doorStop`), waits at most 2 minutes for its end (`doorEnd`;
+  past it the run goes on and logs one warning) and removes it after the agent (`doorRemove`); a cancel between `door`
+  and `start` stops and removes the door. A door that ended by itself (`exited`, `failed` or `timedOut`) makes a run
+  whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with the door's `code`,
+  `kind`, `message` and `logTail` and the agent's `outputs`, `usage`, `session`, `model`, `lastSeq` and `changes`; a
+  `noEnd` keeps its reason. A `command` run never has a door, whatever a host's policy answers, nor a run set up before
+  0.37.0 (its saved `setup` has no `door`) or one whose saved check has no section. The run's contract changes with
+  `EndReason`; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `the_door_is_stopped_after_the_agent_and_both_are_removed`, `a_missing_secret_ends_the_run_before_its_pools`,
+  `a_run_replayed_after_its_secret_step_keeps_its_token`,
+  `a_run_set_up_before_the_upgrade_or_checked_without_a_section_has_no_door`, `a_command_run_has_no_door`,
+  `a_cancel_before_the_agent_stops_and_removes_the_door`, `a_cancelled_run_stops_and_removes_its_door_too`,
+  `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_door_that_does_not_end_is_removed_and_the_run_answers`,
+  `a_door_that_ends_by_itself_fails_a_run_that_did_not_complete` and `a_run_failed_by_its_door_keeps_the_agents_changes`,
+  and the unit test `a_door_that_ended_by_itself_fails_a_run_that_did_not_complete` in `end.rs`.
+- `e2e`: the suite builds the `door` target as `cicada-rs-e2e-agent:door` and the test image `e2e/images/fake-claude`,
+  the `claude-code` image whose `claude` asks `door:8080/ready`, as `cicada-rs-e2e-agent:fake-claude`. The step
+  `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` makes the egress network with the
+  suite's label, runs a Claude Code run of the fake, finds the door on the run's network as `door` and on the egress
+  network, not answering on its address there, and the door's `204` in the run's outputs, and nothing of the run left.
+- `cicada-sandbox`: the run file's optional `door` (`RunFile.door`, a `DoorAccess` with `url` and `token`; `format`
+  stays 1). Its URL is `http://<host>:<port>` with no path (`DoorAccess::authority`), any other ends the run
+  `badInput`. With a door, after every `badInput` check and whatever the harness, the runner asks the door `GET /ready`
+  over plain HTTP/1.1 every 500 ms, each try at most 2 seconds with the host looked up again, until a `204`; past 5
+  minutes the run ends `runnerFailed` with "the door did not answer GET /ready within 5 minutes" on stderr and in
+  `end.json`, and a SIGTERM while it waits ends it `stopped`, the program never started. Claude Code then gets
+  `ANTHROPIC_BASE_URL` set to the door's URL and `ANTHROPIC_API_KEY` to the run token, over any of the image's or the
+  runner's, and no `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`; a `command` program gets none of it.
+  `RunContext` gains `env_remove` (a field and a builder method), the variables the harness takes out of the program's
+  environment. Covered by the unit tests of the wait in `ready.rs` and, in `tests/runner.rs`, by
+  `claude_code_starts_once_the_door_is_ready_with_the_door_as_its_only_key`,
+  `a_command_run_with_a_door_waits_and_gets_none_of_it`, `without_a_door_claude_code_keeps_the_runners_environment`,
+  `a_stop_while_waiting_for_the_door_ends_stopped` and `a_bad_door_url_is_bad_input`.
+- `cicada-agents`: a Claude Code run's agent reaches the LLM through its door. `ContainerRequest` gains `door_token:
+  Option<String>` (`doorToken`, written only when set), which the run's `start` step fills with the token its `secret`
+  step saved, so every replay sends the same; the agent's `/in/run.json` names the door `http://door:8080` with it. A
+  request saved without one, of a run without a door or saved before, writes no door, and its Claude Code starts as
+  before. The agent gets no part of the real key in its request, environment or files. The container's contract
+  changes; its snapshot is recorded again at the same version. Covered in `tests/run.rs` by
+  `the_agents_run_file_names_the_door_and_the_token_not_the_key`, `a_run_replayed_after_its_secret_step_keeps_its_token`
+  and `a_request_saved_without_a_door_token_writes_no_door`.
+- `e2e`: the fake `claude` image sets `ANTHROPIC_API_KEY=image-key`; the fake asks the door that `ANTHROPIC_BASE_URL`
+  names `GET /v1/models` with the key it got and with another. The step
+  `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds that key to be the run token,
+  the door's `404` to it (the token passed, the path is refused) and `401` to the other, and no part of the test's key
+  in the agent container's environment, Claude Code's or `/in/run.json`.
+- `cicada-sandbox`: the door's egress (ADR 0097, part 7). `DoorFile.egress` lists `EgressHost`s (`host`, `port` 443
+  by default, `private` false by default), not written when empty, so `door.json` stays format 1; `DoorFile::egress`
+  adds one. A host is a DNS name (letters, digits, `-` and `.`, at most 253 characters, a last label not all digits)
+  or `*.` and one, which matches every name below it but not itself; names are compared lowercase without a trailing
+  dot. `EgressHost::check`, outside the feature `door` for the node's catalog, refuses a bad name, port 0 and
+  `private` on a `*.` entry; the door exits 2 on such an entry. On its listener the door answers `CONNECT name:port`
+  with the run token as the password of `Proxy-Authorization: Basic` (any user) with `200` and relays the connection
+  both ways unread. It answers `407` with `Proxy-Authenticate: Basic realm="door"` without the header (not counted)
+  and with another token (`egressToken`); `403` for an IP address or a name and port no entry matches (`egressHost`),
+  for a name none of whose addresses is allowed (`egressPrivate`) and for a request in absolute form, plain HTTP
+  (`egressPlainHttp`); `503` past `door::TUNNELS`, 64 tunnels at once (`egressBusy`), or once it stops (`stopping`);
+  `502` for a name that does not resolve and `504` when none of the first 3 allowed addresses answers, each within 10
+  seconds, neither counted. A refusal's message says why, such as `the door refuses: <host>:<port> is not a host the
+  run may reach`; its rule is counted in `usage.json`. It resolves each name itself, as absolute (with a trailing
+  dot, so no search domain is tried), and connects only to the allowed addresses: global ones by IANA's
+  special-purpose registries, and with a matching entry's `private` also RFC 1918, `100.64.0.0/10` and `fc00::/7`;
+  IPv4 in IPv6 is checked as IPv4. Every request in absolute form is refused, the door's own endpoints included, so
+  a client reaches those directly, not through its proxy. `DoorUsage.egress`, an `EgressUsage` with `tunnels`
+  (opened) and `refusedHosts` (per refused name or IP address, at most `door::REFUSED_HOSTS`, 32, and no name that
+  fails the rule), is there once the config lists a host or a `CONNECT` came, and read as none when absent. Tunnels
+  are not priced; the door's stop waits up to its 5-second grace for them, then cuts them. Covered by the unit tests
+  of `door/egress.rs` and `door/proxy.rs`, by `tests/egress.rs`, on loopback through the door's hidden test seam
+  (`Door::with_seam`), and by `a_bad_config_exits_2_before_it_listens` in `tests/door.rs`.
+- `cicada-agents`: a run's budget. A `claudeCode` spec's `budget` is USD of at most 6 decimal places, read by the
+  door's own rule (7 places or a negative amount fail to parse). `LlmBudget` gains `max: Option<u64>`; `Catalog::new`
+  fails with the entry `llm.budget` when it is under `default`. The catalog gives the run the spec's budget, or
+  `default` without one, and refuses with the new rule `llm.budget` a budget of 0, over `max`, or over `default` when
+  there is no `max`: one cap for the catalog, not per author group as ADR 0097 first had it. Covered in `tests/llm.rs`
+  by `a_budget_within_the_maximum_is_the_runs`, `a_budget_of_0_or_above_the_maximum_is_refused`,
+  `a_budget_of_7_places_fails_to_parse`, `a_maximum_below_the_default_fails_the_catalog` and
+  `a_hosts_budget_through_resolved_llm_new_has_the_same_rule`.
+- `cicada-agents`: a run reads what its door counted. The door's container keeps its `/out` (at most 16 entries and
+  2 MiB) in `AgentRuns`' output store under its container's name, `AgentRuns::door()` now having the store. After
+  `doorEnd` the run's new step `doorRead` reads the door's `/out/usage.json`, at most 1 MiB, a store error tried three
+  times a second apart, into `RunEnd.llm`, a new `LlmUsage`: the `requests` per endpoint, the `refusals` per rule, each
+  model's tokens, server-tool requests and cost (`LlmModelUsage`), the total `costNanoUsd` and `budgetExceeded`; also
+  on `noEnd`. A missing, too large or bad file, or one whose `format` is not 1, leaves the end without `llm`, is saved
+  with its cause and logged once as a warning. `RunEnd.usage`, Claude Code's own report, stays. A run whose saved
+  `setup` has no `usage` (set up before this) reads none. Covered in `tests/run.rs` by
+  `the_ends_llm_is_what_the_door_counted`, `no_readable_usage_file_leaves_the_end_without_llm`,
+  `a_store_error_in_the_usage_read_is_retried` and `a_run_set_up_before_the_usage_does_not_read_it`, and the unit
+  tests of `usage.rs`.
+- `cicada-agents`: the outcome `RunOutcome::BudgetExceeded` (ADR 0097). When the door's usage says `budgetExceeded`, a
+  run that would end `failed` with the reason `programFailed`, or `invalidOutput`, ends `budgetExceeded` with no
+  `reason` and every other field of that end; every other end keeps its outcome and reason, its `llm` saying
+  `budgetExceeded`: `completed`, and `failed` for `container`, `door`, `noEnd` and the rest. Covered in `tests/run.rs` by
+  `a_spent_budget_ends_budget_exceeded`, `a_completed_run_past_its_budget_stays_completed` and
+  `another_failure_past_the_budget_keeps_its_reason`, and in `end.rs` by
+  `a_spent_budget_replaces_program_failed_and_invalid_output` and `a_spent_budget_keeps_every_other_end`.
+- `cicada-agents`: a run's egress profile and the trifecta rule (ADR 0097, parts 1 and 2). `RunSpec.egress` names a
+  profile of the catalog, refused by the spec's own check with the new rule `egress.name` after `checkout.mount`.
+  `CatalogConfig.egress` holds the profiles by name, each an `EgressProfile` with its `hosts`, `EgressEntry`s (`host`,
+  a DNS name or `*.` and one, `port`, 443 by default, and `private`), and its `marks`. `Catalog::new` fails with the
+  entry `egress.<name>` for a profile without hosts, with a host the door's `EgressHost::check` refuses, or, with an
+  LLM section, with the upstream's host on any port. The catalog refuses an unknown profile with `egress.unknown`
+  after `mount.unknown`, and as its last rule refuses with `trifecta`, naming the parts, a spec whose mounts and
+  profile bring all three of the new `Mark`s, `private`, `untrusted` and `exit`. `MountConfig.marks`
+  defaults to `[private]`; a profile without `marks` counts as `untrusted` and `exit`, and `private` too when an entry
+  allows private addresses; a profile always counts as `exit`. `Resolved` gains `egress`, a `ResolvedEgress` with the
+  profile's name and hosts, and `marks`, a `Marks` that lists the parts behind each mark, whose public `check` is the
+  rule. Covered by `tests/egress.rs` and `an_egress_profile_round_trips_and_a_bad_name_is_refused` in
+  `tests/spec.rs`.
+- `e2e`: the step `a_claude_code_runs_door_answers_on_its_run_network_only` of `AgentRunDockerTest` finds the run's
+  `llm` read through the real `FolderOutputStore`: the fake `claude`'s refused path and wrong token, one each, nothing
+  sent upstream, and the door's `usage.json` kept under its name.
+- `cicada-agents`: a Claude Code run uses its egress profile (ADR 0097, part 7). `DoorRequest.egress`, the profile's
+  `EgressEntry`s from the saved check, not written when empty, so a replay gives the door the same hosts, goes into
+  `/in/door.json`'s `egress`. The spec's own check refuses a `command` spec with a profile with the new rule
+  `egress.harness`, after `egress.name`: only a Claude Code run has a door. The run's check refuses, with the new rule
+  `egress.invalid` and the cause, a `claudeCode` spec whose resolved profile has a host the door's `EgressHost::check`
+  refuses or the LLM upstream's host on any port, as a host's own policy may answer one the catalog would not load.
+  `RunEnd.egress`, a `RunEgress` with `tunnels` and `refusedHosts`, is what the door's proxy did, read with the usage
+  by `doorRead`, whose saved result keeps it (none when an older step saved none, or the door wrote no `egress`); the
+  refusals by rule, `egressHost` and `egressPrivate` among them, stay in `llm.refusals`. Covered in `tests/run.rs` by
+  `the_door_gets_the_profiles_hosts`, `a_run_replayed_after_its_check_gives_the_door_the_saved_hosts`,
+  `a_host_policys_bad_profile_is_refused_with_the_cause` and `the_ends_egress_is_what_the_doors_proxy_did`, by
+  `a_command_spec_with_a_profile_is_refused` in `tests/spec.rs`, and by `a_read_without_egress_has_none` in `usage.rs`.
+- `cicada-sandbox`: with a door, whatever the harness, the runner sets the program's `HTTPS_PROXY`, `https_proxy`,
+  `HTTP_PROXY` and `http_proxy` to `http://run:<token>@<door host>:<port>`, over an image's own, and sets `NO_PROXY`
+  and `no_proxy` both to one list: the image's entries of the two, merged without duplicates or empty entries, then
+  `localhost`, `127.0.0.1` and `::1` when missing, then the door's host, so the agent's own local servers stay direct
+  and the calls to the door itself never go through a proxy, which the door refuses; without a door it sets none.
+  Claude Code's `settings.json` sets `skipWebFetchPreflight` in every run, as WebFetch would ask `api.anthropic.com`,
+  which no profile may list, and refuse every page without an answer. The pinned Claude Code 2.1.346 was recorded
+  honouring both (`openspec/changes/sandbox-egress-run/recording.md`). Covered by
+  `a_run_with_a_door_points_the_program_at_its_proxy`, `both_no_proxy_names_get_the_images_lists_merged` and
+  `a_run_without_a_door_sets_no_proxy_variable` in `tests/runner.rs`.
+- `e2e`: the step `a_runs_egress_passes_a_listed_host_only` of `AgentRunDockerTest` serves HTTP on the egress network
+  under two names, which the test profile lists with and without `private`; the fake `claude`, whose image gains curl,
+  asks for both and an unlisted name through the proxy the runner gives it: the first passes, the second is refused
+  `egressPrivate`, the third `egressHost`, and the run's end counts one tunnel and the two names. When a check of the
+  door's usage fails, the class's message gives the door actor's phase, errors, end and pending end. The fake
+  `claude` image's build installs curl from Debian's apt mirror, so it needs network access.
+- `cicada-agents`: a Claude Code run's server tools (ADR 0097, parts 2 and 7). `LlmConfig.server_tools` holds the
+  API's server tools by the type prefix the door lets through, such as `web_search` for Claude Code's WebSearch, each
+  a `ServerToolConfig` with its `marks`, `[untrusted, exit]` by default and always counted as `exit`
+  (`counted_marks`). `Catalog::new` fails with the entry `llm.serverTools.<key>` for a key that is not lowercase
+  letters, digits and `_`, or that is the start of another (`web` beside `web_search`), which the door would let
+  through under the shorter one's marks. `HarnessSpec::ClaudeCode` gains `server_tools` (`serverTools`, not written
+  when empty), names of the catalog's server tools; the catalog refuses an unknown one with the new rule
+  `llm.serverTool` after `llm.model`, uses a name given twice once, and adds each one's marks as `serverTool <name>`.
+  `trifecta` moves to the catalog's last rule, after `llm.budget`, so every part is looked up before the marks are
+  judged. `ResolvedLlm.server_tools` (not written when empty, so a run saved before has none) goes into
+  `/in/door.json`'s `serverTools`; `ResolvedLlm::new` sets none, and `ResolvedLlm::server_tools(config, names)` sets
+  them for a host's own policy, refusing a name the section does not hold. `ResolvedLlm::check`, and so the run's
+  check (`llm.invalid`), refuses a server tool that is not lowercase letters, digits and `_`. A server tool has no cap
+  of its own: the door counts each request at the model's `serverToolRequest` price against the budget. The run's,
+  the agent container's and the door's contracts change; their snapshots are recorded again at the same version.
+  Covered by `tests/server_tools.rs`, `the_door_gets_the_runs_server_tools` and
+  `a_host_policys_bad_server_tool_is_refused_with_the_cause` in `tests/run.rs`, and the rustdoc example of
+  `LlmConfig`.
+- `cicada-agents`: a run's tools from MCP servers (ADR 0097, parts 1, 2 and 7). `CatalogConfig.mcp` (not written
+  when empty) holds the MCP servers by name, 1 to 32 lowercase letters, digits and `-`, not `app`, which is kept for
+  the app's own tools; no `_`, so the first `__` of the door's `<server>__<tool>` ends the server. Each is an
+  `McpServerConfig` with its `url`, kept as written and checked by the door's `upstream_base` (`https`, or `http` to a
+  loopback address), an optional `secret`, the name of the secret whose value the door will send as `Authorization:
+  Bearer`, and its `tools`, at least one, by the name the server lists, 1 to 64 letters, digits, `_` and `-`, and no
+  longer than Claude Code's `mcp__door__<server>__<tool>` allows within the API's 64 characters. Each tool is an
+  `McpToolConfig` whose `marks` are required, as the catalog cannot see what a server's credential opens; none is
+  forced, and `[]` is allowed. `Catalog::new` fails with the entry `mcp.<server>` or `mcp.<server>.tools.<tool>`, and
+  a tool without marks fails to parse. `RunSpec.tools` (not written when empty) asks for tools as `<server>/<tool>`;
+  the spec's own check refuses a bad one with the new rule `tool.name` and a `command` spec's with `tool.harness`,
+  after `egress.harness`, as only a Claude Code run has a door. The catalog refuses a server or tool it does not list
+  with `tool.unknown`, after `egress.unknown`, uses a tool given twice once, and adds each one's marks as
+  `tool <server>/<tool>`. `Resolved.tools` (not written when empty, so a run saved before has none) holds a
+  `ResolvedServer` (`name`, `url`, `secret`, `tools`) per server, in the catalog's order; `Resolved::new` sets none.
+  The run's check refuses a server that the catalog's rules refuse, `app` included, with `tool.invalid` and the
+  cause, whatever the harness. The run's and the agent container's contracts change; their snapshots are recorded
+  again at the same version. Covered by `tests/mcp.rs`, `a_host_policys_bad_server_is_refused_with_the_cause` in
+  `tests/run.rs`, and the rustdoc example of `McpServerConfig`.
+- `cicada-agents`: the app's own tools (ADR 0097, parts 7 and 9). A host implements `ToolProvider` (`tools()`, a list of
+  `ToolDef`, each with its name, 1 to 64 of `A-Z a-z 0-9 _ -` checked by `ToolDef::new`, its description and its input
+  schema; and `call(ToolCall)`, with the run's address, the tool and its input, answering a value or a `ToolError`), and
+  merges `AgentRuns::tools_router(provider, secret)`: `POST /agent-runs/<type>/<key>/mcp`, which serves the provider's
+  tools to the run's door as MCP over streamable HTTP (`2025-06-18` and `2025-03-26`), JSON only and without a session.
+  `tools/list` gives all of the provider's tools; `tools/call` calls one with the run from the path, the key decoded
+  once, and answers its value as a text content, an object also as `structuredContent`, and its error with `isError:
+  true`; an unknown tool is JSON-RPC `-32602`, another method `-32601`, `GET` `405` and a body over 4 MiB `413`; a
+  request whose `MCP-Protocol-Version` it does not speak is answered by its method, as if absent. The route reads the
+  secret from the store of `with_secrets` at each request, trimmed at both ends, and takes it as `Authorization:
+  Bearer`, compared in constant time, else `401`; a store that fails, has no such secret or holds one under 32
+  characters gives `503`, logged without the value at most once a minute, and without `with_secrets` every request is
+  `503`, logged when the router is built; a secret's name that `FolderSecrets` would refuse is logged when the router is
+  built too, and with `FolderSecrets` the store's own read then refuses it, so each request gets `503`. A key the run
+  type refuses is `404`, saying so. A call may arrive twice, so a tool is kept safe to repeat. Covered by
+  `tests/app_tools.rs` and the rustdoc examples of `ToolProvider` and `tools_router`.
+- `cicada-sandbox`: the door's MCP endpoint (ADR 0097, part 7). `DoorFile.mcp` lists `McpServer`s (`name`, `url`,
+  `credential_file` as `credentialFile`, optional, and `tools`), not written when empty, so `door.json` stays format 1;
+  `DoorFile::mcp` adds one, `McpServer::new`, `credential_file` and `tool` build one. The door exits 2 for a name that
+  is not 1 to 32 lowercase letters, digits and `-`, a name given twice, a URL that breaks `upstream_base`'s rule (used
+  as written), a credential file that is not below the input folder or cannot be read, no tools, a tool that is not 1 to
+  64 of `A-Z a-z 0-9 _ -`, or a tool given twice; `McpServer::check` holds the rule outside the feature `door`. On its
+  listener `POST /mcp` speaks MCP's streamable HTTP transport, `2025-06-18` and `2025-03-26`, answering JSON only, with
+  no session of its own: `initialize`, `ping`, `tools/list` and `tools/call`; a notification is `202`; another method
+  JSON-RPC `-32601`, `GET` and other HTTP methods `405`, none of them counted; a request whose `MCP-Protocol-Version` it
+  does not speak is answered by its method, as if absent, so the pinned Claude Code's first request, `server/discover`
+  asking `2025-11-25`, is `-32601` and it goes on to `initialize`. The run token goes as `Authorization: Bearer` only:
+  without it or with another `401` (`mcpToken`). A body over 4 MiB is `413` and one that is not one JSON-RPC message
+  `400` (`body`). `tools/list` holds only the run's tools, each named `<server>__<tool>` with the server's own
+  definition; the servers whose tools the door does not hold yet are asked all at once within 30 seconds, at most 10
+  pages each, and each list it got is kept for the run; a server that fails is left out, logged, and asked again at the
+  next list, and a tool a server does not offer is left out and logged. A `tools/call` of a name outside the run's tools
+  is JSON-RPC `-32602` (`mcpTool`); else it goes to its server under the server's own name with the arguments as they
+  came and the credential, its trailing whitespace trimmed, as `Authorization: Bearer` (none without a credential file),
+  and the server's result or JSON-RPC error comes back as it came. Each server has one MCP session for the run, opened
+  on first use; when it answers `404` to the session, the door opens a new one and sends the request again, once. A
+  server's answer may be JSON or an SSE stream, read to the response; its notifications are dropped. At most
+  `door::MCP_PLACES`, 8, calls run at once, more wait; after the stop none starts (`503`, `stopping`) and one under way
+  gets the 5-second grace, after which it is counted among its tool's errors. A server the door cannot reach, a redirect
+  (never followed), an answer over 4 MiB or a call over 120 seconds is a tool error naming the cause (`isError: true`);
+  neither a tool error nor the log holds the server's URL, whose path may hold a key, and a server's own error is cut in
+  the log. `DoorUsage.mcp`, per `<server>/<tool>`, an `McpToolUsage` with `calls` and `errors` (the door's own tool
+  errors), is there once the config lists a server, and read as none when absent. The `404` of another path names `/mcp`
+  too. Covered by the unit tests of `door/mcp.rs`, by `tests/mcp.rs` (17 tests, on loopback before fake MCP servers; the
+  time limits shortened in real time through the door's hidden `Door::with_mcp_times`), and by
+  `a_bad_config_exits_2_before_it_listens` and `an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log` in
+  `tests/door.rs`.
+- `cicada-containers`: `Inputs::stored`, a list of `StoredCopy` (`outputs`, `path`, `to`, `bytes`): files of the
+  actor's output store copied into the container. The create step reads each with `read_file` after the spec and the
+  inputs are built and before anything is pulled, ensured or created, and writes it with the other files, mode
+  `0o644` whatever its stored mode. A file the store no longer holds, one of another size than `bytes`, a read the
+  store refuses (`Invalid`) and an actor without a store end the container `failed` as `notStarted`, naming the file
+  (and both sizes) and making nothing; any other store error counts as a runtime error and backs off. The actor's
+  messages and state do not change, so `CONTAINER_VERSION` stays. Covered by the `stored` tests of
+  `tests/outputs.rs` and `a_stored_files_target_follows_the_files_rules`.
+- `cicada-agents`: stored inputs (ADR 0104). `RunSpec.stored_inputs` (`storedInputs`, not written when empty) maps a
+  name in `/in` to a `StoredInput` (`outputs`, an earlier run's `RunEnd.outputs`; `path`, a file under its `/out`).
+  The spec's own check refuses more than 16 (`input.count`), a bad or reserved name (`input.name`,
+  `input.reserved`), a name also in `inputs` (`input.name`), an `outputs` that is not a container name
+  (`input.outputs`) and a path that is not 1 to 8 names joined by `/` (`input.path`). `Limits.input_bytes`
+  (`inputBytes`) and `PartialLimits.input_bytes` cap the stored inputs' bytes: 16 MiB in the catalog's default and
+  maximum when the config leaves it out, and from `Limits::new`; 0 allowed, which refuses any; over the author's
+  maximum `limits.input`. Each run writes its record `/cicada/run.json`, `{"format": 1, "marks": …}`, under its
+  outputs key in its `check` step once the check resolves; the check lists each named key once before the policy, and
+  refuses a key without the runs' prefix or without a record of at most 64 KiB, read capped, that parses with
+  `format` 1 (`input.outputs`), and a file the listing does not have (`input.missing`); after the policy, stored
+  inputs over the run's `inputBytes` (`input.size`). Each stored input adds the part `input <name>` to the
+  `private` and `untrusted` marks its producer's record holds, never to `exit`, and the run checks the trifecta rule
+  again. The copies are saved with the check and given to the container as `ContainerRequest.stored` (not written
+  when empty). A store error while listing, reading a record or writing the run's own ends the run `notStarted` with
+  the new reason `EndReason::OutputsUnavailable` (`outputsUnavailable`), without a retry. A run whose check was saved
+  before keeps it and writes no record, so its outputs cannot be named. The run's and the agent container's
+  contracts change; their snapshots are recorded again at the same version. Covered in `tests/spec.rs`,
+  `tests/catalog.rs` and `tests/run.rs` (`one_run_feeds_the_next` to `no_way_out_passes_along`), and by the step
+  `one_run_feeds_the_next` of `AgentRunDockerTest`.
+- `cicada-agents`: a run uses its tools (ADR 0097, part 7). `DoorRequest.mcp` (not written when empty, so a request
+  saved before has none) holds the run's `ResolvedServer`s from its saved check; the door's `door.json` lists each with
+  its tools and, for one with a secret, `credentialFile` `mcp-<server>.key`, and the door gets `/in/mcp-<server>.key`,
+  the secret's value trimmed of whitespace at both ends, as a secret file beside the key. The `secret` step reads the
+  key and each server's secret once, without keeping them; a store without one, or that fails, or a secret that is empty
+  once trimmed, ends the run `notStarted` (`door`) naming the secret, and so do the door's files over the 1 MiB of its
+  `/in` together, each counted in whole 4 KiB pages of that tmpfs, naming their size, before any pool is asked. The
+  run's check also refuses a server given twice and a tool given twice in one server (`tool.invalid`), which the door
+  would refuse. `RunEnd.mcp`, a `RunMcp` whose `tools` map each `<server>/<tool>` to `ToolCalls` (`calls`, `errors`),
+  comes from the door's `usage.json` (not written when none); a `doorRead` saved before reads as none. The run's and the
+  door's contracts change; their snapshots are recorded again at the same version. Covered by
+  `the_door_gets_the_servers_and_their_credentials`, `a_missing_credential_ends_the_run_before_its_pools`,
+  `door_inputs_over_their_bound_end_the_run_before_its_pools`,
+  `door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pools`,
+  `an_empty_secret_ends_the_run_before_its_pools`, `a_replayed_run_gives_its_door_the_saved_servers`,
+  `a_host_policys_bad_server_is_refused_with_the_cause` and `the_ends_mcp_is_what_the_door_called` in `tests/run.rs`,
+  and `a_doors_mcp_calls_are_read_per_tool` in `usage.rs`.
+- `cicada-sandbox`: with a door, the runner adds the server `door` to Claude Code's MCP config beside `cicada`:
+  `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`; without a door only
+  `cicada`. Claude Code names the door's tools `mcp__door__<server>__<tool>`. The pinned Claude Code was recorded
+  against a listener standing for the door (the `recording.md` of the change `sandbox-mcp-run`): it reaches
+  `/mcp` straight with the token, takes the door's `2025-06-18` and its `405` to `GET`, and waits for the tool list
+  before its first turn. Covered by `claude_codes_mcp_config_holds_the_door_with_a_door` in `tests/runner.rs`.
+- `e2e`: the step `a_runs_tools_go_through_its_doors_mcp` of `AgentRunDockerTest`: a catalog server at a `.invalid`
+  host with a secret and one tool; the door gets the trimmed secret as `/in/mcp-remote.key`, and the fake `claude`,
+  which now asks the door's `/mcp` from its MCP config when its prompt says `mcp` (`e2e/images/fake-claude/mcp.mjs`),
+  sees no tool listed, a tool error for the listed tool and `-32602` for another; the end counts the call, its error
+  and the refusal.
+- `cicada-agents`: the app's tools in the catalog and the run (ADR 0097, parts 7 and 9). `CatalogConfig.app`, an
+  `AppToolsConfig` (`url`, `secret`, `tools`), not written when none: `url` is `http` or `https` to any host, the app's
+  own node on the host's network, with no user, query or fragment; `secret` is required, a secret's name, and the same
+  the host gives `tools_router`; `tools` holds at least one tool with its marks, by the rules of an MCP server's
+  (Claude Code names them `mcp__door__app__<tool>`). `Catalog::new` refuses a bad one (`app`, `app.tools.<tool>`); one
+  without a secret or tools fails to parse. A spec's `app/<tool>` resolves from the section into `Resolved.app`, a
+  `ResolvedServer` named `app` with the section's URL and secret and the tools asked, apart from `Resolved.tools`; a
+  tool the section does not list, or a catalog without one, is `tool.unknown`; each tool's marks count as
+  `tool app/<tool>`. The run's check refuses app tools that break the section's rules, a missing secret and a URL with
+  a query included, with `tool.invalid`, whatever the harness. The run gives its door the server `app` last in
+  `DoorRequest.mcp`, at `<url>/agent-runs/<type>/<key>/mcp`, the URL's trailing `/` dropped and the key
+  percent-encoded, with the app's secret as `mcp-app.key`. The run's, the agent container's and the door's contracts
+  change; their snapshots are recorded again at the same version. Covered by the app tests of `tests/mcp.rs`, and by
+  `a_host_policys_bad_app_section_is_refused_with_the_cause` and `the_door_gets_the_apps_server_at_the_runs_route` in
+  `tests/run.rs`, and the rustdoc example of `AppToolsConfig`.
+- `cicada-sandbox`: the door takes plain HTTP to any host for the MCP server named `app`, the app's own node; every
+  other server keeps `upstream_base`'s rule. Covered by `only_the_app_may_be_plain_http_to_any_host` in
+  `door/mcp.rs`.
+- `e2e`: the step `the_apps_tools_go_through_its_doors_mcp` of `AgentRunDockerTest`: the test process serves
+  `tools_router` with a provider of `echo` and `other` on its loopback, which the door reaches at
+  `host.docker.internal` (Docker Desktop and OrbStack); the catalog's app section names `echo`, and the fake `claude`
+  sees only `app__echo`, gets its answer with the run's address, and `-32602` for `app__other`, which never reaches the
+  app; the end counts the call under `app/echo`.
+- `cicada-agents`: `ActorTools` (ADR 0097's `ActorTool`), the ready-made `ToolProvider` whose tools are answered by
+  actors. `ActorTools::new(system).tool(def, limit, closure)` adds a tool: the closure gets the `ToolCall` and a
+  `ReplyRoute<ToolReply>`, and gives the target, any `ActorRef`, with its message, or a `ToolError` the agent gets as
+  it is; `.tool` refuses a limit under 1 second or over 110 seconds, below the door's 120 per call, and a name added
+  twice. Per call it creates an inbox of the new ready-made type `cicada.tool-inbox` (`ToolInbox`, `ToolInboxActor`,
+  `ToolInboxMsg`, `ToolInboxState`; hosted with `.host(ActorTools::inbox())`) at a random key, sends it `expire`
+  delayed by the limit and ten minutes, sends the target its message, and reads the inbox every 200 ms: a
+  `ToolReply::Result` (`{"type": "result", "value": …}`) is the tool's value, a `ToolReply::Error`
+  (`{"type": "error", "message": "…"}`) a tool error with its text, and no reply within the limit the tool error "no
+  answer came within 30 seconds". The inbox keeps the first reply, ignores later ones and stops itself at `expire`; a
+  reply after that fails the replying turn, so a target that may reply late replies from a turn of its own. An inbox
+  whose `expire` cannot be sent is deleted. A failing create or send is a tool error naming the step; the cause is
+  logged, never answered. The inbox's contract is `docs/reference/contracts/cicada.tool-inbox.json`, checked for drift
+  by `the_inbox_contract_matches_its_reference`. Covered by `tests/actor_tools.rs` and the rustdoc example of
+  `ActorTools`.
+- `e2e`: the step `the_apps_tools_go_through_its_doors_mcp` serves an `ActorTools` whose `echo`, `lookup` and `other`
+  go to a desk actor: `echo`'s answer is unchanged, and `lookup`'s error reply reaches the agent as a tool error
+  (`no such order`); the end counts both calls under `app/echo` and `app/lookup`.
+
+### Fixed
+
+- `cicada-containers`: `DockerRuntime::start_with_files` (and `start` of a container made with `secret_files`) read the
+  stdin attach to its end after writing the files, but Docker may hold a `StdinOnce` attach open until the container
+  stops. A start of a container that kept running then lasted as long as the container: on OrbStack 13 to 30% of such
+  starts. The container actor runs one turn at a time, so its `Stop`, `Remove` and deadline waited behind the start
+  until its 35-minute turn limit. The hang has been there since 0.28.1, for every host whose containers with secret
+  files run for more than a moment; in this release it was found through the agent run's new door, whose run lost the
+  door's usage when the door's start hung. The start now returns once it has written the files and closed its side of
+  stdin; files that did not arrive are still the wrapper's to report, with exit 1 before the command. Covered by the
+  step `long_running_containers_with_secret_files_start_within_10_seconds` of `ContainerDockerTest`, twenty starts of
+  containers that run for 5 minutes, each within 10 seconds.
+
 ## 0.36.3 — 2026-12-12
 
 A host reads an agent run's transcript from a `seq`: live on the run's node, from the stored log elsewhere, and whole

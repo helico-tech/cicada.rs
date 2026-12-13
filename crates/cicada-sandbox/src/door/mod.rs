@@ -17,8 +17,34 @@
 //! requests at once, a message request refused with 403 once the cost reaches the budget, and the usage written to
 //! `<out>/usage.json` ([`DoorUsage`], which says what is counted and how).
 //!
+//! On the same listener it serves an HTTP `CONNECT` proxy for the hosts [`DoorFile::egress`] lists, by name and port,
+//! without breaking TLS: the run token is the password of `Proxy-Authorization: Basic` (407 without it or with
+//! another). It refuses with 403, naming the rule, an IP address or a name and port no entry matches (`egressHost`),
+//! a name none of whose addresses is allowed (`egressPrivate`: only global addresses, and with the entry's `private`
+//! also RFC 1918, `100.64.0.0/10` and `fc00::/7`), and plain HTTP, a request in absolute form (`egressPlainHttp`);
+//! with 503 a tunnel past [`TUNNELS`] (`egressBusy`). It resolves each name itself and connects only to the addresses
+//! it checked; a name that does not resolve is 502, and none of its first 3 allowed addresses answering, each within 10
+//! seconds, 504. It counts the tunnels it opened and the names it refused in [`DoorUsage::egress`]; tunnels are not
+//! priced.
+//!
+//! It serves MCP over streamable HTTP at `/mcp` for the remote servers [`DoorFile::mcp`] lists ([`McpServer`]; the
+//! one named `app`, the app's own node, may be plain HTTP to any host), behind the run token as `Authorization:
+//! Bearer` only (401 without it, counted `mcpToken`): `initialize`, `ping`, `tools/list` with only the run's tools,
+//! each named `<server>__<tool>` with the server's own definition, and `tools/call`, sent to its server under the
+//! server's own name with the server's credential, which the agent never sees, and the server's result or error
+//! answered as it came. It answers JSON only: `GET` is 405, another method JSON-RPC `-32601`, a body over 4 MiB 413
+//! (`body`), and a tool outside the run's list JSON-RPC `-32602` (`mcpTool`). A request whose `MCP-Protocol-Version`
+//! it does not speak is answered by its method, as if the header were absent.
+//! It lists the servers whose tools it does not hold yet all at once, within 30 seconds, and keeps each list it got for
+//! the run; a server that fails is left out and asked again at the next list. It keeps one MCP session per server for
+//! the run, opened again once per request when the server answers `404` to it. At most [`MCP_PLACES`] calls run at
+//! once; a call whose server cannot be reached, redirects, answers more than 4 MiB or takes more than 120 seconds is
+//! answered as a tool error naming the cause (`isError`). It counts each tool's calls and errors in
+//! [`DoorUsage::mcp`].
+//!
 //! The server is behind the feature `door` ([`Door`], [`serve`]); `DoorFile` and `DoorUsage` are always built, for
-//! the node that writes the one and reads the other.
+//! the node that writes the one and reads the other, and so are the rules the node checks its catalog by:
+//! [`upstream_base`], [`decimal`], [`EgressHost::check`] and [`McpServer::check`].
 //!
 //! ```
 //! use cicada_sandbox::door::{DoorFile, Price};
@@ -39,22 +65,34 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
 
 #[cfg(feature = "door")]
 mod count;
+mod egress;
+mod mcp;
+#[cfg(feature = "door")]
+mod proxy;
 #[cfg(feature = "door")]
 mod rules;
 #[cfg(feature = "door")]
 mod server;
+#[cfg(feature = "door")]
+mod tools;
 mod usage;
 
+pub use egress::{EGRESS_PORT, EgressHost};
+pub use mcp::McpServer;
 #[cfg(feature = "door")]
-pub use server::{Door, ServeError, serve};
-pub use usage::{DoorUsage, ModelUsage, USAGE_FILE};
+pub use server::{Door, ServeError, serve, serve_all};
+pub use usage::{
+    BUDGET_PLACES, DoorUsage, EgressUsage, McpToolUsage, ModelUsage, PRICE_PLACES, REFUSED_HOSTS, USAGE_FILE, decimal,
+};
 
 /// The name of the door's config in its input folder.
 pub const DOOR_FILE: &str = "door.json";
@@ -65,13 +103,20 @@ pub const MAX_BODY: usize = 32 << 20;
 /// The most requests the door has under way at once, token counting included; more wait for a place.
 pub const PLACES: usize = 8;
 
+/// The most tunnels the door's `CONNECT` proxy has open at once; another `CONNECT` is answered 503.
+pub const TUNNELS: usize = 64;
+
+/// The most tool calls the door's MCP endpoint has under way at once; more wait for a place.
+pub const MCP_PLACES: usize = 8;
+
 /// The config of one run's door, as the node writes it to `/in/door.json`: the run token, the LLM upstream, the file
 /// of the real key, the budget, and what the run may use. Paths are those of the door's container.
 ///
 /// The door refuses another `format` and a field it does not know, and checks the rest when it starts: a token, a
 /// `budget` above 0 of at most 9 decimal places, at least one model, every price's rates finite, not negative and of
 /// at most 6 decimal places, with a `contextTokens` above 0, a `keyFile` relative to the input folder and below it,
-/// and no empty server-tool prefix or beta.
+/// no empty server-tool prefix or beta, egress hosts that pass [`EgressHost::check`], and MCP servers that pass
+/// [`McpServer::check`], each named once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
@@ -97,6 +142,14 @@ pub struct DoorFile {
     pub betas: Vec<String>,
     /// The price of each model the run may use; its keys are the models the door lets through.
     pub prices: BTreeMap<String, Price>,
+    /// The hosts besides the LLM the agent may reach through the door's `CONNECT` proxy; none by default, and not
+    /// written when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<EgressHost>,
+    /// The remote MCP servers whose tools the agent may call through the door's MCP endpoint; none by default, and
+    /// not written when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<McpServer>,
 }
 
 /// What a model costs, in USD per million tokens, per server-tool request, and how many tokens its context holds.
@@ -143,6 +196,8 @@ impl DoorFile {
             server_tools: Vec::new(),
             betas: Vec::new(),
             prices: BTreeMap::new(),
+            egress: Vec::new(),
+            mcp: Vec::new(),
         }
     }
 
@@ -161,6 +216,18 @@ impl DoorFile {
     /// Lets through the beta `name`.
     pub fn beta(mut self, name: impl Into<String>) -> Self {
         self.betas.push(name.into());
+        self
+    }
+
+    /// Lets the agent reach `host` through the door's `CONNECT` proxy.
+    pub fn egress(mut self, host: EgressHost) -> Self {
+        self.egress.push(host);
+        self
+    }
+
+    /// Lets the agent call the tools of `server` through the door's MCP endpoint.
+    pub fn mcp(mut self, server: McpServer) -> Self {
+        self.mcp.push(server);
         self
     }
 
@@ -183,8 +250,9 @@ impl DoorFile {
 
     /// Checks what the types do not: a token, a budget above 0 of at most 9 decimal places, at least one model, every
     /// price's rates finite, not negative and of at most 6 decimal places, with a `contextTokens` above 0, a `keyFile`
-    /// below the input folder, and no empty server-tool prefix or beta. The upstream's URL is checked by the door when
-    /// it starts.
+    /// below the input folder, no empty server-tool prefix or beta, every egress host by [`EgressHost::check`], and
+    /// every MCP server by [`McpServer::check`], no name given twice. The upstream's URL is checked by the door when it
+    /// starts.
     pub fn check(&self) -> Result<(), String> {
         if self.token.is_empty() {
             return Err("door.json has an empty token".to_owned());
@@ -192,9 +260,7 @@ impl DoorFile {
         if self.upstream.is_empty() {
             return Err("door.json has an empty upstream".to_owned());
         }
-        let below = !self.key_file.as_os_str().is_empty()
-            && self.key_file.components().all(|component| matches!(component, Component::Normal(_)));
-        if !below {
+        if !below_input(&self.key_file) {
             return Err(format!(
                 "door.json's keyFile {} is not a path below the input folder",
                 self.key_file.display()
@@ -217,9 +283,6 @@ impl DoorFile {
                 ("cacheRead", price.cache_read),
                 ("serverToolRequest", price.server_tool_request),
             ];
-            if let Some((name, rate)) = rates.iter().find(|(_, rate)| !rate.is_finite() || *rate < 0.0) {
-                return Err(format!("door.json's price of {model} has {name} {rate}, which is negative"));
-            }
             for (name, rate) in rates {
                 usage::decimal(rate, usage::PRICE_PLACES)
                     .map_err(|why| format!("door.json's price of {model} has {name} {rate}, which {why}"))?;
@@ -236,6 +299,13 @@ impl DoorFile {
         if let Some(beta) = self.betas.iter().find(|beta| beta.is_empty() || beta.contains([',', ' '])) {
             return Err(format!("door.json's betas holds {beta:?}, which is not one beta's name"));
         }
+        self.egress.iter().try_for_each(EgressHost::check)?;
+        for (at, server) in self.mcp.iter().enumerate() {
+            server.check()?;
+            if self.mcp[..at].iter().any(|other| other.name == server.name) {
+                return Err(format!("door.json names the mcp server {:?} twice", server.name));
+            }
+        }
         Ok(())
     }
 
@@ -243,4 +313,48 @@ impl DoorFile {
     pub fn key_path(&self, input: &Path) -> PathBuf {
         input.join(&self.key_file)
     }
+}
+
+/// The upstream's URL without a trailing `/`, as the door appends a request's path to it: `Err` with why, unless it is
+/// `https`, or `http` to a loopback address, with a host and no user, query or fragment. The door checks its
+/// [`DoorFile::upstream`] with it when it starts; the node checks its catalog's upstream with it when the catalog
+/// loads.
+///
+/// ```
+/// use cicada_sandbox::door::upstream_base;
+///
+/// assert_eq!(upstream_base("https://api.anthropic.com/").unwrap(), "https://api.anthropic.com");
+/// assert_eq!(upstream_base("http://127.0.0.1:8080/v0").unwrap(), "http://127.0.0.1:8080/v0");
+/// assert!(upstream_base("http://api.anthropic.com").is_err());
+/// assert!(upstream_base("https://user@api.anthropic.com").is_err());
+/// ```
+pub fn upstream_base(upstream: &str) -> Result<String, String> {
+    let url = url_rule("upstream", upstream, false)?;
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// `url` parsed, unless it breaks [`upstream_base`]'s rule, or with `any_http` the same rule with `http` to any host:
+/// `Err` with why, naming it as door.json's `what`.
+fn url_rule(what: &str, url: &str, any_http: bool) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|error| format!("door.json's {what} {url:?} is no URL: {error}"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = host == "localhost"
+        || host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback || any_http => {}
+        _ => return Err(format!("door.json's {what} {url:?} is not https, nor http to a loopback address")),
+    }
+    if host.is_empty() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("door.json's {what} {url:?} has no host, or has a user"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("door.json's {what} {url:?} has a query or a fragment"));
+    }
+    Ok(parsed)
+}
+
+/// Whether `path` is a path below the input folder: not empty, and only names, no root, `.` or `..`.
+fn below_input(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)))
 }

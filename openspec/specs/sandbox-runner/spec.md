@@ -219,3 +219,79 @@ The step SHALL end within 60 seconds, its git killed past them, and SHALL be fol
 
 - **WHEN** a tracked file matches `.gitignore` and the program leaves it alone
 - **THEN** the patch does not delete it
+
+### Requirement: Claude Code talks to the LLM through the door
+
+When the run file names a door, the runner SHALL wait for the door's `GET /ready` to answer `204` before it starts the
+program, whatever the harness, for at most 5 minutes, and SHALL start Claude Code with `ANTHROPIC_BASE_URL` at the
+door and `ANTHROPIC_API_KEY` set to the run token, and without `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`.
+
+#### Scenario: The door becomes ready
+
+- **WHEN** the run file names a door that answers `503`, then `204`
+- **THEN** the runner starts Claude Code after the `204`, with the door's URL and the token as its key, and no other
+  key
+
+#### Scenario: A door that never answers
+
+- **WHEN** the door does not answer `204` within the time-out
+- **THEN** the run ends `runnerFailed` with the cause on stderr, and the program never starts
+
+#### Scenario: A stop while waiting
+
+- **WHEN** the runner gets SIGTERM while it waits for the door
+- **THEN** the run ends `stopped`, and the program never starts
+
+#### Scenario: A command run with a door
+
+- **WHEN** a `command` run's file names a door
+- **THEN** the runner waits for the door, and starts the program without the door's URL or key in its environment
+
+#### Scenario: A bad door URL
+
+- **WHEN** the run file's door URL is `https` or has a path
+- **THEN** the run ends `badInput`
+
+#### Scenario: No door
+
+- **WHEN** the run file names no door
+- **THEN** the runner starts the program as before
+
+### Requirement: The runner points the agent at the door's proxy
+
+With a door, the runner SHALL set `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` to the door with the
+run token for the agent program, and SHALL set `NO_PROXY` and `no_proxy` both to one list: the entries of an image's
+own `NO_PROXY` and `no_proxy`, in that order, without duplicates or empty entries, then `localhost`, `127.0.0.1` and
+`::1` when missing, then the door's host; in every Claude Code run it SHALL turn off WebFetch's preflight.
+
+#### Scenario: A run with a door
+
+- **WHEN** the run file has a door
+- **THEN** the program sees the four proxy variables with the token, and `NO_PROXY` and `no_proxy` both the image's
+  entries of the two merged, then the loopback names, then the door's host
+
+#### Scenario: A run without a door
+
+- **WHEN** the run file has no door
+- **THEN** the program sees no proxy variable of the runner's
+
+#### Scenario: WebFetch's preflight
+
+- **WHEN** a Claude Code run starts, with a door or without
+- **THEN** its `settings.json` sets `skipWebFetchPreflight`
+
+### Requirement: The runner gives Claude Code the door's MCP server
+
+With a door, the runner SHALL add the MCP server `door` to Claude Code's config, at the door's `/mcp` with the run
+token as its bearer, beside `cicada`.
+
+#### Scenario: A run with a door
+
+- **WHEN** the run file has a door at `http://door:8080`
+- **THEN** Claude Code's MCP config holds `door` of type `http` at `http://door:8080/mcp` with
+  `Authorization: Bearer <token>`, and `cicada`
+
+#### Scenario: A run without a door
+
+- **WHEN** the run file has no door
+- **THEN** Claude Code's MCP config holds only `cicada`

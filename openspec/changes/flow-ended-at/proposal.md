@@ -18,7 +18,7 @@ as it is a behaviour of its own and breaks every flow type.
 
 ## Order
 
-After `agent-inputs`. Before `flow-runs-projection`.
+After `sandbox-actor-tool`. Before `flow-runs-projection`.
 
 ## Impact
 

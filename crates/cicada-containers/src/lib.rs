@@ -64,7 +64,7 @@ mod spec;
 pub use actor::{
     CONTAINER_VERSION, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerSettings, ContainerState, EndTarget, FailureKind, Goal, Inputs, InvalidContainer,
-    Outcome, Outputs, OutputsReport, PREFIX_LABEL, Phase,
+    Outcome, Outputs, OutputsReport, PREFIX_LABEL, Phase, StoredCopy,
 };
 pub use archive::{ArchiveSettings, InvalidArchive, LogArchiver};
 pub use copy::{CopyLimits, CopyOut, SkippedFile};
@@ -88,8 +88,8 @@ pub use outputs::{
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};
 pub use runtime::{
-    ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, OUT_OF_MEMORY, Resource, RuntimeInfo, Skipped,
-    Swept,
+    ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, NetworkRemoval, OUT_OF_MEMORY, Resource,
+    RuntimeInfo, Skipped, Swept,
 };
 pub use spec::{
     ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, PullPolicy,

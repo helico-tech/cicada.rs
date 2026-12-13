@@ -24,10 +24,11 @@ the real key from its key file, and SHALL never send the token upstream nor the 
 
 ### Requirement: The door lets through only what the run may use
 
-The door SHALL refuse, on both endpoints, a path other than messages and token counting, a model without a price, a
-top-level field, a message key, a beta, a content block type or a block key outside its lists, a tool of a server type its config does not allow,
-a server tool's blocks, an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and
-SHALL forward the body it checked.
+The door SHALL answer a path other than messages, token counting, `/ready` and its MCP endpoint `/mcp` with 404, and
+SHALL refuse, on the two LLM endpoints, a model without a price, a top-level field, a message key, a beta, a content
+block type or a block key outside its lists, a tool of a server type its config does not allow, a server tool's blocks,
+an MCP server, a `source` that is not inline and a `file_id` in a block or its `source`, and SHALL forward the body it
+checked.
 
 #### Scenario: A server tool
 
@@ -255,3 +256,150 @@ and SHALL start no request after SIGTERM.
 
 - **WHEN** `door.json` has no `budget`, or one of 0 or below
 - **THEN** the door exits 2 with the cause on stderr and never listens
+
+### Requirement: The door listens on a name
+
+`cicada-sandbox door --listen` SHALL take a host name as well as an address, resolve it once at start and bind every
+address it gives, and SHALL exit 2 before it is ready when the name does not resolve or an address cannot be bound.
+
+#### Scenario: A name of its own
+
+- **WHEN** the door starts with `--listen door:8080` and `door` resolves to one of its addresses
+- **THEN** it listens on that address only, not on its other networks
+
+#### Scenario: A name it cannot use
+
+- **WHEN** the name does not resolve, or resolves to an address the container does not have
+- **THEN** the door exits 2 with the cause on stderr, before `GET /ready` answers
+
+### Requirement: The door's egress proxy
+
+The door SHALL serve an HTTP `CONNECT` proxy behind the run token for the hosts its config lists, by name and port,
+SHALL resolve each name itself and connect only to the addresses it checked, SHALL allow only global addresses, and
+private ones where the host's entry allows them, and SHALL refuse plain HTTP, counting each refusal by its rule and the
+tunnels it opened.
+
+#### Scenario: A listed host
+
+- **WHEN** the agent asks `CONNECT registry.example.com:443` with the run token and the config lists that host
+- **THEN** the door answers `200` and relays the connection both ways without reading it
+
+#### Scenario: An unlisted host
+
+- **WHEN** the agent asks a name or a port the config does not list, or an IP address
+- **THEN** the door answers `403` with the rule `egressHost`, and counts the name among the refused hosts
+
+#### Scenario: A private address
+
+- **WHEN** a listed name resolves only to a private address and its entry does not allow private addresses
+- **THEN** the door answers `403` with the rule `egressPrivate` and opens no connection
+
+#### Scenario: Plain HTTP
+
+- **WHEN** the agent sends a request in absolute form, such as `GET http://example.com/`
+- **THEN** the door answers `403` with the rule `egressPlainHttp`
+
+#### Scenario: A wrong token
+
+- **WHEN** the agent asks `CONNECT` with a `Proxy-Authorization` whose password is not the run token
+- **THEN** the door answers `407` with the rule `egressToken`; without the header it answers `407` and counts nothing
+
+#### Scenario: Too many tunnels
+
+- **WHEN** the agent asks a 65th tunnel while 64 are open
+- **THEN** the door answers `503` with the rule `egressBusy`
+
+#### Scenario: A name that does not resolve or answer
+
+- **WHEN** a listed name does not resolve, or none of its first 3 allowed addresses answers, each within 10 seconds
+- **THEN** the door answers `502` or `504`, and counts no refusal
+
+#### Scenario: A bad entry
+
+- **WHEN** the door's config has an `egress` entry with a bad name or port, or `private` on a `*.` entry
+- **THEN** the door exits 2 before it is ready
+
+#### Scenario: The egress usage
+
+- **WHEN** the agent opened tunnels and was refused for some names
+- **THEN** the door's `usage.json` holds the tunnels opened and the count per refused name, at most 32 names, each a
+  valid name or an IP address
+
+### Requirement: The door's MCP endpoint
+
+The door SHALL serve MCP over HTTP at `/mcp` behind the run token, SHALL list only the run's tools of the servers its
+config names, each as `<server>__<tool>` with the server's own definition, and SHALL send a call of one of them to its
+server with the server's credential, answering the server's result; it SHALL refuse a tool outside the run's list,
+SHALL bound each answer in size and time, and SHALL follow no redirect.
+
+#### Scenario: The run's tools
+
+- **WHEN** the agent asks `tools/list` and the config lets the run call `github/create_issue`
+- **THEN** the door answers `github__create_issue` with GitHub's own description and input schema, and no other
+  GitHub tool
+
+#### Scenario: A call
+
+- **WHEN** the agent calls `github__create_issue`
+- **THEN** the door calls `create_issue` on GitHub's server with its credential and answers that server's result
+
+#### Scenario: A tool outside the list
+
+- **WHEN** the agent calls a tool the run may not call
+- **THEN** the door answers JSON-RPC error `-32602` and counts the rule `mcpTool`
+
+#### Scenario: No token
+
+- **WHEN** a request to `/mcp` has no run token
+- **THEN** the door answers `401` and counts the rule `mcpToken`
+
+#### Scenario: A slow server
+
+- **WHEN** a server does not answer a call within 120 seconds
+- **THEN** the door answers the call as a tool error naming the time-out
+
+#### Scenario: A server that fails its list
+
+- **WHEN** one of two servers does not answer `tools/list` within 30 seconds
+- **THEN** the door lists the other server's tools of the run, and asks the failed server again at the next
+  `tools/list`
+
+#### Scenario: A session the server forgot
+
+- **WHEN** a server answers `404` to the door's session during a call
+- **THEN** the door opens a new session and sends the call again, once
+
+#### Scenario: A redirect or a large answer
+
+- **WHEN** a server answers a call with a redirect, or with more than 4 MiB
+- **THEN** the door follows no redirect and answers the call as a tool error naming the cause
+
+#### Scenario: A bad entry
+
+- **WHEN** the door's config has an `mcp` server named with `_`, named twice, without tools, or with a bad URL
+- **THEN** the door exits 2 before it is ready
+
+#### Scenario: An unreachable server
+
+- **WHEN** a server's name does not resolve, or its connection fails, during a call
+- **THEN** the door answers the call as a tool error naming the cause, and counts it among that tool's errors
+
+#### Scenario: A server without a credential
+
+- **WHEN** the config names a server without a credential file
+- **THEN** the door calls it with no `Authorization` header
+
+### Requirement: The app's server may be plain HTTP
+
+The door SHALL accept plain HTTP to any host for the MCP server named `app`, the app's own node, and SHALL keep the
+upstream's rule, `https` or `http` to a loopback address, for every other server.
+
+#### Scenario: The app over HTTP
+
+- **WHEN** the door's config names the server `app` at `http://node:8080/agent-runs/agent-run/r1/mcp`
+- **THEN** the door starts
+
+#### Scenario: Another server over HTTP
+
+- **WHEN** the door's config names the server `github` at `http://example.com/mcp`
+- **THEN** the door exits 2 before it is ready

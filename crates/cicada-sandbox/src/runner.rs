@@ -2,15 +2,21 @@
 //!
 //! [`run`] reads `<in>/run.json` ([`RunFile`]); checks that `<out>` is a writable folder, creates `<work>`, compiles
 //! the output schema and checks out the commit, resolved to its full id, with git in a cleared environment that reads
-//! no config of the image's (`badInput` when any of it fails, or the file asks for changes without a checkout, before
-//! the program starts); for Claude Code writes a config folder of the run's own, with `mcp.json`, which registers this
-//! binary's `mcp` as the server `cicada` ([`crate::mcp`]: `submit_result`, `report_progress`, `add_artifact`); runs the
-//! harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
-//! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
-//! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a
-//! partial result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; checks
-//! `<out>/result.json` against the schema; and writes `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the
-//! program and ends as `stopped`.
+//! no config of the image's (`badInput` when any of it fails, the file asks for changes without a checkout, or its
+//! door's URL is not `http://<host>:<port>`, before the program starts); for Claude Code writes a config folder of the
+//! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
+//! `submit_result`, `report_progress`, `add_artifact`), and with a door also the server `door`, the door's `/mcp` over
+//! HTTP with the run token as bearer, and sets `ANTHROPIC_BASE_URL` to the door and `ANTHROPIC_API_KEY` to the run
+//! token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of the image's is used; with a
+//! door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their lowercase names at the door's
+//! proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the image's own entries of both, the
+//! loopback names and the door's host, and waits for its `GET /ready` to answer `204`, asking every 500 ms with each
+//! try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness with each event as
+//! one JSON line of at most 15 KiB on stdout and every stored event whole in `<out>/transcript.jsonl`; kills what the
+//! program left; when the file asks for changes and the program ended by itself, gives them back as one patch in
+//! `<out>/changes/` (ADR 0105) and kills what that step left; removes a partial result that `submit_result` did not
+//! finish; keeps Claude Code's session in `<out>/session/`; checks `<out>/result.json` against the schema; and writes
+//! `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -25,13 +31,17 @@ use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::changes::{self, Git, cut, safe_directory};
+use crate::ready::READY_LIMIT;
 use crate::{
-    AgentEvent, ChangesEnd, ClaudeCode, Command, Draft, EventBody, EventSink, Harness, HarnessError, HarnessSpec,
-    Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
+    AgentEvent, ChangesEnd, ClaudeCode, Command, DoorAccess, Draft, EventBody, EventSink, Harness, HarnessError,
+    HarnessSpec, Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
 };
 
 /// The most bytes of one stdout line, its line end included: Docker splits a log line at 16 KiB.
 pub const LINE_CAP: usize = 15 * 1024;
+
+/// The name of the door's MCP server in Claude Code's config.
+const DOOR_SERVER: &str = "door";
 
 /// How long the program and what it started get after SIGTERM before SIGKILL, when the runner is process 1.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -69,7 +79,10 @@ pub struct Folders {
 ///
 /// **The MCP server.** For Claude Code, `mcp.json` registers [`std::env::current_exe`] with the argument `mcp` as the
 /// server `cicada`: a host that calls `run` from a binary of its own makes that binary the server, so it must answer
-/// `mcp` as `cicada-sandbox mcp` does ([`crate::mcp::Server`]).
+/// `mcp` as `cicada-sandbox mcp` does ([`crate::mcp::Server`]). With a door it also registers the server `door`:
+/// `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`, the door's MCP endpoint,
+/// which lists the run's tools of remote MCP servers, none when it has none; Claude Code names them
+/// `mcp__door__<server>__<tool>`.
 pub async fn run(folders: Folders) -> RunnerEnd {
     let output = folders.output.clone();
     let end = match tokio::spawn(execute(folders)).await {
@@ -137,7 +150,7 @@ async fn execute(folders: Folders) -> RunnerEnd {
     };
     let mut sink = RunnerSink::new(transcript);
     let prepared = tokio::select! {
-        prepared = prepare(&folders, &mut sink) => Some(prepared),
+        prepared = prepare(&folders, &mut sink, READY_LIMIT) => Some(prepared),
         _ = terms.recv() => None,
     };
     let setup = match prepared {
@@ -289,9 +302,9 @@ fn open_transcript(output: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create(true).truncate(true).open(output.join("transcript.jsonl"))
 }
 
-/// Everything before the program: the work folder, the run's file, the schema, the instructions, the checkout, and
-/// Claude Code's config.
-async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Failure> {
+/// Everything before the program: the work folder, the run's file, the schema, the instructions, the checkout,
+/// Claude Code's config, and the wait for the door, at most `ready_limit`.
+async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration) -> Result<Setup, Failure> {
     fs::create_dir_all(&folders.work).map_err(|error| {
         Failure::BadInput(format!("cannot create the work folder {}: {error}", folders.work.display()))
     })?;
@@ -302,6 +315,10 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
     if file.changes.is_some() && file.checkout.is_none() {
         return Err(Failure::BadInput("run.json asks for changes and has no checkout".into()));
     }
+    let door = match &file.door {
+        Some(door) => Some((door.authority().map_err(Failure::BadInput)?, door)),
+        None => None,
+    };
     let schema = match &file.output_schema {
         Some(schema) => Some(
             crate::schema::validator(schema)
@@ -315,13 +332,18 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
         let base = check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
         changes = file.changes.map(|asked| Asked { mirror: checkout.from.clone(), base, max_bytes: asked.max_bytes });
     }
-    let ctx = RunContext::new(&folders.work, file.prompt.as_str());
-    match &file.harness {
+    let mut ctx = RunContext::new(&folders.work, file.prompt.as_str());
+    if let Some((authority, door)) = &door {
+        for (name, value) in proxy_env(authority, &door.token, |name| std::env::var(name).ok()) {
+            ctx = ctx.env(name, value);
+        }
+    }
+    let setup = match &file.harness {
         HarnessSpec::Command { argv } => {
-            Ok(Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes })
+            Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
         }
         HarnessSpec::ClaudeCode { model, max_turns } => {
-            let config = claude_config(&instructions, folders, schema.is_some())
+            let config = claude_config(&instructions, folders, schema.is_some(), door.as_ref().map(|(_, door)| *door))
                 .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
             let mcp_config = config.path().join("mcp.json");
             let mut harness = ClaudeCode::new()
@@ -334,10 +356,65 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink) -> Result<Setup, Fail
                 .arg("--strict-mcp-config");
             harness.model = model.clone();
             harness.max_turns = *max_turns;
-            let ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
-            Ok(Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes })
+            let mut ctx = ctx.env("CLAUDE_CONFIG_DIR", config.path().to_string_lossy());
+            if let Some((_, door)) = &door {
+                // The door's key only: no key of the image's or the runner's environment reaches Claude Code.
+                ctx = ctx
+                    .env("ANTHROPIC_BASE_URL", &door.url)
+                    .env("ANTHROPIC_API_KEY", &door.token)
+                    .env_remove("ANTHROPIC_AUTH_TOKEN")
+                    .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+            }
+            Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes }
+        }
+    };
+    if let Some((authority, _)) = door
+        && !crate::ready::wait_ready(authority, ready_limit).await
+    {
+        return Err(door_not_ready(ready_limit, &mut io::stderr()));
+    }
+    Ok(setup)
+}
+
+/// The proxy variables of the agent's program in a run whose door is at `authority` (`<host>:<port>`) with the run
+/// token `token`: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` set to the door's proxy with the token as
+/// the password, and `NO_PROXY` and `no_proxy` both set to one list: the entries of the image's own `NO_PROXY` and
+/// `no_proxy`, which `image` gives, in that order, without empty ones or repeats; then `localhost`, `127.0.0.1` and
+/// `::1`, which never leave the container, so the agent's own local servers stay direct; then the door's host, so
+/// that calls to the door itself, Claude Code's to `ANTHROPIC_BASE_URL`, go to it straight in origin form and never
+/// through a proxy, which the door refuses. One list for both names, as clients read one or the other first.
+fn proxy_env(authority: &str, token: &str, image: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let mut url = url::Url::parse(&format!("http://{authority}")).expect("a checked authority parses");
+    // Percent-encoded where it must be; `run` is any user name, which the door does not read.
+    let _ = url.set_username("run");
+    let _ = url.set_password(Some(token));
+    let proxy = url.as_str().strip_suffix('/').unwrap_or(url.as_str()).to_owned();
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let own: Vec<String> = ["NO_PROXY", "no_proxy"].iter().filter_map(|name| image(name)).collect();
+    let mut direct: Vec<&str> = Vec::new();
+    let entries = own.iter().flat_map(|list| list.split(',')).map(str::trim);
+    for entry in entries.chain(["localhost", "127.0.0.1", "::1", host]) {
+        if !entry.is_empty() && !direct.contains(&entry) {
+            direct.push(entry);
         }
     }
+    let direct = direct.join(",");
+    let mut vars: Vec<(&'static str, String)> =
+        ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].map(|name| (name, proxy.clone())).into();
+    vars.extend(["NO_PROXY", "no_proxy"].map(|name| (name, direct.clone())));
+    vars
+}
+
+/// The runner's failure when its door did not answer `GET /ready` within `limit`, with the cause written to `stderr`.
+fn door_not_ready(limit: Duration, stderr: &mut dyn Write) -> Failure {
+    let within = match limit.as_secs() {
+        seconds if seconds > 0 && seconds % 60 == 0 && limit.subsec_nanos() == 0 => format!("{} minutes", seconds / 60),
+        _ => format!("{limit:?}"),
+    };
+    let message = format!("the door did not answer GET /ready within {within}");
+    // Nothing more to do when stderr is gone: `end.json` holds the message too.
+    let _ = writeln!(stderr, "cicada-sandbox: {message}");
+    Failure::Runner(message)
 }
 
 /// The texts of `<in>/instructions/*.md`, in the order of their names; none when the folder is missing.
@@ -407,14 +484,24 @@ async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink
     Ok(full)
 }
 
-/// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json`, `CLAUDE.md` from the
+/// Claude Code's config folder of the run, fresh under the temporary folder: `settings.json` (nonessential traffic
+/// and WebFetch's preflight off, permissions bypassed), `CLAUDE.md` from the
 /// instructions with an import of the checkout's `CLAUDE.md` and, with a schema, a last line on `submit_result`;
-/// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`: this binary's `mcp` with the run's folders.
-fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) -> io::Result<tempfile::TempDir> {
+/// `skills/` from `<in>/skills`; and `mcp.json` with the server `cicada`, this binary's `mcp` with the run's folders,
+/// and with a door the server `door`, its `/mcp` with the run token.
+fn claude_config(
+    instructions: &[String],
+    folders: &Folders,
+    with_schema: bool,
+    door: Option<&DoorAccess>,
+) -> io::Result<tempfile::TempDir> {
     let config = tempfile::Builder::new().prefix("cicada-sandbox-claude-").tempdir()?;
     let settings = json!({
         "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
         "permissions": {"defaultMode": "bypassPermissions"},
+        // WebFetch would first ask api.anthropic.com whether a page's domain may be fetched, which no egress profile
+        // may list, and refuse every page without an answer.
+        "skipWebFetchPreflight": true,
     });
     fs::write(config.path().join("settings.json"), serde_json::to_string_pretty(&settings)? + "\n")?;
     let mut parts: Vec<String> = instructions.iter().map(|text| text.trim_end().to_owned()).collect();
@@ -442,7 +529,13 @@ fn claude_config(instructions: &[String], folders: &Folders, with_schema: bool) 
         "command": std::env::current_exe()?,
         "args": ["mcp", "--in", folder(&folders.input)?, "--out", folder(&folders.output)?, "--work", folder(&folders.work)?],
     });
-    let mcp = json!({"mcpServers": {crate::mcp::SERVER_NAME: server}});
+    let mut mcp = json!({"mcpServers": {crate::mcp::SERVER_NAME: server}});
+    if let Some(door) = door {
+        // The door's own MCP endpoint, reached straight as `NO_PROXY` names its host; the token is the agent's anyway.
+        let authorization = format!("Bearer {}", door.token);
+        mcp["mcpServers"][DOOR_SERVER] =
+            json!({"type": "http", "url": format!("{}/mcp", door.url), "headers": {"Authorization": authorization}});
+    }
     fs::write(config.path().join("mcp.json"), serde_json::to_string_pretty(&mcp)? + "\n")?;
     Ok(config)
 }
@@ -660,6 +753,28 @@ mod tests {
     use super::*;
     use crate::{DeltaOf, Role};
 
+    /// The value both no-proxy names get with the image's `NO_PROXY` and `no_proxy`.
+    fn direct(upper: Option<&str>, lower: Option<&str>) -> String {
+        let image = |name: &str| match name {
+            "NO_PROXY" => upper.map(str::to_owned),
+            "no_proxy" => lower.map(str::to_owned),
+            _ => None,
+        };
+        let vars = proxy_env("door:8080", "t", image);
+        let (upper, lower) = (&vars[4], &vars[5]);
+        assert_eq!((upper.0, lower.0), ("NO_PROXY", "no_proxy"));
+        assert_eq!(upper.1, lower.1, "one list for both names");
+        upper.1.clone()
+    }
+
+    #[test]
+    fn both_names_get_the_merged_list_with_loopback_and_the_door() {
+        assert_eq!(direct(None, None), "localhost,127.0.0.1,::1,door");
+        assert_eq!(direct(Some("localhost,.internal"), None), "localhost,.internal,127.0.0.1,::1,door");
+        assert_eq!(direct(None, Some(".corp, ,10.0.0.0/8")), ".corp,10.0.0.0/8,localhost,127.0.0.1,::1,door");
+        assert_eq!(direct(Some("a,,b"), Some("b, a,c,door")), "a,b,c,door,localhost,127.0.0.1,::1");
+    }
+
     fn event(body: EventBody) -> AgentEvent {
         Sequence::new().stamp(Draft::new(body).item("toolu_01"))
     }
@@ -716,6 +831,36 @@ mod tests {
         let EventBody::ToolCall { input: Value::String(start), name } = &back.body else { panic!("{:?}", back.body) };
         assert_eq!(name, "Write");
         assert!(input.to_string().starts_with(start.as_str()));
+    }
+
+    /// Scenario: A door that never answers. With a short limit, `prepare` gives the runner's failure, which ends the
+    /// run `runnerFailed` with exit code 6 and the cause; the cause goes to stderr first.
+    #[tokio::test]
+    async fn a_door_that_never_answers_fails_the_runner_at_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let folders =
+            Folders { input: root.path().join("in"), output: root.path().join("out"), work: root.path().join("work") };
+        fs::create_dir_all(&folders.input).unwrap();
+        // A port that was free a moment ago: each connect is refused.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let file = RunFile::new(HarnessSpec::Command { argv: vec!["true".into()] }, "")
+            .door(format!("http://{free}"), "run-token");
+        fs::write(folders.input.join("run.json"), serde_json::to_string(&file).unwrap()).unwrap();
+        let mut sink = RunnerSink::new(tempfile::tempfile().unwrap());
+        let started = std::time::Instant::now();
+        let Err(failure) = prepare(&folders, &mut sink, Duration::from_millis(600)).await else {
+            panic!("the program would start")
+        };
+        assert!(started.elapsed() >= Duration::from_millis(600), "{:?}", started.elapsed());
+        let end = failure.end();
+        assert_eq!((end.outcome, end.outcome.exit_code()), (Outcome::RunnerFailed, 6));
+        assert_eq!(end.message.as_deref(), Some("the door did not answer GET /ready within 600ms"));
+
+        let mut stderr = Vec::new();
+        let end = door_not_ready(READY_LIMIT, &mut stderr).end();
+        let line = "cicada-sandbox: the door did not answer GET /ready within 5 minutes\n";
+        assert_eq!(String::from_utf8(stderr).unwrap(), line);
+        assert_eq!((end.outcome.exit_code(), end.message.as_deref()), (6, Some(&line[16..line.len() - 1])));
     }
 
     #[test]

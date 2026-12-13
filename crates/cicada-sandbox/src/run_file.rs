@@ -47,6 +47,10 @@ pub struct RunFile {
     /// checked-out commit (ADR 0105); only with a checkout, else the run ends `badInput`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
+    /// The run's door, its only route to the LLM: the runner waits for it before the program starts, and Claude Code
+    /// talks to the LLM through it with the run token as its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorAccess>,
 }
 
 impl RunFile {
@@ -62,6 +66,7 @@ impl RunFile {
             checkout: None,
             output_schema: None,
             changes: None,
+            door: None,
         }
     }
 
@@ -80,6 +85,12 @@ impl RunFile {
     /// Asks for the changes in the work folder, as a patch of at most `max_bytes`.
     pub fn changes(mut self, max_bytes: u64) -> Self {
         self.changes = Some(Changes { max_bytes });
+        self
+    }
+
+    /// Names the run's door at `url`, `http://<host>:<port>`, with the run token `token`.
+    pub fn door(mut self, url: impl Into<String>, token: impl Into<String>) -> Self {
+        self.door = Some(DoorAccess::new(url, token));
         self
     }
 
@@ -138,6 +149,46 @@ pub struct Checkout {
 pub struct Changes {
     /// The most bytes of the patch; a larger one is not kept, and the step says `tooLarge`.
     pub max_bytes: u64,
+}
+
+/// The door of a run, as the agent reaches it on the run's network: its URL and the run token. The token opens only
+/// this run's door, which swaps in the real key, so the run's file still holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DoorAccess {
+    /// The door's URL, `http://<host>:<port>` with no path, such as `http://door:8080`; another is `badInput`.
+    pub url: String,
+    /// The run token, which the door takes as the key of each request.
+    pub token: String,
+}
+
+impl DoorAccess {
+    /// The door at `url` with the run token `token`.
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        DoorAccess { url: url.into(), token: token.into() }
+    }
+
+    /// The door's `<host>:<port>`, when its URL is exactly `http://<host>:<port>`: no other scheme, user, path, query
+    /// or fragment, the port written out, and the host spelled as a URL spells it, lower case.
+    ///
+    /// ```
+    /// use cicada_sandbox::DoorAccess;
+    ///
+    /// assert_eq!(DoorAccess::new("http://door:8080", "t").authority().unwrap(), "door:8080");
+    /// for url in ["https://door:8080", "http://door:8080/v1", "http://door:8080/", "http://door", "door:8080"] {
+    ///     assert!(DoorAccess::new(url, "t").authority().is_err(), "{url}");
+    /// }
+    /// ```
+    pub fn authority(&self) -> Result<&str, String> {
+        let bad = || format!("the door's URL {:?} is not http://<host>:<port>", self.url);
+        let url = url::Url::parse(&self.url).map_err(|_| bad())?;
+        let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else { return Err(bad()) };
+        if url.scheme() != "http" || self.url != format!("http://{host}:{port}") {
+            return Err(bad());
+        }
+        Ok(&self.url["http://".len()..])
+    }
 }
 
 /// How the runner's run ended, as `/out/end.json` holds it: written last, over anything the agent wrote there.
@@ -257,7 +308,8 @@ pub enum Outcome {
     InvalidOutput,
     /// The runner got SIGTERM. Exit code 5.
     Stopped,
-    /// The runner's own I/O failed, or it panicked; the cause is on stderr. Exit code 6.
+    /// The runner's own I/O failed, it panicked, or the run's door did not answer `GET /ready` with `204` within 5
+    /// minutes; the cause is on stderr. Exit code 6.
     RunnerFailed,
 }
 
@@ -290,11 +342,15 @@ mod tests {
         let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3) }, "go")
             .checkout("/mnt/repo", "4f2a")
             .output_schema(json!({"type": "object"}))
-            .changes(1024);
+            .changes(1024)
+            .door("http://door:8080", "run-token");
         let json = serde_json::to_string(&file).unwrap();
         assert_eq!(RunFile::parse(&json).unwrap(), file);
         assert!(json.contains(r#""harness":{"kind":"claudeCode","maxTurns":3}"#), "{json}");
         assert!(json.contains(r#""changes":{"maxBytes":1024}"#), "{json}");
+        assert!(json.contains(r#""door":{"url":"http://door:8080","token":"run-token"}"#), "{json}");
+        let error = RunFile::parse(&json.replace(r#""token":"run-token""#, r#""token":"t","key":"k""#)).unwrap_err();
+        assert!(error.contains("key"), "{error}");
         let error = RunFile::parse(&json.replace(r#""maxBytes":1024"#, r#""maxBytes":1,"bundle":true"#)).unwrap_err();
         assert!(error.contains("bundle"), "{error}");
     }

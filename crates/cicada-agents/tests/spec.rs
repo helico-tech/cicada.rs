@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cicada_agents::{Checkout, HarnessSpec, RunSpec};
+use cicada_agents::{Checkout, HarnessSpec, RunSpec, StoredInput};
 use serde_json::{Value, json};
 
 /// The spec of the design, every field set.
@@ -58,7 +58,15 @@ fn the_designs_spec_reads_back_and_passes_its_check() {
     assert!(read.check().is_ok());
     let claude =
         spec(json!({"harness": {"kind": "claudeCode", "model": "opus", "maxTurns": 20}, "image": "i", "prompt": "p"}));
-    assert_eq!(claude.harness, HarnessSpec::ClaudeCode { model: Some("opus".into()), max_turns: Some(20) });
+    assert_eq!(
+        claude.harness,
+        HarnessSpec::ClaudeCode {
+            model: Some("opus".into()),
+            max_turns: Some(20),
+            budget: None,
+            server_tools: Vec::new()
+        }
+    );
 }
 
 #[test]
@@ -191,4 +199,109 @@ fn changes_without_a_checkout_are_refused_before_the_schema() {
     assert_eq!(refused(&spec(json.clone())).0, "changes.checkout", "before schema.invalid");
     json["checkout"] = json!({"mount": "other", "commit": "4f2a9c1"});
     assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
+}
+
+/// Scenario: A command run with a profile. Refused by `egress.harness`, after `egress.name` and before
+/// `changes.checkout`; a `claudeCode` spec with the same profile passes.
+#[test]
+fn a_command_spec_with_a_profile_is_refused() {
+    let (rule, message) = refused(&with("egress", json!("registries")));
+    assert_eq!(rule, "egress.harness");
+    assert_eq!(message, r#"egress profile "registries": only a claudeCode run has a door to reach it through"#);
+    assert_eq!(refused(&with("egress", json!("a b"))).0, "egress.name", "after egress.name");
+    let mut json = full();
+    json["egress"] = json!("registries");
+    json["changes"] = json!(true);
+    json.as_object_mut().unwrap().remove("checkout");
+    assert_eq!(refused(&spec(json)).0, "egress.harness", "before changes.checkout");
+    let mut json = full();
+    json["harness"] = json!({"kind": "claudeCode"});
+    json["egress"] = json!("registries");
+    assert!(spec(json).check().is_ok());
+}
+
+/// A spec's egress profile round-trips, is left out when none, and a bad name is refused after `checkout.mount` and
+/// before `changes.checkout`.
+#[test]
+fn an_egress_profile_round_trips_and_a_bad_name_is_refused() {
+    let mut json = full();
+    json["harness"] = json!({"kind": "claudeCode"});
+    json["egress"] = json!("registries");
+    let named = spec(json.clone());
+    assert_eq!(named.egress.as_deref(), Some("registries"));
+    assert!(named.check().is_ok());
+    assert_eq!(serde_json::to_value(&named).unwrap(), json);
+    let none = spec(full());
+    assert_eq!(none.egress, None);
+    assert!(!serde_json::to_value(&none).unwrap().as_object().unwrap().contains_key("egress"), "left out when none");
+
+    let (rule, message) = refused(&with("egress", json!("../hosts")));
+    assert_eq!(rule, "egress.name");
+    assert!(message.starts_with(r#"egress profile "../hosts": "#), "{message}");
+    assert_eq!(refused(&with("egress", json!(""))).0, "egress.name");
+    let mut json = full();
+    json["egress"] = json!("a b");
+    json["changes"] = json!(true);
+    json.as_object_mut().unwrap().remove("checkout");
+    assert_eq!(refused(&spec(json.clone())).0, "egress.name", "before changes.checkout");
+    json["checkout"] = json!({"mount": "other", "commit": "4f2a9c1"});
+    assert_eq!(refused(&spec(json)).0, "checkout.mount", "after checkout.mount");
+}
+
+/// `full()` with the stored inputs `stored`.
+fn stored(stored: Value) -> RunSpec {
+    with("storedInputs", stored)
+}
+
+#[test]
+fn stored_inputs_round_trip() {
+    let mut built = RunSpec::new(HarnessSpec::Command { argv: vec!["make".into()] }, "node-agent", "Test");
+    built.stored_inputs.insert("prev.json".into(), StoredInput::new("agent-3f2a", "result.json"));
+    let sample = json!({
+        "harness": {"kind": "command", "argv": ["make"]}, "image": "node-agent", "prompt": "Test",
+        "storedInputs": {"prev.json": {"outputs": "agent-3f2a", "path": "result.json"}}
+    });
+    assert_eq!(serde_json::to_value(&built).unwrap(), sample);
+    assert_eq!(spec(sample), built);
+    assert!(built.check().is_ok());
+    let unknown = json!({"harness": {"kind": "command", "argv": ["make"]}, "image": "i", "prompt": "p",
+        "storedInputs": {"a": {"outputs": "agent-1", "path": "a", "owner": "ann"}}});
+    assert!(serde_json::from_value::<RunSpec>(unknown).is_err());
+}
+
+/// Scenario: A stored input that names an input twice.
+#[test]
+fn a_stored_input_that_names_an_input_twice() {
+    let mut json = full();
+    json["inputs"] = json!({"task.json": "{}"});
+    json["storedInputs"] = json!({"task.json": {"outputs": "agent-1", "path": "result.json"}});
+    let (rule, message) = refused(&spec(json));
+    assert_eq!(rule, "input.name");
+    assert!(message.starts_with(r#"stored input "task.json": also one of"#), "{message}");
+}
+
+/// Scenario: A path that leaves /out; and the other refusals of a stored input.
+#[test]
+fn a_bad_stored_input_is_refused_by_its_rule() {
+    let (rule, message) = refused(&stored(json!({"a": {"outputs": "agent-1", "path": "../secret"}})));
+    assert_eq!(rule, "input.path");
+    assert!(message.contains(r#"path "../secret""#), "{message}");
+    for path in ["", "/etc/passwd", "a//b", "a/./b", "a/", "a/b/c/d/e/f/g/h/i", ".hidden"] {
+        assert_eq!(refused(&stored(json!({"a": {"outputs": "agent-1", "path": path}}))).0, "input.path", "{path}");
+    }
+    assert!(stored(json!({"a": {"outputs": "agent-1", "path": "a/b/c/d/e/f/g/h"}})).check().is_ok());
+    let long = "a".repeat(201);
+    for outputs in ["", "../agent-1", "agent/1", ".agent", long.as_str()] {
+        let (rule, _) = refused(&stored(json!({"a": {"outputs": outputs, "path": "a"}})));
+        assert_eq!(rule, "input.outputs", "{outputs}");
+    }
+    assert_eq!(refused(&stored(json!({"a b": {"outputs": "agent-1", "path": "a"}}))).0, "input.name");
+    assert_eq!(refused(&stored(json!({"run.json": {"outputs": "agent-1", "path": "a"}}))).0, "input.reserved");
+    let sixteen: serde_json::Map<String, Value> =
+        (0..16).map(|n| (format!("in{n}"), json!({"outputs": "agent-1", "path": "a"}))).collect();
+    assert!(stored(Value::Object(sixteen.clone())).check().is_ok());
+    let mut seventeen = sixteen;
+    seventeen.insert("in16".into(), json!({"outputs": "agent-1", "path": "a"}));
+    let (rule, message) = refused(&stored(Value::Object(seventeen)));
+    assert_eq!((rule.as_str(), message.as_str()), ("input.count", "the spec has 17 stored inputs, over 16"));
 }

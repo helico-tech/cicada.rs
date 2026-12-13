@@ -251,6 +251,21 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// must honour `isolated` or fail with `Unsupported`.
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError>;
 
+    /// Removes the network named exactly `name` when no running container uses it, and answers
+    /// [`Removed`](NetworkRemoval::Removed); answers [`InUse`](NetworkRemoval::InUse), and keeps it, while a running
+    /// container is attached, and [`Absent`](NetworkRemoval::Absent) when there is none. A network whose containers
+    /// are only created or exited is removed, as Docker does. For a host that made a network for some containers and
+    /// removes it after the last of them, such as the container actor for its job's
+    /// [`networks`](crate::ContainerJob::networks).
+    ///
+    /// It never removes a network of another name: Docker's delete also takes an id or a prefix of one, so the Docker
+    /// backend inspects the name first and deletes the id it found under it. Docker answers 403 for a network with
+    /// active endpoints, and 409 on some versions; both are `InUse`.
+    ///
+    /// Required, with no default: one that removes nothing would leave a network behind for every container job that
+    /// has one, so a host's own runtime implements it.
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError>;
+
     /// The network named exactly `name`, with its `internal` and `isolated` flags and its labels; `None` when there is
     /// none, not an error. It creates and changes nothing, so a host can check a network name from a caller, such as
     /// that it is an internal, isolated network of its own work, before trusting it: unlike
@@ -352,6 +367,18 @@ impl NetworkInfo {
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into(), internal: false, isolated: false, labels: BTreeMap::new() }
     }
+}
+
+/// What [`remove_network`](ContainerRuntime::remove_network) did.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkRemoval {
+    /// The network was there and is removed.
+    Removed,
+    /// There is no network of that name.
+    Absent,
+    /// A running container uses the network, which stays.
+    InUse,
 }
 
 /// The status of a container. Two end states tell a program's own exit from the runtime's failure.

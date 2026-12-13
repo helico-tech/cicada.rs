@@ -1,0 +1,562 @@
+//! The LLM of a Claude Code run (ADR 0097, part 7): the catalog's section, [`LlmConfig`], and what a run gets of it,
+//! [`ResolvedLlm`], checked by the rules of the run's door.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use cicada_sandbox::door::{DoorFile, PRICE_PLACES, Price, decimal, upstream_base};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::ImageConfig;
+use crate::egress::Mark;
+use crate::policy::ResolvedImage;
+use crate::secret::check_secret_name;
+use crate::spec::quoted;
+
+/// The default CPU of a door's container, in thousandths of a core.
+const DOOR_CPU_MILLIS: u64 = 500;
+/// The default memory of a door's container: 256 MiB.
+const DOOR_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+/// The least CPU a door's container may get.
+const MIN_DOOR_CPU_MILLIS: u64 = 100;
+/// The least memory a door's container may get: 64 MiB.
+const MIN_DOOR_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+/// The token the door file of a check carries: the check needs one, and a run's door gets its own.
+const CHECK_TOKEN: &str = "check";
+
+/// The LLM section of a [`CatalogConfig`](crate::CatalogConfig): what a Claude Code run's door needs, the door's own
+/// image, the LLM's upstream, the secret that holds the real key, the network out, the models with their prices, the
+/// betas, the budget and the door's limits. The catalog checks it when it is made, by the door's own check of the
+/// `door.json` it gives, so a catalog that loads gives doors that start; it does not check that the egress network
+/// exists, as the node does not reach Docker then.
+///
+/// Amounts are JSON numbers in USD, read exactly to the micro-dollar (at most 6 decimal places, as the door reads
+/// them), and kept in Rust as whole micro-dollars. Give each model its highest price tier, long context included, so
+/// that the cost the door counts is not lower than the bill. Name models by their full IDs, as the API does
+/// (`claude-opus-5-5`), never by an alias such as `opus`, which the door refuses.
+///
+/// A server tool a run asks for ([`server_tools`](Self::server_tools)) has no cap of its own: the door counts each
+/// request at the model's `serverToolRequest` price against the run's budget, an estimate that can be lower than the
+/// bill.
+///
+/// The pinned Claude Code runs the model a spec names, else `defaultModel`; its subagents may ask for
+/// `claude-haiku-5-5`, so price that one too. It sends the ten betas below, and every request asks `max_tokens`
+/// 128,000: an answer cut short costs up to that output and the model's whole context as input, so one cut on
+/// `claude-opus-5-5` below counts up to about $13, which the budget must leave room for.
+///
+/// ```
+/// use cicada_agents::{Catalog, CatalogConfig};
+///
+/// let config: CatalogConfig = toml::from_str(r#"
+///     [images.node-agent]
+///     reference = "registry.example.com/agents/node@sha256:4f2a9c1e"
+///     [limits]
+///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+///
+///     [llm]
+///     image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+///     upstream = "https://api.anthropic.com"
+///     keySecret = "anthropic-key"
+///     egressNetwork = "agents-egress"
+///     defaultModel = "claude-opus-5-5"
+///     betas = [
+///         "claude-code-20250219", "interleaved-thinking-2025-05-14", "context-management-2025-06-27",
+///         "per-turn-control-2026-07-01", "mid-conversation-tool-changes-2026-07-01",
+///         "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18",
+///         "advanced-tool-use-2025-11-20", "fallback-credit-2026-06-01",
+///     ]
+///     budget = { default = 20 }
+///     doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
+///     [llm.models.claude-opus-5-5]
+///     input = 5
+///     output = 25
+///     cacheWrite5m = 6.25
+///     cacheWrite1h = 10
+///     cacheRead = 0.5
+///     serverToolRequest = 0.01
+///     contextTokens = 1000000
+///     [llm.models.claude-haiku-5-5]
+///     input = 0.1
+///     output = 0.5
+///     cacheWrite5m = 0.125
+///     cacheWrite1h = 0.2
+///     cacheRead = 0.01
+///     serverToolRequest = 0.01
+///     contextTokens = 1000000
+///     [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
+/// "#)?;
+/// let catalog = Catalog::new(config)?;
+/// let llm = catalog.config().llm.as_ref().unwrap();
+/// assert_eq!(llm.models["claude-opus-5-5"].cache_write_5m, 6_250_000, "micro-dollars");
+/// assert_eq!(llm.budget.default, 20_000_000);
+/// assert!(llm.server_tools.contains_key("web_search"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LlmConfig {
+    /// The door's image, which a spec cannot name: its `reference` not empty, its `runtime` checked as an agent
+    /// image's.
+    pub image: ImageConfig,
+    /// The LLM's base URL: `https`, or `http` only to a loopback address, with no user, query or fragment
+    /// ([`upstream_base`](cicada_sandbox::door::upstream_base)).
+    pub upstream: String,
+    /// The name of the secret that holds the real key in the host's
+    /// [`SecretStore`](crate::SecretStore): one or more of `A-Za-z0-9._-`, not `.` or `..`.
+    pub key_secret: String,
+    /// The operator's Docker network with a route out, which each door joins besides its run's network: a letter or
+    /// a digit, then `A-Za-z0-9_.-`.
+    pub egress_network: String,
+    /// The price of each model a run may use, by its full model ID; the door lets through only these.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelPrices>,
+    /// The model a spec that names none runs; one of `models`.
+    pub default_model: String,
+    /// The `anthropic-beta` names a run may send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub betas: Vec<String>,
+    /// What a run may spend.
+    pub budget: LlmBudget,
+    /// The door's container's CPU and memory.
+    #[serde(default)]
+    pub door_limits: DoorLimits,
+    /// The API's server tools a `claudeCode` spec may ask for by name
+    /// ([`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools)), each keyed by the type prefix the door lets
+    /// through, such as `web_search` for Claude Code's WebSearch (`web_search_20250305`): lowercase letters, digits and
+    /// `_`, and no key the start of another (`web` and `web_search`), as the door would let the longer one through
+    /// under the shorter one's marks. Claude Code's WebFetch is no server tool: it fetches through the run's egress
+    /// profile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_tools: BTreeMap<String, ServerToolConfig>,
+}
+
+impl LlmConfig {
+    /// The section of the door `image` before `upstream`, with the key in the secret `key_secret`, out through
+    /// `egress_network`, running `default_model` within `budget`; add `default_model`'s price to
+    /// [`models`](Self::models), and the betas.
+    pub fn new(
+        image: ImageConfig,
+        upstream: impl Into<String>,
+        key_secret: impl Into<String>,
+        egress_network: impl Into<String>,
+        default_model: impl Into<String>,
+        budget: LlmBudget,
+    ) -> Self {
+        LlmConfig {
+            image,
+            upstream: upstream.into(),
+            key_secret: key_secret.into(),
+            egress_network: egress_network.into(),
+            models: BTreeMap::new(),
+            default_model: default_model.into(),
+            betas: Vec::new(),
+            budget,
+            door_limits: DoorLimits::default(),
+            server_tools: BTreeMap::new(),
+        }
+    }
+}
+
+/// A server tool of an [`LlmConfig`]: its trifecta marks.
+///
+/// Its marks are [`Mark::Untrusted`] and [`Mark::Exit`] by default, as a search reads the world and its query goes
+/// out. It counts as an `exit` whatever its `marks` say, as an egress profile does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ServerToolConfig {
+    /// The marks; `["untrusted", "exit"]` by default.
+    #[serde(default = "untrusted_exit", skip_serializing_if = "is_untrusted_exit")]
+    pub marks: BTreeSet<Mark>,
+}
+
+impl ServerToolConfig {
+    /// A server tool with the default marks.
+    pub fn new() -> Self {
+        ServerToolConfig { marks: untrusted_exit() }
+    }
+
+    /// The marks it counts with: its own, and always [`Mark::Exit`].
+    pub fn counted_marks(&self) -> BTreeSet<Mark> {
+        let mut marks = self.marks.clone();
+        marks.insert(Mark::Exit);
+        marks
+    }
+}
+
+impl Default for ServerToolConfig {
+    fn default() -> Self {
+        ServerToolConfig::new()
+    }
+}
+
+/// A server tool's default marks.
+fn untrusted_exit() -> BTreeSet<Mark> {
+    [Mark::Untrusted, Mark::Exit].into()
+}
+
+fn is_untrusted_exit(marks: &BTreeSet<Mark>) -> bool {
+    *marks == untrusted_exit()
+}
+
+/// The key rule of a server tool: lowercase letters, digits and `_`, not empty.
+pub(crate) fn check_server_tool_name(name: &str) -> Result<(), String> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        Ok(())
+    } else {
+        Err(format!("{}: not a server tool's type prefix, lowercase letters, digits and _", quoted(name)))
+    }
+}
+
+/// What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and
+/// whole micro-dollars in Rust, and how many tokens its context holds; as the door's [`Price`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ModelPrices {
+    /// Per million input tokens.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub input: u64,
+    /// Per million output tokens.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub output: u64,
+    /// Per million tokens written to the cache for 5 minutes.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_write_5m: u64,
+    /// Per million tokens written to the cache for 1 hour.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_write_1h: u64,
+    /// Per million tokens read from the cache.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub cache_read: u64,
+    /// Per request of a server tool.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub server_tool_request: u64,
+    /// The tokens of the model's context window; above 0.
+    pub context_tokens: u64,
+}
+
+impl ModelPrices {
+    /// The prices, each in micro-dollars, and the context window of `context_tokens`.
+    pub fn new(
+        input: u64,
+        output: u64,
+        cache_write_5m: u64,
+        cache_write_1h: u64,
+        cache_read: u64,
+        server_tool_request: u64,
+        context_tokens: u64,
+    ) -> Self {
+        ModelPrices { input, output, cache_write_5m, cache_write_1h, cache_read, server_tool_request, context_tokens }
+    }
+
+    /// The door's price of these, in USD.
+    fn price(&self) -> Price {
+        Price {
+            input: dollars(self.input),
+            output: dollars(self.output),
+            cache_write_5m: dollars(self.cache_write_5m),
+            cache_write_1h: dollars(self.cache_write_1h),
+            cache_read: dollars(self.cache_read),
+            server_tool_request: dollars(self.server_tool_request),
+            context_tokens: self.context_tokens,
+        }
+    }
+}
+
+/// What a run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust. A `claudeCode` spec
+/// may ask a [`budget`](crate::HarnessSpec::ClaudeCode::budget) of its own, above 0 and at most `max`, or at most
+/// `default` when there is no `max`; a spec that asks none gets `default`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LlmBudget {
+    /// What each run that asks no budget of its own may spend; above 0.
+    #[serde(with = "usd")]
+    pub default: u64,
+    /// The most a spec may ask; not below `default`, or the catalog fails to load. Without it a spec may ask at most
+    /// `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "usd::option")]
+    pub max: Option<u64>,
+}
+
+impl LlmBudget {
+    /// The budget of `default` micro-dollars a run, with no `max`.
+    pub fn new(default: u64) -> Self {
+        LlmBudget { default, max: None }
+    }
+
+    /// The budget of a run whose spec asks `asked` micro-dollars, or none: `asked`, or `default`; else why not: it
+    /// asks 0, more than `max`, or more than `default` without a `max`.
+    pub(crate) fn of(&self, asked: Option<u64>) -> Result<u64, String> {
+        let Some(asked) = asked else { return Ok(self.default) };
+        if asked == 0 {
+            return Err("budget 0: a run's budget is above 0".to_owned());
+        }
+        let (cap, named) = match self.max {
+            Some(max) => (max, "max"),
+            None => (self.default, "default, as it has no max"),
+        };
+        if asked > cap {
+            return Err(format!("budget {}: over the LLM budget's {named}, {}", dollars(asked), dollars(cap)));
+        }
+        Ok(asked)
+    }
+}
+
+/// The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and
+/// 64 MiB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+#[non_exhaustive]
+pub struct DoorLimits {
+    /// CPU in thousandths of a core.
+    pub cpu_millis: u64,
+    /// Memory in bytes.
+    pub memory_bytes: u64,
+}
+
+impl DoorLimits {
+    /// The limits of `cpu_millis` and `memory_bytes`.
+    pub fn new(cpu_millis: u64, memory_bytes: u64) -> Self {
+        DoorLimits { cpu_millis, memory_bytes }
+    }
+}
+
+impl Default for DoorLimits {
+    fn default() -> Self {
+        DoorLimits { cpu_millis: DOOR_CPU_MILLIS, memory_bytes: DOOR_MEMORY_BYTES }
+    }
+}
+
+/// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the
+/// egress network, the prices of every model of the section (the door lets through only priced models, and a subagent
+/// may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent
+/// runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
+/// the run's journal, so a run keeps the section it started with.
+///
+/// Built checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a
+/// host's policy may read one from elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ResolvedLlm {
+    /// The door's image.
+    pub image: ResolvedImage,
+    /// The LLM's base URL.
+    pub upstream: String,
+    /// The name of the secret that holds the real key.
+    pub key_secret: String,
+    /// The Docker network with a route out that the door joins.
+    pub egress_network: String,
+    /// The price of each model the run may use.
+    pub models: BTreeMap<String, ModelPrices>,
+    /// The `anthropic-beta` names the run may send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub betas: Vec<String>,
+    /// What the run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust.
+    #[serde(with = "usd")]
+    #[schemars(with = "f64")]
+    pub budget: u64,
+    /// The door's container's CPU and memory.
+    pub door_limits: DoorLimits,
+    /// The model the agent runs, one of `models`: the spec's, or the section's default.
+    pub model: String,
+    /// The type prefixes of the server tools the door lets through, each one of the section's
+    /// [`server_tools`](LlmConfig::server_tools); none by default, and in a run saved before 0.37.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<String>,
+}
+
+impl ResolvedLlm {
+    /// What a run of `model` gets of `config`: its image, its budget and every model's prices, checked as
+    /// [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or the section's
+    /// `default` without one; a `budget` of 0, over the section's `max`, or over its `default` when it has no `max`, is
+    /// refused, as the catalog refuses it (`llm.budget`). A host's own [`RunPolicy`](crate::RunPolicy) builds one with
+    /// it for a `claudeCode` spec, as the catalog does, from the spec's
+    /// [`budget`](crate::HarnessSpec::ClaudeCode::budget).
+    pub fn new(config: &LlmConfig, model: &str, budget: Option<u64>) -> Result<ResolvedLlm, LlmError> {
+        let budget = config.budget.of(budget).map_err(LlmError::new)?;
+        let mut image = ResolvedImage::new(&config.image.reference, config.image.pull);
+        image.runtime.clone_from(&config.image.runtime);
+        let llm = ResolvedLlm {
+            image,
+            upstream: config.upstream.clone(),
+            key_secret: config.key_secret.clone(),
+            egress_network: config.egress_network.clone(),
+            models: config.models.clone(),
+            betas: config.betas.clone(),
+            budget,
+            door_limits: config.door_limits,
+            model: model.to_owned(),
+            server_tools: Vec::new(),
+        };
+        llm.check()?;
+        Ok(llm)
+    }
+
+    /// The same with the server tools `names` of `config`, as a spec's
+    /// [`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools) asks them; a name given twice is used once. It
+    /// refuses a name `config` does not hold, as the catalog refuses it (`llm.serverTool`), and checks the result as
+    /// [`check`](Self::check) does. A host's own [`RunPolicy`](crate::RunPolicy) gives a spec's server tools with it,
+    /// as the catalog does, and adds their marks to [`Resolved::marks`](crate::Resolved::marks) itself, with
+    /// [`ServerToolConfig::counted_marks`] and [`Marks::check`](crate::Marks::check): this setter adds none, and the
+    /// run checks only the marks the policy gives.
+    pub fn server_tools<S: AsRef<str>>(
+        mut self,
+        config: &LlmConfig,
+        names: impl IntoIterator<Item = S>,
+    ) -> Result<ResolvedLlm, LlmError> {
+        let mut tools: Vec<String> = Vec::new();
+        for name in names {
+            let name = name.as_ref();
+            if !config.server_tools.contains_key(name) {
+                return Err(LlmError::new(format!("server tool {}: not one of the section's", quoted(name))));
+            }
+            if !tools.iter().any(|tool| tool == name) {
+                tools.push(name.to_owned());
+            }
+        }
+        self.server_tools = tools;
+        self.check()?;
+        Ok(self)
+    }
+
+    /// Checks it: the image's `reference` not empty and its `runtime` well formed, the key's secret and the egress
+    /// network well named, the door's limits at their floors or above, each server tool lowercase letters, digits and
+    /// `_`; then the door's own check of the `door.json` it gives (a budget above 0, at least one model, each with a
+    /// `contextTokens` above 0, no empty beta) and of its upstream's URL; and `model` one of the priced models.
+    pub fn check(&self) -> Result<(), LlmError> {
+        if self.image.reference.is_empty() {
+            return Err(LlmError::new("image: the door's image has an empty reference"));
+        }
+        if let Some(runtime) = &self.image.runtime {
+            cicada_containers::check_runtime_name(runtime)
+                .map_err(|error| LlmError::new(format!("image: {}", error.message)))?;
+        }
+        check_secret_name(&self.key_secret)
+            .map_err(|why| LlmError::new(format!("keySecret {}: {why}", quoted(&self.key_secret))))?;
+        check_network_name(&self.egress_network).map_err(|why| LlmError::new(format!("egressNetwork {why}")))?;
+        let limits = &self.door_limits;
+        if limits.cpu_millis < MIN_DOOR_CPU_MILLIS {
+            let why = format!("doorLimits: cpuMillis {} under the least, {MIN_DOOR_CPU_MILLIS}", limits.cpu_millis);
+            return Err(LlmError::new(why));
+        }
+        if limits.memory_bytes < MIN_DOOR_MEMORY_BYTES {
+            let why =
+                format!("doorLimits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}", limits.memory_bytes);
+            return Err(LlmError::new(why));
+        }
+        for name in &self.server_tools {
+            check_server_tool_name(name).map_err(|why| LlmError::new(format!("serverTools: {why}")))?;
+        }
+        self.door_file(CHECK_TOKEN, &self.key_secret)
+            .check()
+            .map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
+        upstream_base(&self.upstream).map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
+        if !self.models.contains_key(&self.model) {
+            return Err(LlmError::new(format!("model {}: not one of the priced models", quoted(&self.model))));
+        }
+        Ok(())
+    }
+
+    /// The door's file this gives, with the run token `token` and the key in `key_file`, relative to the door's input
+    /// folder.
+    pub(crate) fn door_file(&self, token: &str, key_file: &str) -> DoorFile {
+        let mut file = DoorFile::new(token, &self.upstream, key_file, dollars(self.budget));
+        for (model, prices) in &self.models {
+            file = file.price(model, prices.price());
+        }
+        for beta in &self.betas {
+            file = file.beta(beta);
+        }
+        for tool in &self.server_tools {
+            file = file.server_tool(tool);
+        }
+        file
+    }
+}
+
+/// Why an LLM section is refused: what is wrong, naming its field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LlmError {
+    /// What is wrong, such as `keySecret "anthropic/key": …`.
+    pub message: String,
+}
+
+impl LlmError {
+    fn new(message: impl Into<String>) -> Self {
+        LlmError { message: message.into() }
+    }
+}
+
+impl fmt::Display for LlmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the LLM section: {}", self.message)
+    }
+}
+
+impl std::error::Error for LlmError {}
+
+/// Docker's rule of a network's name: a letter or a digit, then `A-Za-z0-9_.-`.
+fn check_network_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("{}: not a Docker network's name, a letter or a digit, then only A-Za-z0-9_.-", quoted(name)))
+    }
+}
+
+/// `micros` in USD: divided by 1e6, never multiplied by 1e-6, which gives extra places that the door refuses.
+pub(crate) fn dollars(micros: u64) -> f64 {
+    micros as f64 / 1e6
+}
+
+/// An amount in micro-dollars, as a USD number of at most 6 decimal places, read by the door's own rule.
+pub(crate) mod usd {
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{PRICE_PLACES, decimal, dollars};
+
+    pub(super) fn serialize<S: Serializer>(micros: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(dollars(*micros))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        let usd = f64::deserialize(deserializer)?;
+        decimal(usd, PRICE_PLACES).map_err(|why| D::Error::custom(format!("the amount {usd} {why}")))
+    }
+
+    /// An optional amount: none is left out, or `null`.
+    pub(crate) mod option {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        pub(crate) fn serialize<S: Serializer>(micros: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+            match micros {
+                Some(micros) => super::serialize(micros, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+            /// One amount, read as the plain field is.
+            #[derive(Deserialize)]
+            struct Amount(#[serde(deserialize_with = "super::deserialize")] u64);
+            Ok(Option::<Amount>::deserialize(deserializer)?.map(|amount| amount.0))
+        }
+    }
+}

@@ -1,18 +1,27 @@
 //! The agent run of the agent sandbox (ADR 0097): its spec, the check of that spec, and the run itself, a flow that runs
-//! one agent container on no network and answers once. The only library crate that depends on `cicada-containers`.
+//! one agent container on a network of its own, with no route out, and answers once. The only library crate that
+//! depends on `cicada-containers`.
 //!
 //! - [`RunSpec`]: the fixed spec of one run, plain camelCase JSON an author writes: the harness, the image and mounts
 //!   by their catalog names, the prompt, the instructions, skills and inputs as text, the Git checkout, the limits and
 //!   the output schema. No secret, and no image reference, host, path or URL. [`RunSpec::check`] is its own check.
 //! - [`RunPolicy`]: the host's check of a spec for its [`Author`]; it answers [`Resolved`], what the run needs, or a
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
-//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, and limits per group of
-//!   authors.
+//! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, egress profiles
+//!   ([`EgressProfile`]), MCP servers with the tools a run may use ([`McpServerConfig`]), the app's own tools
+//!   ([`AppToolsConfig`]), limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`]) with its server
+//!   tools ([`ServerToolConfig`]), which reaches the run checked as [`ResolvedLlm`]. It refuses a run whose parts bring
+//!   private data, untrusted content and a way out together ([`Marks`], the trifecta rule).
+//! - [`SecretStore`]: where the host keeps secrets by name, such as the LLM's real key; [`FolderSecrets`] reads
+//!   Docker's and Kubernetes' secret folders.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
 //!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
-//!   ([`AgentContainer`]) as its child on no network, and answers once with a [`RunEnd`]. [`AgentRuns`] gives a host
-//!   both actor types, the archiver of their containers' logs, and a reader of a run's [`Transcript`] (ADR 0103),
-//!   also as Server-Sent Events from a router the host merges.
+//!   ([`AgentContainer`]) as its child on its own internal, isolated network ([`RunNetwork`]), and answers once with a
+//!   [`RunEnd`]. [`AgentRuns`] gives a host both actor types, the archiver of their containers' logs, and a reader of
+//!   a run's [`Transcript`] (ADR 0103), also as Server-Sent Events from a router the host merges.
+//! - [`ToolProvider`]: the app's own tools ([`ToolDef`], [`ToolCall`], [`ToolError`]), which
+//!   [`AgentRuns::tools_router`] serves as MCP over HTTP to the runs' doors, behind a secret. [`ActorTools`] is the
+//!   ready-made one: each call is a message to an actor, whose [`ToolReply`] to the call's [`ToolInbox`] is the answer.
 //!
 //! ```
 //! use cicada_agents::{Author, Catalog, CatalogConfig, RunSpec};
@@ -34,22 +43,39 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod actor_tools;
 mod catalog;
 mod container;
+mod door;
+mod egress;
 mod end;
+mod inputs;
+mod llm;
+mod mcp;
 mod policy;
 mod route;
 mod run;
+mod secret;
 mod spec;
+mod tools;
 mod transcript;
+mod usage;
 
+pub use actor_tools::{ActorTools, ToolInbox, ToolInboxActor, ToolInboxMsg, ToolInboxState, ToolReply};
 pub use catalog::{Catalog, CatalogConfig, CatalogError, GroupConfig, ImageConfig, LimitsConfig, MountConfig};
-pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT};
+pub use container::{AgentContainer, CONTAINER_MAX_TURN, ContainerRequest, PIDS_LIMIT, RUN_LABEL, RunNetwork};
+pub use door::{DoorContainer, DoorRequest};
+pub use egress::{EgressEntry, EgressProfile, Mark, Marks, ResolvedEgress};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
+pub use llm::{DoorLimits, LlmBudget, LlmConfig, LlmError, ModelPrices, ResolvedLlm, ServerToolConfig};
+pub use mcp::{AppToolsConfig, McpServerConfig, McpToolConfig, ResolvedServer};
 pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
 };
 pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
-pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec};
+pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
+pub use spec::{Checkout, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec, StoredInput};
+pub use tools::{ToolCall, ToolDef, ToolError, ToolProvider};
 pub use transcript::{MAX_FOLLOWS, Transcript, TranscriptError, TranscriptLine};
+pub use usage::{LlmModelUsage, LlmUsage, RunEgress, RunMcp, ToolCalls};

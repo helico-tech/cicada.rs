@@ -1,5 +1,5 @@
 //! `DockerRuntime` of `cicada-containers` against the real daemon: the runtime info, the repeat rules, the status and error mappings,
-//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the OCI runtime, the hardening, the secret files, the network read and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
+//! `copy_in`, `make_dirs`, `copy_out`, the log pages, the log follow, the pull, the pull policies, the pull from a private registry, the sysctls, the ulimits, the OCI runtime, the hardening, the secret files, the network read, the network removal and the sweep. Everything it makes is named `cicada-rs-e2e-ctr-*` and carries
 //! `CONTAINER_LABEL`; the hooks sweep that label, and the suite's teardown removes it after a panic or Ctrl-C.
 
 use std::net::Ipv4Addr;
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
-    NetworkAttachment, NetworkInfo, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs, Ulimit,
-    VolumeSpec,
+    NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs,
+    Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -80,8 +80,10 @@ pub fn class() -> Class {
                 step!(a_refused_secret_file_leaves_the_container_created),
                 step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
                 step!(a_broken_stream_exits_1_before_the_command),
+                step!(long_running_containers_with_secret_files_start_within_10_seconds),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
                 step!(inspect_network_reads_flags_and_labels_and_creates_nothing),
+                step!(remove_network_keeps_one_in_use_and_never_takes_an_id_prefix),
                 step!(an_isolated_network_keeps_containers_from_reaching_the_host),
                 step!(a_sweep_removes_in_order_and_skips_a_network_in_use),
             ],
@@ -1256,6 +1258,44 @@ async fn a_broken_stream_exits_1_before_the_command() {
     runtime().remove(&spec.name).await.unwrap();
 }
 
+/// Scenario: A long-running container. Docker may hold a `StdinOnce` attach open until the container stops, so a
+/// start that read it to its end lasted as long as the command; the race lost 13 to 30% of starts on OrbStack, so
+/// twenty starts catch it with 94% certainty or more, while a native Linux daemon may lose it less often.
+async fn long_running_containers_with_secret_files_start_within_10_seconds() {
+    let script = "cat > /dev/null; echo \"stdin ended, files: $(ls -A /run/secrets | wc -l)\"; \
+                  cat /run/secrets/key 2>/dev/null; echo; exec sleep 300";
+    let specs: Vec<ContainerSpec> = (0..20).map(|i| secret_spec(&format!("secret-long-{i}"), 1000, script)).collect();
+    let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    let mut late = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        runtime().create(spec).await.unwrap();
+        let start = async {
+            if i < 19 {
+                let file = secret_file("/run/secrets/key", &format!("s3cret-{i}"), 0o400);
+                runtime().start_with_files(&spec.name, &[file]).await
+            } else {
+                runtime().start(&spec.name).await
+            }
+        };
+        match tokio::time::timeout(secs(10), start).await {
+            Ok(result) => result.unwrap(),
+            Err(_) => late.push(names[i]),
+        }
+    }
+    if late.is_empty() {
+        for (i, container) in names.iter().copied().enumerate() {
+            let expected =
+                if i < 19 { format!("stdin ended, files: 1\ns3cret-{i}\n") } else { "stdin ended, files: 0\n".into() };
+            logs_hold(container, &expected).await;
+            assert_eq!(status(container).await, ContainerStatus::Running, "{container}");
+        }
+    }
+    for container in &names {
+        runtime().remove(container).await.unwrap();
+    }
+    assert!(late.is_empty(), "{} of 20 starts did not return within 10 s: {late:?}", late.len());
+}
+
 async fn ensures_repeat_and_an_internal_flag_conflicts() {
     let mut network = NetworkSpec::new(name("net-internal"));
     network.internal = true;
@@ -1306,6 +1346,32 @@ async fn inspect_network_reads_flags_and_labels_and_creates_nothing() {
 
     let id = network_inspect("{{.Id}}", &isolated.name).await.unwrap();
     assert_eq!(runtime().inspect_network(&id[..12]).await.unwrap(), None, "an id prefix is not a name");
+}
+
+/// Scenarios: A network in use, A free network, and A name that is a prefix of an id. A network whose only container
+/// exited is free.
+async fn remove_network_keeps_one_in_use_and_never_takes_an_id_prefix() {
+    let mut network = NetworkSpec::new(name("remove-net"));
+    network.labels.insert(CONTAINER_LABEL.0.into(), CONTAINER_LABEL.1.into());
+    network.internal = true;
+    runtime().ensure_network(&network).await.unwrap();
+    let mut user = spec("remove-net-user", "sleep 600");
+    user.network = Networking::Attach(vec![NetworkAttachment::new(&network.name)]);
+    runtime().create(&user).await.unwrap();
+    runtime().start(&user.name).await.unwrap();
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::InUse);
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await.as_deref(), Some(network.name.as_str()));
+
+    runtime().stop(&user.name, secs(1)).await.unwrap();
+    assert!(matches!(ended(&user.name).await, ContainerStatus::Exited { .. }));
+    let id = network_inspect("{{.Id}}", &network.name).await.unwrap();
+    assert_eq!(runtime().remove_network(&id[..12]).await.unwrap(), NetworkRemoval::Absent, "an id prefix");
+    assert_eq!(runtime().remove_network(&id).await.unwrap(), NetworkRemoval::Absent, "a whole id is no name either");
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await.as_deref(), Some(network.name.as_str()));
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::Removed);
+    assert_eq!(network_inspect("{{.Name}}", &network.name).await, None);
+    assert_eq!(runtime().remove_network(&network.name).await.unwrap(), NetworkRemoval::Absent);
+    runtime().remove(&user.name).await.unwrap();
 }
 
 async fn an_isolated_network_keeps_containers_from_reaching_the_host() {

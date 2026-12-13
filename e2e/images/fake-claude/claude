@@ -1,0 +1,64 @@
+#!/bin/bash
+# A fake `claude` for the E2E tests of the door: it ignores its arguments and talks to the door that the runner gives
+# it in ANTHROPIC_BASE_URL (`http://<host>:<port>`), over bash's /dev/tcp. It asks `GET /ready`, again each second for
+# up to 30 s, and writes the answer's status line to /out/door-ready.txt; asks `GET /v1/models` with the key it got in
+# ANTHROPIC_API_KEY and with another, and writes the two status lines to /out/door-models.txt; writes that key to
+# /out/door-key.txt, its environment to /out/env.txt and a copy of /in/run.json to /out/run.json; asks each `http://`
+# URL of its prompt through the proxy the runner gives it, as a tunnel (`curl -p`), and writes per URL a line
+# `<url> <CONNECT status> <HTTP status>` to /out/egress.txt; when its prompt has the word `mcp`, copies the MCP config
+# of its `--mcp-config` to /out/mcp-config.json and asks the config's server `door` with `mcp.mjs`, calling each word of
+# the prompt that has `__`, into /out/mcp.json; and sleeps 10 s while the test inspects the containers. It prints no
+# event, so the runner ends the run without a result.
+prompt=$(cat)
+mcp_config=
+previous=
+for arg in "$@"; do
+  if [ "$previous" = --mcp-config ]; then
+    mcp_config=$arg
+  fi
+  previous=$arg
+done
+authority=${ANTHROPIC_BASE_URL#http://}
+host=${authority%:*}
+port=${authority##*:}
+
+# The status line of `GET <path>` with the header `<header>`, if any.
+ask() {
+  local status
+  { printf 'GET %s HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n' "$1" "$authority" "$2" >&3 \
+    && IFS= read -r status <&3; } 3<>"/dev/tcp/$host/$port" 2>/dev/null || return 1
+  printf '%s\n' "${status%$'\r'}"
+}
+
+for _ in $(seq 30); do
+  if ask /ready '' > /out/door-ready.txt; then
+    break
+  fi
+  sleep 1
+done
+{
+  ask /v1/models "x-api-key: $ANTHROPIC_API_KEY"$'\r\n'
+  ask /v1/models $'x-api-key: another-token\r\n'
+} > /out/door-models.txt
+printf '%s\n' "$ANTHROPIC_API_KEY" > /out/door-key.txt
+env > /out/env.txt
+cp /in/run.json /out/run.json
+for word in $prompt; do
+  case $word in
+    http://*)
+      statuses=$(curl -s -p -o /dev/null --max-time 20 -w '%{http_connect} %{http_code}' "$word")
+      printf '%s %s\n' "$word" "$statuses" >> /out/egress.txt
+      ;;
+  esac
+done
+case " $prompt " in
+  *" mcp "*)
+    cp "$mcp_config" /out/mcp-config.json
+    tools=()
+    for word in $prompt; do
+      case $word in *__*) tools+=("$word") ;; esac
+    done
+    node /usr/local/lib/fake-claude-mcp.mjs "$mcp_config" "${tools[@]}" > /out/mcp.json 2> /out/mcp.err
+    ;;
+esac
+sleep 10

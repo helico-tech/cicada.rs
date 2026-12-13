@@ -11,10 +11,10 @@ use super::Price;
 pub const USAGE_FILE: &str = "usage.json";
 
 /// The decimal places of a price: it is read in micro-dollars.
-pub(super) const PRICE_PLACES: u32 = 6;
+pub const PRICE_PLACES: u32 = 6;
 
 /// The decimal places of the budget: it is read in nano-dollars.
-pub(super) const BUDGET_PLACES: u32 = 9;
+pub const BUDGET_PLACES: u32 = 9;
 
 /// What one run's door sent and spent, as it writes it to `/out/usage.json`: before it is ready (empty), after each
 /// counted answer and each refusal, and at its end, each time whole, through a temporary file and a rename.
@@ -36,7 +36,9 @@ pub struct DoorUsage {
     /// The requests sent upstream, per endpoint (`/v1/messages`, `/v1/messages/count_tokens`).
     pub requests: BTreeMap<String, u64>,
     /// The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`
-    /// or `maxTokens`), `budget`, and `stopping` after SIGTERM.
+    /// or `maxTokens`), `budget`, and `stopping` after SIGTERM; for its proxy `egressToken`, `egressHost`,
+    /// `egressBusy`, `egressPrivate` and `egressPlainHttp`; for its MCP endpoint `mcpToken` and `mcpTool`, and `body`
+    /// and `stopping` as above.
     pub refusals: BTreeMap<String, u64>,
     /// The tokens and cost of each model, by the model the request named.
     pub models: BTreeMap<String, ModelUsage>,
@@ -44,6 +46,56 @@ pub struct DoorUsage {
     pub cost_nano_usd: u64,
     /// Whether the door refused a request for the budget.
     pub budget_exceeded: bool,
+    /// What the door's `CONNECT` proxy did: there once the config lists a host or a `CONNECT` came, else not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<EgressUsage>,
+    /// The tool calls of the door's MCP endpoint, per `<server>/<tool>` by the server's own names: there once the
+    /// config lists an MCP server, else not written. A call outside the run's tools is counted only in
+    /// [`refusals`](DoorUsage::refusals), as `mcpTool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<BTreeMap<String, McpToolUsage>>,
+}
+
+/// The calls of one tool of a remote MCP server through the door.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct McpToolUsage {
+    /// The calls the door sent on, or began to: each one that passed its rules and found a place.
+    pub calls: u64,
+    /// The calls that ended in a tool error of the door's own: a time-out, an answer too large, a redirect, a server
+    /// it cannot reach or whose answer it cannot read; and a call still under way when the door's stop grace ends. A
+    /// server's own error, or its result with `isError`, is not counted here.
+    pub errors: u64,
+}
+
+/// The most names [`EgressUsage::refused_hosts`] lists; a refusal of another name is counted under its rule only.
+pub const REFUSED_HOSTS: usize = 32;
+
+/// What the door's `CONNECT` proxy did: the tunnels it opened, and the names it refused. Tunnels are not priced and do
+/// not count against the budget; their refusals are counted in [`DoorUsage::refusals`] by their rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct EgressUsage {
+    /// The tunnels opened.
+    pub tunnels: u64,
+    /// How often each name, lowercase, or IP address was refused, by the rules `egressHost` and `egressPrivate`: at
+    /// most [`REFUSED_HOSTS`] of them, and only a name that passes [`EgressHost::check`](super::EgressHost::check)'s
+    /// name rule or an IP address, so the file stays small and shows which host a run's egress lacks.
+    pub refused_hosts: BTreeMap<String, u64>,
+}
+
+impl EgressUsage {
+    /// Counts a refusal of `host`, unless [`REFUSED_HOSTS`] other names are listed already.
+    #[cfg(feature = "door")]
+    pub(super) fn refuse(&mut self, host: &str) {
+        if self.refused_hosts.len() >= REFUSED_HOSTS && !self.refused_hosts.contains_key(host) {
+            return;
+        }
+        let count = self.refused_hosts.entry(host.to_owned()).or_default();
+        *count = count.saturating_add(1);
+    }
 }
 
 /// The tokens one model used and what they cost. Sums saturate at the largest number rather than wrap.
@@ -80,7 +132,21 @@ impl DoorUsage {
             models: BTreeMap::new(),
             cost_nano_usd: 0,
             budget_exceeded: false,
+            egress: None,
+            mcp: None,
         }
+    }
+
+    /// The proxy's usage, there from now on.
+    #[cfg(feature = "door")]
+    pub(super) fn egress_mut(&mut self) -> &mut EgressUsage {
+        self.egress.get_or_insert_with(EgressUsage::default)
+    }
+
+    /// The MCP endpoint's calls per tool, there from now on.
+    #[cfg(feature = "door")]
+    pub(super) fn mcp_mut(&mut self) -> &mut BTreeMap<String, McpToolUsage> {
+        self.mcp.get_or_insert_with(BTreeMap::new)
     }
 
     /// Adds `usage`, its cost included, to its model's and to the total.
@@ -111,10 +177,27 @@ impl ModelUsage {
 }
 
 /// `value` as a whole number of its `places`-th decimal parts, read from its shortest decimal form: `Err` completing
-/// "… which", when it has more places or does not fit. `value` is finite and not negative.
-pub(super) fn decimal(value: f64, places: u32) -> Result<u64, String> {
+/// "… which", when it is not a number (NaN or infinite), is negative, has more places or does not fit; `-0.0` is 0.
+/// The door reads its prices with it at [`PRICE_PLACES`] and its budget at [`BUDGET_PLACES`]; the node reads its
+/// catalog's amounts the same way.
+///
+/// ```
+/// use cicada_sandbox::door::{PRICE_PLACES, decimal};
+///
+/// assert_eq!(decimal(6.25, PRICE_PLACES), Ok(6_250_000));
+/// assert_eq!(decimal(0.000_000_1, PRICE_PLACES), Err("has more than 6 decimal places".to_owned()));
+/// assert_eq!(decimal(-1.0, PRICE_PLACES), Err("is negative".to_owned()));
+/// assert_eq!(decimal(f64::NAN, PRICE_PLACES), Err("is not a number".to_owned()));
+/// ```
+pub fn decimal(value: f64, places: u32) -> Result<u64, String> {
+    if !value.is_finite() {
+        return Err("is not a number".to_owned());
+    }
     if value == 0.0 {
         return Ok(0);
+    }
+    if value < 0.0 {
+        return Err("is negative".to_owned());
     }
     // Rust writes an f64 in its shortest form that reads back the same, and never with an exponent.
     let text = value.to_string();
@@ -184,6 +267,15 @@ mod tests {
         assert_eq!(decimal(0.000_000_000_1, BUDGET_PLACES), Err("has more than 9 decimal places".to_owned()));
         assert_eq!(decimal(1e30, PRICE_PLACES), Err("is too large".to_owned()));
         assert_eq!(decimal(-0.0, PRICE_PLACES), Ok(0));
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_or_is_negative_is_refused_by_name() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(decimal(value, PRICE_PLACES), Err("is not a number".to_owned()), "{value}");
+        }
+        assert_eq!(decimal(-1.5, PRICE_PLACES), Err("is negative".to_owned()));
+        assert_eq!(decimal(-1e30, BUDGET_PLACES), Err("is negative".to_owned()), "not too large");
     }
 
     #[cfg(feature = "door")]

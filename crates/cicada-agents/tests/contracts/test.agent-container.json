@@ -175,6 +175,24 @@
       "ContainerRequest": {
         "description": "What one agent container runs: the run's spec and what the policy resolved it into. It is the request of\n[`AgentContainer`], kept in the container actor's state, from which each create builds the container.",
         "properties": {
+          "doorToken": {
+            "description": "The run token of the run's door, which the agent's run file names with the door at `http://door:8080`; none\nfor a run without a door, or a request saved before 0.37.0, whose Claude Code starts without one. The agent\ngets no part of the real key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunNetwork"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run's own network, which the container joins; none for a request saved before 0.37.0, whose container\nkeeps no network."
+          },
           "resolved": {
             "$ref": "#/$defs/Resolved",
             "description": "The policy's answer for it: the image, the mounts, the checkout and the limits."
@@ -182,11 +200,65 @@
           "spec": {
             "$ref": "#/$defs/RunSpec",
             "description": "The run's spec: the harness, the prompt, the files and the output schema."
+          },
+          "stored": {
+            "description": "The files of the output store copied into `/in`, one per stored input of the spec, as the run's check found\nthem (ADR 0104); none for a request saved before 0.37.0.",
+            "items": {
+              "$ref": "#/$defs/StoredCopy"
+            },
+            "type": "array"
           }
         },
         "required": [
           "spec",
           "resolved"
+        ],
+        "type": "object"
+      },
+      "DoorLimits": {
+        "additionalProperties": false,
+        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and\n64 MiB.",
+        "properties": {
+          "cpuMillis": {
+            "default": 500,
+            "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memoryBytes": {
+            "default": 268435456,
+            "description": "Memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "EgressEntry": {
+        "additionalProperties": false,
+        "description": "One host of an [`EgressProfile`], as the door's [`EgressHost`] lists it, with a schema for the resolved run.\n\n`host` is a DNS name, or `*.` and a name, which matches every name below that name but not the name itself. `port`\nis 443 by default. `private` lets the name's private addresses be used besides its global ones; it is refused on a\n`*.` entry. The catalog checks each entry by the door's own check ([`EgressHost::check`]) when it is made.",
+        "properties": {
+          "host": {
+            "description": "The DNS name, or `*.` and a name for every name below it.",
+            "type": "string"
+          },
+          "port": {
+            "default": 443,
+            "description": "The port, 1 to 65535; 443 by default.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "private": {
+            "description": "Whether the name's private addresses may be used too; false by default.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host"
         ],
         "type": "object"
       },
@@ -277,6 +349,14 @@
             "additionalProperties": false,
             "description": "Claude Code.",
             "properties": {
+              "budget": {
+                "description": "What the run may spend on the LLM, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust;\nabove 0 and at most the policy's maximum. Without it, the policy's default.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "claudeCode",
                 "type": "string"
@@ -296,6 +376,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "serverTools": {
+                "description": "The API's server tools the run may use, by their names in the policy's LLM section, such as\n`web_search`; a name given twice is used once. None by default.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -337,6 +424,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "inputBytes": {
+            "default": 16777216,
+            "description": "The most bytes of stored inputs, all of them; 0 allows none. 16 MiB when left out, as in a run checked before\n0.37.0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "memoryBytes": {
             "description": "Memory in bytes.",
             "format": "uint64",
@@ -359,6 +453,85 @@
           "cpuMillis",
           "memoryBytes",
           "outputBytes"
+        ],
+        "type": "object"
+      },
+      "Marks": {
+        "description": "The marks of a run, each the list of the parts that brought it, such as `mount mirror`, `egress registries` or\n`serverTool web_search`, in the order they were added. The prompt, the instructions, the skills and the inputs by\nvalue bring none: they are the author's own. The run that reads a stored input gains the part `input <name>` for\neach of the `private` and `untrusted` marks the record of the run that made the file holds, never for `exit`.",
+        "properties": {
+          "exit": {
+            "description": "The parts that are a way out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "private": {
+            "description": "The parts that bring private data.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "untrusted": {
+            "description": "The parts that bring untrusted content.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ModelPrices": {
+        "additionalProperties": false,
+        "description": "What a model costs in USD per million tokens and per server-tool request, at most 6 decimal places in JSON and\nwhole micro-dollars in Rust, and how many tokens its context holds; as the door's [`Price`].",
+        "properties": {
+          "cacheRead": {
+            "description": "Per million tokens read from the cache.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite1h": {
+            "description": "Per million tokens written to the cache for 1 hour.",
+            "format": "double",
+            "type": "number"
+          },
+          "cacheWrite5m": {
+            "description": "Per million tokens written to the cache for 5 minutes.",
+            "format": "double",
+            "type": "number"
+          },
+          "contextTokens": {
+            "description": "The tokens of the model's context window; above 0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "description": "Per million input tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "output": {
+            "description": "Per million output tokens.",
+            "format": "double",
+            "type": "number"
+          },
+          "serverToolRequest": {
+            "description": "Per request of a server tool.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cacheWrite5m",
+          "cacheWrite1h",
+          "cacheRead",
+          "serverToolRequest",
+          "contextTokens"
         ],
         "type": "object"
       },
@@ -453,6 +626,15 @@
         "properties": {
           "cpuMillis": {
             "description": "CPU in thousandths of a core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "inputBytes": {
+            "description": "The most bytes of stored inputs, all of them.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -561,6 +743,17 @@
       "Resolved": {
         "description": "A spec resolved by the policy: what the run needs, and nothing an author typed in a path. The spec stays the\nsource of the prompt, the files and the output schema.",
         "properties": {
+          "app": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedServer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,\nwith the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks\nit again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,\nand the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none."
+          },
           "checkout": {
             "anyOf": [
               {
@@ -572,6 +765,17 @@
             ],
             "description": "The checkout, at its mount's target."
           },
+          "egress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedEgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The egress profile, whose hosts the run may reach besides the LLM. None for no host."
+          },
           "image": {
             "$ref": "#/$defs/ResolvedImage",
             "description": "The image."
@@ -580,11 +784,33 @@
             "$ref": "#/$defs/Limits",
             "description": "The limits, every one set."
           },
+          "llm": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResolvedLlm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with\n[`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model."
+          },
+          "marks": {
+            "$ref": "#/$defs/Marks",
+            "description": "The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets\nnone, and in a run checked before 0.37.0. In the run's saved check, with the parts its stored inputs brought."
+          },
           "mounts": {
             "default": [],
             "description": "The mounts, in the spec's order; each read-only.",
             "items": {
               "$ref": "#/$defs/ResolvedMount"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "description": "The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.\nThe run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.",
+            "items": {
+              "$ref": "#/$defs/ResolvedServer"
             },
             "type": "array"
           }
@@ -613,6 +839,27 @@
         ],
         "type": "object"
       },
+      "ResolvedEgress": {
+        "description": "The egress profile a run gets: its name in the catalog and its hosts, for the node to give the run's door.",
+        "properties": {
+          "hosts": {
+            "description": "Its hosts.",
+            "items": {
+              "$ref": "#/$defs/EgressEntry"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "description": "The profile's name in the catalog.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "hosts"
+        ],
+        "type": "object"
+      },
       "ResolvedImage": {
         "description": "The resolved image: its reference, when to pull it and the OCI runtime it runs under.",
         "properties": {
@@ -635,6 +882,72 @@
         "required": [
           "reference",
           "pull"
+        ],
+        "type": "object"
+      },
+      "ResolvedLlm": {
+        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret, the\negress network, the prices of every model of the section (the door lets through only priced models, and a subagent\nmay ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model the agent\nruns, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in\nthe run's journal, so a run keeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
+        "properties": {
+          "betas": {
+            "description": "The `anthropic-beta` names the run may send.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "budget": {
+            "description": "What the run may spend, in USD: at most 6 decimal places in JSON, whole micro-dollars in Rust.",
+            "format": "double",
+            "type": "number"
+          },
+          "doorLimits": {
+            "$ref": "#/$defs/DoorLimits",
+            "description": "The door's container's CPU and memory."
+          },
+          "egressNetwork": {
+            "description": "The Docker network with a route out that the door joins.",
+            "type": "string"
+          },
+          "image": {
+            "$ref": "#/$defs/ResolvedImage",
+            "description": "The door's image."
+          },
+          "keySecret": {
+            "description": "The name of the secret that holds the real key.",
+            "type": "string"
+          },
+          "model": {
+            "description": "The model the agent runs, one of `models`: the spec's, or the section's default.",
+            "type": "string"
+          },
+          "models": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ModelPrices"
+            },
+            "description": "The price of each model the run may use.",
+            "type": "object"
+          },
+          "serverTools": {
+            "description": "The type prefixes of the server tools the door lets through, each one of the section's\n[`server_tools`](LlmConfig::server_tools); none by default, and in a run saved before 0.37.0.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upstream": {
+            "description": "The LLM's base URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "upstream",
+          "keySecret",
+          "egressNetwork",
+          "models",
+          "budget",
+          "doorLimits",
+          "model"
         ],
         "type": "object"
       },
@@ -671,9 +984,60 @@
         ],
         "type": "object"
       },
+      "ResolvedServer": {
+        "description": "An MCP server a run gets, with the tools its spec asked for, for the node to give the run's door.",
+        "properties": {
+          "name": {
+            "description": "The server's name in the catalog.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "The name of the secret that holds its credential; none for a server without one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools": {
+            "description": "The tools the run may use, in the catalog's order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "Its URL, as the catalog has it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "RunNetwork": {
+        "description": "The own network of a run, which its agent container joins: `internal` and `isolated`, so it has no route out and\ncannot reach the Docker host, with the label [`RUN_LABEL`] set to the run's address.",
+        "properties": {
+          "name": {
+            "description": "The network's name: the run's container's name with `-net`, so no two runs share one.",
+            "type": "string"
+          },
+          "run": {
+            "description": "The run's address, the value of its label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "run"
+        ],
+        "type": "object"
+      },
       "RunSpec": {
         "additionalProperties": false,
-        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image and the\nmounts are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
+        "description": "The fixed spec of one agent run: plain camelCase JSON that an author writes and the host checks with a\n[`RunPolicy`](crate::RunPolicy). It holds no secret and no image reference, host, path or URL: the image, the\nmounts, the egress profile and the tools are names in the host's catalog. A field it does not know fails to parse.\n\n```\nuse cicada_agents::RunSpec;\n\nlet spec: RunSpec = serde_json::from_value(serde_json::json!({\n    \"harness\": {\"kind\": \"command\", \"argv\": [\"sh\", \"-c\", \"make test > /out/report.txt\"]},\n    \"image\": \"node-agent\",\n    \"prompt\": \"Run the tests and report\",\n    \"inputs\": {\"task.json\": \"{\\\"id\\\": 7}\"}\n}))\n.unwrap();\nassert!(spec.check().is_ok());\n```",
         "properties": {
           "changes": {
             "description": "Whether the run gives back its changes in `/work` as one patch against the checked-out commit, in\n`/out/changes/changes.patch` (ADR 0105); only with a checkout.",
@@ -690,6 +1054,13 @@
             ],
             "description": "The Git commit to check out from one of the mounts."
           },
+          "egress": {
+            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists. None for no host.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "$ref": "#/$defs/HarnessSpec",
             "description": "The agent program that runs."
@@ -702,7 +1073,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Input files in `/in` by name, each its text. Binary inputs come by reference, later.",
+            "description": "Input files in `/in` by name, each its text. A large or binary input comes by reference, in `storedInputs`.",
             "type": "object"
           },
           "instructions": {
@@ -739,6 +1110,20 @@
             },
             "description": "Skills by name, each its files by relative path (`SKILL.md`, `refs/api.md`) to their text.",
             "type": "object"
+          },
+          "storedInputs": {
+            "additionalProperties": {
+              "$ref": "#/$defs/StoredInput"
+            },
+            "description": "Input files in `/in` by name, each a file of an earlier agent run's `/out` that the node copies in before the\nprogram starts (ADR 0104); at most 16, none of them a name of `inputs`.",
+            "type": "object"
+          },
+          "tools": {
+            "description": "The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;\na tool given twice is used once. Only a `claudeCode` run has a door to reach them through.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -763,6 +1148,55 @@
         "required": [
           "path",
           "reason"
+        ],
+        "type": "object"
+      },
+      "StoredCopy": {
+        "description": "A file of the container actor's output store to copy into a container, in [`Inputs::stored`]: the store's file\n`path` of the container `outputs`, of `bytes` bytes, written at `to`.\n\n```\nuse cicada_containers::{Inputs, StoredCopy};\n\nlet mut inputs = Inputs::default();\ninputs.stored.push(StoredCopy::new(\"ci-build-7\", \"/out/report.json\", \"/in/report.json\", 1234));\n```",
+        "properties": {
+          "bytes": {
+            "description": "Its size, which the stored file must have.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputs": {
+            "description": "The container whose stored files hold it, its key in the store.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Its path in the store.",
+            "type": "string"
+          },
+          "to": {
+            "description": "Its absolute path in the container.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outputs",
+          "path",
+          "to",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "StoredInput": {
+        "additionalProperties": false,
+        "description": "A stored input of a [`RunSpec`]: a file of an earlier agent run's `/out`, by that run's outputs key\n([`RunEnd::outputs`](crate::RunEnd::outputs)) and the file's path under `/out`.",
+        "properties": {
+          "outputs": {
+            "description": "The earlier run's outputs key, as its end names it, such as `agent-3f2a…`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's path under that run's `/out`: 1 to 8 names joined by `/`, such as `result.json` or `data/a.csv`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outputs",
+          "path"
         ],
         "type": "object"
       }
@@ -902,5 +1336,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 3
+  "version": 4
 }

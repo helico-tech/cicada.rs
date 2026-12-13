@@ -7,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cicada_sandbox::runner::LINE_CAP;
@@ -387,6 +389,7 @@ fn claude_code_gets_the_instructions_the_skills_and_settings_of_its_own() {
     let settings: Value = serde_json::from_str(&fs::read_to_string(work.join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
     assert_eq!(settings["permissions"]["defaultMode"], "bypassPermissions");
+    assert_eq!(settings["skipWebFetchPreflight"], true, "without a door too");
     assert_eq!(ended.end["session"], "s-1");
     assert_eq!(ended.end["model"], "claude-haiku-5-5");
     assert_eq!(ended.end["reason"], "success");
@@ -1015,4 +1018,294 @@ fn sigterm_stops_the_run() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!run.work().join("survived").exists());
+}
+
+// The door (sandbox-door-llm).
+
+/// A fake door on a free local port, in a thread: it answers `GET /ready` with `ready(n)` for its `n`th request, from
+/// 0, and creates `<root>/door-ready` before it answers its first `204`. It gives its URL and the count of requests.
+fn fake_door(run: &Run, ready: impl Fn(usize) -> u16 + Send + 'static) -> (String, Arc<AtomicUsize>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let (counted, marker) = (Arc::clone(&count), run.root.path().join("door-ready"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap_or_default();
+            assert!(request[..read].starts_with(b"GET /ready HTTP/1.1\r\n"), "{:?}", &request[..read]);
+            let status = ready(counted.load(Ordering::SeqCst));
+            if status == 204 {
+                fs::write(&marker, "").unwrap();
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\n\r\n").as_bytes());
+        }
+    });
+    (url, count)
+}
+
+/// A script that writes the program's environment, sorted, to `env.txt` in the work folder, and whether the door had
+/// answered `204` when it started to `ready.txt`.
+fn prints_env(run: &Run) -> String {
+    format!(
+        "env | sort > env.txt; if [ -e '{}' ]; then echo ready > ready.txt; else echo early > ready.txt; fi",
+        run.root.path().join("door-ready").display()
+    )
+}
+
+/// The lines of `env.txt` whose variable starts with `ANTHROPIC_` or `CLAUDE_CODE_OAUTH`.
+fn keys_seen(run: &Run) -> Vec<String> {
+    let env = fs::read_to_string(run.work().join("env.txt")).unwrap();
+    let key = |line: &&str| line.starts_with("ANTHROPIC_") || line.starts_with("CLAUDE_CODE_OAUTH");
+    env.lines().filter(key).map(str::to_owned).collect()
+}
+
+/// Gives the runner every key variable Claude Code could use.
+fn with_keys(command: &mut std::process::Command) {
+    command
+        .env("ANTHROPIC_API_KEY", "runner-key")
+        .env("ANTHROPIC_AUTH_TOKEN", "runner-token")
+        .env("CLAUDE_CODE_OAUTH_TOKEN", "runner-oauth")
+        .env("ANTHROPIC_BASE_URL", "https://elsewhere.example.com");
+}
+
+/// The runner's own key variables, as `keys_seen` lists them.
+const RUNNER_KEYS: [&str; 4] = [
+    "ANTHROPIC_API_KEY=runner-key",
+    "ANTHROPIC_AUTH_TOKEN=runner-token",
+    "ANTHROPIC_BASE_URL=https://elsewhere.example.com",
+    "CLAUDE_CODE_OAUTH_TOKEN=runner-oauth",
+];
+
+/// Scenario: The door becomes ready. The door answers `503` twice, then `204`: Claude Code starts after the `204`, with
+/// the door's URL and the token as its key, and none of the runner's own key variables.
+#[test]
+fn claude_code_starts_once_the_door_is_ready_with_the_door_as_its_only_key() {
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |n| if n < 2 { 503 } else { 204 });
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "ready\n");
+    assert_eq!(keys_seen(&run), ["ANTHROPIC_API_KEY=run-token".to_owned(), format!("ANTHROPIC_BASE_URL={url}")]);
+}
+
+/// Scenario: A command run with a door. It waits for the door, and its program gets nothing of the door's.
+#[test]
+fn a_command_run_with_a_door_waits_and_gets_none_of_it() {
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |n| if n < 1 { 503 } else { 204 });
+    run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "ready\n");
+    assert_eq!(keys_seen(&run), RUNNER_KEYS, "the runner's environment, as before");
+}
+
+/// Scenario: No door. Claude Code starts at once with the runner's own environment, as before.
+#[test]
+fn without_a_door_claude_code_keeps_the_runners_environment() {
+    let run = Run::new();
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.wait(run.start_with(with_keys), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    assert_eq!(fs::read_to_string(run.work().join("ready.txt")).unwrap(), "early\n", "no door");
+    assert_eq!(keys_seen(&run), RUNNER_KEYS);
+}
+
+// The door's proxy (sandbox-egress-run).
+
+/// The variables the runner sets for the door's proxy.
+const PROXY_VARS: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
+
+/// The lines of `env.txt` that set a proxy variable, sorted.
+fn proxies_seen(run: &Run) -> Vec<String> {
+    let env = fs::read_to_string(run.work().join("env.txt")).unwrap();
+    let proxy = |line: &&str| PROXY_VARS.iter().any(|name| line.starts_with(&format!("{name}=")));
+    let mut seen: Vec<String> = env.lines().filter(proxy).map(str::to_owned).collect();
+    seen.sort();
+    seen
+}
+
+/// Gives the runner the proxy variables of an image: a proxy of its own and `NO_PROXY`, but no `no_proxy`; and no
+/// `CLAUDE_CONFIG_DIR`, which only the runner sets, for Claude Code.
+fn with_image_proxies(command: &mut std::process::Command) {
+    for name in PROXY_VARS {
+        command.env_remove(name);
+    }
+    command.env("HTTPS_PROXY", "http://image-proxy:3128").env("http_proxy", "http://image-proxy:3128");
+    command.env("NO_PROXY", "localhost,.internal").env_remove("CLAUDE_CONFIG_DIR");
+}
+
+/// Scenario: A run with a door. Claude Code and a command each see the four proxy variables at the door with the
+/// token, over the image's own, and `NO_PROXY` and `no_proxy` both the image's list, then the loopback names, then the
+/// door's host (here `127.0.0.1`, already listed); Claude Code's `settings.json` turns WebFetch's preflight off.
+#[test]
+fn a_run_with_a_door_points_the_program_at_its_proxy() {
+    for harness in [json!({"kind": "claudeCode"}), json!({"kind": "command", "argv": ["sh", "-c", "claude"]})] {
+        let run = Run::new();
+        let (url, _) = fake_door(&run, |_| 204);
+        let script = format!(
+            r#"{}; if [ -n "$CLAUDE_CONFIG_DIR" ]; then cp "$CLAUDE_CONFIG_DIR/settings.json" .; fi"#,
+            prints_env(&run)
+        );
+        run.claude(&script).file(json!({"format": 1, "harness": harness, "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+        assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+        let proxy = url.replacen("http://", "http://run:run-token@", 1);
+        let direct = "localhost,.internal,127.0.0.1,::1";
+        let mut expected = vec![
+            format!("HTTPS_PROXY={proxy}"),
+            format!("HTTP_PROXY={proxy}"),
+            format!("NO_PROXY={direct}"),
+            format!("http_proxy={proxy}"),
+            format!("https_proxy={proxy}"),
+            format!("no_proxy={direct}"),
+        ];
+        expected.sort();
+        assert_eq!(proxies_seen(&run), expected, "{harness}");
+        if harness["kind"] == "claudeCode" {
+            let settings = fs::read_to_string(run.work().join("settings.json")).unwrap();
+            let settings: Value = serde_json::from_str(&settings).unwrap();
+            assert_eq!(settings["skipWebFetchPreflight"], true);
+        }
+    }
+}
+
+/// Scenarios: A run with a door, and A run without a door. With a door, Claude Code's MCP config holds the server
+/// `door`, the door's `/mcp` over HTTP with the run token as bearer, beside `cicada`; without one only `cicada`.
+#[test]
+fn claude_codes_mcp_config_holds_the_door_with_a_door() {
+    let run = Run::new();
+    let (url, _) = fake_door(&run, |_| 204);
+    run.claude(KEEPS_ITS_CONFIG).input_file("skills/review/SKILL.md", "Review.").file(json!({"format": 1,
+        "harness": {"kind": "claudeCode"}, "prompt": "", "door": {"url": url, "token": "run-token"}}));
+    let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let config: Value = serde_json::from_str(&fs::read_to_string(run.work().join("mcp.json")).unwrap()).unwrap();
+    let names: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["cicada", "door"]);
+    assert_eq!(config["mcpServers"]["cicada"]["type"], "stdio");
+    assert_eq!(
+        config["mcpServers"]["door"],
+        json!({"type": "http", "url": format!("{url}/mcp"), "headers": {"Authorization": "Bearer run-token"}})
+    );
+
+    let run = Run::new();
+    run.claude(KEEPS_ITS_CONFIG)
+        .input_file("skills/review/SKILL.md", "Review.")
+        .file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    let config: Value = serde_json::from_str(&fs::read_to_string(run.work().join("mcp.json")).unwrap()).unwrap();
+    let names: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["cicada"]);
+}
+
+/// Scenario: A run with a door, for the image's no-proxy lists. Only `NO_PROXY`, only `no_proxy`, both, or neither:
+/// both names get the one merged list, with the loopback names and the door's host.
+#[test]
+fn both_no_proxy_names_get_the_images_lists_merged() {
+    let cases = [
+        (Some("localhost,.internal"), None, "localhost,.internal,127.0.0.1,::1"),
+        (None, Some(".corp,10.0.0.0/8"), ".corp,10.0.0.0/8,localhost,127.0.0.1,::1"),
+        (Some(".a,,.b"), Some(".b, .c"), ".a,.b,.c,localhost,127.0.0.1,::1"),
+        (None, None, "localhost,127.0.0.1,::1"),
+    ];
+    for (upper, lower, direct) in cases {
+        let run = Run::new();
+        let (url, _) = fake_door(&run, |_| 204);
+        run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let image = |command: &mut std::process::Command| {
+            for name in PROXY_VARS {
+                command.env_remove(name);
+            }
+            if let Some(value) = upper {
+                command.env("NO_PROXY", value);
+            }
+            if let Some(value) = lower {
+                command.env("no_proxy", value);
+            }
+        };
+        let ended = run.wait(run.start_with(image), Duration::from_secs(30));
+        assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+        let seen: Vec<String> =
+            proxies_seen(&run).into_iter().filter(|line| line.to_lowercase().starts_with("no_proxy=")).collect();
+        let mut expected = vec![format!("NO_PROXY={direct}"), format!("no_proxy={direct}")];
+        expected.sort();
+        assert_eq!(seen, expected, "{upper:?} {lower:?}");
+    }
+}
+
+/// Scenario: A run without a door. The program sees the image's proxy variables as they are, and none of the
+/// runner's.
+#[test]
+fn a_run_without_a_door_sets_no_proxy_variable() {
+    let run = Run::new();
+    run.claude(&prints_env(&run)).file(json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""}));
+    let ended = run.wait(run.start_with(with_image_proxies), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    let image =
+        ["HTTPS_PROXY=http://image-proxy:3128", "NO_PROXY=localhost,.internal", "http_proxy=http://image-proxy:3128"];
+    assert_eq!(proxies_seen(&run), image);
+
+    let run = Run::new();
+    run.file(json!({"format": 1, "harness": command(&prints_env(&run)), "prompt": ""}));
+    let clear = |command: &mut std::process::Command| {
+        for name in PROXY_VARS {
+            command.env_remove(name);
+        }
+    };
+    let ended = run.wait(run.start_with(clear), Duration::from_secs(30));
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    assert!(proxies_seen(&run).is_empty(), "{:?}", proxies_seen(&run));
+}
+
+/// Scenario: A stop while waiting. The door answers `503` until SIGTERM: the run ends `stopped`, and the program never
+/// starts.
+#[test]
+fn a_stop_while_waiting_for_the_door_ends_stopped() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let run = Run::new();
+    let (url, count) = fake_door(&run, |_| 503);
+    run.file(json!({"format": 1, "harness": command("touch started"), "prompt": "",
+        "door": {"url": url, "token": "run-token"}}));
+    let child = run.start();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "the runner did not ask the door");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+    let ended = run.wait(child, Duration::from_secs(10));
+    assert_eq!((ended.code, ended.outcome()), (Some(5), "stopped"));
+    assert!(ended.transcript.is_empty(), "{:?}", ended.transcript);
+    assert!(!run.work().join("started").exists());
+}
+
+/// Scenario: A bad door URL. An `https` URL, one with a path, and one without its port are `badInput` before the
+/// program starts.
+#[test]
+fn a_bad_door_url_is_bad_input() {
+    for url in ["https://127.0.0.1:9", "http://127.0.0.1:9/v1", "http://127.0.0.1"] {
+        let run = Run::new();
+        run.file(json!({"format": 1, "harness": command("touch started"), "prompt": "",
+            "door": {"url": url, "token": "run-token"}}));
+        let ended = run.run();
+        assert_eq!((ended.code, ended.outcome()), (Some(2), "badInput"), "{url}");
+        assert!(ended.message().contains("http://<host>:<port>"), "{}", ended.message());
+        assert!(!run.work().join("started").exists());
+    }
 }

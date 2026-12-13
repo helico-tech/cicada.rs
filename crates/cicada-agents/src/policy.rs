@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::egress::{Marks, ResolvedEgress};
+use crate::llm::ResolvedLlm;
+use crate::mcp::ResolvedServer;
 use crate::spec::RunSpec;
 
 /// The host's policy for runs: checks a spec for its author and resolves its catalog names into what the run needs.
@@ -57,12 +60,21 @@ impl From<Refusal> for PolicyError {
 /// | `spec.depth` | more than 32 arrays and objects inside each other |
 /// | `input.name` | an input name that is not 1 to 100 letters, digits, `.`, `_` or `-`, starting with a letter or digit |
 /// | `input.reserved` | an input named `run.json`, `instructions` or `skills`, the runner's own in `/in` |
+/// | `input.count` | more than 16 stored inputs |
+/// | `input.name` | a stored input's name that is not such a name, or that is also one of the spec's inputs |
+/// | `input.reserved` | a stored input with one of the runner's names |
+/// | `input.outputs` | a stored input whose `outputs` is not a container name |
+/// | `input.path` | a stored input whose path is not 1 to 8 such names joined by `/` |
 /// | `instruction.name` | an instruction name that is not such a name, or does not end in `.md` |
 /// | `skill.name` | a skill name that is not such a name |
 /// | `skill.path` | a skill file whose path is not 1 to 4 such names joined by `/`, a file that is a folder of another (`a` and `a/b`), or a skill without `SKILL.md` |
 /// | `harness.argv` | a command with an empty `argv` |
 /// | `checkout.commit` | a commit that is not 7 to 64 hex digits |
 /// | `checkout.mount` | a checkout on a mount the spec does not list |
+/// | `egress.name` | an egress profile name that is not such a name |
+/// | `egress.harness` | a `command` spec with an egress profile: only a `claudeCode` run has a door |
+/// | `tool.name` | a tool that is not `<server>/<tool>`, the server 1 to 32 lowercase letters, digits and `-`, the tool 1 to 64 letters, digits, `_` and `-` |
+/// | `tool.harness` | a `command` spec with tools: only a `claudeCode` run has a door |
 /// | `changes.checkout` | a spec that asks for changes without a checkout |
 /// | `schema.invalid` | an output schema that does not compile (draft 2020-12) |
 ///
@@ -72,10 +84,36 @@ impl From<Refusal> for PolicyError {
 /// | --- | --- |
 /// | `image.unknown` | an image the catalog does not list |
 /// | `mount.unknown` | a mount the catalog does not list |
+/// | `egress.unknown` | an egress profile the catalog does not list |
+/// | `tool.unknown` | a tool whose server the catalog does not list, or that its server does not list; an app tool (`app/<tool>`) of a catalog without an app section, or that the section does not list |
 /// | `limits.time` | a time over the author's maximum, or zero |
 /// | `limits.cpu` | `cpuMillis` over the author's maximum, or under 10 |
 /// | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
 /// | `limits.output` | `outputBytes` over the author's maximum, or zero |
+/// | `limits.input` | `inputBytes` over the author's maximum |
+/// | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
+/// | `llm.serverTool` | a `claudeCode` spec's server tool that the catalog's LLM section does not name |
+/// | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
+/// | `trifecta` | a spec whose mounts, egress profile, tools and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
+///
+/// Then the run's own, in its `check` step, whatever the policy. Before the policy, for each stored input
+/// ([`RunSpec::stored_inputs`](crate::RunSpec::stored_inputs)):
+///
+/// | Rule | Refuses |
+/// | --- | --- |
+/// | `input.outputs` | a key that does not start with the runs' prefix, or whose listing has no `/cicada/run.json` of at most 64 KiB that parses with `format` 1: not the outputs of an agent run of 0.37.0 or later |
+/// | `input.missing` | a path the key's listing does not have under `/out` |
+///
+/// After the policy:
+///
+/// | Rule | Refuses |
+/// | --- | --- |
+/// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]) |
+/// | `llm.invalid` | a `claudeCode` spec whose LLM section fails [`ResolvedLlm::check`], with the cause |
+/// | `egress.invalid` | a `claudeCode` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
+/// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, or app tools ([`Resolved::app`]) that the app section's rules refuse, with the cause |
+/// | `input.size` | stored inputs whose sizes in their listings add up to more than the run's `inputBytes` |
+/// | `trifecta` | a run whose marks, with the `private` and `untrusted` marks its stored inputs bring from the runs that made them, are all three ([`Marks::check`](crate::Marks::check)) |
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -136,12 +174,45 @@ pub struct Resolved {
     pub checkout: Option<ResolvedCheckout>,
     /// The limits, every one set.
     pub limits: Limits,
+    /// The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without
+    /// (`llm.missing`) and checks it again (`llm.invalid`); dropped by the run for a `command` spec. Build it with
+    /// [`ResolvedLlm::new`]. None in a run checked before 0.37.0, whose run file names the spec's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<ResolvedLlm>,
+    /// The egress profile, whose hosts the run may reach besides the LLM. None for no host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<ResolvedEgress>,
+    /// The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.
+    /// The run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ResolvedServer>,
+    /// The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,
+    /// with the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks
+    /// it again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,
+    /// and the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<ResolvedServer>,
+    /// The trifecta marks of the run's parts, which the policy found without all three. Empty from a policy that sets
+    /// none, and in a run checked before 0.37.0. In the run's saved check, with the parts its stored inputs brought.
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
 }
 
 impl Resolved {
-    /// The resolved run of `image` with `limits`, no mount and no checkout.
+    /// The resolved run of `image` with `limits`, no mount, no checkout, no LLM, no egress profile, no tool, no app
+    /// tool and no marks.
     pub fn new(image: ResolvedImage, limits: Limits) -> Self {
-        Resolved { image, mounts: Vec::new(), checkout: None, limits }
+        Resolved {
+            image,
+            mounts: Vec::new(),
+            checkout: None,
+            limits,
+            llm: None,
+            egress: None,
+            tools: Vec::new(),
+            app: None,
+            marks: Marks::new(),
+        }
     }
 }
 
@@ -249,11 +320,23 @@ pub struct Limits {
     pub memory_bytes: u64,
     /// The most bytes of outputs.
     pub output_bytes: u64,
+    /// The most bytes of stored inputs, all of them; 0 allows none. 16 MiB when left out, as in a run checked before
+    /// 0.37.0.
+    #[serde(default = "default_input_bytes")]
+    pub input_bytes: u64,
+}
+
+/// The default of [`Limits::input_bytes`]: 16 MiB.
+pub(crate) const DEFAULT_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn default_input_bytes() -> u64 {
+    DEFAULT_INPUT_BYTES
 }
 
 impl Limits {
-    /// The limits of `time`, `cpu_millis`, `memory_bytes` and `output_bytes`.
+    /// The limits of `time`, `cpu_millis`, `memory_bytes` and `output_bytes`, and 16 MiB of stored inputs; set
+    /// [`input_bytes`](Self::input_bytes) to change it.
     pub fn new(time: Duration, cpu_millis: u64, memory_bytes: u64, output_bytes: u64) -> Self {
-        Limits { time, cpu_millis, memory_bytes, output_bytes }
+        Limits { time, cpu_millis, memory_bytes, output_bytes, input_bytes: DEFAULT_INPUT_BYTES }
     }
 }

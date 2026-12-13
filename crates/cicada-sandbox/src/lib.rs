@@ -16,7 +16,9 @@
 //! - The binary `cicada-sandbox mcp` ([`mcp`]): Claude Code's local MCP server with the built-in tools
 //!   `submit_result`, `report_progress` and `add_artifact`, which the runner registers as `cicada`.
 //! - The binary `cicada-sandbox door` ([`door`]): the agent's route to the LLM, behind the run token, with the real
-//!   key swapped in, only what the run may use let through, and the run kept to its budget; its server is behind the
+//!   key swapped in, only what the run may use let through, and the run kept to its budget; and its proxy to the hosts
+//!   besides the LLM its config lists, by name, through `CONNECT`; and its MCP endpoint `/mcp` for the run's tools of
+//!   the remote MCP servers its config lists, called with their credentials. Its server is behind the
 //!   default feature `door`, its config ([`door::DoorFile`], `/in/door.json`) and its usage ([`door::DoorUsage`],
 //!   `/out/usage.json`) are always built.
 //!
@@ -41,6 +43,8 @@ mod error;
 mod event;
 mod harness;
 pub mod mcp;
+#[cfg(unix)]
+mod ready;
 mod run_file;
 #[cfg(unix)]
 pub mod runner;
@@ -51,4 +55,4 @@ pub use command::Command;
 pub use error::HarnessError;
 pub use event::{AgentEvent, DeltaOf, Draft, EventBody, EventSink, Recorder, Role, Sequence, Stream, Usage};
 pub use harness::{Harness, HarnessEnd, RunContext};
-pub use run_file::{Changes, ChangesEnd, Checkout, HarnessSpec, Outcome, PatchState, RunFile, RunnerEnd};
+pub use run_file::{Changes, ChangesEnd, Checkout, DoorAccess, HarnessSpec, Outcome, PatchState, RunFile, RunnerEnd};

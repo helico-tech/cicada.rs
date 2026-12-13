@@ -1435,6 +1435,18 @@ async fn wait_ready(address: SocketAddr) {
     }
 }
 
+/// `config` with the MCP servers `mcp`.
+fn with_mcp(mcp: Value) -> Value {
+    let mut config = config("https://api.anthropic.com");
+    config["mcp"] = mcp;
+    config
+}
+
+/// An MCP server `name` with one tool and no credential.
+fn mcp_server(name: &str) -> Value {
+    json!({"name": name, "url": "https://example.com/mcp", "tools": ["search"]})
+}
+
 #[test]
 fn a_bad_config_exits_2_before_it_listens() {
     let without_context = {
@@ -1484,6 +1496,20 @@ fn a_bad_config_exits_2_before_it_listens() {
             config["keyFile"] = json!("../anthropic.key");
             config
         }),
+        ("is a wildcard with private", {
+            let mut config = config("https://api.anthropic.com");
+            config["egress"] = json!([{"host": "*.example.com", "private": true}]);
+            config
+        }),
+        ("is not named by 1 to 32", with_mcp(json!([mcp_server("git_hub")]))),
+        ("names the mcp server \"github\" twice", with_mcp(json!([mcp_server("github"), mcp_server("github")]))),
+        ("has no tools", with_mcp(json!([{"name": "github", "url": "https://example.com/mcp", "tools": []}]))),
+        ("is not https", with_mcp(json!([{"name": "github", "url": "http://example.com/mcp", "tools": ["a"]}]))),
+        (
+            "cannot read the credential file",
+            with_mcp(json!([{"name": "github", "url": "https://example.com/mcp", "credentialFile": "none.token",
+                "tools": ["a"]}])),
+        ),
     ];
     for (needle, config) in cases {
         let input = tempfile::tempdir().unwrap();
@@ -1514,6 +1540,52 @@ fn a_port_in_use_exits_2() {
     let (code, stderr) = wait_end(start_door(input.path(), &address), Duration::from_secs(10));
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("cannot listen"), "{stderr}");
+}
+
+/// A port free on every address `localhost` gives, and those addresses, within 100 tries.
+fn free_localhost_port() -> (u16, Vec<SocketAddr>) {
+    use std::net::ToSocketAddrs;
+    let mut failed = Vec::new();
+    for _ in 0..100 {
+        let port = free_address().port();
+        let mut addresses: Vec<SocketAddr> = ("localhost", port).to_socket_addrs().unwrap().collect();
+        addresses.sort();
+        addresses.dedup();
+        failed = addresses
+            .iter()
+            .filter_map(|address| std::net::TcpListener::bind(address).err().map(|error| format!("{address}: {error}")))
+            .collect();
+        if failed.is_empty() {
+            return (port, addresses);
+        }
+    }
+    panic!("no port free on every address of localhost in 100 tries; the last could not bind {failed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_binds_every_address_it_gives() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    let (port, addresses) = free_localhost_port();
+    let child = start_door(input.path(), &format!("localhost:{port}"));
+    for address in &addresses {
+        wait_ready(*address).await;
+    }
+    sigterm(&child);
+    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{addresses:?}: {stderr}");
+}
+
+#[test]
+fn a_name_it_cannot_use_exits_2() {
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    // `.invalid` never resolves (RFC 6761); 192.0.2.1 (TEST-NET-1) is no address of this host.
+    for listen in ["door.invalid:8080", "192.0.2.1:8080"] {
+        let (code, stderr) = wait_end(start_door(input.path(), listen), Duration::from_secs(30));
+        assert_eq!(code, Some(2), "{listen}: {stderr}");
+        assert!(stderr.contains(&format!("cannot listen on {listen}: ")), "{listen}: {stderr}");
+    }
 }
 
 fn sigterm(child: &Child) {
@@ -1656,4 +1728,43 @@ async fn a_final_write_that_fails_exits_1() {
     let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("at the end"), "{stderr}");
+}
+
+/// Posts the JSON-RPC message `body` to the door's MCP endpoint at `address` with the run token: its answer.
+async fn post_mcp(address: SocketAddr, body: Value) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/mcp"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log() {
+    // Nothing listens there; some providers put a key in the path.
+    let url = format!("http://{}/mcp/sk-secret-in-the-path", free_address());
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &with_mcp(json!([{"name": "closed", "url": url, "tools": ["search"]}])));
+    let address = free_address();
+    let mut child = start_door(input.path(), &address.to_string());
+    let stderr = follow_stderr(&mut child);
+    wait_ready(address).await;
+    let listed = post_mcp(address, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert_eq!(listed["result"]["tools"], json!([]), "{listed}");
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "closed__search"}});
+    let called = post_mcp(address, call).await;
+    let text = called["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("the door cannot reach the server: "), "{text}");
+    assert!(!called.to_string().contains("sk-secret"), "{called}");
+    stderr_shows(&stderr, "tools/call closed__search 200").await;
+    sigterm(&child);
+    let (code, _) = wait_end(child, Duration::from_secs(10));
+    assert_eq!(code, Some(0));
+    let log = stderr.lock().unwrap().clone();
+    assert!(log.contains("is left out of tools/list: the door cannot reach the server"), "{log}");
+    assert!(!log.contains("sk-secret"), "{log}");
 }
