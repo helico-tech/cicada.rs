@@ -816,8 +816,9 @@ impl JournalEntry {
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
 /// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,
-/// when an ended run removes itself, is written only when set (ADR 0101). Each entry of both journals holds `at`, the
-/// store time of the turn that saved it, or that closed it for a wait, such as
+/// when an ended run removes itself, is written only when set (ADR 0101), and so is `endedAt`, when the run ended (ADR
+/// 0106). Each entry of both journals holds `at`, the store time of the turn that saved it, or that closed it for a
+/// wait, such as
 /// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
 /// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
 /// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
@@ -825,7 +826,7 @@ impl JournalEntry {
 /// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
 /// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
 /// with a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only
-/// an ended run has a removal time. The schema describes field types, presence, lengths, patterns and names; the checks
+/// an ended run has a removal time or an end time. The schema describes field types, presence, lengths, patterns and names; the checks
 /// across fields are typed checks, not part of it. A journal given at the create is trusted as progress: replay checks
 /// its order and result types against the flow's code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -874,6 +875,11 @@ pub struct FlowState<I, O = ()> {
     /// run, on a run whose flow has no keep or whose caller is a flow, and on a run that ended before 0.35.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removes_at: Option<Timestamp>,
+    /// When the run ended (ADR 0106): the store time of the turn that marked it done, cancelled or failed, saved once,
+    /// so a later turn of the ended run does not move it. `None` on a running or cancelling run and on a run that ended
+    /// before 0.37.0, its last turn on an older node during the upgrade included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Timestamp>,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
@@ -921,6 +927,9 @@ struct RawState<I, O> {
     /// When the ended run removes itself; absent or null: never, and always on a running or cancelling run.
     #[serde(default)]
     removes_at: Option<Timestamp>,
+    /// When the run ended; absent or null: on a running or cancelling run, and on a run that ended before it was kept.
+    #[serde(default)]
+    ended_at: Option<Timestamp>,
     #[serde(skip)]
     output_type: PhantomData<fn() -> O>,
 }
@@ -950,6 +959,7 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             replied: raw.replied,
             rerun: raw.rerun,
             removes_at: raw.removes_at,
+            ended_at: raw.ended_at,
         };
         state.check()?;
         Ok(state)
@@ -982,6 +992,7 @@ impl<I, O> FlowState<I, O> {
             replied: false,
             rerun: false,
             removes_at: None,
+            ended_at: None,
         }
     }
 
@@ -1142,6 +1153,9 @@ impl<I, O> FlowState<I, O> {
         }
         if !ended && self.removes_at.is_some() {
             return Err(format!("only an ended run has a removal time, not a {} one", self.status.name()));
+        }
+        if !ended && self.ended_at.is_some() {
+            return Err(format!("only an ended run has an end time, not a {} one", self.status.name()));
         }
         if ended && self.armed.is_some() && (self.reply.is_none() || self.replied) {
             return Err(format!(
@@ -3599,11 +3613,15 @@ async fn settle<F: Flow>(
     }
 }
 
-/// Finishes the turn that ended the run: it clears `rerun`, arms the `Continue` that sends the outcome when a route is
-/// saved (ADR 0081), and otherwise clears `armed` and arms the removal after `keep` (ADR 0101). The outcome is never
-/// sent in this commit: a send to a missing actor would reject it, and the run would never end.
+/// Finishes the turn that ended the run: it saves the turn's time as `ended_at` when none is saved (ADR 0106), clears
+/// `rerun`, arms the `Continue` that sends the outcome when a route is saved (ADR 0081), and otherwise clears `armed`
+/// and arms the removal after `keep` (ADR 0101). The outcome is never sent in this commit: a send to a missing actor
+/// would reject it, and the run would never end.
 fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
-    turn.state_mut().rerun = false;
+    let now = turn.now();
+    let state = turn.state_mut();
+    state.ended_at.get_or_insert(now);
+    state.rerun = false;
     if turn.state().reply.is_some() {
         return arm(turn, None);
     }
@@ -4383,6 +4401,35 @@ mod state_tests {
         }
         assert_eq!(serde_json::to_value(FlowMsg::Remove).unwrap(), json!({"type": "Remove"}));
         assert_eq!(serde_json::from_value::<FlowMsg>(json!({"type": "Remove"})).unwrap(), FlowMsg::Remove);
+    }
+
+    /// Scenarios: A run that ended before, and A running run with an end (ADR 0106). `endedAt`: absent reads `None`
+    /// and is not written, on every end; set, it round-trips on an ended run and is refused on a running or cancelling
+    /// one.
+    #[test]
+    fn ended_at_belongs_to_ended_runs_and_round_trips() {
+        let at = "2027-01-11T10:00:00Z";
+        for ended in [
+            json!({"input": 1, "status": "done", "output": null}),
+            json!({"input": 1, "status": "cancelled"}),
+            json!({"input": 1, "status": "failed", "failure": "why"}),
+        ] {
+            let old = accepted(ended.clone());
+            assert_eq!(old.ended_at, None, "a run that ended before: {ended}");
+            assert_eq!(serde_json::to_value(&old).unwrap().get("endedAt"), None, "none is not written");
+            let mut timed = ended;
+            timed["endedAt"] = json!(at);
+            let state = accepted(timed);
+            assert_eq!(state.ended_at, Some(at.parse().unwrap()));
+            let written = serde_json::to_value(&state).unwrap();
+            assert_eq!(written["endedAt"], json!(at));
+            assert_eq!(decode(written).unwrap(), state, "it round-trips");
+        }
+        for status in ["running", "cancelling"] {
+            refused(json!({"input": 1, "status": status, "endedAt": at}), "only an ended run has an end time");
+        }
+        let fresh = serde_json::to_value(FlowState::<Value>::new(json!(1))).unwrap();
+        assert_eq!(fresh.get("endedAt"), None, "a new state is unchanged");
     }
 
     /// Scenario: Unknown or reused request.

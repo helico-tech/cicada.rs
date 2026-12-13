@@ -3,7 +3,7 @@
 Normal lane. Version: the unreleased version `python3 scripts/status.py`'s `release:` line names (a minor; add to its
 section, the breaking entry under its `Changed`). Follow `design.md`; the spec is `specs/flows`.
 
-- [ ] 1. **The field and its check.** Decisions 1 and 2: `FlowState::ended_at` (`endedAt`), set once in `ended()` by
+- [x] 1. **The field and its check.** Decisions 1 and 2: `FlowState::ended_at` (`endedAt`), set once in `ended()` by
   every end, unchanged by later turns; the state check. Verify: "A run that ends" (done, cancelled, failed) on
   virtual time, "A run that ended before", "A running run with an end", the journal requirement's scenarios.
 - [ ] 2. **`FLOW_VERSION` 2 and ADR 0106.** Decisions 3 and 4: the constant and its rustdoc; ADR 0106 accepted, with

@@ -1,7 +1,8 @@
 //! A flow run removes itself after its keep (ADR 0101), on virtual time with `TestActors`: the removal armed in the
 //! turn that gives the caller its outcome, or in the turn that ends a run without a caller, for every end; none without
 //! a keep, past `MAX_INSTANT` or for a run a flow requested; the children that go with the run; a `Remove` that acts
-//! only when it is due; a purged removal; a keep changed later; and the key of a removed run starting a new run.
+//! only when it is due; a purged removal; a keep changed later; and the key of a removed run starting a new run. Also the
+//! time an ended run records (ADR 0106), set by every end and left by later turns.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -332,6 +333,51 @@ async fn every_end_arms_the_removal_once_the_caller_has_the_outcome() {
     assert_eq!((state.status, state.removes_at), (FlowStatus::Cancelled, after(node.test.now(), DAY)));
     node.pass(DAY).await;
     assert!(!node.exists("k").await);
+}
+
+/// Scenario: A run that ends (ADR 0106). Done, failed or cancelled, the turn that ends the run saves its time as
+/// `endedAt`, once: a later `Continue`, and the later turn that sends the outcome to an actor caller, leave it.
+#[tokio::test(start_paused = true)]
+async fn every_end_records_its_time_once() {
+    for (end, status) in
+        [("done", FlowStatus::Done), ("failed", FlowStatus::Failed), ("cancelled", FlowStatus::Cancelled)]
+    {
+        let node = Node::new(None).await;
+        node.start("k", Job { sleep: 3600, fail: end == "failed", ..Job::default() }).await;
+        assert_eq!(node.state("k").await.ended_at, None, "{end}: running");
+        if end == "cancelled" {
+            node.pass(Duration::from_secs(60)).await;
+            node.test.send(&kept("k"), FlowMsg::Cancel).await;
+            node.test.run_until_idle().await;
+        } else {
+            node.pass(Duration::from_secs(3600)).await;
+        }
+        let at = node.test.now();
+        let state = node.state("k").await;
+        assert_eq!((state.status, state.ended_at), (status, Some(at)), "{end}");
+        let written = node.test.state_json(&kept("k")).await.unwrap();
+        assert_eq!(written["endedAt"], serde_json::to_value(at).unwrap(), "{end}");
+
+        node.pass(DAY).await;
+        node.test.send(&kept("k"), FlowMsg::Continue).await;
+        node.test.run_until_idle().await;
+        assert_eq!(node.state("k").await.ended_at, Some(at), "{end}: a later turn leaves it");
+    }
+
+    let node = Node::new(None).await;
+    node.test.create(&Caller("a".into()), &Heard::default()).await;
+    node.test.send(&Caller("a".into()), CallerMsg::Ask { key: "k".into(), job: Job::default() }).await;
+    while !node.exists("k").await || node.state("k").await.status != FlowStatus::Done {
+        node.test.system().run_due_turns(1).await.unwrap();
+    }
+    let at = node.test.now();
+    let ended = node.state("k").await;
+    assert_eq!((ended.replied, ended.ended_at), (false, Some(at)), "the end saves it before the outcome is sent");
+    node.pass(Duration::from_secs(60)).await;
+    let replied = node.state("k").await;
+    assert_eq!((replied.replied, replied.ended_at), (true, Some(at)), "the outcome's turn leaves it");
+    assert_eq!(node.heard("a").await.outcomes, ["FlowDone"]);
+    assert!(node.test.failures().await.is_empty(), "{:?}", node.test.failures().await);
 }
 
 /// Scenario: No keep keeps the run. Neither a flow without a keep nor a keep that would end after `MAX_INSTANT` arms

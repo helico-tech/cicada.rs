@@ -4384,19 +4384,22 @@ async fn single_waits_saved_by_0_18_2_replay_through_joins_of_one_request() {
 
 // Cancellation (flow-cancellation).
 
-/// The saved progress of `key` as JSON: its state without the status and the armed continuation.
+/// The saved progress of `key` as JSON: its state without the status, the armed continuation and the end time.
 async fn progress(test: &TestActors, key: &str) -> Value {
     let mut state = test.state_json(&run(key)).await.unwrap();
     let fields = state.as_object_mut().unwrap();
     fields.remove("status");
     fields.remove("armed");
+    fields.remove("endedAt");
     state
 }
 
-/// Asserts that `key` is cancelled with no armed continuation and nothing pending, and still holds `saved`.
+/// Asserts that `key` is cancelled with its end time, no armed continuation and nothing pending, and still holds
+/// `saved`.
 async fn assert_cancelled(test: &TestActors, key: &str, saved: &Value) {
     let held = state(test, key).await;
     assert_eq!((held.status, held.armed), (FlowStatus::Cancelled, None), "{key}");
+    assert!(held.ended_at.is_some(), "{key}: the end time");
     assert_eq!(&progress(test, key).await, saved, "{key}: the input, the journals and the replies stay");
     assert!(test.pending(&run(key)).await.is_empty(), "{key}: nothing pending");
 }
