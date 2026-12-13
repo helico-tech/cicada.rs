@@ -12,8 +12,8 @@ use cicada::actor::contract_of;
 use cicada::prelude::*;
 use cicada::runtime::ActorSystem;
 use cicada_actors::{
-    FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsState, Placement, PlacementActor,
-    PlacementMsg, PlacementState,
+    FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsMsg, PermitsState, Placement,
+    PlacementActor, PlacementMsg, PlacementState,
 };
 use cicada_agents::{
     AGENTS_VERSION, AgentContainer, AgentRun, AgentRuns, Author, Catalog, ContainerRequest, DoorContainer, DoorRequest,
@@ -22,9 +22,10 @@ use cicada_agents::{
 };
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
-    ContainerState, ContainerStatus, CopyFile, CopyLimits, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
-    MemoryOutputStore, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome,
-    OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile, StoredLine,
+    ContainerState, ContainerStatus, CopyFile, CopyLimits, ErrorKind, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
+    MemoryOutputStore, Method, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch,
+    Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile,
+    StoredLine,
 };
 use cicada_sandbox::{DoorAccess, HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -452,7 +453,8 @@ async fn a_request_saved_without_a_network_keeps_none() {
     assert_eq!(state.phase, Phase::Removed);
 }
 
-/// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it.
+/// A bind mount whose source is not an absolute path ends the container `notStarted`, and the run with it. Scenario: A
+/// container that is not made: the end names the key, which still holds the record, and the run removes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -463,6 +465,24 @@ async fn a_bind_mount_whose_source_is_not_absolute_does_not_start() {
     assert!(end.message.unwrap().contains("not an absolute path"));
     assert_eq!(creates(&fake), 0);
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
+    let name = name(&test, "r1").await;
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&store, &name).await.is_some(), "the record stays");
+    assert!(!journal(&test, "r1").await.contains(&"forget".to_owned()));
+}
+
+/// Scenario: A container that is not made, by the runtime: its create fails.
+#[tokio::test(start_paused = true)]
+async fn a_container_the_runtime_does_not_create_names_its_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
+    let name = name(&test, "r1").await;
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&store, &name).await.is_some(), "the record stays");
 }
 
 /// Scenario: An image under runsc. A missing `end.json` then says that the runtime may keep the container's writes.
@@ -485,7 +505,7 @@ async fn an_image_under_runsc_runs_its_container_under_runsc() {
     assert!(message.contains("--overlay2=none"), "{message}");
 }
 
-/// Scenario: A completed command run.
+/// Scenarios: A completed command run; and A run without a door, whose end names no door's outputs.
 #[tokio::test(start_paused = true)]
 async fn a_completed_command_run_answers_its_result_and_removes_its_container() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -501,6 +521,7 @@ async fn a_completed_command_run_answers_its_result_and_removes_its_container() 
     assert_eq!((end.session.as_deref(), end.last_seq), (Some("s-1"), Some(12)));
     assert_eq!(end.usage.unwrap().output_tokens, 20);
     assert_eq!(end.outputs.as_deref(), Some(name.as_str()), "the output store's key");
+    assert_eq!(end.door_outputs, None, "A run without a door");
     assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
     assert_eq!(container_phase(&test, "r1").await, Phase::Removed);
     assert_eq!(journal(&test, "r1").await, ["setup", "check", "start", "end", "read", "remove"]);
@@ -762,7 +783,7 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
 
 /// A store that keeps the path of every file read, and whose reads of files fail when it is `down`; and whose next
 /// `usage_failures` reads of `/out/usage.json` fail; whose listings fail when `listing_down`, and whose writes of a
-/// run's record fail when `record_down`.
+/// run's record fail when `record_down`, and whose removes fail when `remove_down`.
 #[derive(Clone, Default)]
 struct Watched {
     store: MemoryOutputStore,
@@ -771,6 +792,7 @@ struct Watched {
     usage_failures: Arc<Mutex<u32>>,
     listing_down: bool,
     record_down: bool,
+    remove_down: bool,
 }
 
 impl Watched {
@@ -827,6 +849,9 @@ impl OutputStore for Watched {
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        if self.remove_down {
+            return Err(OutputError::new(OutputErrorKind::Unavailable, "the store cannot remove"));
+        }
         self.store.remove(container).await
     }
 }
@@ -960,7 +985,8 @@ async fn a_placed_run_pins_its_container_and_gives_the_pools_back_after_its_remo
     );
 }
 
-/// Scenario: A refused pool.
+/// Scenario: A refused pool; and A pool that does not grant: the run removes its record as its last step, and its end
+/// names no outputs.
 #[tokio::test(start_paused = true)]
 async fn a_refused_pool_answers_not_started_and_creates_nothing() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -971,12 +997,90 @@ async fn a_refused_pool_answers_not_started_and_creates_nothing() {
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)));
     assert!(end.message.unwrap().contains("refused"));
     assert_eq!(creates(&fake), 0);
+    assert_eq!(end.outputs, None);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait", "forget"]);
 }
 
 /// Makes the permit pool a paused one without a queue, which refuses every request.
 async fn pause_permits(test: &TestActors) {
     test.system().delete_actor(&permits().address().unwrap()).await.unwrap();
     test.create(&permits(), &PermitsState::new(0, 0).unwrap()).await;
+}
+
+/// Makes the placement pool one without a node, which refuses every request.
+async fn empty_placement(test: &TestActors) {
+    test.system().delete_actor(&placement().address().unwrap()).await.unwrap();
+    test.create(&placement(), &PlacementState::new(secs(3600), 10, 10, 10).unwrap()).await;
+}
+
+/// Scenario: A pool that does not grant, the placement pool: the run gives its permit back, then removes its record.
+#[tokio::test(start_paused = true)]
+async fn a_placement_pool_that_does_not_grant_gives_the_permit_back_and_removes_the_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    empty_placement(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Pool), None));
+    assert!(end.message.unwrap().contains("the placement pool dockers answered refused"));
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None, "the record is removed");
+    let ids = journal(&test, "r1").await;
+    assert_eq!(ids[ids.len() - 2..], ["permit:release", "forget"], "last, after the permit's release");
+    assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+}
+
+/// Scenario: The store cannot remove it. The placement pool does not grant and the store fails the remove: the end
+/// names the key, which keeps the record, and the node logs the store's error with the run's address.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_cannot_remove_the_record_has_the_end_name_it() {
+    let (log, _guard) = logging();
+    let (fake, watched) = (FakeRuntime::new(), Watched { remove_down: true, ..Watched::default() });
+    let host = Host { pooled: true, store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) };
+    let test = host.build(&fake).await;
+    empty_placement(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let (end, name) = (output(&test, "r1").await, name(&test, "r1").await);
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)), "its own reason");
+    assert_eq!(end.outputs.as_deref(), Some(name.as_str()));
+    assert!(record(&watched.store, &name).await.is_some(), "the record stays");
+    assert_eq!(state(&test, "r1").await.result::<Value>("forget").unwrap().unwrap(), json!({"removed": false}));
+    let line = log.forget_line();
+    assert!(line.contains("WARN") && line.contains("test.agent-run/r1"), "{line}");
+    assert!(line.contains("the store cannot remove") && line.contains(&name), "{line}");
+}
+
+/// What a log subscriber wrote.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// The one log line of a failed `forget`, found by its message.
+    fn forget_line(&self) -> String {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("failed to remove the run's record")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        lines[0].to_owned()
+    }
+}
+
+/// The log of this thread, which the turns run on in a current-thread test.
+fn logging() -> (Log, tracing::subscriber::DefaultGuard) {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    (log, tracing::subscriber::set_default(subscriber))
 }
 
 /// Runs every due turn of `system`.
@@ -1034,6 +1138,87 @@ async fn a_cancelled_run_stops_its_container_and_gives_the_pools_back_after_its_
     assert!(fake.calls().iter().any(|call| matches!(call, Call::Stop { name: stopped, .. } if *stopped == name)));
     assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing, "removed");
     assert_eq!(held(&test).await, (0, 0));
+    // Scenario: A run that started. The record goes with the container's outputs.
+    assert!(record(&store, &name).await.is_some(), "the record stays");
+    assert!(!cleanup_journal(&test, "r1").await.contains(&"forget".to_owned()));
+}
+
+/// The ids of the cleanup journal of the run `key`.
+async fn cleanup_journal(test: &TestActors, key: &str) -> Vec<String> {
+    state(test, key).await.cleanup.iter().map(|entry| entry.id().to_owned()).collect()
+}
+
+/// Makes the permit pool a paused one with a queue, in which every request waits.
+async fn hold_permits(test: &TestActors) {
+    test.system().delete_actor(&permits().address().unwrap()).await.unwrap();
+    test.create(&permits(), &PermitsState::new(0, 10).unwrap()).await;
+}
+
+/// Scenario: Cancelled while it waits for a permit. The cleanup gives the pools back, then removes the record.
+#[tokio::test(start_paused = true)]
+async fn a_run_cancelled_while_it_waits_for_its_permit_removes_its_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let name = name(&test, "r1").await;
+    assert!(record(&store, &name).await.is_some(), "written by the check");
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+
+    let cancelled = state(&test, "r1").await;
+    assert_eq!((cancelled.status, cancelled.output), (FlowStatus::Cancelled, None));
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    let waiting: PermitsState = test.state(&permits()).await;
+    assert!(waiting.waiting.is_empty() && waiting.holders.is_empty());
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: The store cannot remove it on a cancel. The run still ends cancelled, and the node logs the store's
+/// error with the run's address.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_whose_store_cannot_remove_the_record_still_ends_cancelled() {
+    let (log, _guard) = logging();
+    let (fake, watched) = (FakeRuntime::new(), Watched { remove_down: true, ..Watched::default() });
+    let host = Host { pooled: true, store: Arc::new(watched.clone()), ..Host::new(&MemoryOutputStore::new()) };
+    let test = host.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"));
+    let name = name(&test, "r1").await;
+    assert!(record(&watched.store, &name).await.is_some(), "the record stays");
+    let line = log.forget_line();
+    assert!(line.contains("WARN") && line.contains("test.agent-run/r1") && line.contains(&name), "{line}");
+    assert!(line.contains("the store cannot remove"), "{line}");
+}
+
+/// Scenario: Failed for good before its container. A saved setup whose placement need is empty fails the main code for
+/// good at the take of its place; its cleanup removes the record.
+#[tokio::test(start_paused = true)]
+async fn a_run_failed_for_good_before_its_container_removes_its_record() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    let spec = spec(json!({}));
+    let resolved = catalog().resolve(&spec, &author()).unwrap();
+    let container = "0123456789abcdef0123456789abcdef";
+    let name = format!("{PREFIX}{container}");
+    store.put_file(&name, &CopyFile::new(RECORD, r#"{"format": 1, "marks": {}}"#)).await.unwrap();
+    let journal = [
+        ("setup", json!({"container": container, "placement": {"pool": "dockers"}, "needs": [""]})),
+        ("check", json!({"kind": "resolved", "resolved": resolved})),
+    ];
+    create_with(&test, "r1", spec, &journal).await;
+
+    let failed = state(&test, "r1").await;
+    assert_eq!(failed.status, FlowStatus::Failed, "{failed:?}");
+    assert_eq!(cleanup_journal(&test, "r1").await, ["forget"]);
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    assert_eq!(creates(&fake), 0);
 }
 
 /// Scenario: A cancel whose container never ends.
@@ -1198,7 +1383,8 @@ async fn the_door_is_stopped_after_the_agent_and_both_are_removed() {
 }
 
 /// Scenario: A missing secret. No secret, no store and a store's error each end the run `notStarted` (`door`), naming
-/// the secret and the error, before any pool is asked and with no container.
+/// the secret and the error, before any pool is asked and with no container; the run removes its record, and its end
+/// names no outputs.
 #[tokio::test(start_paused = true)]
 async fn a_missing_secret_ends_the_run_before_its_pools() {
     let cases = [
@@ -1209,13 +1395,34 @@ async fn a_missing_secret_ends_the_run_before_its_pools() {
     for (secrets, message) in cases {
         let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
         let test = Host { pooled: true, secrets, ..Host::new(&store) }.build(&fake).await;
-        start(&test, "r1", claude_code(json!({}))).await;
+        run_until(&test, "r1", claude_code(json!({})), "secret").await;
+        let name = name(&test, "r1").await;
+        assert!(record(&store, &name).await.is_some(), "written by the check");
+        test.run_until_idle().await;
         let end = output(&test, "r1").await;
-        assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
+        assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Door), None));
+        assert_eq!(state(&test, "r1").await.result::<Value>("forget").unwrap().unwrap(), json!({"removed": true}));
         assert_eq!(end.message.as_deref(), Some(message));
-        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
         assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
+        assert_eq!(record(&store, &name).await, None, "the record is removed");
     }
+}
+
+/// Creates the run `key` of `spec` and runs its turns until the last entry of its main journal is `step`.
+async fn run_until(test: &TestActors, key: &str, spec: RunSpec, step: &str) {
+    test.create(&run(key), &FlowRun::<Run>::initial(RunRequest::new(spec, author()))).await;
+    test.send(&run(key), FlowMsg::Continue).await;
+    while journal(test, key).await.last().map(String::as_str) != Some(step) {
+        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(test, key).await);
+    }
+}
+
+/// The saved result of the step `id` of the cleanup journal of the run `key`.
+async fn cleanup_result(test: &TestActors, key: &str, id: &str) -> Value {
+    let cleanup = state(test, key).await.cleanup;
+    let entry = cleanup.iter().find(|entry| entry.id() == id).unwrap_or_else(|| panic!("no {id}: {cleanup:?}"));
+    serde_json::to_value(entry).unwrap()["result"].clone()
 }
 
 /// Scenario: The same token on every turn. A run whose journal holds its `secret` step goes on with that token.
@@ -1625,7 +1832,7 @@ async fn a_missing_credential_ends_the_run_before_its_pools() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
     assert_eq!(end.message.as_deref(), Some(r#"the secret store has no secret "github-token""#));
-    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
     assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
 }
 
@@ -1644,7 +1851,7 @@ async fn door_inputs_over_their_bound_end_the_run_before_its_pools() {
     let message = end.message.unwrap();
     assert!(message.starts_with("the door's inputs, door.json and its keys, take "), "{message}");
     assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
-    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
     assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
 }
 
@@ -1673,7 +1880,7 @@ async fn door_inputs_over_their_bound_by_their_pages_end_the_run_before_its_pool
             assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)));
             let message = end.message.unwrap();
             assert!(message.ends_with(" bytes in pages of 4096, over 1048576"), "{message}");
-            assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+            assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
             assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
         } else {
             assert_eq!(journal(&test, "r1").await[..4], ["setup", "check", "secret", "permit"], "{count} fit");
@@ -1698,7 +1905,7 @@ async fn an_empty_secret_ends_the_run_before_its_pools() {
         let end = output(&test, "r1").await;
         assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Door)), "{name}");
         assert_eq!(end.message.unwrap(), format!("the secret {name:?} is empty once trimmed of whitespace"));
-        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret"], "no pool asked");
+        assert_eq!(journal(&test, "r1").await, ["setup", "check", "secret", "forget"], "no pool asked");
         assert_eq!((creates(&fake), held(&test).await), (0, (0, 0)));
     }
 }
@@ -1836,11 +2043,8 @@ async fn a_command_run_has_no_door() {
 async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
-    test.create(&run("r1"), &FlowRun::<Run>::initial(RunRequest::new(claude_code(json!({})), author()))).await;
-    test.send(&run("r1"), FlowMsg::Continue).await;
-    while journal(&test, "r1").await.last().map(String::as_str) != Some("door") {
-        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(&test, "r1").await);
-    }
+    run_until(&test, "r1", claude_code(json!({})), "door").await;
+    assert!(record(&store, &name(&test, "r1").await).await.is_some(), "written by the check");
     // The armed continuation would start the agent: cancel it, so the run's Cancel comes first.
     let armed = state(&test, "r1").await.armed.unwrap();
     test.system().cancel(&armed).await.unwrap();
@@ -1855,6 +2059,71 @@ async fn a_cancel_before_the_agent_stops_and_removes_the_door() {
     assert!(!fake.calls().iter().any(|call| matches!(call, Call::Create(spec) if spec.name == name)), "no agent");
     assert!(!test.exists(&container(&test, "r1").await).await);
     assert_eq!(held(&test).await, (0, 0));
+    // Scenario: Cancelled between its door and its container.
+    assert_eq!(record(&store, &name).await, None, "the record is removed");
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"), "last");
+    assert_eq!(cleanup_result(&test, "r1", "forget").await, json!({"removed": true}));
+}
+
+/// A main journal as 0.37.0 left it, waiting for its permit, replays through to `forget` once the pool answers
+/// otherwise than `granted`: the step comes after every entry such a journal holds (ADR 0100).
+#[tokio::test(start_paused = true)]
+async fn a_main_journal_of_0_37_waiting_for_its_permit_replays_to_forget() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait"], "what 0.37.0 saved too");
+    let waiting: PermitsState = test.state(&permits()).await;
+    test.send(&permits(), PermitsMsg::Cancel { request: waiting.waiting[0].request.clone() }).await;
+    test.run_until_idle().await;
+
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason, end.outputs), (RunOutcome::NotStarted, Some(EndReason::Pool), None));
+    assert!(end.message.unwrap().contains("answered cancelled"));
+    assert_eq!(journal(&test, "r1").await, ["setup", "check", "permit", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
+}
+
+/// A cleanup journal as 0.37.0 left it, parked at `permit:wait` with the pool's mailbox paused, or at `doorEnd` with
+/// the door's, replays through to `forget` once the answer comes.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_journal_of_0_37_parked_at_a_wait_replays_to_forget() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    hold_permits(&test).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let pool = permits().address().unwrap();
+    test.system().pause_mailbox(&pool).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait"], "parked");
+    test.system().resume_mailbox(&pool).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await, ["permit:cancel", "permit:wait", "forget"]);
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    test.create(&run("r1"), &FlowRun::<Run>::initial(RunRequest::new(claude_code(json!({})), author()))).await;
+    test.send(&run("r1"), FlowMsg::Continue).await;
+    while journal(&test, "r1").await.last().map(String::as_str) != Some("door") {
+        assert!(test.system().run_due_turns(1).await.unwrap() > 0, "{:?}", journal(&test, "r1").await);
+    }
+    let armed = state(&test, "r1").await.armed.unwrap();
+    test.system().cancel(&armed).await.unwrap();
+    let door = door(&test, "r1").await.address().unwrap();
+    test.run_until_idle().await;
+    test.system().pause_mailbox(&door).await.unwrap();
+    test.send(&run("r1"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(cleanup_journal(&test, "r1").await, ["doorStop", "doorEnd"], "parked");
+    test.system().resume_mailbox(&door).await.unwrap();
+    test.advance_time_by(secs(30)).await;
+    assert_eq!(state(&test, "r1").await.status, FlowStatus::Cancelled);
+    assert_eq!(cleanup_journal(&test, "r1").await.last().map(String::as_str), Some("forget"));
+    assert_eq!(record(&store, &name(&test, "r1").await).await, None);
 }
 
 /// Scenario: The door after the agent, on cancel. A run cancelled while both run stops both, waits for both ends,
@@ -1874,8 +2143,8 @@ async fn a_cancelled_run_stops_and_removes_its_door_too() {
     assert_eq!(held(&test).await, (0, 0));
 }
 
-/// Scenario: The door after the agent, on `noEnd`. The agent's end never comes: the run stops the door, waits for its
-/// end, removes both and answers `noEnd`, also when the door ended by itself.
+/// Scenarios: The door after the agent, on `noEnd`; and No end in time. The agent's end never comes: the run stops the
+/// door, waits for its end, removes both and answers `noEnd`, also when the door ended by itself, naming the door's key.
 #[tokio::test(start_paused = true)]
 async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -1887,6 +2156,7 @@ async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     test.advance_time_by(secs(101 * 60)).await;
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "its own reason");
+    assert_eq!(end.door_outputs.as_deref(), Some(door_name.as_str()), "No end in time: the door's key");
     let ids = journal(&test, "r1").await;
     assert_eq!(&ids[ids.len() - 6..], ["end", "doorStop", "doorEnd", "doorRead", "remove", "doorRemove"]);
     assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
@@ -2010,8 +2280,8 @@ async fn door_read(test: &TestActors, key: &str) -> Value {
     state(test, key).await.result("doorRead").unwrap().unwrap()
 }
 
-/// Scenario: The door's usage in the end. The door's `/out` is kept in the output store under its name, and the run's
-/// end holds what its `usage.json` says.
+/// Scenarios: The door's usage in the end; and A run with a door. The door's `/out` is kept in the output store under
+/// its name, which the run's end names beside its own outputs, and the end holds what its `usage.json` says.
 #[tokio::test(start_paused = true)]
 async fn the_ends_llm_is_what_the_door_counted() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
@@ -2028,6 +2298,36 @@ async fn the_ends_llm_is_what_the_door_counted() {
     assert_eq!(door_read(&test, "r1").await["kind"], "read");
     assert!(store.read_file(&door_name, "/out/usage.json").await.unwrap().is_some(), "kept under the door's name");
     assert_eq!(serde_json::to_value(end.usage.unwrap()).unwrap()["outputTokens"], 20, "Claude Code's own stays");
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)), "A run with a door: both keys");
+}
+
+/// Scenario: Not started before the door. A Claude Code run whose permit pool refuses ends before it asks for its
+/// door, so its end names no door's outputs.
+#[tokio::test(start_paused = true)]
+async fn a_run_refused_by_its_pool_names_no_doors_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
+    pause_permits(&test).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Pool)), "{end:?}");
+    assert_eq!((end.outputs, end.door_outputs), (None, None));
+    assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: A container that was not made. A Claude Code run whose containers the runtime does not create ends
+/// `notStarted` (`container`) after it asked for its door, naming both keys.
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_container_was_not_made_names_its_doors_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)));
+    assert!(journal(&test, "r1").await.contains(&"door".to_owned()));
 }
 
 /// Scenario: The end reports egress. A door that opened a tunnel and refused two names gives the end its `egress`, and
@@ -2254,12 +2554,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 3);
-    assert_eq!((flow.version(), job.version(), door.version()), (4, 4, 4));
+    assert_eq!(AGENTS_VERSION, 4);
+    assert_eq!((flow.version(), job.version(), door.version()), (5, 5, 5));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (5, 5, 5));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (6, 6, 6));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }
@@ -2412,7 +2712,8 @@ async fn stored_inputs_over_input_bytes_are_refused() {
 }
 
 /// Scenario: The store cannot answer: its listing fails while the run checks its stored inputs, or the write of its
-/// record fails; either ends the run `notStarted` (`outputsUnavailable`) without a container.
+/// record fails; either ends the run `notStarted` (`outputsUnavailable`) without a container, its end naming the key,
+/// as a write that answered an error may have landed.
 #[tokio::test(start_paused = true)]
 async fn a_store_that_cannot_answer_ends_the_run_not_started() {
     for (watched, fields) in [
@@ -2426,6 +2727,7 @@ async fn a_store_that_cannot_answer_ends_the_run_not_started() {
         assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::OutputsUnavailable)));
         assert!(end.message.unwrap().contains("the store is down"));
         assert_eq!(creates(&fake), 0);
+        assert_eq!(end.outputs, Some(name(&test, "r1").await));
     }
 }
 

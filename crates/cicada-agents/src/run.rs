@@ -46,8 +46,10 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// [`budget`](HarnessSpec::ClaudeCode::budget), [`RunEnd::llm`], the outcome
 /// [`BudgetExceeded`](crate::RunOutcome::BudgetExceeded), the spec's [`stored_inputs`](RunSpec::stored_inputs), the
 /// limits' [`input_bytes`](Limits::input_bytes), the container request's [`stored`](ContainerRequest::stored) and the
-/// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable).
-pub const AGENTS_VERSION: u32 = 3;
+/// reason [`OutputsUnavailable`](EndReason::OutputsUnavailable); 4 since 0.38.0, which added the run's step `forget`
+/// and [`RunEnd::door_outputs`]: a node whose code has no `forget`, and would refuse a journal that holds it, stops
+/// claiming the three types.
+pub const AGENTS_VERSION: u32 = 4;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -69,6 +71,7 @@ const DOOR_STOP: &str = "doorStop";
 const DOOR_END: &str = "doorEnd";
 const DOOR_REMOVE: &str = "doorRemove";
 const DOOR_READ: &str = "doorRead";
+const FORGET: &str = "forget";
 
 /// The longest a run waits for its door's end after it sent the door `Stop`: 2 minutes, well past its stop grace.
 const DOOR_END_WAIT: Duration = Duration::from_secs(2 * 60);
@@ -548,8 +551,9 @@ impl<R: Runs> AgentRuns<R> {
 /// [`marks`](Resolved::marks) and those its stored inputs brought, under its outputs key, so a later run can name its
 /// outputs; `copy_out` stores only paths under `/out`, so an agent cannot write it, and a host that lists a run's files
 /// sees it. A store that cannot answer, there or in the listings, answers `notStarted` (`outputsUnavailable`), without
-/// a retry. Runs have no owner: any author the policy lets in may name any run's outputs. A run whose check was saved
-/// before 0.37.0 writes no record, so its outputs cannot be named.
+/// a retry, naming the key in [`RunEnd::outputs`], as a write that answered an error may have landed. Runs have no
+/// owner: any author the policy lets in may name any run's outputs. A run whose check was saved before 0.37.0 writes no
+/// record, so its outputs cannot be named.
 ///
 /// A `claudeCode` run with a section has a door ([`DoorContainer`]): `secret` reads the section's key secret and the
 /// secret of each of its MCP servers that has one, the app's included, once from the host's [`SecretStore`]
@@ -558,9 +562,10 @@ impl<R: Runs> AgentRuns<R> {
 /// (`door`), naming the secret and the error, before any pool is asked, and so it does, naming their size, when the
 /// door's files would be over 1 MiB, each counted in whole 4 KiB pages. A run set up before 0.37.0 has no door.
 ///
-/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a run
-/// with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with the
-/// hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
+/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`), after the
+/// permit's release when the place is not granted. For a run with a door, `door` creates and starts it as the run's
+/// child, pinned to the place's node when there is one, with the hosts of the saved check's egress profile
+/// ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
 /// the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]), and its app tools
 /// ([`Resolved::app`](crate::Resolved::app)) as the server `app` at `<url>/agent-runs/<R::TYPE>/<key>/mcp`, the run's
 /// own route of [`AgentRuns::tools_router`], the URL's trailing `/` dropped and the run's key percent-encoded, with the
@@ -578,13 +583,28 @@ impl<R: Runs> AgentRuns<R> {
 /// Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]): the tunnels
 /// and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when the usage says
 /// `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every
-/// other field kept but its `reason`. Then `remove` removes the container and `doorRemove` the door; the run's network
+/// other field kept but its `reason`. Every end after the `door` request names the door's outputs key
+/// ([`RunEnd::door_outputs`]). Then `remove` removes the container and `doorRemove` the door; the run's network
 /// goes with the container of a run without a door, else with whichever of the two is removed last. The place and the
 /// permit are given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's
-/// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
+/// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit. A run
+/// that had not asked for its agent container, cancelled or whose main code failed for good, then removes its record as
+/// the cleanup's last step, `forget`; a failed remove is logged as below, and the cleanup still ends well. A run that
+/// asked for it leaves the record with the container's outputs. A cancel that comes after the main code saved its own
+/// `forget` and before the run answered runs `forget` again in the cleanup, which is harmless, as a remove of an empty
+/// key succeeds; when the first remove had failed, the key is then only logged, as no end names it.
+///
+/// **No record of a run that does not start.** A run that ends `notStarted` (`door` or `pool`) before it asks for its
+/// container removes its outputs key, which holds only its record, as the last step of that path: `forget`, whose
+/// result is saved. When the store fails the remove, the step logs the store's error at `warn` with the run's address,
+/// and the end names the key in [`outputs`](RunEnd::outputs), for a host that deletes by it; the run keeps its own
+/// reason. One leak stays: a `check` step run again after a crash, whose earlier attempt wrote the record, and that now
+/// answers `refused` or `notStarted` (`policyUnavailable`), names no key. A run whose container was not made ends
+/// `notStarted` (`container`) naming the key, and removes nothing: the container actor's removal lets its output
+/// retention delete the key, which may also hold log lines of the container.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
 pub struct AgentRun<R> {
@@ -640,6 +660,13 @@ impl DoorSecret {
         let missing = door_files(&request, store).err().map(|why| clean(&why));
         DoorSecret { token, missing }
     }
+}
+
+/// The saved result of the `forget` step: whether the output store removed the run's outputs key, its record with it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Forgot {
+    removed: bool,
 }
 
 /// The saved answer of the check: with the resolved run, the copies of its stored inputs, none in a check saved
@@ -842,6 +869,34 @@ impl<R: Runs> AgentRun<R> {
         Ok(())
     }
 
+    /// The step `forget`: removes the run's outputs key `outputs` from `store`, which holds only its record before the
+    /// run asks for its container. A failure is logged at `warn` with the run's address and gives the key back, for the
+    /// end to name in `outputs`; `None` once removed.
+    async fn forget(
+        step: &mut Step,
+        store: &Arc<dyn OutputStore>,
+        outputs: &str,
+    ) -> Result<Option<String>, HandlerError> {
+        let (store, key, run) = (Arc::clone(store), outputs.to_owned(), step.address().clone());
+        let forgot: Forgot = step
+            .run(FORGET, |_key| async move {
+                match store.remove(&key).await {
+                    Ok(()) => Ok(Forgot { removed: true }),
+                    Err(error) => {
+                        tracing::warn!(
+                            %run,
+                            outputs = %key,
+                            %error,
+                            "the output store failed to remove the run's record"
+                        );
+                        Ok(Forgot { removed: false })
+                    }
+                }
+            })
+            .await?;
+        Ok((!forgot.removed).then(|| outputs.to_owned()))
+    }
+
     /// Gives back what the run holds: the place, then the permit.
     async fn give_back(step: &mut Step, setup: &Setup) -> HandlerResult {
         if setup.placement.is_some() {
@@ -890,7 +945,9 @@ impl<R: Runs> Flow for AgentRun<R> {
             Checked::Refused { refusal } => return Ok(RunEnd::refused(refusal)),
             Checked::Unavailable { message } => return Ok(RunEnd::not_started(EndReason::PolicyUnavailable, message)),
             Checked::OutputsUnavailable { message } => {
-                return Ok(RunEnd::not_started(EndReason::OutputsUnavailable, message));
+                // The record's write may have landed and answered an error: the end names the key.
+                let end = RunEnd::not_started(EndReason::OutputsUnavailable, message);
+                return Ok(RunEnd { outputs: Some(outputs), ..end });
             }
         };
         let network = RunNetwork::new(format!("{outputs}-net"), step.address().as_str());
@@ -909,7 +966,8 @@ impl<R: Runs> Flow for AgentRun<R> {
             let secret: DoorSecret =
                 step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), asked)) }).await?;
             if let Some(why) = secret.missing {
-                return Ok(RunEnd::not_started(EndReason::Door, why));
+                let left = Self::forget(step, &self.outputs, &outputs).await?;
+                return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Door, why) });
             }
             door.token = secret.token;
         }
@@ -919,7 +977,8 @@ impl<R: Runs> Flow for AgentRun<R> {
             let notice = step.take_permit(PERMIT, permits).await?;
             if notice.kind != PermitNoticeKind::Granted {
                 let why = format!("the permit pool {} answered {}", permits.pool, kind_name(notice.kind));
-                return Ok(RunEnd::not_started(EndReason::Pool, why));
+                let left = Self::forget(step, &self.outputs, &outputs).await?;
+                return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Pool, why) });
             }
         }
         let mut node = None;
@@ -934,7 +993,8 @@ impl<R: Runs> Flow for AgentRun<R> {
                         step.release(PERMIT).await?;
                     }
                     let why = format!("the placement pool {} answered {}", placement.pool, kind_name(kind));
-                    return Ok(RunEnd::not_started(EndReason::Pool, why));
+                    let left = Self::forget(step, &self.outputs, &outputs).await?;
+                    return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Pool, why) });
                 }
             }
         }
@@ -964,8 +1024,10 @@ impl<R: Runs> Flow for AgentRun<R> {
             target = target.pinned_to(node);
         }
         let start = step.request(START, target, |reply| ContainerMsg::StartWithReply { reply }).await?;
-        // The door's container's name, also the key of its outputs.
+        // The door's container's name, also the key of its outputs, which every end from here on names when the run
+        // asked for its door: from the saved `setup`, so a replay names the same.
         let door_outputs = format!("{}door-{}", self.prefix, setup.container);
+        let named_door = door.is_some().then(|| door_outputs.clone());
         let end: ContainerEnd = match step.wait_timeout(END, &start, deadline).await? {
             Waited::Received(end) => end,
             Waited::TimedOut => {
@@ -975,9 +1037,12 @@ impl<R: Runs> Flow for AgentRun<R> {
                 Self::remove(step, &setup, door.is_some()).await?;
                 Self::give_back(step, &setup).await?;
                 let why = "the container's end did not come within the time limit plus 90 minutes";
-                return Ok(
-                    RunEnd { outputs: Some(outputs), ..RunEnd::failed(EndReason::NoEnd, why) }.with_door_counts(counts)
-                );
+                let end = RunEnd {
+                    outputs: Some(outputs),
+                    door_outputs: named_door,
+                    ..RunEnd::failed(EndReason::NoEnd, why)
+                };
+                return Ok(end.with_door_counts(counts));
             }
         };
         let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
@@ -992,7 +1057,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(run_end.with_door(door_end.as_ref()).with_door_counts(counts))
+        Ok(RunEnd { door_outputs: named_door, ..run_end.with_door(door_end.as_ref()).with_door_counts(counts) })
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {
@@ -1036,6 +1101,15 @@ impl<R: Runs> Flow for AgentRun<R> {
             }
         }
         cleanup.give_back(PLACE).await?;
-        cleanup.give_back(PERMIT).await
+        cleanup.give_back(PERMIT).await?;
+        // A run that never asked for its agent container leaves no record. A failed remove is logged and the cleanup
+        // still ends well: a cancelled run has no end to name the key in.
+        if start.is_none()
+            && let Some(setup) = cleanup.main_result::<Setup>(SETUP)?
+        {
+            let outputs = format!("{}{}", self.prefix, setup.container);
+            let _left = Self::forget(cleanup, &self.outputs, &outputs).await?;
+        }
+        Ok(())
     }
 }

@@ -9,13 +9,12 @@ outputs by `outputs`, without the containers' `output_retention`, never finds th
 
 ## What Changes
 
-- A run's end lets the host find its door's outputs, or the run removes them once it has read the door's usage.
+- **BREAKING** through the agent contract snapshot, under `run-record-not-started`'s `AGENTS_VERSION` 4: `RunEnd` gains
+  `doorOutputs`, the key of the door's outputs, so a host finds them by the run's end.
 
-## To decide
+## Decided
 
-- Name the door's key in the end (a `RunEnd` field: a contract change, under the `AGENTS_VERSION` raise of
-  `run-record-not-started` when both land in one release), or remove the door's outputs after `doorRead` (the host
-  loses the door's log), or only say in the guide that `output_retention` covers them.
+- Name the door's key in the end, `doorOutputs` (design, decision 1).
 
 ## Order
 
@@ -23,4 +22,4 @@ After `run-record-not-started`. Before `sandbox-real-run`.
 
 ## Impact
 
-Crates: cicada-agents.
+Crates: cicada-agents, cicada-e2e.

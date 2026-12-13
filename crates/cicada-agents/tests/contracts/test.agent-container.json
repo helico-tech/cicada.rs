@@ -1336,5 +1336,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 4
+  "version": 5
 }

@@ -7,6 +7,80 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.38.0 — unreleased
+
+An agent run that does not start no longer leaves its record, `/cicada/run.json`, in the output store for good. A run
+that ends `notStarted` after its check wrote the record and before it asked for its container (a door's secret is
+missing, a pool does not grant) removes it as the last step of that path, and so does the cleanup of a run cancelled,
+or failed for good, before it asked for its container. When the store fails the remove, the end names the key in
+`outputs` and the node logs the store's error. The `notStarted` ends whose key still holds something, a container that
+was not made and a store that could not answer the check, name the key in `outputs` too. A run's end also names its
+door's outputs, `doorOutputs`, so a host that deletes a run's outputs by its end finds the door's as well.
+
+**BREAKING** for hosts' agent contract snapshots: the run's journal can hold the new step `forget`, which a node of
+0.37 cannot replay, so the agent run, container and door types' version rises (`AGENTS_VERSION` 4). Record the agent
+contract snapshots again (`CICADA_UPDATE_CONTRACTS=true`). In a rolling upgrade the nodes of 0.38.0 take the three types
+over once one of them has registered, and the older nodes stop claiming them; a run in flight on 0.37 goes on under the
+new code, and there is no way back to 0.37 for a run that saved `forget`. A `notStarted` end may now have `outputs`:
+code that took it as a sign of a started container checks the outcome. A later run that names a not-started run's
+outputs as a stored input is refused with `input.outputs` (no record) instead of `input.missing`. `RunEnd` gains
+`doorOutputs` under the same raise. Runs that ended before 0.38.0 do not name their door's outputs: they sit at
+`<prefix>door-<id>`, beside the agent's `<prefix><id>`.
+
+### Added
+
+- `cicada-agents`: `RunEnd::door_outputs` (`doorOutputs`), the output store's key of the run's door's `/out`, its
+  `usage.json` and what the door's container actor keeps of it. A host that deleted a run's outputs by `outputs`,
+  without the containers' `output_retention`, never found the door's and kept them for good. The run sets the field
+  from its saved `setup` on every end after it asked for its door (`completed`, `failed`, `noEnd`, timed out, stopped,
+  invalid output, and `notStarted` with the reason `container`), so a replay names the same key; a run without a door,
+  or that ended before it asked for it, names none, and a run without an end (cancelled, or failed for good) names
+  neither key. After `noEnd`, or a door whose end did not come within 2 minutes of its stop, the door may still write
+  there. Part of the `AGENTS_VERSION` 4 raise: the agent run type's contract changes, so record its snapshot again.
+  Covered by
+  `a_completed_command_run_answers_its_result_and_removes_its_container`, `the_ends_llm_is_what_the_door_counted`,
+  `a_run_without_its_agents_end_stops_and_removes_its_door`, `a_run_refused_by_its_pool_names_no_doors_outputs`,
+  `a_run_whose_container_was_not_made_names_its_doors_outputs` and `the_run_and_its_container_have_their_contracts`;
+  on Docker, `AgentRunDockerTest` reads the door's `usage.json` from the key the end names.
+
+### Changed
+
+- **BREAKING** `cicada-agents`: `AGENTS_VERSION` is 4, so the versions of a host's agent run, container and door types
+  rise by one; record their contract snapshots again. The raise covers the run's step `forget` and `RunEnd`'s new
+  `doorOutputs`. Covered by `the_run_and_its_container_have_their_contracts`.
+
+### Fixed
+
+- `cicada-agents`: a run that ended `notStarted` (`door` or `pool`) after its check wrote its record left the record
+  in the output store for good, as no container existed to remove it and the end named no key. The run now removes the
+  key as the last step of that path, `forget`, after the `secret` step, the permit's `take`, or the place's (after the
+  permit's release); its result is saved, so a replay does not call the store again. A remove that fails is logged at
+  `warn` with the run's address and the key, and the end names the key in `RunEnd::outputs`; the run keeps its own
+  reason. Covered by `a_refused_pool_answers_not_started_and_creates_nothing`,
+  `a_placement_pool_that_does_not_grant_gives_the_permit_back_and_removes_the_record`,
+  `a_missing_secret_ends_the_run_before_its_pools` and `a_store_that_cannot_remove_the_record_has_the_end_name_it`.
+- `cicada-agents`: the cleanup of a run whose main journal has its setup and no request for its agent container (a
+  run cancelled while it waits for a pool, or between its door and its container, and one whose main code failed for
+  good before it) now removes the record as its last step, after the give-backs; a failed remove is logged and the
+  cleanup still ends well. A run that asked for its container leaves the record with the container's outputs. Covered
+  by `a_run_cancelled_while_it_waits_for_its_permit_removes_its_record`,
+  `a_cancel_whose_store_cannot_remove_the_record_still_ends_cancelled`,
+  `a_run_failed_for_good_before_its_container_removes_its_record`,
+  `a_cancel_before_the_agent_stops_and_removes_the_door` and
+  `a_cancelled_run_stops_its_container_and_gives_the_pools_back_after_its_end`; a 0.37.0 journal waiting for its
+  permit, and a 0.37.0 cleanup parked at `permit:wait` or `doorEnd`, replay through to `forget`
+  (`a_main_journal_of_0_37_waiting_for_its_permit_replays_to_forget`,
+  `a_cleanup_journal_of_0_37_parked_at_a_wait_replays_to_forget`).
+- `cicada-agents`: the `notStarted` end of a run whose container was not made (`container`) and the one of a store that
+  could not answer the check (`outputsUnavailable`) named no key, though the first holds the record, and maybe log
+  lines the archiver kept, and the second may hold it, as a write that answered an error may have landed. Both now name it in `outputs`; the first is decided inside the saved `read` step, so a
+  0.37.0 journal replays its saved end unchanged, and it removes nothing, as the container actor's removal lets its
+  output retention delete the key. One leak stays, named in `AgentRun`'s rustdoc: a `check` step run again after a
+  crash, whose earlier attempt wrote the record, that now answers `refused` or `policyUnavailable`. Covered by
+  `a_bind_mount_whose_source_is_not_absolute_does_not_start`,
+  `a_container_the_runtime_does_not_create_names_its_outputs`,
+  `a_store_that_cannot_answer_ends_the_run_not_started` and `the_containers_end_decides_first`.
+
 ## 0.37.1 — 2026-12-13
 
 A host of flows can list their runs without code of its own: the ready-made projection `cicada.flow-runs` holds one
