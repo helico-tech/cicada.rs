@@ -35,7 +35,8 @@ one.
 4. **The route's two loose ends** (`sandbox-app-tools`' code review 1, notes 3 and 4, in `cicada-agents`). With a
    secret it cannot use, the route logs its error at most once a minute, not at every request, so requests without a
    bearer cannot flood the log; `tools_router` checks the secret's name by `FolderSecrets`' rule when it is built and
-   logs an error for a bad one, as it does without `with_secrets`.
+   logs an error for a bad one, as it does without `with_secrets`; the `404` for a key the run type refuses says so,
+   not "names no run" (`tools.rs`).
 
 ## Tests
 
