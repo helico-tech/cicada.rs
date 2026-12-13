@@ -1,5 +1,5 @@
-//! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17 and
-//! 0.34 (ADR 0101).
+//! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17, 0.34
+//! and 0.35 (ADR 0101, ADR 0106).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -167,12 +167,21 @@ fn contract_of_0_34() -> Contract {
     Contract::from_json(&json).unwrap()
 }
 
-/// A store where an earlier release registered `flows.onboarding` with `old` and saved bob's run as `saved`, after its
-/// first step: a binary of this release takes the registration over, as Cicada's base version of flows went up (ADR
-/// 0101), and finishes the old run after a host `Continue`, without running its saved step again. The old contract is
-/// refused from then on, so a node that still has it claims no more turns of the type.
-async fn an_upgraded_binary_takes_over(old: Contract, saved: serde_json::Value) {
-    assert_eq!((old.version(), old.base_version()), (1, 0), "a registration before base versions went up");
+/// The contract of `flows.onboarding` as 0.35 registered it, at base version 1: the snapshot of the sample service at
+/// 0.35.0, unchanged through 0.36.
+fn contract_of_0_35() -> Contract {
+    let json = serde_json::from_str(include_str!("fixtures/flows.onboarding-0.35.json")).unwrap();
+    Contract::from_json(&json).unwrap()
+}
+
+/// A store where an earlier release registered `flows.onboarding` with `old`, at Cicada's base version `base`, and saved
+/// bob's run as `saved`, after its first step: a binary of this release takes the registration over, as Cicada's base
+/// version of flows went up (ADR 0101, ADR 0106), and finishes the old run after a host `Continue`, without running its
+/// saved step again. The old contract is refused from then on, so a node that still has it claims no more turns of the
+/// type.
+async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_json::Value) {
+    assert_eq!((old.version(), old.base_version()), (1, base), "a registration before base versions went up");
+    assert!(base < cicada_actors::flow::FLOW_VERSION);
     let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
     let manage = ActorSystem::builder(store.clone()).build();
     assert!(matches!(manage.register_contract(&old).await.unwrap(), RegisterContractResult::Registered(_)));
@@ -202,6 +211,7 @@ async fn an_upgraded_binary_takes_over(old: Contract, saved: serde_json::Value) 
     }
     let done: State = serde_json::from_value(node.get_actor(&old_run).await.unwrap().unwrap().state).unwrap();
     assert_eq!((done.status, done.output.as_deref()), (FlowStatus::Done, Some("ws-1")));
+    assert!(done.ended_at.is_some(), "it ended on this release, which saves the end time");
     assert_eq!(
         services.calls(),
         ["welcome flows.onboarding/bob/send-welcome", "workspace flows.onboarding/bob/provision-workspace"],
@@ -216,7 +226,7 @@ async fn an_upgraded_binary_takes_over(old: Contract, saved: serde_json::Value) 
 async fn an_upgraded_binary_takes_over_a_registration_of_0_17_and_finishes_its_run() {
     let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null,
         "journal": [{"kind": "step", "id": "create-account", "result": "acc-1"}]});
-    an_upgraded_binary_takes_over(contract_of_0_17(), saved).await;
+    an_upgraded_binary_takes_over(contract_of_0_17(), 0, saved).await;
 }
 
 /// Scenario: An upgrade. A registration of 0.34, at base version 0, is replaced by a binary of this release, and the
@@ -226,5 +236,15 @@ async fn an_upgraded_binary_replaces_a_registration_at_base_version_0() {
     let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null, "replies": [],
         "cleanup": [], "journal": [{"kind": "step", "id": "create-account", "result": "acc-1",
         "at": "2026-12-12T10:00:00Z"}]});
-    an_upgraded_binary_takes_over(contract_of_0_34(), saved).await;
+    an_upgraded_binary_takes_over(contract_of_0_34(), 0, saved).await;
+}
+
+/// Scenario: An upgrade from base version 1. A registration of 0.35, at base version 1, is replaced by a binary of this
+/// release, and the run that 0.35 saved runs on.
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_binary_replaces_a_registration_at_base_version_1() {
+    let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null, "replies": [],
+        "cleanup": [], "journal": [{"kind": "step", "id": "create-account", "result": "acc-1",
+        "at": "2026-12-12T10:00:00Z"}]});
+    an_upgraded_binary_takes_over(contract_of_0_35(), 1, saved).await;
 }

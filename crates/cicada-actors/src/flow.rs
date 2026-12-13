@@ -54,9 +54,9 @@ const MAX_REASON: usize = 1_000;
 /// input and output, such as the journal. It is the base version of each flow type, next to the host's
 /// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
-/// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101). Each raise reads every
-/// flow state saved since 0.17.
-pub const FLOW_VERSION: u32 = 1;
+/// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
+/// added [`FlowState::ended_at`] (ADR 0106). Each raise reads every flow state saved since 0.17.
+pub const FLOW_VERSION: u32 = 2;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///

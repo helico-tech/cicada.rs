@@ -6,7 +6,7 @@ section, the breaking entry under its `Changed`). Follow `design.md`; the spec i
 - [x] 1. **The field and its check.** Decisions 1 and 2: `FlowState::ended_at` (`endedAt`), set once in `ended()` by
   every end, unchanged by later turns; the state check. Verify: "A run that ends" (done, cancelled, failed) on
   virtual time, "A run that ended before", "A running run with an end", the journal requirement's scenarios.
-- [ ] 2. **`FLOW_VERSION` 2 and ADR 0106.** Decisions 3 and 4: the constant and its rustdoc; ADR 0106 accepted, with
+- [x] 2. **`FLOW_VERSION` 2 and ADR 0106.** Decisions 3 and 4: the constant and its rustdoc; ADR 0106 accepted, with
   its row in `docs/adr/README.md`; the pinned values of `crates/cicada-actors/tests/wire_formats.rs`; the fixture
   `examples/tests/fixtures/flows.onboarding-0.35.json` and the base-version argument of
   `an_upgraded_binary_takes_over`. Verify: "An upgrade from base version 1", "An upgrade" from base 0 still passing.

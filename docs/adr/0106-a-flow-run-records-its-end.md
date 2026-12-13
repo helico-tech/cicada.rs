@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Proposed (`flow-ended-at`). Adds a state field to every flow's contract ([ADR 0031](0031-durable-flows.md)) and raises
+Accepted (2026-12-13, `flow-ended-at`, 0.37.0). Adds a state field to every flow's contract ([ADR 0031](0031-durable-flows.md)) and raises
 Cicada's base version of flows to 2 ([ADR 0100](0100-a-version-per-type.md)), as [ADR 0101](0101-a-flow-run-removes-itself-after-a-time.md)
 did. Every guarantee stays as it is.
 
