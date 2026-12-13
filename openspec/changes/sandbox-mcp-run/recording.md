@@ -36,8 +36,11 @@ Each run exited 0 with the result `done`.
 In every run, before the first turn, in this order and all in origin form (`POST /mcp`, `Host: door:8080`), with
 `Authorization: Bearer <token>` and without `Proxy-Authorization`:
 
-1. `server/discover`, a method of a newer MCP version; the listener answered `-32601`, as the door does, and Claude
-   Code went on.
+1. `server/discover`, a method of a newer MCP version; the listener answered `-32601`, and Claude Code went on. The
+   real door answers it otherwise, as the code review found running the door image against the pinned Claude Code:
+   `400`, from its `MCP-Protocol-Version` check, before it reads the body. Claude Code falls back from that too: the
+   door's log reads `POST /mcp 400`, `initialize 200`, `notifications/initialized 202`, `GET 405`, `tools/list 200`,
+   and `door` connects.
 2. `initialize` asking protocol version `2025-11-25`, `clientInfo` `claude-code` `2.1.346`, capabilities `roots` and
    `elicitation`, `Accept: application/json, text/event-stream`. Answered in `2025-06-18`, which Claude Code took: every
    later request carried `Mcp-Protocol-Version: 2025-06-18`.
@@ -55,8 +58,10 @@ and `{"text": "hi"}`, straight with the bearer, and the second turn's request he
 
 1. Claude Code reaches the door's `/mcp` straight, in origin form and with the run token as bearer, with the proxy
    variables set and the door's host in `NO_PROXY`: decision 4 holds as written.
-2. It asks `2025-11-25` and takes the door's `2025-06-18`; it sends `server/discover` first and takes `-32601`; it
-   opens `GET /mcp` and takes `405`. The door's endpoint needs no change for it.
+2. It asks `2025-11-25` and takes the door's `2025-06-18`; it sends `server/discover` first and falls back from the
+   door's `400` (the listener's `-32601` too); it opens `GET /mcp` and takes `405`. The pinned Claude Code connects to
+   the door as it is. Its binary also has a path with no older version to fall back to, so a later Claude Code may not
+   connect after the `400`: the door's answer to `server/discover` changes in a later change (`sandbox-app-tools-run`).
 3. It waits for `tools/list` before the first turn, so a slow server delays the start up to the door's list time
    (30 s), and the tools are there from the first turn.
 4. Claude Code names the door's tools `mcp__door__<server>__<tool>`.

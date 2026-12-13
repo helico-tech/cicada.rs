@@ -80,7 +80,7 @@ None.
 
 ## Status
 
-Built on `main` at `c2aee04a`. Checks, all passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+Built on `main` at `2664f858`. Checks, all passed: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
 -- -D warnings`; `cargo clippy -p cicada-agents` and `-p cicada-sandbox --all-targets --all-features -- -D warnings`;
 `cargo test --workspace` with PostgreSQL (5231 passed, 0 failed); `cargo test -p cicada-agents --all-features` and
 `-p cicada-sandbox --all-features`; `bash scripts/ci/feature-builds.sh`; `openspec validate sandbox-mcp-run --strict`;

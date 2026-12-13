@@ -528,11 +528,11 @@ impl<R: Runs> AgentRuns<R> {
 /// **Stored inputs** (ADR 0104). Between the spec's own check and the policy, the check lists each key a stored input
 /// ([`RunSpec::stored_inputs`]) names, once: the key starts with the runs' prefix (the containers' settings') and its
 /// listing has the record `/cicada/run.json` of at most 64 KiB, read capped as `end.json` is, that parses with `format`
-/// 1 (else `input.outputs`), and the file under `/out` (else `input.missing`). After the run's rules of what the
-/// policy resolved, the stored inputs' sizes from the listings add up to at most the run's
+/// 1 (else `input.outputs`), and the file under `/out` (else `input.missing`). After the run's rules of what the policy
+/// resolved, the stored inputs' sizes from the listings add up to at most the run's
 /// [`input_bytes`](Limits::input_bytes) (`input.size`); each brings the part `input <name>` to the `private` and
-/// `untrusted` marks its producer's record holds, never to `exit`, and the run checks the marks again (`trifecta`).
-/// The run, not the policy, builds the copies ([`ContainerRequest::stored`]), saved with the check, from which `start`
+/// `untrusted` marks its producer's record holds, never to `exit`, and the run checks the marks again (`trifecta`). The
+/// run, not the policy, builds the copies ([`ContainerRequest::stored`]), saved with the check, from which `start`
 /// takes them. Once the check resolves, the run writes its record, `{"format": 1, "marks": …}` with its
 /// [`marks`](Resolved::marks) and those its stored inputs brought, under its outputs key, so a later run can name its
 /// outputs; `copy_out` stores only paths under `/out`, so an agent cannot write it, and a host that lists a run's files
@@ -546,32 +546,30 @@ impl<R: Runs> AgentRuns<R> {
 /// run answers `notStarted` (`door`), naming the secret and the error, before any pool is asked, and so it does, naming
 /// their size, when the door's files would be over 1 MiB. A run set up before 0.37.0 has no door.
 ///
-/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a
-/// run with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with
-/// the hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be
-/// up; the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]). `start` creates the container as the
-/// run's child, pinned so too, on the
-/// run's own network, named after the container with `-net`, and for a run with a door with the token `secret` saved,
-/// which the agent's run file names with the door ([`ContainerRequest::door_token`]); and `end` waits for its end, at
-/// most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`). Then, for a run with a door,
-/// `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on without it; `doorRead` reads
-/// the door's `/out/usage.json` from the output store, at most 1 MiB, a store error tried three times, a second apart.
-/// A file that is missing (as when the door's end did not come), too large, not a door's usage or of another `format`
-/// than 1 leaves the run's end without its `llm`, and is logged once as a warning. `read` reads `/out/end.json` and
-/// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed`
-/// or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`),
-/// with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and
-/// changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]):
-/// the tunnels and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when
-/// the usage says `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded`
-/// instead, with every other field kept but its `reason`. Then `remove` removes the container and `doorRemove` the
-/// door; the run's network goes with
-/// the container of a run without a door, else with whichever of the two is removed last. The place and the permit are
-/// given back, and the run answers. It never retries.
+/// With pools, `permit` and `place` take a permit and a place; one not granted answers `notStarted` (`pool`). For a run
+/// with a door, `door` creates and starts it as the run's child, pinned to the place's node when there is one, with the
+/// hosts of the saved check's egress profile ([`DoorRequest::egress`]), and goes on without waiting for it to be up;
+/// the door also gets the saved check's MCP servers ([`DoorRequest::mcp`]). `start` creates the container as the run's
+/// child, pinned so too, on the run's own network, named after the container with `-net`, and for a run with a door
+/// with the token `secret` saved, which the agent's run file names with the door ([`ContainerRequest::door_token`]);
+/// and `end` waits for its end, at most the time limit plus [`END_ROOM`]: past it the run answers `failed` (`noEnd`).
+/// Then, for a run with a door, `doorStop` stops the door and `doorEnd` waits for its end at most 2 minutes, going on
+/// without it; `doorRead` reads the door's `/out/usage.json` from the output store, at most 1 MiB, a store error tried
+/// three times, a second apart. A file that is missing (as when the door's end did not come), too large, not a door's
+/// usage or of another `format` than 1 leaves the run's end without its `llm`, and is logged once as a warning. `read`
+/// reads `/out/end.json` and `/out/result.json` from the output store and decides the outcome. A door that ended by
+/// itself (`exited`, `failed` or `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted`
+/// answer `failed` (`door`), with the door's code, kind, message and log tail, and the agent's outputs, usage, session,
+/// model, `lastSeq` and changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did
+/// ([`RunEnd::egress`]): the tunnels and the refused names, when the door wrote them, and its MCP calls per tool
+/// ([`RunEnd::mcp`]); when the usage says `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers
+/// `budgetExceeded` instead, with every other field kept but its `reason`. Then `remove` removes the container and
+/// `doorRemove` the door; the run's network goes with the container of a run without a door, else with whichever of the
+/// two is removed last. The place and the permit are given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
-/// was sent and their end had not come, waits for the container's end as long as the main wait does and for the
-/// door's 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
+/// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's
+/// 2 minutes, so the pools are held while they run, then removes both and gives back the place and the permit.
 ///
 /// Its version is `R::VERSION` plus [`AGENTS_VERSION`].
 pub struct AgentRun<R> {
