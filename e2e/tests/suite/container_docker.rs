@@ -80,6 +80,7 @@ pub fn class() -> Class {
                 step!(a_refused_secret_file_leaves_the_container_created),
                 step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
                 step!(a_broken_stream_exits_1_before_the_command),
+                step!(long_running_containers_with_secret_files_start_within_10_seconds),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
                 step!(inspect_network_reads_flags_and_labels_and_creates_nothing),
                 step!(remove_network_keeps_one_in_use_and_never_takes_an_id_prefix),
@@ -1255,6 +1256,44 @@ async fn a_broken_stream_exits_1_before_the_command() {
     assert!(logs.contains("cicada: the secret files did not arrive\n"), "{logs}");
     assert!(!logs.contains("the command ran"), "{logs}");
     runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: A long-running container. Docker may hold a `StdinOnce` attach open until the container stops, so a
+/// start that read it to its end lasted as long as the command; the race lost 13 to 30% of starts on OrbStack, so
+/// twenty starts catch it with 94% certainty or more, while a native Linux daemon may lose it less often.
+async fn long_running_containers_with_secret_files_start_within_10_seconds() {
+    let script = "cat > /dev/null; echo \"stdin ended, files: $(ls -A /run/secrets | wc -l)\"; \
+                  cat /run/secrets/key 2>/dev/null; echo; exec sleep 300";
+    let specs: Vec<ContainerSpec> = (0..20).map(|i| secret_spec(&format!("secret-long-{i}"), 1000, script)).collect();
+    let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    let mut late = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        runtime().create(spec).await.unwrap();
+        let start = async {
+            if i < 19 {
+                let file = secret_file("/run/secrets/key", &format!("s3cret-{i}"), 0o400);
+                runtime().start_with_files(&spec.name, &[file]).await
+            } else {
+                runtime().start(&spec.name).await
+            }
+        };
+        match tokio::time::timeout(secs(10), start).await {
+            Ok(result) => result.unwrap(),
+            Err(_) => late.push(names[i]),
+        }
+    }
+    if late.is_empty() {
+        for (i, container) in names.iter().copied().enumerate() {
+            let expected =
+                if i < 19 { format!("stdin ended, files: 1\ns3cret-{i}\n") } else { "stdin ended, files: 0\n".into() };
+            logs_hold(container, &expected).await;
+            assert_eq!(status(container).await, ContainerStatus::Running, "{container}");
+        }
+    }
+    for container in &names {
+        runtime().remove(container).await.unwrap();
+    }
+    assert!(late.is_empty(), "{} of 20 starts did not return within 10 s: {late:?}", late.len());
 }
 
 async fn ensures_repeat_and_an_internal_flag_conflicts() {
