@@ -10,6 +10,8 @@
 - `llm.rs`'s rustdoc example and the E2E's `llm_section` price Claude Opus 5.5 at $5, $25 and $0.50 (Claude Opus 5's);
   its prices are $4 input, $20 output, $5 and $8 cache writes and $0.20 cache read. The agents guide's example is the
   docs session's, handed off by `sandbox-real-run`.
+- The E2E suite bounds each test at 4 minutes, shorter than a real run's `PT5M`, and `CICADA_E2E_ONLY` matches names
+  by substring (`real_run_c` also runs `real_run_command`); worth a line where this change touches the suite.
 
 ## What Changes
 
