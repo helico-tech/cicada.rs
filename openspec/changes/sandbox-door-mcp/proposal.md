@@ -14,12 +14,11 @@ servers.
 - `DoorFile` gains the run's servers and tools; answers are bounded in size and time.
 - The LLM half keeps refusing `mcp_servers` in a request: Claude Code reaches the door's MCP endpoint directly.
 
-## To decide
+## Decided
 
-- Whether the door keeps one session per remote server for the run, or opens one per call.
-- How a remote server's notifications and long calls are bounded.
-- How the door names `<server>/<tool>` in its one list, within the API's limit on tool names (Claude Code adds
-  `mcp__door__`); `sandbox-mcp-catalog` keeps server names to 32 plain characters and tool names to 64.
+In `design.md`, in the change loop (2026-12-13): one MCP session per server for the run, opened on first use and once
+more on `404`; JSON answers only, no `GET` stream; tools named `<server>__<tool>`, their definitions from the server;
+4 MiB and 120 s per call; no redirects.
 
 ## Order
 
