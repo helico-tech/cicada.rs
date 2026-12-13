@@ -14,10 +14,10 @@ section; if 0.37.0 was released before this starts, raise the minor and `AGENTS_
   check's steps in order, the copies saved with the check's outcome, `outputsUnavailable`. Verify: "Not an agent
   run's outputs", "A record it cannot read", "A file that is not there", "Too large", "The store cannot answer", a
   running run replaying unchanged.
-- [ ] 4. **The marks and Docker.** Decision 3, step 5, and decision 6's E2E. Verify: "The producer's marks", "Marks
+- [x] 4. **The marks and Docker.** Decision 3, step 5, and decision 6's E2E. Verify: "The producer's marks", "Marks
   along a chain", "No way out passes along"; "One run feeds the next" in `AgentRunDockerTest` with
   `CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture` (or the class's filter) on this Mac's Docker.
-- [ ] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots recorded again
+- [x] 5. **Changelog, handoff and finishing checks.** `Added` entries; the contract snapshots recorded again
   (`CICADA_UPDATE_CONTRACTS=true`; delete and record again an unreleased one the tool refuses). `docs-handoff.md` as
   the Breakage section says. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
   `cargo test --workspace`; `bash scripts/ci/feature-builds.sh`; `openspec validate agent-inputs --strict`; the E2E

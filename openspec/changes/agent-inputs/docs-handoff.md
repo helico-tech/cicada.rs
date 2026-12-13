@@ -119,5 +119,11 @@ None.
 
 ## Status
 
-Built on `main` at `1230f812` (Take the 404's wording into sandbox-app-tools-run). Proposed text above; no protected
-prose was written. Checks: see the build report.
+Built on `main` at `1230f812` (Take the 404's wording into sandbox-app-tools-run). Checks run: `cargo fmt --all
+--check`; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy -p cicada-agents -p
+cicada-containers --all-targets --all-features -- -D warnings`; `cargo test --workspace` with PostgreSQL (5199 passed,
+0 failed); `cargo test -p cicada-agents --all-features` (200 passed) and `-p cicada-containers --all-features` (478
+passed); `RUSTDOCFLAGS="-D warnings" cargo doc -p cicada-agents -p cicada-containers --no-deps`;
+`bash scripts/ci/feature-builds.sh`; `openspec validate agent-inputs --strict`; `CICADA_E2E=1
+CICADA_E2E_ONLY=AgentRunDockerTest cargo test -p cicada-e2e` on Docker 29.4.0 (10 passed). All passed. All text
+above is proposed; no protected prose was written.
