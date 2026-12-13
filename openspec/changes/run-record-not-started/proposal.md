@@ -13,9 +13,9 @@ remove it, and `RunEnd::not_started` gives no `outputs` key, so the host cannot 
 - A run that ends `notStarted` after its record was written removes it, or names its outputs key in its end so the
   host's retention finds it.
 
-## To decide
+## Decided
 
-- Remove the record (one more store call on the way out, which can fail too) or give `outputs` in those ends.
+- Remove the record, and give `outputs` only when the remove fails (design, decisions 1 and 2).
 
 ## Order
 
