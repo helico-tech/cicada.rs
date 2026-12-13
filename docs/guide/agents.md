@@ -266,7 +266,8 @@ subscription is for its holder's own use, and Cicada does not tell that use from
 that runs other people's specs. The token stays at the door as a key does: the agent gets only the run token. The
 budget still counts at the section's prices: on a subscription it is a cap on use, not a bill. A token that expires or
 is revoked fails the run's requests as a bad key does (`401` from the upstream). An `oauthToken` run needs the door
-image of 0.39.0 or later. This kind is checked by tests before a fake upstream, not yet by a run against the API.
+image of 0.39.0 or later. This kind is checked by tests before a fake upstream and by a real Claude Code run against
+the API.
 
 ```toml
 [llm]
