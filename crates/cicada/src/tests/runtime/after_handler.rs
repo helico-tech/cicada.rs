@@ -297,6 +297,35 @@ async fn buffered_creates_share_one_read_budget_and_exhaustion_never_retries_the
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_final_create_check_and_the_commit_can_each_answer_at_their_own_deadline() {
+    struct SlowStore;
+
+    #[async_trait]
+    impl Faults for SlowStore {
+        async fn list_types(&self, inner: &dyn Backend) -> StoreResult<Vec<TypeDef>> {
+            sleep(Duration::from_secs(30)).await;
+            inner.list_types().await
+        }
+
+        async fn commit(&self, inner: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+            sleep(Duration::from_secs(30)).await;
+            inner.commit(commit).await
+        }
+    }
+
+    let f = Fixture::new();
+    let memory = virtual_store();
+    let system = f.node(Faulty::new(memory.clone(), SlowStore), "n1");
+    system.create(&t(), &TallyState::default()).await.unwrap();
+    let m = accepted_by(&system, TallyMsg::Hatch { child: "child".into() }).await;
+    let started = Instant::now();
+    assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(started.elapsed(), Duration::from_secs(60));
+    assert_eq!(outcome_of(&memory, &m.id).await.unwrap().status, OutcomeStatus::Done);
+    assert_eq!(f.runs(), 1);
+}
+
 /// Reading the TypeRegistry takes 10 s while `stall` is set (a slow database).
 #[derive(Default)]
 struct StallingRegistry {
