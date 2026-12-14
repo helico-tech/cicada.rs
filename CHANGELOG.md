@@ -10,7 +10,7 @@ moves: a correction is a new version.
 ## 0.40.2 — unreleased
 
 Nodes and workers finish shutting down even when the caller times out. Transcript readers stop after six
-consecutive failures.
+consecutive failures. A stalled store call after a handler returns can no longer keep the turn renewing indefinitely.
 
 ### Fixed
 
@@ -26,6 +26,13 @@ consecutive failures.
 - `cicada-client` — `ActorClient::node` returns `ClientError::Invalid` for `.` and `..` before sending a request.
   URL parsing used to direct these lookups to the wrong path. This also affects `get node`, `describe node` and
   node details in the TUI. Node listings and turn filters are unchanged.
+- `cicada` — Nodes and workers now spend at most one lease TTL waiting for all buffered creates to pass their
+  registry checks, including retries. With a live lease, exhaustion fails the turn without effects or handler retry.
+  A local commit has a separate TTL including retries and the failure commit after rejection. An unanswered write
+  may have applied. The node stops renewing and wakes dispatch without releasing the lease or reporting an outcome.
+- PostgreSQL discards pooled connections interrupted in a transaction, preventing the next borrower from committing
+  a partial write. SQLite settles interrupted writes from `BEGIN IMMEDIATE` onward so an idle handle frees the
+  file lock for other writers while Tokio is running.
 
 ## 0.40.1 — 2026-12-13
 

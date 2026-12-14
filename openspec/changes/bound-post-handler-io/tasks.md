@@ -23,7 +23,7 @@ Normal lane. Version 0.40.2. Follow the design and both spec deltas.
 - [x] 5. Prove a submitted late commit is still fenced after another claim in the existing stale
   commit regression. Keep the assertions and the test name. Verify cancellation of SQLite and
   PostgreSQL writes with the existing driver tests under both features and PostgreSQL enabled.
-- [ ] 6. Update version files as necessary, CHANGELOG and docs-handoff.md. Verify with
+- [x] 6. Update version files as necessary, CHANGELOG and docs-handoff.md. Verify with
   `cargo fmt --all --check`, `cargo clippy -p cicada --all-targets --all-features -- -D warnings`,
   `cargo test -p cicada --all-features` with PostgreSQL, `cargo test -p cicada-examples --test docs`
   and `openspec validate bound-post-handler-io --strict`. The batch gate owns workspace checks.
