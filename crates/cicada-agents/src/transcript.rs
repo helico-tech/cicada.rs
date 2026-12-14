@@ -114,16 +114,16 @@ impl TranscriptLine {
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum TranscriptError {
-    /// The output store failed: anything but `Unavailable`, or that a sixth time in a row.
+    /// The output store failed. In the stream, only `Unavailable` can be retried.
     #[error("the output store: {0}")]
     Outputs(OutputError),
-    /// The container runtime failed: anything but `DaemonUnavailable`, or that a sixth time in a row.
+    /// The container runtime failed. Only `DaemonUnavailable` can be retried.
     #[error("the container runtime: {0}")]
     Runtime(ContainerError),
-    /// The follow of the container's log broke a sixth time in a row.
+    /// A broken follow of the container's log was the sixth consecutive failure.
     #[error("the follow of the container's log: {0}")]
     Follow(ContainerError),
-    /// The actors' store failed: anything but unavailable, or that a sixth time in a row.
+    /// The actors' store failed. In the stream, only unavailability can be retried.
     #[error("the actors' store: {0}")]
     Actors(OpError),
     /// The run's key is not a valid key, or its state does not decode.

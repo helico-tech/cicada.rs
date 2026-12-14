@@ -350,10 +350,14 @@ impl<R: Runs> AgentRuns<R> {
     /// starts after the end gets the whole event. The output store, and a log that an older node stored, can hold
     /// `delta`s and stderr lines: the reader never gives them from there.
     ///
-    /// **Errors.** An `Unavailable` of the output store, a `DaemonUnavailable` of the runtime, an unavailable actors'
-    /// store, or a broken follow, is tried again after 1 second, the wait doubling to 30; the sixth in a row, and any
-    /// other error at once, is the stream's last item. The answer itself fails only when the first read of the run
-    /// does, or its key is not valid.
+    /// **Errors.** The call fails if the key is invalid or the first read of the run fails. The stream retries an
+    /// unavailable actors' store, `Unavailable` from the output store, `DaemonUnavailable` from the runtime or a broken
+    /// follow after 1, 2, 4, 8 and 16 seconds. The sixth consecutive failure, or any other error at once, is the
+    /// stream's last item and frees its follow slot.
+    ///
+    /// The count resets when a stored or followed line advances the reader, even if filtered out. A successful poll
+    /// of the stored log alone also resets it, even when empty. Checking for a missing transcript file, reading a
+    /// cursor, reading an empty page before a follow or opening the follow keeps the count.
     pub async fn transcript(
         &self,
         system: &ActorSystem,
