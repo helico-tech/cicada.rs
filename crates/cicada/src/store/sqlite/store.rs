@@ -90,7 +90,7 @@ impl std::fmt::Debug for SqliteOptions {
 pub struct SqliteStore {
     clock: Arc<dyn Clock>,
     retention: Duration,
-    /// The writer connection; a cancelled commit's settle task holds it until the commit settled (see [`WriteTx`]).
+    /// The writer connection; an interrupted write keeps it until settlement (see [`Writer`]).
     writer: Arc<tokio::sync::Mutex<Option<Conn>>>,
     readers: Mutex<Vec<Conn>>,
     reader_permits: Semaphore,
@@ -283,38 +283,40 @@ pub(crate) enum CommitFault {
     Fail,
 }
 
-/// A transaction on the writer, holding the write lock; `now` is store time read inside it. It collects the change
-/// hints of its writes and publishes them after a confirmed `COMMIT`; a known rollback publishes nothing.
-///
-/// A `COMMIT` that fails, or whose caller is cancelled once it was asked for, may still land: sqlx runs a statement it
-/// was sent after its caller is gone. Such an ending with collected hints publishes one resync after the transaction
-/// settled: a cancelled one moves its writer guard into a task that queues `ROLLBACK` behind the outstanding work on the
-/// connection, awaits it, publishes the resync and only then releases the writer, so no next writer overtakes it.
-/// Without a running tokio runtime (also during its shutdown) no task runs: the next `BEGIN` rolls back first, as for
-/// every cancelled transaction, and no hint is sent.
-struct WriteTx {
+/// Owns the writer from before BEGIN until the transaction settles. On cancellation a task queues ROLLBACK
+/// behind any outstanding driver work, even if the caller left during BEGIN and the handle stays idle.
+/// A COMMIT already sent may still land. With collected hints the task publishes one resync after settlement,
+/// before releasing the writer. If runtime shutdown prevents cleanup, the next BEGIN rolls back first.
+struct Writer {
     guard: Option<OwnedMutexGuard<Option<Conn>>>,
-    now: Timestamp,
     changes: ChangeCollector,
     phase: Phase,
     hub: Arc<ChangeHub>,
+}
+
+impl Writer {
+    fn connection(&mut self) -> &mut Conn {
+        self.guard.as_mut().and_then(|g| g.as_mut()).expect("checked when the transaction began")
+    }
+}
+
+/// A transaction holding the write lock, with store time read inside it.
+struct WriteTx {
+    writer: Writer,
+    now: Timestamp,
     #[cfg(test)]
     fault: Option<CommitFault>,
 }
 
 impl WriteTx {
-    fn connection(&mut self) -> &mut Conn {
-        self.guard.as_mut().and_then(|g| g.as_mut()).expect("checked when the transaction began")
-    }
-
     fn conn(&mut self) -> &mut SqliteConnection {
-        self.connection().raw()
+        self.writer.connection().raw()
     }
 
     /// The connection and the change hints, borrowed together.
     fn parts(&mut self) -> (&mut SqliteConnection, &mut ChangeCollector) {
-        let conn = self.guard.as_mut().and_then(|g| g.as_mut()).expect("checked when the transaction began");
-        (conn.raw(), &mut self.changes)
+        let conn = self.writer.guard.as_mut().and_then(|g| g.as_mut()).expect("checked when the transaction began");
+        (conn.raw(), &mut self.writer.changes)
     }
 
     /// Commits `result`'s transaction when it is `Ok` and publishes its hints, rolls it back otherwise; a failed commit
@@ -323,8 +325,8 @@ impl WriteTx {
         let value = match result {
             Ok(value) => value,
             Err(e) => {
-                self.connection().rollback().await;
-                self.phase = Phase::Done;
+                self.writer.connection().rollback().await;
+                self.writer.phase = Phase::Done;
                 return Err(e);
             }
         };
@@ -333,18 +335,18 @@ impl WriteTx {
             reached.notify_one();
             std::future::pending::<()>().await;
         }
-        self.phase = Phase::Committing;
+        self.writer.phase = Phase::Committing;
         match self.commit().await {
             Ok(()) => {
-                self.phase = Phase::Done;
-                self.hub.publish_collected(&mut self.changes);
+                self.writer.phase = Phase::Done;
+                self.writer.hub.publish_collected(&mut self.writer.changes);
                 Ok(value)
             }
             Err(e) => {
-                self.connection().rollback().await;
-                self.phase = Phase::Done;
-                if !self.changes.is_empty() {
-                    self.hub.publish(ChangeBatch::Resync);
+                self.writer.connection().rollback().await;
+                self.writer.phase = Phase::Done;
+                if !self.writer.changes.is_empty() {
+                    self.writer.hub.publish(ChangeBatch::Resync);
                 }
                 Err(db_error(e))
             }
@@ -359,7 +361,7 @@ impl WriteTx {
                 std::future::pending::<()>().await;
             }
             Some(CommitFault::InFlight(reached)) => {
-                let mut commit = std::pin::pin!(self.connection().commit());
+                let mut commit = std::pin::pin!(self.writer.connection().commit());
                 let _ = futures::poll!(commit.as_mut()); // sends COMMIT to the driver's worker
                 reached.notify_one();
                 std::future::pending::<()>().await;
@@ -367,24 +369,27 @@ impl WriteTx {
             Some(CommitFault::Fail) => return Err(sqlx::Error::Protocol("a commit failure of a test".into())),
             Some(CommitFault::BeforeCommit(_)) | None => {}
         }
-        self.connection().commit().await
+        self.writer.connection().commit().await
     }
 }
 
-impl Drop for WriteTx {
+impl Drop for Writer {
     fn drop(&mut self) {
-        if self.phase != Phase::Committing || self.changes.is_empty() {
-            return; // ended, or never asked to commit (the next BEGIN rolls back), or nothing to tell
+        if self.phase == Phase::Done {
+            return;
         }
         let (Some(mut guard), Ok(runtime)) = (self.guard.take(), tokio::runtime::Handle::try_current()) else {
             return;
         };
+        let resync = self.phase == Phase::Committing && !self.changes.is_empty();
         let hub = self.hub.clone();
         runtime.spawn(async move {
             if let Some(conn) = guard.as_mut() {
                 conn.rollback().await; // runs after a COMMIT still in the driver: the transaction has settled
             }
-            hub.publish(ChangeBatch::Resync);
+            if resync {
+                hub.publish(ChangeBatch::Resync);
+            }
             drop(guard);
         });
     }
@@ -517,21 +522,28 @@ impl SqliteStore {
     /// Starts a write transaction on the writer connection.
     async fn write(&self) -> StoreResult<WriteTx> {
         self.check_open()?;
-        let mut guard = self.writer.clone().lock_owned().await;
-        let conn = guard.as_mut().ok_or_else(closed)?;
-        conn.begin(Mode::Write).await.map_err(db_error)?;
-        match self.store_now(conn.raw(), true).await {
+        let guard = self.writer.clone().lock_owned().await;
+        guard.as_ref().ok_or_else(closed)?;
+        let mut writer = Writer {
+            guard: Some(guard),
+            changes: ChangeCollector::default(),
+            phase: Phase::Open,
+            hub: self.hub.clone(),
+        };
+        if let Err(e) = writer.connection().begin(Mode::Write).await {
+            writer.phase = Phase::Done; // begin rolled back
+            return Err(db_error(e));
+        }
+        match self.store_now(writer.connection().raw(), true).await {
             Ok(now) => Ok(WriteTx {
-                guard: Some(guard),
+                writer,
                 now,
-                changes: ChangeCollector::default(),
-                phase: Phase::Open,
-                hub: self.hub.clone(),
                 #[cfg(test)]
                 fault: self.commit_fault.lock().unwrap_or_else(|e| e.into_inner()).take(),
             }),
             Err(e) => {
-                conn.rollback().await;
+                writer.connection().rollback().await;
+                writer.phase = Phase::Done;
                 Err(e)
             }
         }

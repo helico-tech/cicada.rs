@@ -6,7 +6,7 @@ Normal lane. Version 0.40.2. Follow the design and both spec deltas.
   timeouts. Test cancellation after a write before COMMIT with a one-slot pool, reuse it and
   verify rollback from a separate connection. Include BEGIN protection and clean reuse. Run
   PostgreSQL transaction, cancellation and notification tests with CICADA_PG_URL set.
-- [ ] 2. Establish the SQLite settlement guard before BEGIN and release interrupted writers even
+- [x] 2. Establish the SQLite settlement guard before BEGIN and release interrupted writers even
   with no hints. Test setup, pre-COMMIT and uncertain phases with a second file handle and no
   later write through the cancelled one. Test a writer without hints as well.
   Verify resync ordering and close with the SQLite tests.

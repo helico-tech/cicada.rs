@@ -83,12 +83,56 @@ async fn a_confirmed_commit_publishes_its_hints_once() {
 }
 
 #[tokio::test]
+async fn cancelling_during_begin_releases_the_file_without_another_write() {
+    let db = TempDb::new();
+    let store = open(&db).await;
+    let peer = open(&db).await;
+    let lock = peer.write().await.unwrap();
+    {
+        let mut write = std::pin::pin!(store.write());
+        assert!(futures::poll!(write.as_mut()).is_pending(), "BEGIN IMMEDIATE is waiting for the peer");
+    }
+    lock.end(Ok(())).await.unwrap();
+    // Drain the driver behind the interrupted BEGIN without starting another transaction on that connection.
+    {
+        let mut writer = store.writer.lock().await;
+        sqlx::query("SELECT 1").execute(writer.as_mut().unwrap().raw()).await.unwrap();
+    }
+    create(&*peer, "marker").await;
+    store.close().await;
+    peer.close().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_commit_without_hints_settles_and_stays_silent() {
+    let db = TempDb::new();
+    let store = open(&db).await;
+    let peer = open(&db).await;
+    let mut changes = subscribe(&*store).await;
+    let reached = Arc::new(Notify::new());
+    *store.commit_fault.lock().unwrap() = Some(CommitFault::Queued(reached.clone()));
+    let absent = instance("absent");
+    tokio::select! {
+        () = reached.notified() => {}
+        result = store.purge(&absent) => panic!("purge returned: {result:?}"),
+    }
+    create(&*peer, "marker").await;
+    store.close().await;
+    assert_eq!(next(&mut changes).await, None);
+    peer.close().await;
+}
+
+#[tokio::test]
 async fn a_cancel_before_commit_is_asked_for_rolls_back_and_publishes_nothing() {
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
+    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::BeforeCommit).await;
-    create(&*store, "marker").await; // the next BEGIN rolls the open transaction back
+    create(&*peer, "peer").await;
+    assert!(peer.get(&instance("a")).await.unwrap().is_none());
+    peer.close().await;
+    create(&*store, "marker").await;
     assert_eq!(until(&mut changes, &instance("marker")).await, vec![]);
     assert_eq!(store.get(&instance("a")).await.unwrap(), None);
     store.close().await;
@@ -99,7 +143,11 @@ async fn a_cancel_while_commit_is_queued_settles_then_resyncs_and_the_create_did
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
+    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::Queued).await;
+    create(&*peer, "peer").await;
+    assert!(peer.get(&instance("a")).await.unwrap().is_none());
+    peer.close().await;
     assert_eq!(next(&mut changes).await, Some(ActorChange::Resync));
     assert_eq!(store.get(&instance("a")).await.unwrap(), None);
     create(&*store, "marker").await;
@@ -112,7 +160,11 @@ async fn a_cancel_during_an_in_flight_commit_resyncs_after_it_landed_and_before_
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
+    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::InFlight).await;
+    create(&*peer, "peer").await;
+    assert!(peer.get(&instance("a")).await.unwrap().is_some());
+    peer.close().await;
     // The next writer waits for the settle task, which holds the writer until it published the resync.
     let next_writer = {
         let store = store.clone();
@@ -189,7 +241,11 @@ async fn close_waits_for_a_settling_commit_and_ends_the_streams() {
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
+    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::InFlight).await;
+    create(&*peer, "peer").await;
+    assert!(peer.get(&instance("a")).await.unwrap().is_some());
+    peer.close().await;
     store.close().await;
     assert_eq!(next(&mut changes).await, None);
     assert!(store.get(&instance("a")).await.unwrap_err().is_unavailable());
@@ -234,7 +290,7 @@ async fn held_writer(store: &Arc<SqliteStore>) -> tokio::task::JoinHandle<Result
     task
 }
 
-/// Cancels the create of [`held_writer`]: its transaction never asked to commit, so it frees the writer at once.
+/// Cancels the create of [`held_writer`]: settlement releases the writer after rollback.
 async fn release(task: tokio::task::JoinHandle<Result<CreateResult, StoreError>>) {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
