@@ -425,7 +425,6 @@ impl<R: Runs> Reader<R> {
         self.permit = None;
         let name = self.name.as_deref().unwrap_or_default();
         let file = self.readers.store.read_file(name, TRANSCRIPT_FILE).await.map_err(Failure::outputs)?;
-        self.errors = 0;
         match file {
             Some(file) => {
                 for line in String::from_utf8_lossy(&file.contents).lines() {

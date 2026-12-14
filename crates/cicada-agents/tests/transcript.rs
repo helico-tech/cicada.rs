@@ -82,16 +82,20 @@ fn line(stream: LogStream, text: &str) -> LogLine {
 #[derive(Clone, Default)]
 struct Flaky {
     store: MemoryOutputStore,
-    failures: Arc<Mutex<VecDeque<OutputErrorKind>>>,
+    files: Failures,
+    logs: Failures,
 }
 
-impl Flaky {
+#[derive(Clone, Default)]
+struct Failures(Arc<Mutex<VecDeque<OutputErrorKind>>>);
+
+impl Failures {
     fn fail(&self, kind: OutputErrorKind, times: usize) {
-        self.failures.lock().unwrap().extend(std::iter::repeat_n(kind, times));
+        self.0.lock().unwrap().extend(std::iter::repeat_n(kind, times));
     }
 
     fn failure(&self) -> Result<(), OutputError> {
-        match self.failures.lock().unwrap().pop_front() {
+        match self.0.lock().unwrap().pop_front() {
             Some(kind) => Err(OutputError::new(kind, format!("the store failed: {BUCKET}"))),
             None => Ok(()),
         }
@@ -101,7 +105,6 @@ impl Flaky {
 #[async_trait]
 impl OutputStore for Flaky {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
-        self.failure()?;
         self.store.log_end(container).await
     }
 
@@ -115,7 +118,7 @@ impl OutputStore for Flaky {
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
-        self.failure()?;
+        self.logs.failure()?;
         self.store.read_logs(container, from, limit).await
     }
 
@@ -128,7 +131,7 @@ impl OutputStore for Flaky {
     }
 
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
-        self.failure()?;
+        self.files.failure()?;
         self.store.read_file(container, path).await
     }
 
@@ -553,22 +556,47 @@ async fn errors_are_tried_again_five_times() {
     let name = node.name("r1").await;
     node.finish(&name, Some(&[event(1, "thought")])).await;
 
-    node.store.fail(OutputErrorKind::Unavailable, 5);
+    node.store.files.fail(OutputErrorKind::Unavailable, 5);
     let started = tokio::time::Instant::now();
     let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
     assert_eq!((seqs, error.is_none()), (vec![1], true));
     assert_eq!(started.elapsed(), secs(1 + 2 + 4 + 8 + 16), "1 second, doubling");
 
-    node.store.fail(OutputErrorKind::Unavailable, 6);
+    node.store.files.fail(OutputErrorKind::Unavailable, 6);
     let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
     assert!(seqs.is_empty());
     assert!(matches!(error, Some(TranscriptError::Outputs(e)) if e.kind == OutputErrorKind::Unavailable));
 
-    node.store.fail(OutputErrorKind::Other, 1);
+    node.store.files.fail(OutputErrorKind::Other, 1);
     let started = tokio::time::Instant::now();
     let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
     assert!(seqs.is_empty() && started.elapsed().is_zero());
     assert!(matches!(error, Some(TranscriptError::Outputs(e)) if e.kind == OutputErrorKind::Other));
+}
+
+/// The check for a missing transcript file succeeds on every retry. Only the stored log is unavailable.
+#[tokio::test(start_paused = true)]
+async fn the_fallback_log_gets_five_retries() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    node.finish(&name, None).await;
+
+    node.store.logs.fail(OutputErrorKind::Unavailable, 5);
+    let started = tokio::time::Instant::now();
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!(started.elapsed(), secs(31));
+    assert_eq!(seqs, [1]);
+    assert!(error.is_none());
+
+    node.store.logs.fail(OutputErrorKind::Unavailable, 6);
+    let started = tokio::time::Instant::now();
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    let error = transcript.next().await.unwrap().unwrap_err();
+    assert!(matches!(error, TranscriptError::Outputs(e) if e.kind == OutputErrorKind::Unavailable));
+    assert_eq!(started.elapsed(), secs(31));
+    assert!(transcript.next().await.is_none());
 }
 
 /// Scenario: Too many viewers: past the cap, a viewer reads the store as on another node.
@@ -782,7 +810,7 @@ async fn the_route_ends_with_failed_on_a_reader_error() {
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
     node.finish(&name, Some(&[event(1, "thought")])).await;
-    node.store.fail(OutputErrorKind::Other, 1);
+    node.store.files.fail(OutputErrorKind::Other, 1);
     let router = node.runs.transcript_router(node.test.system());
     let (log, _guard) = logging();
     let got = read_body(get(&router, &path("r1"), None).await).await;
@@ -793,6 +821,20 @@ async fn the_route_ends_with_failed_on_a_reader_error() {
     assert!(line.contains(BUCKET), "{line}");
     assert!(line.contains(r#"runs="test.agent-run""#), "{line}");
     assert!(line.contains(&format!("run={}", FlowRun::<Run>::named("r1").address().unwrap())), "{line}");
+}
+
+/// The route ends with just one sanitized failure when the fallback log stays unavailable.
+#[tokio::test(start_paused = true)]
+async fn the_route_reports_the_fallback_log_failure_once() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.finish(&name, None).await;
+    node.store.logs.fail(OutputErrorKind::Unavailable, 6);
+    let router = node.runs.transcript_router(node.test.system());
+    let mut got = read_body(get(&router, &path("r1"), None).await).await;
+    got.retain(|frame| frame.comment.is_none());
+    assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
 }
 
 /// Scenario: A client that goes away. Its reader is dropped, and the viewer past the cap takes its follow place.

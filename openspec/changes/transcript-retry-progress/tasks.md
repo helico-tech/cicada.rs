@@ -2,7 +2,7 @@
 
 Normal lane. Version 0.40.2. Follow the design and spec.
 
-- [ ] 1. Count failures across preliminary transcript lookups. Test an ended run with no transcript
+- [x] 1. Count failures across preliminary transcript lookups. Test an ended run with no transcript
   file and only log reads failing, recovery after five, failure after six and 31 seconds of backoff,
   and one sanitized HTTP failed event with no end. Ignore SSE keep-alive comments in that assertion.
 - [ ] 2. Keep the count on initial cursor reads and empty preparatory pages. Test unavailable opens,
