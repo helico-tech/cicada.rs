@@ -691,7 +691,10 @@ impl ActorClient {
     }
 
     /// One node with its status and running turns (`GET /nodes/{node}`), or `None`.
+    /// For `.` and `..`, URL parsing would remove the segment, so this returns [`ClientError::Invalid`]
+    /// without sending a request.
     pub async fn node(&self, id: &NodeId) -> ClientResult<Option<NodeDetailView>> {
+        check_segment(id.as_str(), &format_args!("Node id {id}"))?;
         let url = self.url(&format!("/nodes/{}", percent::encode(id.as_str())), &[])?;
         let answer = self.call(Method::GET, url, None).await?;
         match answer.status {

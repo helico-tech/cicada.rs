@@ -963,6 +963,28 @@ fn zero_send_attempts_are_refused() {
     let _ = ActorClient::new("http://localhost").send_attempts(0);
 }
 
+#[tokio::test]
+async fn node_lookup_keeps_the_id_in_one_path_segment() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let seen = paths.clone();
+    let app = Router::new().fallback(move |req: Request| async move {
+        seen.lock().unwrap().push(req.uri().path().to_owned());
+        let problem = json!({"type": pt::NO_SUCH_NODE, "title": "No such node", "status": 404});
+        (StatusCode::NOT_FOUND, axum::Json(problem))
+    });
+    let actors = ActorClient::new(format!("{}/api", serve(app).await));
+
+    for id in [".", ".."] {
+        let error = actors.node(&NodeId::new(id).unwrap()).await.unwrap_err();
+        assert!(matches!(&error, ClientError::Invalid(why) if why.contains(&format!("'{id}'"))), "{error:?}");
+        assert!(paths.lock().unwrap().is_empty(), "sent a request for {id}");
+    }
+    for id in ["n.2/a", "%2E"] {
+        assert!(actors.node(&NodeId::new(id).unwrap()).await.unwrap().is_none());
+    }
+    assert_eq!(*paths.lock().unwrap(), ["/api/nodes/n.2%2Fa", "/api/nodes/%252E"]);
+}
+
 /// Scenario: New and old HTTP shapes, on the client: a node of a newer server has its details, one of an older server
 /// none, and an explicit null reads as none.
 #[tokio::test]

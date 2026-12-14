@@ -2,7 +2,7 @@
 
 Normal lane. Version 0.40.2. Follow the design and spec.
 
-- [ ] 1. Guard `ActorClient::node` with the existing segment check and document the error.
+- [x] 1. Guard `ActorClient::node` with the existing segment check and document the error.
   Test the public method with both dot segments and a recording server under a prefix. Verify
   no request is sent on either error and ordinary dotted, escaped and slash-containing IDs
   keep the correct raw path before router extraction. Run the node lookup and client integration tests.
