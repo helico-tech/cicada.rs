@@ -23,6 +23,9 @@ consecutive failures.
   ended without `/out/transcript.jsonl`, or when a follow could not open. A stored or followed line resets the count,
   as does a successful poll of the stored log alone, even an empty one. The final error frees the follow slot at once.
   Over HTTP the reader sends one `failed` event and closes without `end`.
+- `cicada-client` — `ActorClient::node` returns `ClientError::Invalid` for `.` and `..` before sending a request.
+  URL parsing used to direct these lookups to the wrong path. This also affects `get node`, `describe node` and
+  node details in the TUI. Node listings and turn filters are unchanged.
 
 ## 0.40.1 — 2026-12-13
 
