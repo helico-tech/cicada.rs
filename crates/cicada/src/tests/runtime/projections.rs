@@ -9,14 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use super::common::*;
 use crate::ActorSystem;
 use crate::address::{ActorAddress, TypeName};
 use crate::projection::{ProjectionState, ProjectionStatus, RowsError};
+use crate::runtime::NodeState;
 use crate::store::projection::{Behind, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
-use crate::store::{Backend, Page, PageCursor, Store, StoreError, StoreResult};
+use crate::store::{
+    Backend, MessageId, MessageStatus, OutcomeStatus, Page, PageCursor, Store, StoreError, StoreResult,
+};
 use crate::tests::projection_fixture::{Control, Totals, totals};
 use crate::time::Timestamp;
 
@@ -354,6 +357,46 @@ async fn stop_ends_the_runner_and_aborts_the_call_under_way() {
     .await;
     system.stop().await;
     assert_eq!(control.with(|b| (b.running, b.dropped)), (0, 1));
+}
+
+/// Leave the node draining a live turn, with the first stop future dropped during its grace period.
+async fn interrupted_stop(system: &ActorSystem, grace: Duration) -> MessageId {
+    let message = accepted(system.send(&counter("c1"), CounterMsg::Sleep { millis: 3_000 }).await.unwrap());
+    eventually(WAIT, || async { system.running_turns() == 1 }).await;
+    assert!(timeout(Duration::from_secs(1), system.stop_with_grace(grace)).await.is_err());
+    assert_eq!(system.state(), NodeState::Stopping);
+    message.id
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_without_waiters_stops_the_runner_and_the_node_heartbeat() {
+    let store = virtual_store();
+    let control = Control::default();
+    let system = started(store.clone(), &control, &["c1"]).await;
+    assert_eq!(system.nodes().await.unwrap().len(), 1);
+    assert!(!control.calls_of("c1").is_empty());
+    let id = interrupted_stop(&system, Duration::from_secs(2)).await;
+    eventually(WAIT, || async { system.state() == NodeState::Stopped }).await;
+    assert!(matches!(system.status(&id).await.unwrap(), Some(MessageStatus::Pending(_))));
+    assert!(system.nodes().await.unwrap().is_empty());
+
+    let calls = control.calls_of("c1");
+    let turns = node(store.clone(), "turns").host(CounterActor).build();
+    assert_eq!(turns.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(outcome_of(&store, &id).await.unwrap().status, OutcomeStatus::Done);
+    tokio::time::sleep(Duration::from_secs(65)).await; // Past both a heartbeat and a scan.
+    assert!(system.nodes().await.unwrap().is_empty());
+    assert_eq!(control.calls_of("c1"), calls);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_stop_waits_for_the_original_grace_after_the_first_waiter_left() {
+    let store = virtual_store();
+    let system = started(store.clone(), &Control::default(), &["c1"]).await;
+    let id = interrupted_stop(&system, Duration::from_secs(5)).await;
+    timeout(WAIT, system.stop_with_grace(Duration::ZERO)).await.unwrap();
+    assert_eq!(system.state(), NodeState::Stopped);
+    assert_eq!(outcome_of(&store, &id).await.unwrap().status, OutcomeStatus::Done);
 }
 
 /// Scenario: A panic in rows.

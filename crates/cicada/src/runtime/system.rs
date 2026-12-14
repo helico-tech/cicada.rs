@@ -500,6 +500,7 @@ impl ActorSystemBuilder {
                 wake: Arc::new(Notify::new()),
                 running: Arc::new(AtomicUsize::new(0)),
                 stopping: Arc::new(AtomicBool::new(false)),
+                stopped: CancellationToken::new(),
                 workers_recorded: std::sync::Mutex::new(HashMap::new()),
             }),
         }
@@ -546,6 +547,8 @@ struct Inner {
     wake: Arc<Notify>,
     running: Arc<AtomicUsize>,
     stopping: Arc<AtomicBool>,
+    /// Signalled once cleanup is complete, including for callers that start waiting later.
+    stopped: CancellationToken,
     /// When this system last reserved the write of each worker's row (ADR 0084); entries older than
     /// [`WORKER_RECORD_EVERY`] are dropped at each reservation.
     workers_recorded: std::sync::Mutex<HashMap<NodeId, Instant>>,
@@ -811,26 +814,35 @@ impl ActorSystem {
         self.stop_with_grace(self.inner.config.shutdown_grace_period).await
     }
 
-    /// Stops the node: no new claims; running turns get `grace` to finish and commit; the rest are cancelled and their
-    /// leases released, so their messages stay pending and are claimed again. A turn that does not end within the
-    /// cancel timeout after its cancellation is left behind: its lease is not released but expires. Idempotent.
+    /// Stops new claims and gives running turns `grace` to finish and commit. Then the node cancels the rest,
+    /// releasing a lease only if the handler had not ended and its work has stopped. A turn that outlasts the
+    /// cancel timeout is left behind with its lease to expire.
+    ///
+    /// The first call to begin shutdown sets the grace period. All callers wait for the same cleanup. Once the
+    /// node is stopping, cleanup continues on the Tokio runtime even if every caller stops waiting.
     pub async fn stop_with_grace(&self, grace: Duration) {
-        let mut lifecycle = self.inner.lifecycle.lock().await;
-        // A projection's hints end when the node stops, and are empty while it stops.
-        for hub in &self.inner.hubs {
-            hub.close();
-        }
-        match self.state() {
-            NodeState::New => {
-                self.inner.state.store(NodeState::Stopped as u8, Ordering::SeqCst);
-                return;
+        {
+            let mut lifecycle = self.inner.lifecycle.lock().await;
+            let state = self.state();
+            if matches!(state, NodeState::New | NodeState::Started) {
+                for hub in &self.inner.hubs {
+                    hub.close();
+                }
+                if state == NodeState::New {
+                    self.inner.state.store(NodeState::Stopped as u8, Ordering::SeqCst);
+                    self.inner.stopped.cancel();
+                } else {
+                    self.inner.state.store(NodeState::Stopping as u8, Ordering::SeqCst);
+                    self.inner.stopping.store(true, Ordering::SeqCst);
+                    self.inner.wake.notify_one();
+                    tokio::spawn(self.clone().finish_stop(std::mem::take(&mut *lifecycle), grace));
+                }
             }
-            NodeState::Stopping | NodeState::Stopped => return,
-            NodeState::Started => {}
         }
-        self.inner.state.store(NodeState::Stopping as u8, Ordering::SeqCst);
-        self.inner.stopping.store(true, Ordering::SeqCst);
-        self.inner.wake.notify_one();
+        self.inner.stopped.cancelled().await;
+    }
+
+    async fn finish_stop(self, mut lifecycle: Lifecycle, grace: Duration) {
         let cancel_timeout = self.inner.config.shutdown_cancel_timeout;
         if let Some(dispatch) = lifecycle.dispatch.take() {
             let abort = dispatch.abort_handle();
@@ -872,6 +884,7 @@ impl ActorSystem {
             tracing::warn!("Removing the row of node {} failed: {e}", self.inner.config.node_id);
         }
         self.inner.state.store(NodeState::Stopped as u8, Ordering::SeqCst);
+        self.inner.stopped.cancel();
         tracing::info!("Actors node {} stopped", self.inner.config.node_id);
     }
 

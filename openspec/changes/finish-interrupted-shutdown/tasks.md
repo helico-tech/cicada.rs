@@ -2,7 +2,7 @@
 
 Normal lane. Version 0.40.2. Follow the design and both spec deltas.
 
-- [ ] 1. Give the started node one owned shutdown and a completion shared by all callers.
+- [x] 1. Give the started node one owned shutdown and a completion shared by all callers.
   Keep New and start serialization intact. In paused-time runtime tests drop the only waiter and
   check cleanup with no new waiter, including row removal beyond a heartbeat interval and projection
   shutdown. Also check a second zero-grace stop cannot shorten the original grace.
