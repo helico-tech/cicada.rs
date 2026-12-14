@@ -117,9 +117,41 @@ async fn a_cancelled_commit_without_hints_settles_and_stays_silent() {
         result = store.purge(&absent) => panic!("purge returned: {result:?}"),
     }
     create(&*peer, "marker").await;
+    drop(store.writer.lock().await); // settlement has finished and published any resync
+    assert!(futures::poll!(changes.next()).is_pending());
     store.close().await;
-    assert_eq!(next(&mut changes).await, None);
     peer.close().await;
+}
+
+/// Poll on a live runtime, then drop the write from outside it. The original handle stays idle.
+#[test]
+fn an_interrupted_write_frees_the_file_for_a_peer_at_every_commit_phase() {
+    let runtime = runtime();
+    for (fault, lands) in [
+        (CommitFault::BeforeCommit as fn(Arc<Notify>) -> CommitFault, false),
+        (CommitFault::Queued, false),
+        (CommitFault::InFlight, true),
+    ] {
+        let db = TempDb::new();
+        let store = runtime.block_on(open(&db));
+        let peer = runtime.block_on(open(&db));
+        let reached = Arc::new(Notify::new());
+        *store.commit_fault.lock().unwrap() = Some(fault(reached.clone()));
+        let mut write = Box::pin(create(&*store, "a"));
+        runtime.block_on(async {
+            tokio::select! {
+                () = reached.notified() => {}
+                () = &mut write => panic!("write returned before cancellation"),
+            }
+        });
+        drop(write);
+        runtime.block_on(async {
+            create(&*peer, "marker").await;
+            assert_eq!(peer.get(&instance("a")).await.unwrap().is_some(), lands);
+            peer.close().await;
+            store.close().await;
+        });
+    }
 }
 
 #[tokio::test]
@@ -127,11 +159,7 @@ async fn a_cancel_before_commit_is_asked_for_rolls_back_and_publishes_nothing() 
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
-    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::BeforeCommit).await;
-    create(&*peer, "peer").await;
-    assert!(peer.get(&instance("a")).await.unwrap().is_none());
-    peer.close().await;
     create(&*store, "marker").await;
     assert_eq!(until(&mut changes, &instance("marker")).await, vec![]);
     assert_eq!(store.get(&instance("a")).await.unwrap(), None);
@@ -143,11 +171,7 @@ async fn a_cancel_while_commit_is_queued_settles_then_resyncs_and_the_create_did
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
-    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::Queued).await;
-    create(&*peer, "peer").await;
-    assert!(peer.get(&instance("a")).await.unwrap().is_none());
-    peer.close().await;
     assert_eq!(next(&mut changes).await, Some(ActorChange::Resync));
     assert_eq!(store.get(&instance("a")).await.unwrap(), None);
     create(&*store, "marker").await;
@@ -160,11 +184,7 @@ async fn a_cancel_during_an_in_flight_commit_resyncs_after_it_landed_and_before_
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
-    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::InFlight).await;
-    create(&*peer, "peer").await;
-    assert!(peer.get(&instance("a")).await.unwrap().is_some());
-    peer.close().await;
     // The next writer waits for the settle task, which holds the writer until it published the resync.
     let next_writer = {
         let store = store.clone();
@@ -241,11 +261,7 @@ async fn close_waits_for_a_settling_commit_and_ends_the_streams() {
     let db = TempDb::new();
     let store = open(&db).await;
     let mut changes = subscribe(&*store).await;
-    let peer = open(&db).await;
     stopped_create(&store, "a", CommitFault::InFlight).await;
-    create(&*peer, "peer").await;
-    assert!(peer.get(&instance("a")).await.unwrap().is_some());
-    peer.close().await;
     store.close().await;
     assert_eq!(next(&mut changes).await, None);
     assert!(store.get(&instance("a")).await.unwrap_err().is_unavailable());

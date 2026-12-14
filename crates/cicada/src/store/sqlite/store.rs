@@ -289,6 +289,8 @@ pub(crate) enum CommitFault {
 /// before releasing the writer. If runtime shutdown prevents cleanup, the next BEGIN rolls back first.
 struct Writer {
     guard: Option<OwnedMutexGuard<Option<Conn>>>,
+    /// The caller can drop a pending write outside the runtime that polled it.
+    runtime: Option<tokio::runtime::Handle>,
     changes: ChangeCollector,
     phase: Phase,
     hub: Arc<ChangeHub>,
@@ -378,7 +380,7 @@ impl Drop for Writer {
         if self.phase == Phase::Done {
             return;
         }
-        let (Some(mut guard), Ok(runtime)) = (self.guard.take(), tokio::runtime::Handle::try_current()) else {
+        let (Some(mut guard), Some(runtime)) = (self.guard.take(), self.runtime.take()) else {
             return;
         };
         let resync = self.phase == Phase::Committing && !self.changes.is_empty();
@@ -526,6 +528,7 @@ impl SqliteStore {
         guard.as_ref().ok_or_else(closed)?;
         let mut writer = Writer {
             guard: Some(guard),
+            runtime: tokio::runtime::Handle::try_current().ok(),
             changes: ChangeCollector::default(),
             phase: Phase::Open,
             hub: self.hub.clone(),
