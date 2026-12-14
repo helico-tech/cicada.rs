@@ -254,7 +254,7 @@ struct Reader<R> {
     permit: Option<OwnedSemaphorePermit>,
     /// The runtime cannot follow the container's log: read the store.
     no_follow: bool,
-    /// Errors in a row.
+    /// Failures since a stored or followed line or a completed poll of the store alone.
     errors: u32,
     /// The lines read and not yet given.
     ready: VecDeque<TranscriptLine>,
@@ -285,6 +285,7 @@ impl<R: Runs> Reader<R> {
                 self.errors += 1;
                 if !failure.retry || self.errors >= MAX_ERRORS {
                     self.state = State::Done;
+                    self.permit = None;
                     return Some(Err(failure.error));
                 }
                 self.state = State::Wait(backoff(self.errors));
@@ -336,7 +337,6 @@ impl<R: Runs> Reader<R> {
             // The store first, to its cursor, then the follow from that cursor, so no line falls between the two.
             None => {
                 let end = self.readers.store.log_end(&name).await.map_err(Failure::outputs)?;
-                self.errors = 0;
                 self.state = State::Stored { until: Some(end.lines), then: Then::Follow(end.cursor) };
             }
             Some(cursor) => match self.readers.runtime.inspect(&name).await.map_err(Failure::runtime)? {
@@ -355,14 +355,18 @@ impl<R: Runs> Reader<R> {
         if limit > 0 {
             let name = self.name.as_deref().unwrap_or_default();
             lines = self.readers.store.read_logs(name, self.stored, limit).await.map_err(Failure::outputs)?;
-            self.errors = 0;
         }
+        let before = self.stored;
         let more = limit > 0 && lines.len() == limit as usize;
         for stored in lines {
             self.stored = stored.number + 1;
             if stored.line.stream == LogStream::Out {
                 self.take(&stored.line.text, false);
             }
+        }
+        // An empty page completes a stored-only poll, but does not advance a reader preparing to follow.
+        if self.stored > before || matches!(then, Then::Wait) {
+            self.errors = 0;
         }
         if more {
             self.state = State::Stored { until, then };

@@ -84,6 +84,8 @@ struct Flaky {
     store: MemoryOutputStore,
     files: Failures,
     logs: Failures,
+    /// A cursor that still counts lines gone by the time the reader asks for them.
+    stale_end: Arc<Mutex<Option<LogEnd>>>,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +107,9 @@ impl Failures {
 #[async_trait]
 impl OutputStore for Flaky {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        if let Some(end) = *self.stale_end.lock().unwrap() {
+            return Ok(end);
+        }
         self.store.log_end(container).await
     }
 
@@ -222,6 +227,12 @@ impl Node {
     async fn stored(&self, name: &str) -> Vec<String> {
         let lines = self.store.store.read_logs(name, 0, 1000).await.unwrap();
         lines.into_iter().map(|stored| stored.line.text).collect()
+    }
+
+    fn fail_opens(&self, times: usize) {
+        for _ in 0..times {
+            self.fake.fail_next(Method::FollowLogs, ErrorKind::DaemonUnavailable);
+        }
     }
 
     fn follows(&self) -> Vec<Option<LogCursor>> {
@@ -597,6 +608,99 @@ async fn the_fallback_log_gets_five_retries() {
     assert!(matches!(error, TranscriptError::Outputs(e) if e.kind == OutputErrorKind::Unavailable));
     assert_eq!(started.elapsed(), secs(31));
     assert!(transcript.next().await.is_none());
+}
+
+/// Six failed opens end the stream even though each cursor read works. Holding the error stream costs no slot.
+#[tokio::test(start_paused = true)]
+async fn six_failed_opens_free_the_follow_slot() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    node.fail_opens(6);
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    let started = tokio::time::Instant::now();
+    let error = transcript.next().await.unwrap().unwrap_err();
+    assert!(matches!(error, TranscriptError::Runtime(e) if e.kind == ErrorKind::DaemonUnavailable));
+    assert_eq!(started.elapsed(), secs(31));
+    assert_eq!(node.follows().len(), 6);
+
+    let mut others = Vec::new();
+    for _ in 0..MAX_FOLLOWS {
+        let mut other = node.transcript("r1", 1).await.unwrap();
+        let first = tokio::time::timeout(secs(1), other.next()).await.expect("a free slot");
+        assert_eq!(first.unwrap().unwrap().seq, 1);
+        others.push(other);
+    }
+    assert_eq!(node.follows().len(), 6 + MAX_FOLLOWS);
+    assert!(transcript.next().await.is_none());
+}
+
+/// Even an empty read before a follow and a successful open do not interrupt a series of failures.
+#[tokio::test(start_paused = true)]
+async fn a_follow_that_breaks_before_a_line_can_be_the_sixth_failure() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    *node.store.stale_end.lock().unwrap() = Some(LogEnd::new(None, 1));
+    node.fail_opens(5);
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    assert!(tokio::time::timeout(secs(32), transcript.next()).await.is_err());
+    assert_eq!(node.follows().len(), 6);
+    node.fake.fail_follows(&name, ErrorKind::Other);
+    let error = tokio::time::timeout(secs(1), transcript.next()).await.unwrap().unwrap().unwrap_err();
+    assert!(matches!(error, TranscriptError::Follow(e) if e.kind == ErrorKind::Other));
+    assert!(transcript.next().await.is_none());
+}
+
+/// A filtered stored line and a followed line each give the next failure its own five retries.
+#[tokio::test(start_paused = true)]
+async fn stored_and_followed_lines_restart_the_backoff() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "thought")]);
+    let first = node.fake.logs_since(&name, None, 1).await.unwrap();
+    node.store.store.append_logs(&name, None, &first).await.unwrap();
+    node.store.logs.fail(OutputErrorKind::Unavailable, 5);
+    node.fail_opens(5);
+    let mut transcript = node.transcript("r1", 2).await.unwrap();
+    let started = tokio::time::Instant::now();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 2);
+    assert_eq!(started.elapsed(), secs(31 + 31));
+
+    node.fake.fail_follows(&name, ErrorKind::Other);
+    node.fail_opens(4);
+    node.write(&name, &[event(3, "thought")]);
+    let started = tokio::time::Instant::now();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 3);
+    assert_eq!(started.elapsed(), secs(31));
+
+    node.fake.fail_follows(&name, ErrorKind::Other);
+    assert!(futures::poll!(transcript.next()).is_pending());
+    node.finish(&name, Some(&[event(2, "thought"), event(3, "thought"), event(4, "thought")])).await;
+    let (rest, error) = read_all(transcript).await;
+    assert_eq!(rest, [4]);
+    assert!(error.is_none());
+}
+
+/// When the store is the only source for a poll, a successful empty read separates two outages.
+#[tokio::test(start_paused = true)]
+async fn an_empty_stored_only_poll_restarts_the_backoff() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.fake.fail_next(Method::FollowLogs, ErrorKind::Unsupported);
+    node.store.logs.fail(OutputErrorKind::Unavailable, 5);
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    assert!(tokio::time::timeout(secs(32), transcript.next()).await.is_err());
+
+    node.store.logs.fail(OutputErrorKind::Unavailable, 5);
+    node.write(&name, &[event(1, "thought")]);
+    let page = node.fake.logs_since(&name, None, 1).await.unwrap();
+    node.store.store.append_logs(&name, None, &page).await.unwrap();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 1);
+    assert_eq!(node.follows().len(), 1);
 }
 
 /// Scenario: Too many viewers: past the cap, a viewer reads the store as on another node.
