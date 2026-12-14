@@ -12,7 +12,7 @@ use axum::response::Response;
 use cicada_sandbox::door::{Door, DoorUsage, MCP_PLACES, McpToolUsage, ServeError};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 const TOKEN: &str = "run-token-7f3a";
 
@@ -77,6 +77,7 @@ struct State {
 struct Fake {
     url: String,
     state: Arc<Mutex<State>>,
+    gated_call: Arc<Notify>,
     gate: Arc<Semaphore>,
 }
 
@@ -96,6 +97,7 @@ impl Fake {
         let fake = Fake {
             url: format!("http://{}/mcp", listener.local_addr().unwrap()),
             state: Arc::new(Mutex::new(state)),
+            gated_call: Arc::new(Notify::new()),
             gate: Arc::new(Semaphore::new(0)),
         };
         let serving = fake.clone();
@@ -198,6 +200,7 @@ impl Fake {
                     }
                     Calls::Large => result(json!({"content": [{"type": "text", "text": "x".repeat(5 << 20)}]})),
                     Calls::Gated => {
+                        self.gated_call.notify_one();
                         self.gate.acquire().await.unwrap().forget();
                         result(answer)
                     }
@@ -617,9 +620,18 @@ async fn the_ninth_call_waits_for_a_place() {
             })
         })
         .collect();
-    door.waiting_reaches(1).await;
-    let sent = github.methods().iter().filter(|method| *method == "tools/call").count();
-    assert_eq!(sent, MCP_PLACES);
+    // A call can be waiting at the door before the admitted calls reach GitHub.
+    let sent = || github.methods().iter().filter(|method| *method == "tools/call").count();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        door.waiting_reaches(1).await;
+        while sent() < MCP_PLACES {
+            github.gated_call.notified().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} calls reached GitHub, {} wait at the door", sent(), door.door.mcp_waiting()));
+    assert_eq!(sent(), MCP_PLACES);
+    assert_eq!(door.door.mcp_waiting(), 1);
     github.gate.add_permits(MCP_PLACES + 1);
     for call in calls {
         let (status, answer) = call.await.unwrap();

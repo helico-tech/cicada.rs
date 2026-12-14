@@ -2,7 +2,7 @@
 
 Fast lane, tests only. Version 0.40.2 is still unreleased.
 
-- [ ] 1. In `crates/cicada-sandbox/tests/mcp.rs` synchronize the capacity test on the upstream
+- [x] 1. In `crates/cicada-sandbox/tests/mcp.rs` synchronize the capacity test on the upstream
   observations and the waiter. Keep the existing gate closed until both conditions hold. Keep
   exact assertions and a bounded failure with a useful count. Avoid fixed delays. Demonstrate
   the race with deliberately delayed upstream observation in an uncommitted local experiment,
