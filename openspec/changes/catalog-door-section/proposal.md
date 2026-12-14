@@ -34,7 +34,7 @@ refusal, not a leak. Not blocking: Factory ships with the `llm` section and a co
 
 ## Order
 
-After `trim-turn-task-inputs`, before `validation-after-type-replacement`.
+After `synchronize-mcp-capacity-test`, before `validation-after-type-replacement`.
 
 ## Impact
 
