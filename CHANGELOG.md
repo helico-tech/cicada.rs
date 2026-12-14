@@ -38,6 +38,8 @@ consecutive failures. A stalled store call after a handler returns can no longer
 
 - `cicada` — Nodes and workers skip two copies of the actor state and message payload per ordinary turn.
   The lease keeper and overtime warning now take only the fields they use from the claim.
+- `cicada-sandbox` — The MCP capacity test now waits for both the eight calls at the fake server and
+  the ninth call in the queue, so slow HTTP delivery no longer causes a false failure.
 
 ## 0.40.1 — 2026-12-13
 
