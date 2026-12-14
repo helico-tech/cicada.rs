@@ -7,6 +7,18 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.40.2 — unreleased
+
+Nodes and workers finish shutting down even when the caller times out.
+
+### Fixed
+
+- Once an `ActorSystem` or `Worker` reaches `Stopping`, dropping the `stop()` or `stop_with_grace()` future leaves
+  cleanup running on Tokio. Later calls wait for the same cleanup with the original grace period. Previously a node
+  could keep its heartbeat and projection runners alive, and a worker could leave later callers waiting forever.
+  The worker also drains manual batches when polling never started. Keep the runtime and store or source available
+  until shutdown finishes.
+
 ## 0.40.1 — 2026-12-13
 
 The agent images' git reads a mirror made with `--ref-format=reftable`, so such a run checks out.

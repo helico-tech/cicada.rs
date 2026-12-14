@@ -10,7 +10,7 @@ Normal lane. Version 0.40.2. Follow the design and both spec deltas.
   first error, stopped signal and source lifetime. Test a dropped waiter in New with manual work,
   concurrent waiters and late waits on paused time. Run the existing remote worker and shutdown
   tests, including automatic stop, cancellation, handler-end and uncooperative work.
-- [ ] 3. Update version files, generated OpenAPI version, CHANGELOG and docs-handoff.md per the
+- [x] 3. Update version files, generated OpenAPI version, CHANGELOG and docs-handoff.md per the
   builder brief. Verify with `cargo fmt --all --check`, `cargo clippy -p cicada --all-targets
   --all-features -- -D warnings`, `cargo test -p cicada --all-features` with PostgreSQL, the
   OpenAPI drift check, `cargo test -p cicada-examples --test skill` and
