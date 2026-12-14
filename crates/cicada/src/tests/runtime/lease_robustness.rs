@@ -31,22 +31,26 @@ async fn log_of(memory: &dyn Backend) -> Vec<String> {
     state_of::<CounterState>(memory, &a().address()).await.log
 }
 
-/// A process pause (GC, SIGSTOP) right after the handler returned: neither heartbeats nor the commit run until it is
-/// over.
-#[derive(Default)]
+/// The driver holds the submitted request through a pause. It continues even after the caller times out.
 struct Pausing {
+    store: crate::store::Store,
     paused: AtomicBool,
-    stale_commit: Mutex<Option<CommitResult>>,
+    submitted: Mutex<Option<tokio::task::JoinHandle<StoreResult<CommitResult>>>>,
 }
 
 #[async_trait]
 impl Faults for Pausing {
-    async fn commit(&self, inner: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+    async fn commit(&self, _: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
         self.paused.store(true, Ordering::SeqCst);
-        sleep(Duration::from_secs(40)).await;
-        let result = inner.commit(commit).await?;
-        *self.stale_commit.lock().unwrap() = Some(result.clone());
-        Ok(result)
+        let store = self.store.clone();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        *self.submitted.lock().unwrap() = Some(tokio::spawn(async move {
+            sleep(Duration::from_secs(40)).await;
+            let result = store.commit(commit).await?;
+            let _ = send.send(result.clone());
+            Ok(result)
+        }));
+        Ok(receive.await.unwrap())
     }
 
     async fn renew(
@@ -66,7 +70,10 @@ impl Faults for Pausing {
 #[tokio::test(start_paused = true)]
 async fn a_stale_commit_after_a_pause_is_fenced_off_exactly_one_outcome_effects_once() {
     let memory = virtual_store();
-    let pausing = Faulty::new(memory.clone(), Pausing::default());
+    let pausing = Faulty::new(
+        memory.clone(),
+        Pausing { store: memory.clone(), paused: AtomicBool::new(false), submitted: Mutex::default() },
+    );
     let stale = slow_node(pausing.clone(), "stale");
     let healthy = slow_node(memory.clone(), "healthy");
     stale.create(&a(), &CounterState::default()).await.unwrap();
@@ -81,7 +88,9 @@ async fn a_stale_commit_after_a_pause_is_fenced_off_exactly_one_outcome_effects_
     assert_eq!(healthy.run_due_turns(1).await.unwrap(), 1); // claims at t = 31 s (attempt 2), commits at 36 s
     first.await.unwrap();
 
-    assert_eq!(*pausing.faults.stale_commit.lock().unwrap(), Some(CommitResult::LeaseLost));
+    let submitted = pausing.faults.submitted.lock().unwrap().take().unwrap();
+    assert!(!submitted.is_finished(), "the caller timed out before the submitted write settled");
+    assert_eq!(submitted.await.unwrap().unwrap(), CommitResult::LeaseLost);
     let outcome = outcome_of(&memory, &m.id).await.unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Done);
     assert_eq!(outcome.envelope.attempt, 2);
@@ -137,6 +146,114 @@ async fn a_commit_whose_acknowledgement_was_lost_is_not_applied_twice() {
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
     assert_eq!(system.run_due_turns(1).await.unwrap(), 0, "the burst's two sends were enqueued once");
     assert_eq!(log_of(&memory).await, vec!["add:1", "add:2"]);
+}
+
+/// A first request stalls, or the store rejects it near the deadline and its no-effects fallback stalls.
+struct Stalled {
+    reject: bool,
+    calls: Mutex<Vec<CommitRequest>>,
+}
+
+#[async_trait]
+impl Faults for Stalled {
+    async fn commit(&self, _: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+        let first = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(commit);
+            calls.len() == 1
+        };
+        if first && self.reject {
+            sleep(Duration::from_secs(28)).await;
+            return Ok(CommitResult::Rejected("conflict".into()));
+        }
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_commit_or_its_fallback_is_abandoned_at_one_ttl_and_recovered_only_after_expiry() {
+    for reject in [false, true] {
+        let memory = virtual_store();
+        let faulty = Faulty::new(memory.clone(), Stalled { reject, calls: Mutex::default() });
+        let events = Events::default();
+        let stale = node(faulty.clone(), "stale").host(SlowCounter).observe(Recorder::new(&events)).build();
+        let healthy = slow_node(memory.clone(), "healthy");
+        stale.create(&a(), &CounterState::default()).await.unwrap();
+        let m = accepted(stale.send(&a(), CounterMsg::Burst { count: 2 }).await.unwrap());
+
+        let started = Instant::now();
+        let count = tokio::time::timeout(Duration::from_secs(31), stale.run_due_turns(1)).await.unwrap().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+        {
+            let calls = faulty.faults.calls.lock().unwrap();
+            assert_eq!(calls.len(), if reject { 2 } else { 1 });
+            assert_eq!(calls[0].sends.len(), 2);
+            if reject {
+                assert!(matches!(calls[1].outcome, crate::store::TurnOutcome::Failed(_)));
+                assert!(calls[1].sends.is_empty());
+            }
+        }
+        assert_eq!(events.all(), ["start:Burst:1", "dropped:Burst"]);
+        assert!(matches!(memory.status(&m.id).await.unwrap(), Some(MessageStatus::Running { .. })));
+        assert_eq!(healthy.run_due_turns(1).await.unwrap(), 0);
+        sleep(Duration::from_secs(31)).await;
+        assert_eq!(healthy.run_due_turns(1).await.unwrap(), 1);
+        let outcome = outcome_of(&memory, &m.id).await.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Done);
+        assert_eq!(outcome.envelope.attempt, 2);
+        assert_eq!(memory.pending(&a().address(), None, 10).await.unwrap().items.len(), 2);
+    }
+}
+
+/// COMMIT applied, but its answer either stalls or comes back unavailable after a renewal found the lease gone.
+struct LostAnswer {
+    unavailable: bool,
+    calls: AtomicI32,
+}
+
+#[async_trait]
+impl Faults for LostAnswer {
+    async fn commit(&self, inner: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+        let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        let result = inner.commit(commit).await?;
+        if !first {
+            return Ok(result);
+        }
+        if self.unavailable {
+            sleep(Duration::from_secs(15)).await;
+            return Err(StoreError::unavailable("lost answer"));
+        }
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_local_commit_wakes_dispatch_for_sends_without_ending_its_observer() {
+    for unavailable in [false, true] {
+        let memory = virtual_store();
+        let faulty = Faulty::new(memory.clone(), LostAnswer { unavailable, calls: AtomicI32::new(0) });
+        let config = crate::runtime::NodeConfig { poll_interval: Duration::from_secs(3600), ..node_config("local") };
+        let events = Events::default();
+        let local =
+            node(faulty.clone(), "local").config(config).host(SlowCounter).observe(Recorder::new(&events)).build();
+        let other = slow_node(memory.clone(), "other");
+        local.start().await.unwrap();
+        other.create(&a(), &CounterState::default()).await.unwrap();
+        settle().await;
+        // External enqueue leaves the local loop asleep. Only the manual turn's wake can dispatch its send.
+        let m = accepted(other.send(&a(), CounterMsg::Burst { count: 1 }).await.unwrap());
+        let started = Instant::now();
+        let count = tokio::time::timeout(Duration::from_secs(31), local.run_due_turns(1)).await.unwrap().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(if unavailable { 15 } else { 30 }));
+        settle().await;
+        assert_eq!(outcome_of(&memory, &m.id).await.unwrap().status, OutcomeStatus::Done);
+        assert_eq!(log_of(&memory).await, ["add:1"]);
+        assert_eq!(faulty.faults.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(events.all(), ["start:Burst:1", "dropped:Burst", "start:Add:1", "end:Done:sent=0"]);
+        local.stop().await;
+    }
 }
 
 struct BrokenCommit;

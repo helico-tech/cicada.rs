@@ -300,6 +300,44 @@ async fn an_observer_is_told_the_start_and_the_end_after_the_commit_of_the_limit
     );
 }
 
+/// A first unavailable answer leaves less than the initial 50 ms backoff before the local deadline.
+#[tokio::test(start_paused = true)]
+async fn the_claim_limit_does_not_retry_at_the_lease_deadline_or_tell_observers() {
+    struct Late(AtomicU32);
+
+    #[async_trait]
+    impl Faults for Late {
+        async fn commit(&self, inner: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                sleep(Duration::from_millis(28_975)).await;
+                return Err(StoreError::unavailable("connection lost"));
+            }
+            inner.commit(commit).await
+        }
+    }
+
+    let memory = virtual_store();
+    let events = Events::default();
+    let faulty = Faulty::new(memory.clone(), Late(AtomicU32::new(0)));
+    let config = NodeConfig { max_lost_claims: Some(1), ..node_config("n1") };
+    let system = node(faulty.clone(), "n1")
+        .host(JobActor(Arc::new(AtomicU32::new(0))))
+        .observe(Recorder::new(&events))
+        .config(config)
+        .build();
+    system.create(&job("j"), &JobState::default()).await.unwrap();
+    let m = accepted(system.send(&job("j"), run()).await.unwrap());
+    claim_and_abandon(&memory, &types(), LEASE, 1).await.unwrap();
+    sleep(LEASE + Duration::from_secs(1)).await;
+
+    let start = tokio::time::Instant::now();
+    assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(start.elapsed(), Duration::from_secs(29));
+    assert_eq!(faulty.faults.0.load(Ordering::SeqCst), 1);
+    assert!(events.all().is_empty());
+    assert!(matches!(memory.status(&m.id).await.unwrap(), Some(MessageStatus::Running { .. })));
+}
+
 /// Commits fail as unavailable while the flag is set.
 struct Unreachable(AtomicBool);
 

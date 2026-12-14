@@ -14,13 +14,13 @@ Normal lane. Version 0.40.2. Follow the design and both spec deltas.
   the after-handler and remote worker tests for a slow lookup following an earlier one, exhausted
   backoff without a late attempt, recovery and a retry policy that must not rerun this handler.
   Verify the previous unavailable error and the Node cause survive, with no partial effects.
-- [ ] 4. Bound local commit calls and backoff through a definite rejection's fallback. Exercise
+- [x] 4. Bound local commit calls and backoff through a definite rejection's fallback. Exercise
   loss of acknowledgement, wake for possible sends, no false observer end, a stalled first or
   fallback commit and recovery after expiry. Retain the keeper-failure tests.
   Test a local claim-limit backoff to the lease deadline without a keeper. Expect no second
   attempt or observer calls.
   Run the remote completion and cancellation cases to check boundaries shared by the executor.
-- [ ] 5. Prove a submitted late commit is still fenced after another claim in the existing stale
+- [x] 5. Prove a submitted late commit is still fenced after another claim in the existing stale
   commit regression. Keep the assertions and the test name. Verify cancellation of SQLite and
   PostgreSQL writes with the existing driver tests under both features and PostgreSQL enabled.
 - [ ] 6. Update version files as necessary, CHANGELOG and docs-handoff.md. Verify with

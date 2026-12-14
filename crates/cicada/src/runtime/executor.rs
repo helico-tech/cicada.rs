@@ -547,7 +547,11 @@ impl TurnExecutor {
     async fn fail_at_claim_limit(&self, store: &Store, claim: &Claim, deadline: Instant, ttl: Duration) {
         let (outcome, request) = claim_limit_commit(claim);
         let guard = LeaseGuard::new(deadline, ttl, false);
-        match self.commit_with_retry(store, claim, &guard, request).await {
+        let Some(budget) = Instant::now().checked_add(ttl) else {
+            tracing::warn!("Claim-limit commit of {} abandoned: its budget cannot be represented", claim.actor);
+            return;
+        };
+        match self.commit_with_retry(store, claim, &guard, request, budget).await {
             CommitEnd::Answered(CommitResult::Committed { sent, .. }) => {
                 claim_limit_committed(&self.observers, &self.wake, claim, &outcome, &sent);
             }
@@ -822,7 +826,12 @@ impl TurnExecutor {
     /// the outcome once a commit succeeded; otherwise `observed` is dropped.
     async fn commit(&self, store: &Store, claim: &Claim, decision: Decision, guard: &LeaseGuard, observed: Observed) {
         let (request, prepared) = prepare(&claim.actor, claim.epoch, &claim.message.id, decision);
-        let TurnFailure { cause, reason, .. } = match self.commit_with_retry(store, claim, guard, request).await {
+        let Some(budget) = Instant::now().checked_add(guard.ttl()) else {
+            tracing::warn!("Commit of {} abandoned: its budget cannot be represented", claim.actor);
+            return;
+        };
+        let TurnFailure { cause, reason, .. } = match self.commit_with_retry(store, claim, guard, request, budget).await
+        {
             CommitEnd::Abandoned => return,
             // A retry commit the store cannot apply (the reschedule's delivery time out of range): the handler's
             // failure stands, with the refusal appended, and so does its cause.
@@ -843,7 +852,11 @@ impl TurnExecutor {
         // Rejected or refused: nothing was applied and the lease is still held; record the failure without effects.
         let request = CommitRequest::new(claim.actor.clone(), claim.epoch, claim.message.id.clone(), failure.clone())
             .with_cause(cause);
-        match self.commit_with_retry(store, claim, guard, request).await {
+        if guard.retry_left(budget).is_zero() {
+            tracing::warn!("Failure commit of {} for {} out of time", claim.actor, claim.message.id);
+            return;
+        }
+        match self.commit_with_retry(store, claim, guard, request, budget).await {
             CommitEnd::Answered(CommitResult::Committed { sent, .. }) => {
                 self.wake_after(&failure, &sent, true);
                 observed.ended(&failure, &sent);
@@ -858,55 +871,48 @@ impl TurnExecutor {
         }
     }
 
-    /// Commits, retrying an attempt that fails with an unavailable store with back-off while the lease deadline allows
-    /// and for at most one TTL. A repeated attempt after one that applied returns `LeaseLost`.
+    /// A local call already sent runs until the fixed deadline, even if the keeper fails meanwhile. The epoch
+    /// fences it. Retrying the same request requires a live lease too. A lost answer may hide committed effects.
     async fn commit_with_retry(
         &self,
         store: &Store,
         claim: &Claim,
         guard: &LeaseGuard,
         request: CommitRequest,
+        budget: Instant,
     ) -> CommitEnd {
-        let budget = Instant::now() + guard.ttl();
+        let (actor, id) = (&claim.actor, &claim.message.id);
         let mut backoff = COMMIT_RETRY_INITIAL;
         let mut failures = 0;
         loop {
-            match store.commit(request.clone()).await {
-                Ok(result) => {
-                    if failures > 0 && result == CommitResult::LeaseLost {
-                        // An earlier attempt may have applied and sent messages nobody was woken up for.
-                        self.wake.notify_one();
-                        tracing::info!(
-                            "Commit of {} for {}: lease no longer held after {failures} failed attempts; an earlier \
-                             attempt may have applied",
-                            claim.actor,
-                            claim.message.id
-                        );
-                    }
+            if Instant::now() >= budget || (failures > 0 && guard.retry_left(budget).is_zero()) {
+                tracing::warn!("Commit of {actor} for {id} abandoned after {failures} attempts; the lease will expire");
+                self.wake_if(failures > 0);
+                return CommitEnd::Abandoned;
+            }
+            match tokio::time::timeout_at(budget, store.commit(request.clone())).await {
+                Err(_) => {
+                    tracing::warn!("Commit of {actor} for {id} timed out; it may have applied");
+                    self.wake.notify_one();
+                    return CommitEnd::Abandoned;
+                }
+                Ok(Ok(result)) => {
+                    self.wake_if(failures > 0 && !matches!(result, CommitResult::Committed { .. }));
                     return CommitEnd::Answered(result);
                 }
-                Err(StoreError::Invalid(reason)) => {
-                    tracing::warn!("Commit of {} for {} refused: {reason}", claim.actor, claim.message.id);
+                Ok(Err(StoreError::Invalid(reason))) => {
+                    tracing::warn!("Commit of {actor} for {id} refused: {reason}");
+                    self.wake_if(failures > 0);
                     return CommitEnd::Refused(reason);
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     failures += 1;
-                    let left = guard.remaining().min(budget.saturating_duration_since(Instant::now()));
-                    if guard.is_lost() || left.is_zero() {
-                        tracing::warn!(
-                            "Commit of {} for {} abandoned after {failures} attempts; the lease will expire: {e}",
-                            claim.actor,
-                            claim.message.id
-                        );
-                        return CommitEnd::Abandoned;
+                    let left = guard.retry_left(budget);
+                    tracing::warn!("Commit of {actor} for {id} failed ({left:?} left): {e}");
+                    if !left.is_zero() {
+                        sleep(backoff.min(left)).await;
+                        backoff = (backoff * 2).min(COMMIT_RETRY_MAX);
                     }
-                    tracing::warn!(
-                        "Commit of {} for {} failed; retrying ({left:?} left): {e}",
-                        claim.actor,
-                        claim.message.id
-                    );
-                    sleep(backoff.min(left)).await;
-                    backoff = (backoff * 2).min(COMMIT_RETRY_MAX);
                 }
             }
         }
