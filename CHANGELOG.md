@@ -34,6 +34,11 @@ consecutive failures. A stalled store call after a handler returns can no longer
   a partial write. SQLite settles interrupted writes from `BEGIN IMMEDIATE` onward so an idle handle frees the
   file lock for other writers while Tokio is running.
 
+### Internal
+
+- `cicada` — Nodes and workers skip two copies of the actor state and message payload per ordinary turn.
+  The lease keeper and overtime warning now take only the fields they use from the claim.
+
 ## 0.40.1 — 2026-12-13
 
 The agent images' git reads a mirror made with `--ref-format=reftable`, so such a run checks out.

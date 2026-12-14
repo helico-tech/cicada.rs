@@ -80,7 +80,8 @@ use crate::actor::{HostedActor, RunEnd, RunResult, panic_message};
 use crate::address::{ActorAddress, TypeName};
 use crate::observer::{Observed, Observers};
 use crate::store::{
-    Backend, Claim, CommitRequest, CommitResult, Message, NodeId, RenewResult, Store, StoreError, TurnOutcome,
+    Backend, Claim, CommitRequest, CommitResult, Message, MessageId, NodeId, RenewResult, Store, StoreError,
+    TurnOutcome,
 };
 use crate::turn::{HandlerFailure, TurnInfo};
 use crate::watch::FailureCause;
@@ -450,9 +451,20 @@ impl TurnExecutor {
             guard.clone(),
             phase.clone(),
         ));
-        let keeper =
-            tokio::spawn(self.clone().keep_lease(guard.clone(), phase.clone(), work.abort_handle(), claim.clone()));
-        let overtime = tokio::spawn(overtime_warning(work.abort_handle(), claim.clone(), hosted.max_turn));
+        let keeper = tokio::spawn(self.clone().keep_lease(
+            guard.clone(),
+            phase.clone(),
+            work.abort_handle(),
+            claim.actor.clone(),
+            claim.epoch,
+            claim.message.id.clone(),
+        ));
+        let overtime = tokio::spawn(overtime_warning(
+            work.abort_handle(),
+            claim.actor.clone(),
+            claim.message.id.clone(),
+            hosted.max_turn,
+        ));
 
         let report = tokio::select! {
             biased;
@@ -572,7 +584,9 @@ impl TurnExecutor {
         guard: Arc<LeaseGuard>,
         phase: Arc<HandlerPhase>,
         work: AbortHandle,
-        claim: Claim,
+        actor: ActorAddress,
+        epoch: i64,
+        message_id: MessageId,
     ) {
         let lose = |why: &str| {
             if guard.lose(why) {
@@ -588,7 +602,7 @@ impl TurnExecutor {
             loop {
                 sleep(wait).await;
                 let sent = Instant::now();
-                let renewed = match self.holder.renew(&claim.actor, claim.epoch).await {
+                let renewed = match self.holder.renew(&actor, epoch).await {
                     Ok(Renewal::Renewed { ttl, cancel }) => match self.holder.grant(sent, ttl) {
                         Some(deadline) => Ok((deadline, ttl, cancel)),
                         None => Err(format!("the source granted a TTL of {ttl:?}, which cannot be used")),
@@ -612,12 +626,12 @@ impl TurnExecutor {
                             heartbeat
                         };
                         if cancel && phase.cancel() {
-                            tracing::info!("Cancelling the turn of {} for {}", claim.actor, claim.message.id);
+                            tracing::info!("Cancelling the turn of {actor} for {message_id}");
                             work.abort();
                         }
                     }
                     Err(e) => {
-                        tracing::warn!("Lease renewal for {} failed; {:?} left: {e}", claim.actor, guard.remaining());
+                        tracing::warn!("Lease renewal for {} failed; {:?} left: {e}", actor, guard.remaining());
                         wait = (heartbeat / 4).min(RENEW_RETRY).max(NANO);
                     }
                 }
@@ -649,8 +663,8 @@ impl TurnExecutor {
         if let Err(panic) = kept {
             tracing::error!(
                 "Lease keeper of {} for {} failed; treating the lease as lost: {}",
-                claim.actor,
-                claim.message.id,
+                actor,
+                message_id,
                 panic_message(&*panic)
             );
             lose("its lease keeper failed");
@@ -661,8 +675,8 @@ impl TurnExecutor {
                 tracing::warn!(
                     "Handler of {} for {} is still running {STUCK_AFTER:?} after its lease was lost: it does not yield \
                      (blocking code? use spawn_blocking); its turn stays taken until it returns",
-                    claim.actor,
-                    claim.message.id
+                    actor,
+                    message_id
                 );
             }
         }
@@ -1063,15 +1077,15 @@ fn handler_failed(info: &TurnInfo, failure: HandlerFailure, reason: String, retr
 }
 
 /// Logs a warning when the handler is still running a while after its maximum turn duration: it does not yield.
-async fn overtime_warning(work: AbortHandle, claim: Claim, max_turn: Duration) {
+async fn overtime_warning(work: AbortHandle, actor: ActorAddress, message_id: MessageId, max_turn: Duration) {
     sleep(max_turn).await;
     sleep(STUCK_AFTER).await;
     if !work.is_finished() {
         tracing::warn!(
             "Handler of {} for {} is still running {STUCK_AFTER:?} after it exceeded its maximum turn duration of \
              {max_turn:?}: it does not yield (blocking code? use spawn_blocking)",
-            claim.actor,
-            claim.message.id
+            actor,
+            message_id
         );
     }
 }
