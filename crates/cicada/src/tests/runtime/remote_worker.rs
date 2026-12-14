@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::common::*;
 use crate::ActorSystem;
@@ -552,6 +552,56 @@ async fn stopping_a_new_worker_drains_and_cancels_its_manual_turns() {
     assert_eq!(Scripted::count(&source.releases), 1);
     assert_eq!(batch.await.unwrap().unwrap(), 2);
     assert!(worker.stopped().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_without_waiters_drains_a_new_workers_manual_batch_and_retains_completion() {
+    let server = server(&virtual_store(), "server", TTL);
+    setup(&server, &["a"]).await;
+    let message = send(&server, "a", CounterMsg::Sleep { millis: 60_000 }).await;
+    let source = Scripted::new(&server);
+    let worker = worker(&source, &Events::default());
+    let batch = run(&worker);
+    eventually(secs(1), || async { worker.running_turns() == 1 }).await;
+    assert_eq!(worker.state(), NodeState::New);
+
+    assert!(timeout(secs(1), worker.stop_with_grace(secs(3))).await.is_err());
+    assert_eq!(worker.state(), NodeState::Stopping);
+    eventually(secs(5), || async { worker.state() == NodeState::Stopped }).await;
+    assert_eq!(worker.running_turns(), 0);
+    assert_eq!(batch.await.unwrap().unwrap(), 1);
+    assert!(pending(&server, &message.id).await.is_some());
+
+    timeout(secs(1), worker.stop()).await.unwrap();
+    assert!(timeout(secs(1), worker.stopped()).await.unwrap().is_none());
+    assert_eq!(Scripted::count(&source.releases), 1);
+    assert_eq!(server.state(), NodeState::New);
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_waiters_share_the_first_grace_even_when_the_first_caller_leaves() {
+    let server = server(&virtual_store(), "server", TTL);
+    setup(&server, &["a"]).await;
+    let message = send(&server, "a", CounterMsg::Sleep { millis: 3_000 }).await;
+    let source = Scripted::new(&server);
+    let worker = worker(&source, &Events::default());
+    worker.start().await.unwrap();
+    eventually(secs(1), || async { worker.running_turns() == 1 }).await;
+
+    let first = async {
+        assert!(timeout(secs(1), worker.stop_with_grace(secs(5))).await.is_err());
+        assert_eq!(worker.state(), NodeState::Stopping);
+    };
+    let second = async {
+        eventually(secs(1), || async { worker.state() == NodeState::Stopping }).await;
+        worker.stop_with_grace(Duration::ZERO).await;
+        assert_eq!(worker.state(), NodeState::Stopped);
+    };
+    let (_, _, result) = timeout(secs(6), async { tokio::join!(first, second, worker.stopped()) }).await.unwrap();
+    assert!(result.is_none());
+    assert!(timeout(secs(1), worker.stopped()).await.unwrap().is_none());
+    assert_eq!(server.outcome(&message.id).await.unwrap().unwrap().status, OutcomeStatus::Done);
+    assert_eq!(Scripted::count(&source.releases), 0);
 }
 
 /// type `blocker`: a handler that blocks its thread, ignoring cancellation, and fires `started` when it begins.

@@ -479,25 +479,33 @@ impl Worker {
     /// releases its lease once it stopped. A cancelled turn keeps renewing while its work stops, for at most the cancel
     /// timeout; one that ignores cancellation beyond it is left behind, no longer renewed: its lease is not released
     /// but expires. A turn whose handler ended still completes within its budget. Works in
-    /// every state, also on a worker that was never started; the source is neither stopped nor closed. A second call
-    /// waits for the first.
+    /// every state, also on a worker that was never started. The worker leaves the source open.
+    ///
+    /// The first call to begin shutdown sets the grace period. All callers wait for the same cleanup. Once the
+    /// worker is stopping, cleanup continues on the Tokio runtime even if every caller stops waiting.
     pub async fn stop_with_grace(&self, grace: Duration) {
-        let (stopping, poll) = {
-            let mut lifecycle = self.lifecycle();
-            match self.state() {
-                NodeState::Stopping | NodeState::Stopped => (true, None),
-                NodeState::New | NodeState::Started => {
-                    self.set_state(NodeState::Stopping);
-                    (false, lifecycle.poll.take())
-                }
-            }
-        };
-        if stopping {
-            let _ = self.inner.stopped.subscribe().wait_for(|stopped| *stopped).await;
+        self.begin_stop(grace, None);
+        let _ = self.inner.stopped.subscribe().wait_for(|stopped| *stopped).await;
+    }
+
+    /// The first stop fixes both the grace period and the reason. A separate task can join the polling loop
+    /// even when the loop itself reports the error.
+    fn begin_stop(&self, grace: Duration, error: Option<WorkerError>) {
+        let mut lifecycle = self.lifecycle();
+        if !matches!(self.state(), NodeState::New | NodeState::Started) {
             return;
         }
+        if let Some(error) = error {
+            tracing::error!("Worker {} stops: {error}", self.inner.config.worker_id);
+            lifecycle.error = Some(error);
+        }
+        self.set_state(NodeState::Stopping);
         self.inner.stop_polling.cancel();
         self.inner.wake.notify_one();
+        tokio::spawn(self.clone().finish_stop(lifecycle.poll.take(), grace));
+    }
+
+    async fn finish_stop(self, poll: Option<JoinHandle<()>>, grace: Duration) {
         let cancel_timeout = self.inner.config.shutdown_cancel_timeout;
         if let Some(poll) = poll {
             let abort = poll.abort_handle();
@@ -531,23 +539,6 @@ impl Worker {
         self.lifecycle().error.clone()
     }
 
-    /// Records `error` as the reason the worker stops, unless it is stopping already or has one, and stops it in a
-    /// task of its own (never in the turn or loop that saw the error).
-    fn fail(&self, error: WorkerError) {
-        {
-            let mut lifecycle = self.lifecycle();
-            if !matches!(self.state(), NodeState::New | NodeState::Started) {
-                return;
-            }
-            if lifecycle.error.is_none() {
-                tracing::error!("Worker {} stops: {error}", self.inner.config.worker_id);
-                lifecycle.error = Some(error);
-            }
-        }
-        let this = self.clone();
-        tokio::spawn(async move { this.stop().await });
-    }
-
     // ---- turns ----
 
     /// Leases up to `limit` due turns (at most [`MAX_LEASE_BATCH`] and the free capacity) in one request and runs them
@@ -578,7 +569,7 @@ impl Worker {
             Ok(batch) => batch,
             Err(e) => {
                 if e.is_permanent() {
-                    self.fail(e.clone());
+                    self.begin_stop(self.inner.config.shutdown_grace_period, Some(e.clone()));
                 }
                 return Err(e);
             }
@@ -620,7 +611,7 @@ impl Worker {
                         pause = leased < asked; // a full batch: more may be due
                     }
                     Err(e) if e.is_permanent() => {
-                        self.fail(e);
+                        self.begin_stop(self.inner.config.shutdown_grace_period, Some(e));
                         return;
                     }
                     Err(e) => tracing::warn!("Leasing failed; retrying after {poll:?}: {e}"),
