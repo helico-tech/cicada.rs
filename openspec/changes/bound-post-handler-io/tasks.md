@@ -2,7 +2,7 @@
 
 Normal lane. Version 0.40.2. Follow the design and both spec deltas.
 
-- [ ] 1. Move PostgreSQL connection discard to the open transaction's Drop path before adding
+- [x] 1. Move PostgreSQL connection discard to the open transaction's Drop path before adding
   timeouts. Test cancellation after a write before COMMIT with a one-slot pool, reuse it and
   verify rollback from a separate connection. Include BEGIN protection and clean reuse. Run
   PostgreSQL transaction, cancellation and notification tests with CICADA_PG_URL set.

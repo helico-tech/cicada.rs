@@ -64,12 +64,7 @@ macro_rules! transaction {
                         $body
                     })
                     .await;
-                let ended = store.timed(store.end(&mut owned, outcome)).await;
-                if owned.open {
-                    // Cut off mid-transaction or unable to roll back: never hand this connection out again.
-                    owned.c.close_on_drop();
-                }
-                ended
+                store.timed(store.end(&mut owned, outcome)).await
             }
             .await;
             match result {
@@ -452,8 +447,17 @@ struct Tx {
     lock_seed: u64,
     /// The stripes of sources whose advisory lock this transaction holds ([`source_stripe`]).
     stripes: BTreeSet<u64>,
-    /// A transaction is open on `c` that was neither committed nor rolled back yet.
+    /// Set before sending BEGIN and cleared only after a successful COMMIT or ROLLBACK.
     open: bool,
+}
+
+impl Drop for Tx {
+    fn drop(&mut self) {
+        // Cancellation can interrupt even BEGIN or COMMIT. Never pool a connection that may be inside a transaction.
+        if self.open {
+            self.c.close_on_drop();
+        }
+    }
 }
 
 impl Tx {
@@ -3086,6 +3090,47 @@ impl Backend for PostgresStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_an_open_transaction_discards_the_connection_and_clean_transactions_reuse_it() {
+        let db = crate::tests::postgres::common::test_db!("tx");
+        let store = db.open_with(PostgresOptions { max_pool_size: 1, ..db.config() }).await;
+        db.sql(&format!("CREATE TABLE {}.writes (id integer)", db.schema)).await;
+
+        // Drop the caller after the INSERT, before the transaction macro gets to end it.
+        let inserted = tokio::sync::Notify::new();
+        let write = async {
+            transaction!(&store, false, |tx| -> () {
+                sqlx::query("INSERT INTO writes VALUES (1)").execute(&mut *tx.c).await?;
+                inserted.notify_one();
+                std::future::pending().await
+            })
+        };
+        tokio::select! {
+            () = inserted.notified() => {}
+            result = write => panic!("write returned before cancellation: {result:?}"),
+        }
+
+        // If the pool returned the open transaction, this COMMIT would also commit the first write.
+        let pid = async {
+            transaction!(&store, false, |tx| -> i32 {
+                let pid = sqlx::query_scalar("INSERT INTO writes VALUES (2) RETURNING pg_backend_pid()")
+                    .fetch_one(&mut *tx.c)
+                    .await?;
+                Ok(Done::Commit(pid))
+            })
+        }
+        .await
+        .unwrap();
+        store.now().await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(store.pool()).await.unwrap(), pid);
+        let rows = sqlx::query_scalar::<_, i32>(AssertSqlSafe(format!("SELECT id FROM {}.writes", db.schema)))
+            .fetch_all(&mut db.connect().await)
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![2]);
+        db.cleanup().await;
+    }
 
     fn refused(url: &str) -> String {
         match connect_options(url) {
