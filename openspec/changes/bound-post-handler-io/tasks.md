@@ -10,7 +10,7 @@ Normal lane. Version 0.40.2. Follow the design and both spec deltas.
   with no hints. Test setup, pre-COMMIT and uncertain phases with a second file handle and no
   later write through the cancelled one. Test a writer without hints as well.
   Verify resync ordering and close with the SQLite tests.
-- [ ] 3. Bound reads and retries by one window for all typed creates. Add paused-time cases in
+- [x] 3. Bound reads and retries by one window for all typed creates. Add paused-time cases in
   the after-handler and remote worker tests for a slow lookup following an earlier one, exhausted
   backoff without a late attempt, recovery and a retry policy that must not rerun this handler.
   Verify the previous unavailable error and the Node cause survive, with no partial effects.

@@ -63,6 +63,7 @@ pub(super) struct Scripted {
     pub server: ActorSystem,
     /// Where renewals go: the server, or a peer with another TTL.
     pub renewer: ActorSystem,
+    pub lookup_delay: Mutex<Option<Duration>>,
     pub lease_delay: Mutex<Duration>,
     pub lease_ttl: Mutex<Option<Duration>>,
     pub lease_edit: Mutex<Option<LeaseEdit>>,
@@ -85,6 +86,7 @@ impl Scripted {
         Arc::new(Self {
             server: server.clone(),
             renewer: renewer.clone(),
+            lookup_delay: Mutex::new(None),
             lease_delay: Mutex::new(Duration::ZERO),
             lease_ttl: Mutex::new(None),
             lease_edit: Mutex::new(None),
@@ -123,6 +125,12 @@ impl TurnSource for Scripted {
     }
 
     async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+        let delay = *self.lookup_delay.lock().unwrap();
+        if self.leases.load(Ordering::SeqCst) > 0
+            && let Some(delay) = delay
+        {
+            sleep(delay).await;
+        }
         TurnSource::list_types(&self.server).await
     }
 
@@ -244,6 +252,30 @@ pub(super) async fn status(server: &ActorSystem, id: &MessageId) -> MessageStatu
 pub(super) async fn total(server: &ActorSystem, id: &str) -> i32 {
     let snapshot = server.get_actor(&Counter::new(id).address()).await.unwrap().expect("the counter");
     serde_json::from_value::<CounterState>(snapshot.state).unwrap().total
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_create_check_uses_the_initial_budget_even_if_renewals_grant_a_longer_ttl() {
+    let memory = virtual_store();
+    let server = server(&memory, "server", TTL);
+    setup(&server, &["a"]).await;
+    let m = send(&server, "a", CounterMsg::Spawn { child: "b".into(), n: 1 }).await;
+    let source = Scripted::new(&server);
+    *source.lookup_delay.lock().unwrap() = Some(secs(15));
+    *source.lease_ttl.lock().unwrap() = Some(secs(9));
+    let worker = worker(&source, &Events::default());
+    let start = Instant::now();
+    assert_eq!(worker.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(start.elapsed(), secs(9));
+    assert!(Scripted::count(&source.renews) > 0);
+    assert_eq!(Scripted::count(&source.releases), 0);
+    let reports = source.reports();
+    let [TurnReport::Failed(failure)] = reports.as_slice() else { panic!("{reports:?}") };
+    assert_eq!(failure.cause, crate::FailureCause::Node);
+    assert!(!failure.retryable);
+    assert!(failure.reason.contains("Timed out reading"), "{failure:?}");
+    assert_eq!(outcome_of(&memory, &m.id).await.unwrap().status, OutcomeStatus::Failed);
+    assert!(server.get_actor(&Counter::new("b").address()).await.unwrap().is_none());
 }
 
 /// The pending message `id` with its attempt and lost claims, when it is pending.

@@ -279,6 +279,14 @@ impl LeaseGuard {
         deadline.saturating_duration_since(Instant::now())
     }
 
+    /// New registry reads and retries require time left on both the lease and the fixed budget.
+    fn retry_left(&self, budget: Instant) -> Duration {
+        if self.is_lost() {
+            return Duration::ZERO;
+        }
+        self.remaining().min(budget.saturating_duration_since(Instant::now()))
+    }
+
     /// The TTL of the latest confirmed grant.
     fn ttl(&self) -> Duration {
         self.confirmed().1
@@ -739,7 +747,7 @@ impl TurnExecutor {
     }
 
     async fn after_return(&self, run: RunResult, guard: &LeaseGuard) -> TurnReport {
-        match self.check_typed_effects(&run.effects, guard).await {
+        match self.check_creates(&run.effects, guard).await {
             Ok(Some(reason)) => return failed(FailureCause::Commit, reason),
             Ok(None) => {}
             Err(e) => return failed(FailureCause::Node, format!("Turn failed after its handler ended: {e}")),
@@ -749,14 +757,17 @@ impl TurnExecutor {
 
     /// Checks what the compiler cannot: that every created actor's type is registered, and its initial state against
     /// that type.
-    async fn check_typed_effects(
-        &self,
-        effects: &EffectBuffer,
-        guard: &LeaseGuard,
-    ) -> Result<Option<String>, StoreError> {
+    async fn check_creates(&self, effects: &EffectBuffer, guard: &LeaseGuard) -> Result<Option<String>, StoreError> {
+        // A raw create was also checked in the handler. Re-read every type under one post-handler budget.
+        if effects.creates.is_empty() {
+            return Ok(None);
+        }
+        let budget = Instant::now()
+            .checked_add(guard.ttl())
+            .ok_or_else(|| StoreError::unavailable("Registry read budget cannot be represented"))?;
         for create in &effects.creates {
             let what = format!("type of {}", create.address);
-            let resolved = self.retry_read(guard, &what, || self.resolver.resolve(&create.address)).await?;
+            let resolved = self.retry_read(guard, budget, &what, || self.resolver.resolve(&create.address)).await?;
             if resolved.is_none() {
                 return Ok(Some(format!("Create of {}: its type is not registered", create.address)));
             }
@@ -771,23 +782,35 @@ impl TurnExecutor {
 
     /// Runs a registry read of the phase after the handler, retrying one that fails with back-off while the lease is
     /// held and for at most one TTL.
-    async fn retry_read<T, F, Fut>(&self, guard: &LeaseGuard, what: &str, read: F) -> Result<T, StoreError>
+    async fn retry_read<T, F, Fut>(
+        &self,
+        guard: &LeaseGuard,
+        budget: Instant,
+        what: &str,
+        read: F,
+    ) -> Result<T, StoreError>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = Result<T, StoreError>>,
     {
-        let budget = Instant::now().checked_add(guard.ttl());
         let mut backoff = COMMIT_RETRY_INITIAL;
+        let mut last_error = None;
+        let timed_out = || StoreError::unavailable(format!("Timed out reading the {what}"));
         loop {
-            match read().await {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    let budget_left = budget.map_or(Duration::MAX, |b| b.saturating_duration_since(Instant::now()));
-                    let left = guard.remaining().min(budget_left);
-                    if guard.is_lost() || left.is_zero() || matches!(e, StoreError::Invalid(_)) {
+            if guard.retry_left(budget).is_zero() {
+                return Err(last_error.unwrap_or_else(timed_out));
+            }
+            // timeout_at polls the read first, so an answer ready at the deadline wins.
+            match tokio::time::timeout_at(budget, read()).await {
+                Err(_) => return Err(timed_out()),
+                Ok(Ok(v)) => return Ok(v),
+                Ok(Err(e)) => {
+                    let left = guard.retry_left(budget);
+                    if left.is_zero() || matches!(e, StoreError::Invalid(_)) {
                         return Err(e);
                     }
                     tracing::warn!("Reading the {what} failed; retrying ({left:?} left): {e}");
+                    last_error = Some(e);
                     sleep(backoff.min(left)).await;
                     backoff = (backoff * 2).min(COMMIT_RETRY_MAX);
                 }

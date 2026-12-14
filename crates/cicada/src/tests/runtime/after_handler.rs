@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
+use tokio::time::{Instant, sleep};
 
 /// `tally/{id}`; the id `cursed` is refused when a ref is decoded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +68,8 @@ enum TallyMsg {
     Linger { secs: u64 },
     /// Counts a run, creates `child` and sends it a `Bump`.
     Hatch { child: String },
+    /// Buffers typed and raw creates, a send and a state change.
+    Pair,
     /// Counts a run and sends `Bump` to `target`, which does not exist: the commit is rejected.
     Poke { target: String },
     /// Counts a run and stores a note containing a NUL character.
@@ -107,6 +110,13 @@ impl<const MAX_TURN_MILLIS: u64> Actor for TallyActor<MAX_TURN_MILLIS> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 turn.create(&tally(&child), &TallyState::default())?;
                 turn.send(&tally(&child), TallyMsg::Bump)?;
+            }
+            TallyMsg::Pair => {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                turn.state_mut().runs += 1;
+                turn.create(&tally("typed"), &TallyState::default())?;
+                turn.create_raw(&addr(&tally("raw")), json!({})).await?;
+                turn.send_self(TallyMsg::Bump)?;
             }
             TallyMsg::Poke { target } => {
                 self.0.fetch_add(1, Ordering::SeqCst);
@@ -221,6 +231,70 @@ async fn a_store_read_that_fails_briefly_after_the_handler_returned_is_retried()
     assert_eq!(f.runs(), 1);
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1, "the child's Bump");
     assert_eq!(tally_state(&memory, &tally("child")).await.runs, 1);
+}
+
+/// Counts fresh reads once armed. The raw lookup in Pair runs under MAX_TURN. The two checks then
+/// share one TTL, even as the keeper extends the lease.
+struct SlowChecks {
+    reads: AtomicI32,
+    fail_near_deadline: bool,
+}
+
+#[async_trait]
+impl Faults for SlowChecks {
+    async fn list_types(&self, inner: &dyn Backend) -> StoreResult<Vec<TypeDef>> {
+        if self.reads.load(Ordering::SeqCst) >= 0 {
+            match self.reads.fetch_add(1, Ordering::SeqCst) {
+                0 => sleep(Duration::from_secs(31)).await,
+                1 => sleep(Duration::from_secs(20)).await,
+                2 if self.fail_near_deadline => {
+                    sleep(Duration::from_millis(9_975)).await;
+                    return Err(StoreError::unavailable("registry disconnected"));
+                }
+                2 => sleep(Duration::from_secs(20)).await,
+                _ => {}
+            }
+        }
+        inner.list_types().await
+    }
+
+    async fn commit(&self, inner: &dyn Backend, commit: CommitRequest) -> StoreResult<CommitResult> {
+        if matches!(commit.outcome, TurnOutcome::Failed(_)) {
+            assert_eq!(commit.cause, crate::FailureCause::Node);
+        }
+        inner.commit(commit).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn buffered_creates_share_one_read_budget_and_exhaustion_never_retries_the_handler() {
+    for fail_near_deadline in [false, true] {
+        let f = Fixture::new();
+        let memory = virtual_store();
+        let slow = Faulty::new(memory.clone(), SlowChecks { reads: AtomicI32::new(-1), fail_near_deadline });
+        let system = f.node(slow.clone(), "n1");
+        system.create(&t(), &TallyState::default()).await.unwrap();
+        let policy = RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(1)).unwrap()).unwrap();
+        let m = accepted(system.send_with(&t(), TallyMsg::Pair, SendOptions::new().retry(policy)).await.unwrap());
+        slow.faults.reads.store(0, Ordering::SeqCst);
+        let started = Instant::now();
+        assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(61));
+        assert_eq!(slow.faults.reads.load(Ordering::SeqCst), 3, "no retry at the deadline");
+        let outcome = outcome_of(&memory, &m.id).await.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Failed);
+        let error = outcome.error.unwrap();
+        let expected =
+            if fail_near_deadline { "registry disconnected" } else { "Timed out reading the type of tally/raw" };
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(tally_state(&memory, &t()).await, TallyState::default());
+        for id in ["typed", "raw"] {
+            assert!(memory.get(&addr(&tally(id))).await.unwrap().is_none());
+        }
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(system.run_due_turns(1).await.unwrap(), 0, "no send or retry");
+        assert_eq!(f.runs(), 1);
+    }
 }
 
 /// Reading the TypeRegistry takes 10 s while `stall` is set (a slow database).
