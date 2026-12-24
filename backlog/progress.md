@@ -54,6 +54,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-24, A16. Design approved: a new message `Withdraw` for both pools names the original request by its reply route
   and is always answered; an unknown request that waits for its retry is cancelled in the pool's mailbox in that commit.
   Both pool actors go to `VERSION = 2`; `Cancel` stays. ADR 0111 (A07 holds 0110).
+- 2026-12-24, A12. Design approved: `serve --no-auth` always checks `Host`, `Origin` and `Sec-Fetch-Site`, on the API and the
+  host's routes. Wider than the brief on names: besides loopback, every IP address, a name without a dot and `*.internal`
+  pass, because rebinding needs a name in public DNS and containers must work without a setting. `--allowed-hosts` adds
+  others; `HttpContext::refuse_web_pages` gives the check to a host's routes on a node with tokens. ADR 0112.
 
 ## For the owner
 
