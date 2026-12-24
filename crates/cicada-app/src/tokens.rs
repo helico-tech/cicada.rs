@@ -153,7 +153,7 @@ fn hex_digest(text: &str) -> Option<[u8; 32]> {
 }
 
 /// Logs how the API is protected: the counts of the token check, that the host authenticates, or, as a warning on
-/// loopback too, that `--no-auth` leaves it open.
+/// loopback too, that `--no-auth` leaves it open to every program.
 pub(crate) fn log_start(auth: &Auth, listen: SocketAddr) {
     match auth {
         Auth::Tokens(tokens) => {
@@ -162,8 +162,8 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr) {
         }
         Auth::Host => tracing::info!("API token check off: the host authenticates"),
         Auth::Off => tracing::warn!(
-            "API token check off (--no-auth): anyone who reaches {listen}, a web page in a browser on this machine \
-             included, can use the API"
+            "API token check off (--no-auth): every program that reaches {listen} can use the API; only requests of web \
+             pages are refused"
         ),
     }
 }
@@ -241,7 +241,8 @@ async fn check(State(tokens): State<Arc<Tokens>>, request: Request, next: Next) 
     }
 }
 
-fn problem(status: StatusCode, problem_type: &str, title: &str, detail: &str, path: String) -> Response {
+/// A problem document that a check of `serve` answers with.
+pub(crate) fn problem(status: StatusCode, problem_type: &str, title: &str, detail: &str, path: String) -> Response {
     let body = Problem {
         problem_type: problem_type.to_owned(),
         title: title.to_owned(),

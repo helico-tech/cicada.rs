@@ -314,6 +314,17 @@ the turn it is in and claims no more turns of them, so a run under way waits for
 starts again is refused, for the lower versions and for migration 15. When you restore a backup to run 0.40, point
 `llm.image` back at the door's image of that release too.
 
+**A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
+request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,
+`localhost`, the names of Compose services and names under `.internal` pass. If clients, workers or the door of an
+agent's app tools call such a node by another name, pass `--allowed-hosts node.example.com` or set
+`CICADA_ALLOWED_HOSTS` when you upgrade the node: a worker over HTTP stops on a `403`. A page on another origin can no
+longer call the node.
+
+**A dashboard on loopback needs the same check.** A host that merges routes without a login when `ctx.listen` is
+loopback puts them behind it, `router.merge(ctx.refuse_web_pages(dashboard()))`: on a node with tokens a web page still
+reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-without-auth).
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

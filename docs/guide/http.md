@@ -231,7 +231,7 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | 422 | Schema/decoder refused the payload, state, address or contract |
 | 503 | Store unavailable; operations may be retried according to their idempotency rules |
 | 500 | Unexpected server failure, including unreadable stored data |
-| 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from the token check of `serve` ([`App::tokens`](app.md#authentication)); a host's own layer may answer without these types |
+| 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from the token check of `serve` ([`App::tokens`](app.md#authentication)); a node without auth answers the 403 to a request that may come from a [web page](app.md#web-pages-and-a-node-without-auth), and the detail names the header; a host's own layer may answer without these types |
 
 Ids and message type names are at most 200 characters; messages have at most 64 headers.
 `pinnedTo` must be a non-blank string of at most 200 characters with no NUL, or null; invalid pins are `400`.

@@ -62,8 +62,12 @@ async fn the_start_log_says_how_the_api_is_protected_and_no_log_line_holds_a_tok
     let text = log.text();
     let off: Vec<&str> = text.lines().filter(|l| l.contains("API token check off")).collect();
     assert_eq!(off.len(), 1, "{text}");
-    assert!(off[0].contains("WARN") && off[0].contains("(--no-auth): anyone who reaches 127.0.0.1:"), "{}", off[0]);
-    assert!(off[0].contains("a web page in a browser on this machine included"), "{}", off[0]);
+    assert!(
+        off[0].contains("WARN") && off[0].contains("(--no-auth): every program that reaches 127.0.0.1:"),
+        "{}",
+        off[0]
+    );
+    assert!(off[0].contains("only requests of web pages are refused"), "{}", off[0]);
 
     let host = TempDb::new();
     let app = App::new().host(CounterActor).host_auth();
@@ -83,7 +87,7 @@ async fn the_start_log_says_how_the_api_is_protected_and_no_log_line_holds_a_tok
         Running::serve(App::new().host(CounterActor), &env, &["myapp", "serve", "--listen", "0.0.0.0:0"]).await;
     node.stop().await.unwrap();
     let text = log.text();
-    assert!(text.contains("WARN") && text.contains("anyone who reaches 0.0.0.0:"), "{text}");
+    assert!(text.contains("WARN") && text.contains("every program that reaches 0.0.0.0:"), "{text}");
 
     // app, Scenario: Serve asks once (the start log of the tokens of `App::tokens_with`).
     let asked = TempDb::new();

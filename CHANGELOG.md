@@ -17,9 +17,16 @@ moves: a correction is a new version.
   stored log because its file was too large. Over HTTP a `notice` event says it.
 - `cicada-app` — `serve --max-body BYTES` (`CICADA_MAX_BODY`) sets the largest request body, 1 MiB by default. Raise it
   when workers over HTTP report large turns: a report over the limit gets a 413, and its message fails after five tries.
+- `cicada-app` — `HttpContext::refuse_web_pages(router)` keeps web pages out of the routes a host merges on a node with
+  tokens. Put a dashboard without a login behind it: listening on loopback alone does not keep a web page out.
 
 ### Changed
 
+- **BREAKING** `cicada-app` — A node with `--no-auth` answers `403` to a request that may come from a web page: a `Host`
+  such as `node.example.com`, an `Origin` that is not the node, or a cross-site `Sec-Fetch-Site`. `localhost`, IP
+  addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass
+  `--allowed-hosts node.example.com` or set `CICADA_ALLOWED_HOSTS`
+  ([ADR 0112](docs/adr/0112-a-node-without-tokens-refuses-web-pages.md)).
 - **BREAKING** `cicada-actors` — An `Update` of a scheduler with the schedule it already has leaves the armed tick
   alone. It no longer repairs a chain whose tick was purged or cancelled, and the deliveries keep their correlation id.
   Send `Start` for either; `Scheduler::ensure` does.

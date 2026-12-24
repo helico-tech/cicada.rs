@@ -85,7 +85,7 @@ These hold in current Cicada; check the details for the version in hand.
 - Test on virtual time: `#[tokio::test(start_paused = true)]` with `TestActors`.
 - `serve` requires auth (ADR 0090): the host gives scoped `worker` and `operator` tokens with `App::tokens` (ADR
   0087), or calls `App::host_auth()` when its own layer authenticates; `--no-auth` runs it open, for a trusted machine
-  only.
+  only: it refuses web pages (ADR 0112) and nothing else.
 - Add only the crates and features the task needs.
 
 ## 4. Routes

@@ -14,8 +14,8 @@ If a node dies, an [eligible executor](docs/guide/core.md#pin-an-actor-to-an-exe
 cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
 ```
 
-`--no-auth` is for a first run on your own machine. `serve` requires auth, and without it any web page in
-a browser on this machine can use the API.
+`--no-auth` is for a first run on your own machine: every program that reaches the node can then use the API. Requests
+of web pages are refused.
 
 In another terminal, create a counter and send it a message:
 

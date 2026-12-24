@@ -29,7 +29,8 @@ SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for
 2. Set the same retention and claim limit on every node sharing the store.
 3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
    `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a trusted
-   machine, never beyond loopback.
+   machine, never beyond loopback: it refuses [web pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every
+   program pass.
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 

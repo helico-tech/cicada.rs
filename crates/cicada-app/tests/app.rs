@@ -999,6 +999,117 @@ async fn with_no_auth_every_route_answers_without_a_token() {
     node.stop().await.unwrap();
 }
 
+/// Sends `method` `path` with the `headers` to `base`: the status, and the detail of the problem of a refusal.
+async fn as_browser(base: &str, method: &str, path: &str, headers: &[(&str, &str)]) -> (StatusCode, String) {
+    let mut request = reqwest::Client::new().request(method.parse().unwrap(), format!("{base}{path}"));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    if status != StatusCode::FORBIDDEN {
+        return (status, String::new());
+    }
+    assert_eq!(response.headers()[header::CONTENT_TYPE], cicada_axum::PROBLEM_JSON);
+    let problem: cicada::api::Problem = response.json().await.unwrap();
+    assert_eq!(problem.problem_type, cicada::api::problem_types::FORBIDDEN);
+    assert_eq!(problem.instance.as_deref(), Some(path));
+    (status, problem.detail.unwrap())
+}
+
+const EVIL_HOST: (&str, &str) = ("host", "evil.example:8080");
+const EVIL_ORIGIN: (&str, &str) = ("origin", "https://evil.example");
+const CROSS_SITE: (&str, &str) = ("sec-fetch-site", "cross-site");
+
+/// A node without tokens refuses what a web page sends, on the API, on the routes and layers of the host and on a path
+/// without a route, and lets the same requests of a local tool pass. `/ready` stays open to a probe by any name.
+#[tokio::test]
+async fn without_tokens_a_request_of_a_web_page_is_refused() {
+    let db = TempDb::new();
+    let app = counter_app()
+        .http_with(|api, _, _| api.route("/dashboard", get(|| async { "page" }).post(|| async { "retried" })))
+        .http(|api, _| api.layer(middleware::from_fn(|request: Request, next: Next| next.run(request))));
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_ANY).await;
+    let routes = [
+        ("GET", "/actors", StatusCode::OK),
+        ("GET", "/health", StatusCode::OK),
+        ("POST", "/actors/counter/none/mailbox/purge", StatusCode::NOT_FOUND),
+        ("GET", "/dashboard", StatusCode::OK),
+        ("POST", "/dashboard", StatusCode::OK),
+        ("GET", "/no/such/route", StatusCode::NOT_FOUND),
+    ];
+    for (method, path, passes) in routes {
+        for headers in [
+            &[][..],
+            &[("host", "localhost:8080")],
+            &[("host", "127.0.0.1:8080")],
+            &[("host", "actors:8080")],
+            &[("host", "localhost:8080"), ("origin", "http://localhost:8080"), ("sec-fetch-site", "same-origin")],
+        ] {
+            assert_eq!(as_browser(&base, method, path, headers).await.0, passes, "{method} {path} {headers:?}");
+        }
+        for (header, named) in [(EVIL_HOST, "Host"), (EVIL_ORIGIN, "Origin"), (CROSS_SITE, "Sec-Fetch-Site")] {
+            let (status, detail) = as_browser(&base, method, path, &[header]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {header:?}");
+            assert!(detail.contains(named), "{detail}");
+        }
+    }
+    assert_eq!(as_browser(&base, "GET", "/ready", &[EVIL_HOST]).await.0, StatusCode::OK);
+    node.stop().await.unwrap();
+}
+
+/// `--allowed-hosts` and `CICADA_ALLOWED_HOSTS` add names; the refusal of another name says how to allow it.
+#[tokio::test]
+async fn an_allowed_host_passes() {
+    let node_name = ("host", "node.example.com:8080");
+    let flag = [&LOOPBACK_ANY[..], &["--allowed-hosts", "ci.example, node.example.com"]].concat();
+    let variable = ("CICADA_ALLOWED_HOSTS".to_owned(), "node.example.com".to_owned());
+    for (line, variable) in [(&flag[..], None), (&LOOPBACK_ANY, Some(variable))] {
+        let db = TempDb::new();
+        let mut env = db.env();
+        env.extend(variable);
+        let (node, base) = Running::serve(counter_app(), &env, line).await;
+        assert_eq!(as_browser(&base, "GET", "/actors", &[node_name]).await.0, StatusCode::OK, "{line:?}");
+        let (status, detail) = as_browser(&base, "GET", "/actors", &[EVIL_HOST]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(detail.contains("--allowed-hosts evil.example"), "{detail}");
+        assert_eq!(as_browser(&base, "GET", "/actors", &[node_name, EVIL_ORIGIN]).await.0, StatusCode::FORBIDDEN);
+        node.stop().await.unwrap();
+    }
+    let db = TempDb::new();
+    for bad in ["*", "a.example,", "http://a.example", "a.example:8080"] {
+        let line = [&LOOPBACK_ANY[..], &["--allowed-hosts", bad]].concat();
+        let error = run(counter_app(), &db.env(), &line).await.unwrap_err();
+        assert!(error.exit_code() == 2 && error.to_string().contains("--allowed-hosts"), "{error}");
+        let mut env = db.env();
+        env.insert("CICADA_ALLOWED_HOSTS".into(), bad.into());
+        let error = run(counter_app(), &env, &LOOPBACK_ANY).await.unwrap_err();
+        assert!(error.exit_code() == 2 && error.to_string().contains("CICADA_ALLOWED_HOSTS"), "{error}");
+    }
+    assert!(!db.path.exists(), "nothing started");
+}
+
+/// With auth of the host's, the check is only on the routes that the host puts behind `HttpContext::refuse_web_pages`.
+#[tokio::test]
+async fn with_auth_only_the_routes_the_host_names_refuse_web_pages() {
+    let db = TempDb::new();
+    let page = |path: &str| Router::new().route(path, get(|| async { "page" }));
+    let app = counter_app()
+        .host_auth()
+        .http_with(move |api, _, ctx| api.merge(ctx.refuse_web_pages(page("/checked"))).merge(page("/open")));
+    let line = [&LOOPBACK_AUTH[..], &["--allowed-hosts", "node.example.com"]].concat();
+    let (node, base) = Running::serve(app, &db.env(), &line).await;
+    for header in [EVIL_HOST, EVIL_ORIGIN, CROSS_SITE] {
+        assert_eq!(as_browser(&base, "GET", "/checked", &[header]).await.0, StatusCode::FORBIDDEN, "{header:?}");
+        assert_eq!(as_browser(&base, "GET", "/open", &[header]).await.0, StatusCode::OK, "{header:?}");
+        assert_eq!(as_browser(&base, "GET", "/actors", &[header]).await.0, StatusCode::OK, "{header:?}");
+    }
+    let allowed = [("host", "node.example.com")];
+    assert_eq!(as_browser(&base, "GET", "/checked", &allowed).await.0, StatusCode::OK);
+    assert_eq!(as_browser(&base, "GET", "/checked", &[]).await.0, StatusCode::OK);
+    node.stop().await.unwrap();
+}
+
 /// Scenario: The token check.
 #[tokio::test]
 async fn http_with_sees_whether_serve_checks_tokens() {

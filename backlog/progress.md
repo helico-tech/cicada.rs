@@ -169,6 +169,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A10. The door's 512 MiB hold with the few worker threads its CPU limit gives; a debug build with eight
   workers peaked at 938 MiB. A host that sets a high `cpuMillis` may need more memory, which `docs/guide/agents.md`
   does not say.
+- 2026-12-24, A12. From reading, not run: on a node with tokens whose host merges `refuse_web_pages(dashboard())`, a
+  path without a route may answer 403 with the hint on `--allowed-hosts` when it is called by a public name; axum
+  merges the two default fallbacks. The API's routes are not affected.
 
 ## Log
 
@@ -206,3 +209,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   Nothing after the script tests ran.
 - 2026-12-24, A10. An agent run's door takes a place before it reads a request's body, gets 512 MiB by default, and
   counts a request from its start; users rebuild the door's image.
+- 2026-12-24, A12. A node started with `--no-auth` refuses requests that come from a web page, on the API and the
+  host's routes; `--allowed-hosts` names other hosts, and `HttpContext::refuse_web_pages` gives the check to a host's
+  routes.

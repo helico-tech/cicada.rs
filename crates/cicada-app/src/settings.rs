@@ -17,6 +17,7 @@ use clap::{Args, Parser};
 
 use crate::config::{self, Config, Overrides, Target};
 use crate::tokens::{Auth, HostTokens};
+use crate::web_check::AllowedHosts;
 use crate::{AppError, Env};
 
 /// Where `serve` listens unless told otherwise: the loopback address, reached by this machine only.
@@ -31,10 +32,15 @@ pub(crate) struct ServeArgs {
     #[arg(long, value_name = "ADDRESS", value_parser = socket_address)]
     pub listen: Option<SocketAddr>,
     /// Run without auth, when the host gives no tokens (App::tokens) and has no layer of its own (App::host_auth):
-    /// anyone who reaches the address, a web page in a browser on this machine included, can use the API
+    /// every program that reaches the address can use the API; only requests of web pages are refused
     /// [env: CICADA_NO_AUTH]
     #[arg(long)]
     pub no_auth: bool,
+    /// More host names, with commas, by which a node without auth is called. Without it, localhost, IP addresses, names
+    /// without a dot and names under .localhost and .internal pass, and a request to another name gets 403, as a web
+    /// page could have sent it [env: CICADA_ALLOWED_HOSTS]
+    #[arg(long, value_name = "HOSTS", value_parser = AllowedHosts::parse)]
+    pub allowed_hosts: Option<AllowedHosts>,
     /// The most bytes of a request body, else 413. A worker over HTTP reports a whole turn in one body: its state and
     /// every message it sends [env: CICADA_MAX_BODY] [default: 1048576]
     #[arg(long, value_name = "BYTES", value_parser = body_bytes)]
@@ -306,6 +312,11 @@ pub(crate) fn api(max_body: Option<usize>, env: &Env) -> Result<ApiConfig, Strin
         config.max_request_body_bytes = bytes;
     }
     Ok(config)
+}
+
+/// The names of `--allowed-hosts` (`flag`) or `CICADA_ALLOWED_HOSTS`, none by default.
+pub(crate) fn allowed_hosts(flag: Option<AllowedHosts>, env: &Env) -> Result<AllowedHosts, String> {
+    Ok(setting(flag, env, "CICADA_ALLOWED_HOSTS", AllowedHosts::parse)?.unwrap_or_default())
 }
 
 /// The auth of `serve` (ADR 0090): the host's `tokens` (of `App::tokens` or `App::tokens_with`), its `host_auth`, or

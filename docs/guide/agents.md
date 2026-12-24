@@ -1279,9 +1279,10 @@ let app = App::new()
 ([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)). A transcript holds the agent's work and its tools'
 answers, so merge the router only under an auth layer of the host's own that a browser can pass. A browser's
 `EventSource` sends no `Authorization` header: the layer takes a cookie, or the page reads the stream with `fetch` and
-sends its own header. Listening on loopback is no protection, as DNS rebinding reaches it
-([ADR 0090](../adr/0090-serve-requires-auth.md)): a host that merges a dashboard on loopback without auth adds auth
-before it merges this router. A route of the host's own that calls `transcript` needs the same auth.
+sends its own header. Listening on loopback alone is no protection, as a web page reaches it by DNS rebinding: a node
+with `--no-auth` refuses [web pages](app.md#web-pages-and-a-node-without-auth), and a host that merges a dashboard
+without a login elsewhere adds one before it merges this router. A route of the host's own that calls `transcript` needs
+the same auth.
 
 **The wire.**
 

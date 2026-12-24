@@ -26,7 +26,8 @@
 //!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. It starts only
 //!   with auth (ADR 0090): bearer tokens with a `worker` or `operator` scope from the host's [`App::tokens`] (ADR
 //!   0087), or a layer of the host's own in [`App::http`] that it states with [`App::host_auth`]. `--no-auth` or
-//!   `CICADA_NO_AUTH=true` runs it without, and it then warns at every start.
+//!   `CICADA_NO_AUTH=true` runs it without; it then warns at every start and refuses the requests of web pages (ADR
+//!   0112).
 //! - `worker` hosts the types and serves nothing: on the store, or through a server's HTTP API with a
 //!   [`cicada::runtime::Worker`] (ADR 0042). `--store` selects the store, `--server` or `--context` HTTP (not both);
 //!   without them a non-blank `CICADA_STORE` wins over `CICADA_SERVER` and `CICADA_CONTEXT`. Over HTTP the server,
@@ -68,6 +69,7 @@ mod tokens;
 mod tree;
 #[cfg(feature = "tui")]
 mod tui;
+mod web_check;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -246,15 +248,24 @@ impl App {
         self
     }
 
-    /// As [`Self::http`], with an [`HttpContext`]: the address `serve` is bound to and whether it checks the tokens of
-    /// [`Self::tokens`]. A host can merge routes that no token check covers only when `serve` listens on loopback, for
-    /// example. Functions of this method and of [`Self::http`] apply in the order of the calls.
+    /// As [`Self::http`], with an [`HttpContext`]: the address `serve` is bound to, whether it checks the tokens of
+    /// [`Self::tokens`], and a check for routes that have none. Functions of this method and of [`Self::http`] apply in
+    /// the order of the calls.
+    ///
+    /// Loopback alone does not make a route without a login safe: it keeps other machines out, but a web page in a
+    /// browser on this machine reaches it. A node without auth (`--no-auth`) refuses what a web page sends, on the
+    /// host's routes too (ADR 0112). A node with tokens, or with [`Self::host_auth`], runs no check on routes that the
+    /// host merges: give them a login of their own, or, on loopback, put them behind
+    /// [`HttpContext::refuse_web_pages`]. That check lets every program pass, so it is no login:
     ///
     /// ```
     /// # use axum::Router;
     /// # fn dashboard() -> Router { Router::new() }
     /// cicada_app::App::new().http_with(|router, _system, ctx| {
-    ///     if ctx.listen.ip().is_loopback() { router.merge(dashboard()) } else { router }
+    ///     if !ctx.listen.ip().is_loopback() {
+    ///         return router; // other machines could open it, and it has no login
+    ///     }
+    ///     router.merge(ctx.refuse_web_pages(dashboard()))
     /// });
     /// ```
     pub fn http_with(mut self, f: impl FnOnce(Router, &ActorSystem, &HttpContext) -> Router + Send + 'static) -> Self {
@@ -557,9 +568,10 @@ impl App {
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
                     let api = settings::api(args.max_body, &env).map_err(AppError::usage)?;
+                    let allowed = settings::allowed_hosts(args.allowed_hosts, &env).map_err(AppError::usage)?;
                     let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
-                    node::serve(self.into_parts(), settings, api, auth, &mut out, stop).await
+                    node::serve(self.into_parts(), settings, api, auth, allowed, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
                     self.check_node_settings()?;

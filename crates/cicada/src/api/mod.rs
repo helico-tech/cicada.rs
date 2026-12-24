@@ -776,7 +776,8 @@ pub mod problem_types {
         /// them, another scheme than `Bearer`, a token under 32 characters or an unknown one (ADR 0087).
         UNAUTHORIZED = "urn:cicada:problem:unauthorized";
         /// 403: `serve` checks tokens and the request's token lacks the scope of the route; the detail names the scope
-        /// it needs (ADR 0087).
+        /// it needs (ADR 0087). Also 403: `serve` runs without auth and the request looks like one of a web page; the
+        /// detail names the header (ADR 0112).
         FORBIDDEN = "urn:cicada:problem:forbidden";
         /// 404: no registered type matches the address (create), or no type has this name (remove).
         NO_SUCH_TYPE = "urn:cicada:problem:no-such-type";

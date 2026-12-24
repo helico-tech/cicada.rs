@@ -228,8 +228,9 @@ The API can change and delete everything, so `serve` starts only with auth ([ADR
 Without any of them, `serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
 or `CICADA_NO_AUTH=true` next to `App::tokens`, `App::tokens_with` or `App::host_auth()` is refused the same way, and
 the function of `App::tokens_with` is then not called. `CICADA_NO_AUTH` takes `true` or `false` (blank is unset), and
-the flag wins over the variable. With no auth, `serve` logs a warning at every start, on loopback too: anyone who
-reaches the address, a web page in a browser on this machine included, can use the API. `worker` has no `--no-auth`.
+the flag wins over the variable. With no auth, `serve` logs a warning at every start, on loopback too: every program
+that reaches the address can use the API. Only [web pages](#web-pages-and-a-node-without-auth) are refused. `worker` has
+no `--no-auth`.
 `serve --token` is refused: a client token does not protect a server.
 
 **Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
@@ -307,16 +308,47 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   pass both. A request carries one `Authorization` header, so a host layer that also reads it rarely fits next to the
   token check.
 
-**Routes that only loopback may open.** `App::http_with` gives the host's function an `HttpContext` as a
-third argument: `ctx.listen`, the address `serve` is bound to (the real port when `--listen` asks for port 0), and
-`ctx.token_check`, whether `serve` checks the tokens of `App::tokens`. The token check never covers routes the host
-merges, and a browser page load cannot send a bearer token. So a host that merges routes without a check of its own,
-such as a dashboard, merges them only when `serve` listens on loopback:
+#### Web pages and a node without auth
+
+A web page that you open can send requests to a node on your own machine. With `--no-auth`, `serve` answers `403` to
+them, on the API and on the routes that the host merges ([ADR
+0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). You set nothing for it: `curl`, the command line, the
+terminal UI, the Rust client and workers pass, from other containers too. A request passes when all of these hold:
+
+- **Its `Host` is a local name:** `localhost`, any IP address, a name without a dot (`actors`, a service of Compose), or
+  a name that ends in `.localhost` or `.internal` (`host.docker.internal`). The port does not matter.
+- **Its `Origin`, when it has one, is the node itself:** the same host and port as `Host`.
+- **Its `Sec-Fetch-Site` is not `cross-site`.** Browsers send this header.
+
+The `403` is a problem of type `urn:cicada:problem:forbidden`, and its detail names the header. If you call the node by
+another name, `node.example.com` or `mac.local`, allow it:
+
+```sh
+myapp serve --store actors.db --listen 0.0.0.0:8080 --no-auth --allowed-hosts node.example.com
+```
+
+What it does not do:
+
+- It is no auth. Every program that reaches the port passes, so use `--no-auth` beyond loopback only on a network you
+  trust. Someone on that network who can answer for a name without a dot can also get a page past the check.
+- It does not stop every `GET` of a page, though the page cannot read the answer. So a `GET` route of yours must change
+  nothing.
+- A link on another site to your dashboard gets `403`: open the dashboard from the address bar. A page on another port,
+  such as that of a dev server, gets it too, unless the dev server passes the calls on with their `Host` unchanged.
+- `/ready` is not checked, so that a probe reaches it by any name.
+
+**Routes of the host without a login.** A node with tokens, or with `App::host_auth()`, does not run this check, and its
+token check never covers the routes that the host merges. Anyone who reaches the node can open them, so give them a
+login of their own: a layer that a browser can pass, with a cookie for example. A page load cannot send a bearer token.
+
+A tool for one developer can do without a login when `serve` listens on loopback, so that no other machine reaches it.
+Loopback alone is not enough, as a web page in your browser reaches it: put the routes behind `refuse_web_pages`, the
+same check with the same allowed names. `App::http_with` gives the host's function an `HttpContext` that has it:
 
 <!-- doctest
 # use axum::Router;
 # fn dashboard() -> Router { Router::new() }
-@@11
+@@14
 -->
 ```rust,no_run
 use cicada_app::App;
@@ -326,18 +358,22 @@ fn main() -> std::process::ExitCode {
     App::new()
         .host(ReportsActor)
         .http_with(|router, _system, ctx| {
-            if ctx.listen.ip().is_loopback() { router.merge(dashboard()) } else { router }
+            if !ctx.listen.ip().is_loopback() {
+                return router; // other machines could open the dashboard, and it has no login
+            }
+            router.merge(ctx.refuse_web_pages(dashboard()))
         })
         .run()
 }
 ```
 
-`is_loopback()` is false for `0.0.0.0`, `::` and `::ffff:127.0.0.1`, so a node that listens on every interface, as in a
-container that publishes a port, gets no such routes: the safe default. `listen` says where `serve` is bound, not who
-connects: behind a local proxy every peer is loopback, and the context has no address of the peer. `token_check` says
-nothing about the host's own layers. Functions of `App::http` and `App::http_with` apply in the order of the calls: a
-layer added by one covers the routes the other added before it. Neither runs in a `worker`. `HttpContext` cannot be
-built outside `App`, so test the host's rule as a function of a `SocketAddr`.
+`ctx.listen` is the address `serve` is bound to, with the real port when `--listen` asks for port 0. `is_loopback()` is
+false for `0.0.0.0`, `::` and `::ffff:127.0.0.1`, so a node in a container that publishes a port gets no such routes.
+`listen` says where `serve` is bound, not who connects: behind a local proxy every peer is loopback, so routes that the
+proxy publishes need a login. `ctx.token_check` says whether `serve` checks the tokens of `App::tokens`; it says nothing
+about the host's own layers. Functions of `App::http` and `App::http_with` apply in the order of the calls: a layer
+added by one covers the routes the other added before it. Neither runs in a `worker`. `HttpContext` cannot be built
+outside `App`, so test the host's rule as a function of a `SocketAddr`.
 
 ### Settings
 
@@ -354,6 +390,7 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | `--retention` | `CICADA_RETENTION` | 7 days | how long outcomes are kept, also the window in which a message id is known (S10); set one value on every node |
 | `--listen` | `CICADA_LISTEN` | `127.0.0.1:8080` | the address `serve` listens on |
 | `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body that `serve` takes, else `413`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
+| `--allowed-hosts` | `CICADA_ALLOWED_HOSTS` | none | more names, with commas, by which a node [without auth](#web-pages-and-a-node-without-auth) is called; no scheme, port or `*` |
 | `--types` | `CICADA_TYPES` | `all` | the types of the node: `all`, type names with commas, or (`serve` only) `none`; `all` and `none` are keywords only as the whole value |
 
 | Flag | Variable | `NodeConfig` field |

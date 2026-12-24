@@ -20,7 +20,7 @@
     {"id": "A09", "status": "done", "phase": 1, "touches": ["cicada-agents"], "after": [], "title": "An agent run's transcript is read within bounds; the guide names the disk", "brief": "A09-agent-transcript-and-disk.md"},
     {"id": "A10", "status": "done", "phase": 1, "touches": ["cicada-sandbox", "cicada-agents"], "after": [], "title": "The door takes a place before it reads a body, and counts what it started", "brief": "A10-door-places-and-counting.md"},
     {"id": "A11", "status": "done", "phase": 1, "touches": ["cicada-app"], "after": [], "title": "The command line escapes stored text; `serve` gets a body limit", "brief": "A11-cli-escapes-and-body-limit.md"},
-    {"id": "A12", "status": "doing", "phase": 1, "touches": ["cicada-app", "cicada-axum"], "after": [], "title": "A node without tokens refuses requests that come from a web page", "brief": "A12-loopback-without-tokens.md", "design": true},
+    {"id": "A12", "status": "done", "phase": 1, "touches": ["cicada-app", "cicada-axum"], "after": [], "title": "A node without tokens refuses requests that come from a web page", "brief": "A12-loopback-without-tokens.md", "design": true},
     {"id": "A19", "status": "todo", "phase": 1, "touches": ["*"], "after": ["A02", "A03", "A08", "A12", "A16", "A17", "A18"], "title": "Small leftovers of the reviews of phase 1", "brief": "A19-leftovers-of-the-reviews.md"},
     {"id": "T01", "status": "done", "phase": 6, "touches": ["ts", "scripts"], "after": [], "title": "The TypeScript package and its checks", "brief": "T01-typescript-package-and-checks.md"},
     {"id": "T02", "status": "doing", "phase": 6, "touches": ["ts"], "after": ["T01"], "title": "The API client", "brief": "T02-api-client.md", "design": true},

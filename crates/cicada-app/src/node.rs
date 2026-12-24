@@ -31,6 +31,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use crate::AppError;
 use crate::settings::{HttpSettings, Settings, StoreSpec};
 use crate::tokens::{self, Auth, Tokens};
+use crate::web_check::{self, AllowedHosts};
 
 /// How long `serve` and `worker` wait for a PostgreSQL store that answers "unavailable", and how often they try.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -113,7 +114,35 @@ pub struct HttpContext {
     /// Whether `serve` checks the tokens of [`App::tokens`](crate::App::tokens) on the API. Routes a host merges are
     /// never checked by it (ADR 0087); it says nothing about the host's own layers.
     pub token_check: bool,
+    /// The names of `--allowed-hosts`.
+    allowed_hosts: AllowedHosts,
 }
+
+impl HttpContext {
+    /// `router` behind the check that a node without tokens runs on every request (ADR 0112), with the names of
+    /// `--allowed-hosts`: it answers `403` to what a web page of another site sends to the node, also by DNS rebinding.
+    /// For routes that the host merges without a login of their own, such as a dashboard, on a node with tokens or
+    /// with [`App::host_auth`](crate::App::host_auth), where nothing else covers them. On a node without tokens it
+    /// changes nothing.
+    ///
+    /// It is no auth: every program that reaches the port passes it, so routes that other machines can reach need a
+    /// login. Like every layer it covers the routes that `router` has when it is called.
+    ///
+    /// ```
+    /// # use axum::Router;
+    /// # fn dashboard() -> Router { Router::new() }
+    /// cicada_app::App::new().http_with(|router, _system, ctx| {
+    ///     if !ctx.listen.ip().is_loopback() {
+    ///         return router; // other machines could open it, and it has no login
+    ///     }
+    ///     router.merge(ctx.refuse_web_pages(dashboard()))
+    /// });
+    /// ```
+    pub fn refuse_web_pages(&self, router: Router) -> Router {
+        web_check::guard(router, self.allowed_hosts.clone())
+    }
+}
+
 /// A function of `App::on_start`.
 pub(crate) type OnStartFn = Box<dyn FnOnce(Arc<dyn ActorApi>) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
@@ -330,10 +359,12 @@ pub(crate) async fn serve(
     settings: Settings,
     config: ApiConfig,
     auth: Auth,
+    allowed_hosts: AllowedHosts,
     out: &mut (dyn Write + Send),
     stop: Stop,
 ) -> Result<(), AppError> {
     tokens::log_start(&auth, settings.listen);
+    let open = matches!(auth, Auth::Off);
     let tokens = match auth {
         Auth::Tokens(tokens) => Some(tokens),
         Auth::Host | Auth::Off => None,
@@ -353,10 +384,10 @@ pub(crate) async fn serve(
             return Err(AppError::Failed(anyhow!(e).context(format!("cannot listen on {}", settings.listen))));
         }
     };
-    let context = HttpContext { listen: address, token_check: tokens.is_some() };
+    let context = HttpContext { listen: address, token_check: tokens.is_some(), allowed_hosts };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
-    let routes = || routes(parts.http, &system, config, tokens, &context);
+    let routes = || routes(parts.http, &system, config, tokens, open, &context);
     let routes = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
         Ok(routes) => routes,
         Err(panic) => {
@@ -679,13 +710,14 @@ fn build(
 }
 
 /// The API of `config`, behind the token check when there are `tokens`, with the host's functions applied in order over
-/// it with `context`, behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it,
+/// it with `context`, all of it behind the check for web pages when the node is `open`, without auth, and behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it,
 /// and a route `/ready` of the host is never reached.
 fn routes(
     http: Vec<HttpFn>,
     system: &ActorSystem,
     config: ApiConfig,
     tokens: Option<Tokens>,
+    open: bool,
     context: &HttpContext,
 ) -> Router {
     let api = actor_api_with(system.clone(), config);
@@ -694,6 +726,7 @@ fn routes(
         None => api,
     };
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
+    let api = if open { context.refuse_web_pages(api) } else { api };
     actor_health(system.clone(), "/ready").fallback_service(api)
 }
 
