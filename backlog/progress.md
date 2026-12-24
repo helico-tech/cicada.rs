@@ -299,3 +299,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   node over HTTP; the referee passes it on W1 to W12.
 - 2026-12-24, A22. The agent sandbox's door prints the address it listens on, so it can run on port 0; its tests use
   that and no longer race for a free port, which had made a gate red.
+- 2026-12-24, gate with E2E on `48e0070a`: green, the first of this session: all full checks, and E2E 109 passed, 0
+  failed, in 17 minutes on a machine without builders. It covers everything landed up to A22. Tasks start again.
