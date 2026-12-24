@@ -9,9 +9,10 @@
 //!   [`PolicyError`]: a [`Refusal`] that names its rule (the list is on [`Refusal`]), or `Unavailable`.
 //! - [`Catalog`]: the ready-made policy from plain config ([`CatalogConfig`]): images, mounts, egress profiles
 //!   ([`EgressProfile`]), MCP servers with the tools a run may use ([`McpServerConfig`]), the app's own tools
-//!   ([`AppToolsConfig`]), limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`]) with its server
-//!   tools ([`ServerToolConfig`]), which reaches the run checked as [`ResolvedLlm`]. It refuses a run whose parts bring
-//!   private data, untrusted content and a way out together ([`Marks`], the trifecta rule).
+//!   ([`AppToolsConfig`]), limits per group of authors, the runs' door ([`DoorConfig`]), and the LLM of Claude Code
+//!   runs ([`LlmConfig`]) with its server tools ([`ServerToolConfig`]); the last two reach the run checked as
+//!   [`ResolvedLlm`]. It refuses a run whose parts bring private data, untrusted content and a way out together
+//!   ([`Marks`], the trifecta rule).
 //! - [`SecretStore`]: where the host keeps secrets by name, such as the LLM's real key; [`FolderSecrets`] reads
 //!   Docker's and Kubernetes' secret folders.
 //! - [`AgentRun`]: the run, a flow under the host's type name ([`Runs`]) whose input is a [`RunRequest`]: it checks
@@ -68,7 +69,8 @@ pub use door::{DoorContainer, DoorRequest};
 pub use egress::{EgressEntry, EgressProfile, Mark, Marks, ResolvedEgress};
 pub use end::{EndReason, MAX_END_BYTES, MAX_RESULT_BYTES, PatchState, RunChanges, RunEnd, RunOutcome, Usage};
 pub use llm::{
-    DoorLimits, KeyKind, LlmBudget, LlmConfig, LlmError, ModelPrices, PriceStep, ResolvedLlm, ServerToolConfig,
+    DoorConfig, DoorLimits, KeyKind, LlmBudget, LlmConfig, LlmError, ModelPrices, PriceStep, ResolvedLlm,
+    ServerToolConfig,
 };
 pub use mcp::{AppToolsConfig, McpServerConfig, McpToolConfig, ResolvedServer};
 pub use policy::{

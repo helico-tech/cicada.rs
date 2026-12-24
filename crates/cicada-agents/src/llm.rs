@@ -1,12 +1,13 @@
-//! The LLM of a Claude Code run (ADR 0097, part 7): the catalog's section, [`LlmConfig`], and what a run gets of it,
-//! [`ResolvedLlm`], checked by the rules of the run's door.
+//! The LLM of a Claude Code run and the door before it (ADR 0097, part 7): the catalog's sections, [`DoorConfig`] and
+//! [`LlmConfig`], and what a run gets of them, [`ResolvedLlm`], checked by the rules of the run's door.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use cicada_sandbox::door::{DoorFile, KeyKind as DoorKeyKind, PRICE_PLACES, Price, Step, decimal, upstream_base};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::catalog::ImageConfig;
 use crate::egress::Mark;
@@ -25,11 +26,62 @@ const MIN_DOOR_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 /// The token the door file of a check carries: the check needs one, and a run's door gets its own.
 const CHECK_TOKEN: &str = "check";
 
-/// The LLM section of a [`CatalogConfig`](crate::CatalogConfig): what a Claude Code run's door needs, the door's own
-/// image, the LLM's upstream, the secret that holds the real key, the network out, the models with their prices, the
-/// betas, the budget and the door's limits. The catalog checks it when it is made, by the door's own check of the
-/// `door.json` it gives, so a catalog that loads gives doors that start; it does not check that the egress network
-/// exists, as the node does not reach Docker then.
+/// The door section of a [`CatalogConfig`](crate::CatalogConfig): the image of the runs' doors, the network out they
+/// join, and their CPU and memory. Every `claudeCode` run has a door, and so has a `command` run with an egress
+/// profile. The catalog checks the section when it is made; it does not check that the egress network exists, as the
+/// node does not reach Docker then.
+///
+/// A catalog whose runs with a door are all `command` runs needs this section and no `llm`:
+///
+/// ```
+/// use cicada_agents::{Catalog, CatalogConfig};
+///
+/// let config: CatalogConfig = toml::from_str(r#"
+///     [images.scanner]
+///     reference = "registry.example.com/agents/scanner@sha256:4f2a9c1e"
+///     [egress.osv]
+///     hosts = [{ host = "api.osv.dev" }]
+///     [limits]
+///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+///
+///     [door]
+///     image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+///     egressNetwork = "agents-egress"
+///     limits = { cpuMillis = 250 }   # memoryBytes stays 512 MiB
+/// "#)?;
+/// let catalog = Catalog::new(config)?;
+/// let door = catalog.config().door.as_ref().unwrap();
+/// assert_eq!((door.limits.cpu_millis, door.limits.memory_bytes), (250, 512 * 1024 * 1024));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DoorConfig {
+    /// The door's image, which a spec cannot name: its `reference` not empty, its `runtime` checked as an agent
+    /// image's.
+    pub image: ImageConfig,
+    /// The operator's Docker network with a route out, which each door joins besides its run's network: a letter or
+    /// a digit, then `A-Za-z0-9_.-`.
+    pub egress_network: String,
+    /// The door's container's CPU and memory.
+    #[serde(default)]
+    pub limits: DoorLimits,
+}
+
+impl DoorConfig {
+    /// The section of the door `image`, out through `egress_network`, with the default limits.
+    pub fn new(image: ImageConfig, egress_network: impl Into<String>) -> Self {
+        DoorConfig { image, egress_network: egress_network.into(), limits: DoorLimits::default() }
+    }
+}
+
+/// The LLM section of a [`CatalogConfig`](crate::CatalogConfig): what the door of a Claude Code run needs besides the
+/// door section ([`DoorConfig`]): the LLM's upstream, the secret that holds the real key, the models with their prices,
+/// the betas and the budget. The catalog checks it when it is made, by the door's own check of the `door.json` it
+/// gives, so a catalog that loads gives doors that start. An LLM section needs a door section; a catalog that runs only
+/// `command` specs needs no LLM section.
 ///
 /// Amounts are JSON numbers in USD, read exactly to the micro-dollar (at most 6 decimal places, as the door reads
 /// them), and kept in Rust as whole micro-dollars. Give each model its prices, and a step (`above`, [`PriceStep`])
@@ -60,11 +112,12 @@ const CHECK_TOKEN: &str = "check";
 ///     default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
 ///     max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
 ///
-///     [llm]
+///     [door]
 ///     image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+///     egressNetwork = "agents-egress"
+///     [llm]
 ///     upstream = "https://api.anthropic.com"
 ///     keySecret = "anthropic-key"
-///     egressNetwork = "agents-egress"
 ///     defaultModel = "claude-opus-5-5"
 ///     betas = [
 ///         "claude-code-20250219", "interleaved-thinking-2025-05-14", "context-management-2025-06-27",
@@ -73,7 +126,6 @@ const CHECK_TOKEN: &str = "check";
 ///         "advanced-tool-use-2025-11-20", "fallback-credit-2026-06-01",
 ///     ]
 ///     budget = { default = 20 }
-///     doorLimits = { cpuMillis = 500, memoryBytes = 536870912 }
 ///     [llm.models.claude-opus-5-5]
 ///     input = 4
 ///     output = 20
@@ -104,10 +156,8 @@ const CHECK_TOKEN: &str = "check";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
+#[expect(clippy::manual_non_exhaustive, reason = "`moved` reads old keys; it is no marker")]
 pub struct LlmConfig {
-    /// The door's image, which a spec cannot name: its `reference` not empty, its `runtime` checked as an agent
-    /// image's.
-    pub image: ImageConfig,
     /// The LLM's base URL: `https`, or `http` only to a loopback address, with no user, query or fragment
     /// ([`upstream_base`](cicada_sandbox::door::upstream_base)).
     pub upstream: String,
@@ -118,9 +168,6 @@ pub struct LlmConfig {
     /// the door sends as `Authorization: Bearer`; opt-in, for a developer's own runs on their own machine.
     #[serde(default, skip_serializing_if = "KeyKind::is_api_key")]
     pub key_kind: KeyKind,
-    /// The operator's Docker network with a route out, which each door joins besides its run's network: a letter or
-    /// a digit, then `A-Za-z0-9_.-`.
-    pub egress_network: String,
     /// The price of each model a run may use, by its full model ID; the door lets through only these.
     #[serde(default)]
     pub models: BTreeMap<String, ModelPrices>,
@@ -131,9 +178,6 @@ pub struct LlmConfig {
     pub betas: Vec<String>,
     /// What a run may spend.
     pub budget: LlmBudget,
-    /// The door's container's CPU and memory.
-    #[serde(default)]
-    pub door_limits: DoorLimits,
     /// The API's server tools a `claudeCode` spec may ask for by name
     /// ([`server_tools`](crate::HarnessSpec::ClaudeCode::server_tools)), each keyed by the type prefix the door lets
     /// through, such as `web_search` for Claude Code's WebSearch (`web_search_20250305`): lowercase letters, digits and
@@ -142,32 +186,45 @@ pub struct LlmConfig {
     /// profile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub server_tools: BTreeMap<String, ServerToolConfig>,
+    /// The keys that were here before 0.41.0: any of them fails the parse, saying where it went.
+    #[serde(
+        default,
+        skip_serializing,
+        rename = "image",
+        alias = "egressNetwork",
+        alias = "doorLimits",
+        deserialize_with = "moved_to_door"
+    )]
+    moved: (),
+}
+
+/// Refuses a key of the LLM section that moved to the door section.
+fn moved_to_door<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(D::Error::custom(
+        "`image`, `egressNetwork` and `doorLimits` moved from `llm` to the catalog's `door` section, where \
+         `doorLimits` is `limits`",
+    ))
 }
 
 impl LlmConfig {
-    /// The section of the door `image` before `upstream`, with the key in the secret `key_secret`, out through
-    /// `egress_network`, running `default_model` within `budget`; add `default_model`'s price to
-    /// [`models`](Self::models), and the betas.
+    /// The section of the LLM at `upstream`, with the key in the secret `key_secret`, running `default_model` within
+    /// `budget`; add `default_model`'s price to [`models`](Self::models), and the betas.
     pub fn new(
-        image: ImageConfig,
         upstream: impl Into<String>,
         key_secret: impl Into<String>,
-        egress_network: impl Into<String>,
         default_model: impl Into<String>,
         budget: LlmBudget,
     ) -> Self {
         LlmConfig {
-            image,
             upstream: upstream.into(),
             key_secret: key_secret.into(),
             key_kind: KeyKind::ApiKey,
-            egress_network: egress_network.into(),
             models: BTreeMap::new(),
             default_model: default_model.into(),
             betas: Vec::new(),
             budget,
-            door_limits: DoorLimits::default(),
             server_tools: BTreeMap::new(),
+            moved: (),
         }
     }
 }
@@ -457,21 +514,22 @@ impl Default for DoorLimits {
     }
 }
 
-/// What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret and its
-/// kind, the egress network, the prices of every model of the section (the door lets through only priced models, and a
-/// subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model
-/// the agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in
-/// the run's journal, so a run keeps the section it started with.
+/// What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret
+/// and its kind, the egress network, the prices of every model of the section (the door lets through only priced models,
+/// and a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
+/// model the agent runs, and the server tools the door lets through. Carried in
+/// [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.
 ///
-/// Built checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a
-/// host's policy may read one from elsewhere.
+/// Built checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which
+/// leaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's
+/// policy may read one from elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ResolvedLlm {
     /// The door's image.
     pub image: ResolvedImage,
-    /// The LLM's base URL.
+    /// The LLM's base URL; empty with the door's settings alone ([`ResolvedLlm::door_only`]).
     pub upstream: String,
     /// The name of the secret that holds the real key.
     pub key_secret: String,
@@ -500,31 +558,53 @@ pub struct ResolvedLlm {
 }
 
 impl ResolvedLlm {
-    /// What a run of `model` gets of `config`: its image, its budget and every model's prices, checked as
-    /// [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or the section's
+    /// What a run of `model` gets of `door` and `config`: the door's settings, its budget and every model's prices,
+    /// checked as [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or the section's
     /// `default` without one; a `budget` of 0, over the section's `max`, or over its `default` when it has no `max`, is
     /// refused, as the catalog refuses it (`llm.budget`). A host's own [`RunPolicy`](crate::RunPolicy) builds one with
     /// it for a `claudeCode` spec, as the catalog does, from the spec's
     /// [`budget`](crate::HarnessSpec::ClaudeCode::budget).
-    pub fn new(config: &LlmConfig, model: &str, budget: Option<u64>) -> Result<ResolvedLlm, LlmError> {
+    pub fn new(
+        door: &DoorConfig,
+        config: &LlmConfig,
+        model: &str,
+        budget: Option<u64>,
+    ) -> Result<ResolvedLlm, LlmError> {
         let budget = config.budget.of(budget).map_err(LlmError::new)?;
-        let mut image = ResolvedImage::new(&config.image.reference, config.image.pull);
-        image.runtime.clone_from(&config.image.runtime);
         let llm = ResolvedLlm {
-            image,
             upstream: config.upstream.clone(),
             key_secret: config.key_secret.clone(),
             key_kind: config.key_kind,
-            egress_network: config.egress_network.clone(),
             models: config.models.clone(),
             betas: config.betas.clone(),
             budget,
-            door_limits: config.door_limits,
             model: model.to_owned(),
-            server_tools: Vec::new(),
+            ..ResolvedLlm::door_only(door)?
         };
         llm.check()?;
         Ok(llm)
+    }
+
+    /// The settings of `door` alone, checked, for a `command` run with an egress profile under a policy without an LLM:
+    /// the fields of the LLM are empty, and [`check`](Self::check), a Claude Code run's rule, refuses it.
+    pub fn door_only(door: &DoorConfig) -> Result<ResolvedLlm, LlmError> {
+        let mut image = ResolvedImage::new(&door.image.reference, door.image.pull);
+        image.runtime.clone_from(&door.image.runtime);
+        let settings = ResolvedLlm {
+            image,
+            upstream: String::new(),
+            key_secret: String::new(),
+            key_kind: KeyKind::default(),
+            egress_network: door.egress_network.clone(),
+            models: BTreeMap::new(),
+            betas: Vec::new(),
+            budget: 0,
+            door_limits: door.limits,
+            model: String::new(),
+            server_tools: Vec::new(),
+        };
+        settings.check_door()?;
+        Ok(settings)
     }
 
     /// The same with the server tools `names` of `config`, as a spec's
@@ -560,26 +640,9 @@ impl ResolvedLlm {
     /// `contextTokens` above 0 and a step that the door takes, no empty beta) and of its upstream's URL; and `model`
     /// one of the priced models.
     pub fn check(&self) -> Result<(), LlmError> {
-        if self.image.reference.is_empty() {
-            return Err(LlmError::new("image: the door's image has an empty reference"));
-        }
-        if let Some(runtime) = &self.image.runtime {
-            cicada_containers::check_runtime_name(runtime)
-                .map_err(|error| LlmError::new(format!("image: {}", error.message)))?;
-        }
+        self.check_door()?;
         check_secret_name(&self.key_secret)
             .map_err(|why| LlmError::new(format!("keySecret {}: {why}", quoted(&self.key_secret))))?;
-        check_network_name(&self.egress_network).map_err(|why| LlmError::new(format!("egressNetwork {why}")))?;
-        let limits = &self.door_limits;
-        if limits.cpu_millis < MIN_DOOR_CPU_MILLIS {
-            let why = format!("doorLimits: cpuMillis {} under the least, {MIN_DOOR_CPU_MILLIS}", limits.cpu_millis);
-            return Err(LlmError::new(why));
-        }
-        if limits.memory_bytes < MIN_DOOR_MEMORY_BYTES {
-            let why =
-                format!("doorLimits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}", limits.memory_bytes);
-            return Err(LlmError::new(why));
-        }
         for name in &self.server_tools {
             check_server_tool_name(name).map_err(|why| LlmError::new(format!("serverTools: {why}")))?;
         }
@@ -589,6 +652,38 @@ impl ResolvedLlm {
         upstream_base(&self.upstream).map_err(|why| LlmError::new(format!("the door would refuse it: {why}")))?;
         if !self.models.contains_key(&self.model) {
             return Err(LlmError::new(format!("model {}: not one of the priced models", quoted(&self.model))));
+        }
+        Ok(())
+    }
+
+    /// [`check`](Self::check) as a `command` run's door needs it: all of it, or the door's settings alone when it names
+    /// no LLM ([`ResolvedLlm::door_only`]).
+    pub(crate) fn check_for_command(&self) -> Result<(), LlmError> {
+        if self.upstream.is_empty() { self.check_door() } else { self.check() }
+    }
+
+    /// Checks the door's own settings: the image, the egress network and the limits.
+    fn check_door(&self) -> Result<(), LlmError> {
+        if self.image.reference.is_empty() {
+            return Err(LlmError::new("image: the door's image has an empty reference"));
+        }
+        if let Some(runtime) = &self.image.runtime {
+            cicada_containers::check_runtime_name(runtime)
+                .map_err(|error| LlmError::new(format!("image: {}", error.message)))?;
+        }
+        check_network_name(&self.egress_network).map_err(|why| LlmError::new(format!("egressNetwork {why}")))?;
+        let limits = &self.door_limits;
+        if limits.cpu_millis < MIN_DOOR_CPU_MILLIS {
+            let why =
+                format!("the door's limits: cpuMillis {} under the least, {MIN_DOOR_CPU_MILLIS}", limits.cpu_millis);
+            return Err(LlmError::new(why));
+        }
+        if limits.memory_bytes < MIN_DOOR_MEMORY_BYTES {
+            let why = format!(
+                "the door's limits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}",
+                limits.memory_bytes
+            );
+            return Err(LlmError::new(why));
         }
         Ok(())
     }

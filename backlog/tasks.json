@@ -55,7 +55,7 @@
     {"id": "T07", "status": "todo", "phase": 6, "touches": ["ts", "e2e"], "after": ["T06", "C02", "S01"], "title": "Containers, pools and the other language from a TypeScript flow", "brief": "T07-flows-across-languages-and-containers.md"},
     {"id": "L01", "status": "todo", "phase": 7, "touches": ["cicada", "cicada-axum"], "after": [], "title": "A node whose type was replaced checks inputs like a node without the type", "brief": "L01-validation-after-type-replacement.md", "design": true},
     {"id": "L02", "status": "todo", "phase": 7, "touches": ["cicada"], "after": [], "title": "A projection result belongs to one life of its actor", "brief": "L02-projection-life-identity.md", "design": true},
-    {"id": "L03", "status": "doing", "phase": 7, "touches": ["cicada-agents", "e2e"], "after": [], "title": "The agent catalog gets a `door` section", "brief": "L03-catalog-door-section.md"},
+    {"id": "L03", "status": "done", "phase": 7, "touches": ["cicada-agents", "e2e"], "after": [], "title": "The agent catalog gets a `door` section", "brief": "L03-catalog-door-section.md"},
     {"id": "K05", "status": "todo", "phase": 5, "touches": ["*"], "after": ["K01", "K02", "K03", "K04", "S01", "F09"], "title": "One dependency line", "brief": "K05-one-dependency-line.md", "design": true},
     {"id": "X01", "status": "todo", "phase": 2, "touches": ["examples"], "after": ["D02", "F01", "C02", "K05"], "title": "A quickstart and a tutorial in Rust", "brief": "X01-quickstart-and-tutorial.md"},
     {"id": "T10", "status": "todo", "phase": 6, "touches": ["ts", "e2e", "examples"], "after": ["T07", "T08", "T09"], "title": "The TypeScript quickstart and the finished guide", "brief": "T10-typescript-quickstart-and-guide.md"}

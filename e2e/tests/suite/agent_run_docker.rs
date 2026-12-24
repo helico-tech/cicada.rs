@@ -98,7 +98,7 @@ impl Node {
         Node::with_catalog(mounts, None).await
     }
 
-    /// A node whose catalog has `mounts` and the LLM section `llm`, with the image `fake-claude` and a secret folder
+    /// A node whose catalog has `mounts`, the door section and the LLM section `llm`, with the image `fake-claude` and a secret folder
     /// that holds the door's key.
     async fn with_catalog(mounts: Value, llm: Option<Value>) -> Node {
         Node::with_config(mounts, llm, json!({})).await
@@ -116,6 +116,7 @@ impl Node {
         images.insert("fake-claude".into(), json!({"reference": FAKE_CLAUDE_IMAGE, "pull": "never"}));
         let limits = json!({"time": "PT2M", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 10u64 << 20});
         let mut config = json!({"images": images, "mounts": mounts, "limits": {"default": limits, "max": limits}});
+        config["door"] = door_section();
         config.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         if let Some(llm) = llm {
             config["llm"] = llm;
@@ -507,20 +508,22 @@ fn create_egress_network() {
     assert!(created.ok(), "{}", created.text);
 }
 
-/// The catalog's LLM section of the door test: the suite's door image, two models at Anthropic's prices of
-/// 2026-12-13, Claude Haiku 5.5 with its step past 100,000 tokens of prompt, and the key in `anthropic-key`.
+/// The catalog's door section: the suite's door image and egress network.
+fn door_section() -> Value {
+    let door = AGENT_IMAGES.iter().find(|(target, _)| *target == "door").unwrap().1;
+    json!({"image": {"reference": door, "pull": "never"}, "egressNetwork": EGRESS})
+}
+
+/// The catalog's LLM section of the door test: two models at Anthropic's prices of 2026-12-13, Claude Haiku 5.5 with its step past 100,000 tokens of prompt, and the key in `anthropic-key`.
 fn llm_section() -> Value {
     let opus = json!({"input": 4, "output": 20, "cacheWrite5m": 5, "cacheWrite1h": 8, "cacheRead": 0.2,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000});
     let haiku = json!({"input": 0.1, "output": 0.5, "cacheWrite5m": 0.125, "cacheWrite1h": 0.2, "cacheRead": 0.01,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000, "above": {"tokens": 100_000, "input": 0.5,
         "output": 2.5, "cacheWrite5m": 0.625, "cacheWrite1h": 1, "cacheRead": 0.05}});
-    let door = AGENT_IMAGES.iter().find(|(target, _)| *target == "door").unwrap().1;
     json!({
-        "image": {"reference": door, "pull": "never"},
         "upstream": "https://api.anthropic.com",
         "keySecret": "anthropic-key",
-        "egressNetwork": EGRESS,
         "models": {"claude-opus-5-5": opus, "claude-haiku-5-5": haiku},
         "defaultModel": "claude-opus-5-5",
         "budget": {"default": 1}
@@ -702,14 +705,15 @@ fn assert_proxies_at_the_door(env: &str, token: &str) {
 }
 
 /// Scenario: A command run with a profile, on Docker (sandbox-door-command). A `command` run of `sh` in the fake's
-/// image, with the profile listing [`PRIVATE_OK`] alone, gets a door without the LLM: the runner gives the program the
+/// image, under a catalog with a door section and no LLM section, with the profile listing [`PRIVATE_OK`] alone, gets a
+/// door without the LLM: the runner gives the program the
 /// proxy variables at the door with the run token and none of the LLM's, and `curl` through them reaches the egress
 /// test's server under that name while [`UNLISTED`] is refused. The end counts one tunnel, the refused name, and an
 /// `llm` without requests, and names the door's outputs; the program's environment holds no part of the test's key.
 async fn a_command_runs_egress_goes_through_its_door() {
     start_egress_target();
     let profile = json!({"e2e": {"marks": ["exit"], "hosts": [{"host": PRIVATE_OK, "port": 8080, "private": true}]}});
-    let node = Node::with_config(json!({}), Some(llm_section()), json!({"egress": profile})).await;
+    let node = Node::with_config(json!({}), None, json!({"egress": profile})).await;
     let urls = [PRIVATE_OK, UNLISTED].map(|name| format!("http://{name}:8080/"));
     let script = format!(
         "env > /out/env.txt; for url in {}; do printf '%s %s\\n' \"$url\" \"$(curl -s -p -o /dev/null --max-time 20 \

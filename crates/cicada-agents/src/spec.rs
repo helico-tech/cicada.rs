@@ -73,7 +73,7 @@ pub struct RunSpec {
     pub checkout: Option<Checkout>,
     /// The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog
     /// lists, through the run's door. None for no host. A `command` run with one gets a door without the LLM, which
-    /// needs the policy's LLM section for its settings.
+    /// needs the catalog's door section for its settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<String>,
     /// The tools of the catalog's MCP servers the run may use, each `<server>/<tool>`, such as `github/create_issue`;

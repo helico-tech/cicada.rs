@@ -44,8 +44,15 @@ moves: a correction is a new version.
   `Box::pin`; code that made a `Transcript` of its own, as in a test, takes any `Stream` of the same items instead.
 - **BREAKING** `cicada-agents` — A run's door gets 512 MiB of memory by default instead of 256 MiB. The contracts name
   the default, so `AGENTS_VERSION` is 7 and the versions of your agent run, container and door types rise by one: record
-  their contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`. A catalog that sets `doorLimits.memoryBytes`
+  their contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`. A catalog that sets the door's `memoryBytes`
   keeps its value; raise it to 536870912, or leave it out.
+- **BREAKING** `cicada-agents` — The catalog has a section `door` with the door's `image`, `egressNetwork` and
+  `limits`. In your catalog, move `llm.image` and `llm.egressNetwork` there, and `llm.doorLimits` to `door.limits`; a
+  catalog with one of them under `llm` does not load, and the error says where they went. A host that runs only
+  `command` specs needs `door` and no `llm`, so a `claudeCode` spec is refused there with `llm.missing`. In Rust,
+  `CatalogConfig::door` is a `DoorConfig`, `LlmConfig::new` takes no image and network, and `ResolvedLlm::new` takes
+  the `DoorConfig` first; `ResolvedLlm::door_only` is new. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - `cicada-sandbox` — The door counts a message request from its start, at an estimate of its input (one token per 4
   bytes of its body, without inline base64 data), until its answer reports its own. So `usage.json` holds the requests
   under way, and a budget that several requests at once would pass refuses the next one sooner. Rebuild your door image.

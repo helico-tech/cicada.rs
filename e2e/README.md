@@ -73,7 +73,8 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   with `curl -p` through the proxy the runner gives it, the first passes, the second is refused `egressPrivate`, the
   third `egressHost`, and the run's end counts one tunnel and the two refused names. The server,
   `cicada-rs-e2e-egress-target`, carries the suite's label; and a `command` run of `sh` in the fake's image whose
-  profile lists `private-ok.e2e.test` alone, which gets a door without the LLM: its `secret` step saves the run token
+  profile lists `private-ok.e2e.test` alone, under a catalog with a door section and no LLM section, which gets a door
+  without the LLM: its `secret` step saves the run token
   only, its program has the proxy variables at the door with that token and no LLM variable, its `curl -p` reaches the
   listed name and is refused `unlisted.e2e.test`, and the end counts one tunnel, the refused name and an `llm` without
   requests or cost, and names the door's outputs, while no part of the test's key is in the program's environment; and

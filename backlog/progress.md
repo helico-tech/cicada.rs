@@ -238,3 +238,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   the first time on this machine. E2E: 106 passed, 3 failed (a node killed, a store outage, a cluster restart): the E2E
   run of L03's builder ended in the middle and removed the shared stack `cicada-rs-e2e` (A20). Nothing in the batch is
   broken, so landing goes on. Until A20 lands, builders and reviewers run no E2E while the gate runs.
+- 2026-12-24, L03. The agent catalog has a `door` section of its own, so a host without an LLM can give its command
+  runs egress; the old keys under `llm` fail with the place they moved to.

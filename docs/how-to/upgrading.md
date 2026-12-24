@@ -298,7 +298,35 @@ unavailable. The time grows with the number of rows in `outcomes`, so:
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
 
-**Rebuild the door's image from v0.41.0** and point the catalog's `llm.image` at it with the new nodes. The node gives
+**The door's settings move to a catalog section of their own, `door`.** This breaks every agent catalog with an `llm`
+section. Move three keys, in the change that brings the new nodes; a node of 0.41.0 that finds one of them under `llm`
+does not load the catalog, and its error says where they went:
+
+| Before | Now |
+| --- | --- |
+| `llm.image` | `door.image` |
+| `llm.egressNetwork` | `door.egressNetwork` |
+| `llm.doorLimits` | `door.limits` |
+
+```toml
+[door]
+image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+egressNetwork = "agents-egress"
+limits = { cpuMillis = 500, memoryBytes = 536870912 }   # optional
+
+[llm]   # upstream, keySecret, models, budget and the rest stay
+```
+
+- A host that runs only `command` specs deletes its `llm` section and keeps [`door`](../guide/agents.md#the-door-section).
+  A `claudeCode` spec is then refused with `llm.missing`.
+- In Rust, build a `DoorConfig::new(image, egress_network)` and set `CatalogConfig::door`. `LlmConfig::new` no longer
+  takes the image and the egress network.
+- A host's own `RunPolicy` passes the door's settings first: `ResolvedLlm::new(&door, &llm, model, budget)`. For a
+  `command` spec without an LLM it uses `ResolvedLlm::door_only(&door)`.
+
+What a run saves does not change, so runs under way go on.
+
+**Rebuild the door's image from v0.41.0** and point the catalog's `door.image` at it with the new nodes. The node gives
 the door its memory, 512 MiB by default now. The image holds the rest: the door takes a place before it reads a body,
 and counts a request from its start ([the budget](../guide/agents.md#the-budget)). `door.json` and `usage.json` keep
 their format, so an older image still runs, without these two.
@@ -307,12 +335,12 @@ their format, so an older image still runs, without these two.
 memory of a run's door goes from 256 to 512 MiB and the contracts name that default. The run, container and door types'
 versions rise, and the nodes of 0.41.0 take them over once one has registered; the older nodes stop claiming them.
 Record the contract snapshots of your agent types again with `CICADA_UPDATE_CONTRACTS=true`, once for all three. A
-catalog that sets `doorLimits.memoryBytes` keeps its value: raise it to 536870912 or more, or leave it out.
+catalog that sets the door's `memoryBytes` keeps its value: raise it to 536870912 or more, or leave it out.
 
 **Going back needs a backup.** Once a node of 0.41.0 has registered the types, a node of 0.40 that still runs finishes
 the turn it is in and claims no more turns of them, so a run under way waits for a node of 0.41.0. A node of 0.40 that
-starts again is refused, for the lower versions and for migration 15. When you restore a backup to run 0.40, point
-`llm.image` back at the door's image of that release too.
+starts again is refused, for the lower versions and for migration 15. When you restore a backup to run 0.40, restore
+the catalog of that release too, with its door image under `llm`.
 
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
 request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,

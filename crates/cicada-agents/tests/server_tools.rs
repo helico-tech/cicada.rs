@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use cicada_agents::{
-    Author, Catalog, CatalogConfig, HarnessSpec, LlmConfig, Mark, Resolved, RunSpec, ServerToolConfig,
+    Author, Catalog, CatalogConfig, DoorConfig, HarnessSpec, LlmConfig, Mark, Resolved, RunSpec, ServerToolConfig,
 };
 use serde_json::{Value, json};
 
@@ -17,11 +17,13 @@ fn sample() -> Value {
             "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
             "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}
         },
-        "llm": {
+        "door": {
             "image": {"reference": "registry.example.com/agents/door@sha256:9b1d"},
+            "egressNetwork": "agents-egress"
+        },
+        "llm": {
             "upstream": "https://api.anthropic.com",
             "keySecret": "anthropic-key",
-            "egressNetwork": "agents-egress",
             "defaultModel": "claude-opus-5-5",
             "budget": {"default": 20},
             "models": {"claude-opus-5-5": {
@@ -77,11 +79,12 @@ fn the_server_tools_and_their_default_marks_read_from_toml() {
         [limits]
         default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
         max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
-        [llm]
+        [door]
         image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+        egressNetwork = "agents-egress"
+        [llm]
         upstream = "https://api.anthropic.com"
         keySecret = "anthropic-key"
-        egressNetwork = "agents-egress"
         defaultModel = "claude-opus-5-5"
         budget = { default = 20 }
         [llm.models.claude-opus-5-5]
@@ -239,8 +242,9 @@ fn trifecta_is_the_last_rule() {
 /// does not hold and uses a repeat once.
 #[test]
 fn resolved_llm_server_tools_refuses_an_unknown_name() {
+    let door: DoorConfig = serde_json::from_value(sample()["door"].clone()).unwrap();
     let config: LlmConfig = serde_json::from_value(sample()["llm"].clone()).unwrap();
-    let llm = cicada_agents::ResolvedLlm::new(&config, "claude-opus-5-5", None).unwrap();
+    let llm = cicada_agents::ResolvedLlm::new(&door, &config, "claude-opus-5-5", None).unwrap();
     assert!(llm.server_tools.is_empty(), "new sets none");
     let error = llm.clone().server_tools(&config, ["web_search", "web_fetch"]).unwrap_err();
     assert_eq!(error.message, r#"server tool "web_fetch": not one of the section's"#);

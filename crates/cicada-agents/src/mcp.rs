@@ -117,7 +117,7 @@ impl McpToolConfig {
 pub struct AppToolsConfig {
     /// The URL of the node the route is merged into, kept as written: `http` or `https` to any host, as it is the app's
     /// own node on the host's own network, with no user, query or fragment. A trailing `/` is dropped before the run's
-    /// path is joined to it. The doors reach it from the LLM section's egress network.
+    /// path is joined to it. The doors reach it from the door section's egress network.
     pub url: String,
     /// The name of the secret in the host's [`SecretStore`](crate::SecretStore) whose value the door sends as
     /// `Authorization: Bearer`: the secret the host gives [`tools_router`](crate::AgentRuns::tools_router) too. One or

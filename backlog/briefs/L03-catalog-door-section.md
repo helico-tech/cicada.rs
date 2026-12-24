@@ -29,12 +29,12 @@ model with prices and a budget, though no run uses an LLM.
 
 ## Done when
 
-- [ ] A test: a catalog with `door` and without `llm` runs a `command` spec with a profile, and refuses a
+- [x] A test: a catalog with `door` and without `llm` runs a `command` spec with a profile, and refuses a
       `claudeCode` spec with `llm.missing`.
-- [ ] A test: a catalog with the three keys still under `llm` is refused at load with a message that says where
+- [x] A test: a catalog with the three keys still under `llm` is refused at load with a message that says where
       they moved.
-- [ ] The catalog of the E2E node (`AgentRunDockerTest`) is updated and that class passes.
-- [ ] `docs/guide/agents.md` and `docs/how-to/upgrading.md` describe the section and the move.
+- [x] The catalog of the E2E node (`AgentRunDockerTest`) is updated and that class passes.
+- [x] `docs/guide/agents.md` and `docs/how-to/upgrading.md` describe the section and the move.
 
 ## Check
 

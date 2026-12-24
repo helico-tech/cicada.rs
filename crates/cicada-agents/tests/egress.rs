@@ -21,11 +21,13 @@ fn sample() -> Value {
             "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
             "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}
         },
-        "llm": {
+        "door": {
             "image": {"reference": "registry.example.com/agents/door@sha256:9b1d"},
+            "egressNetwork": "agents-egress"
+        },
+        "llm": {
             "upstream": "https://api.anthropic.com",
             "keySecret": "anthropic-key",
-            "egressNetwork": "agents-egress",
             "defaultModel": "claude-opus-5-5",
             "budget": {"default": 20},
             "models": {"claude-opus-5-5": {

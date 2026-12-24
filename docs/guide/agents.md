@@ -21,7 +21,8 @@ door; the agent gets only a run token that opens this run's door. Cicada's tests
 its refusals with a fake `claude` and a fake upstream; no run against the real API is part of them. A recording on
 2026-12-13 sent four real runs of the pinned Claude Code through the door to the API: each ended as expected, and the
 door's count equalled Claude Code's own cost and the published prices to the nano-dollar. A Claude Code run needs the
-catalog's [LLM section](#the-llm-section), or it is refused (`llm.missing`).
+catalog's [door section](#the-door-section) and its [LLM section](#the-llm-section); without the last it is refused
+(`llm.missing`).
 
 Add `cicada-agents` from the same tag as the other crates ([install](../how-to/install.md#choose-the-crates)), with
 `cicada-actors` to start runs and `cicada-containers` for the container runtime and the output store:
@@ -162,15 +163,46 @@ before the policy, and `llm.missing`, `llm.invalid`, `egress.invalid`, `egress.d
   for its own clones of it, and trusts no other repository. The agent's program gets no such trust: to
   use git on the mount itself, it adds the mount to `safe.directory` in its global git config.
 
-### The LLM section
+### The door section
 
-A Claude Code run needs the catalog's `llm` section, what its [door](#the-runs-door) needs, and so does a `command` run
-with an egress profile, whose door takes its `image`, `egressNetwork` and `doorLimits` from it.
-A `claudeCode` spec without one is refused with `llm.missing`, a `command` spec with a profile with `egress.door`. Its
-fields:
+Every Claude Code run has a [door](#the-runs-door), and so has a `command` run with an
+[egress profile](#egress-profiles-and-marks). The catalog's `door` section says how to run it. Without the section, a
+`command` spec with a profile is refused with `egress.door`. Its fields:
 
 - `image`: the door's own image, as an agent image's entry (a `reference`, `pull`, an optional `runtime`); a spec cannot
   name it. Build it from the `door` target ([build an agent image](#build-an-agent-image)).
+- `egressNetwork`: an existing Docker network of the operator's with a route out, which each door joins; a letter or
+  digit, then `A-Za-z0-9_.-`.
+- `limits`: the door's `cpuMillis` (500 by default, at least 100) and `memoryBytes` (512 MiB by default, at least
+  64 MiB). The door holds up to 8 request bodies of up to 32 MiB at once, 256 MiB in all, so with less memory than the
+  default a Claude Code run with large requests can lose its door.
+
+`Catalog::new` checks the section, but not that the egress network exists, as the node does not reach Docker then.
+
+A host that runs only `command` specs needs this section and no `llm`: no upstream, no key and no prices. This catalog
+lets a scanner reach one host:
+
+```toml
+[images.scanner]
+reference = "registry.example.com/agents/scanner@sha256:4f2a9c1e"
+
+[egress.osv]
+hosts = [{ host = "api.osv.dev" }]
+
+[door]
+image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+egressNetwork = "agents-egress"
+
+[limits]
+default = { time = "PT30M", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 104857600 }
+max = { time = "PT2H", cpuMillis = 4000, memoryBytes = 8589934592, outputBytes = 1073741824 }
+```
+
+### The LLM section
+
+A Claude Code run also needs the catalog's `llm` section. Without it, a `claudeCode` spec is refused with
+`llm.missing`. A catalog with `llm` and without `door` does not load. Its fields:
+
 - `upstream`: the LLM's base URL, `https`, or `http` only to a loopback address; no user, query or fragment.
 - `keySecret`: the name of the secret that holds the real key, or a subscription's token (`keyKind`), in the host's
   [secret store](#the-secret-store): one or more of `A-Za-z0-9._-`, not `.` or `..`.
@@ -178,8 +210,6 @@ fields:
   sends as `x-api-key`. Or `oauthToken`: a Claude subscription's OAuth token, such as `claude setup-token` gives, which
   the door sends as `Authorization: Bearer` with the beta `oauth-2025-04-20`
   ([ADR 0107](../adr/0107-a-subscription-token-at-the-door.md)). Another value fails the catalog, naming both.
-- `egressNetwork`: an existing Docker network of the operator's with a route out, which each door joins; a letter or
-  digit, then `A-Za-z0-9_.-`.
 - `models`: the price of each model a run may use, by its full model ID: `input`, `output`, `cacheWrite5m`,
   `cacheWrite1h` and `cacheRead` in USD per million tokens, `serverToolRequest` in USD per request, `contextTokens`
   and an optional `above`: a prompt size `tokens` and the five token prices past it (`input`, `output`,
@@ -189,33 +219,33 @@ fields:
 - `betas`: the `anthropic-beta` values the door lets through.
 - `budget`: `default`, what a run gets when its spec asks none, above 0, and an optional `max`, the most a spec may
   ask; without `max` a spec may ask at most `default`.
-- `doorLimits`: the door's `cpuMillis` (500 by default, at least 100) and `memoryBytes` (512 MiB by default, at least
-  64 MiB). The door holds up to 8 request bodies of up to 32 MiB at once, 256 MiB in all, so with less memory than the
-  default a run with large requests can lose its door.
 - `serverTools`: the API's [server tools](#server-tools) a spec may ask for.
 
 Amounts are USD numbers of at most 6 decimal places; more fail the catalog. In Rust they are whole micro-dollars
 (`ModelPrices.input` is 4,000,000 for $4), and a step is a `PriceStep`, set by `ModelPrices::above`. `Catalog::new`
-checks the section as the door checks its `door.json`, so a catalog that loads gives doors that start; it does not
-check that the egress network exists, as the node does not reach Docker then. A `max` under `default` fails the
-catalog (`llm.budget`).
+checks the section as the door checks its `door.json`, so a catalog that loads gives doors that start. A `max` under
+`default` fails the catalog (`llm.budget`).
 
 A `claudeCode` spec gets `Resolved.llm`, a `ResolvedLlm` with every model's prices (a subagent may ask for another
 model than the main one) and `model`, the spec's or the `defaultModel`; its run file names that model. The catalog
 refuses a model it does not price with `llm.model`, and a spec's budget of 0, over `max`, or over `default` without
-`max`, with `llm.budget`. A `command` spec with an egress profile gets the section as a `claudeCode` spec that names no
-model or budget; one without a profile gets none. A host's own policy builds the section with
-`ResolvedLlm::new(&llm_config, model, budget)`, which applies the same rules; the run checks it again in its saved
-`check` step (`llm.invalid`), for a `command` spec with a profile too, and drops the section of a `command` spec without
-one. A host without an API key, whose runs with a door are all `command` runs, still writes an LLM section, and may
-leave its key secret unfilled: a `command` run's door reads no key. A catalog like the rustdoc example of `LlmConfig`:
+`max`, with `llm.budget`. A `command` spec with an egress profile gets a `Resolved.llm` too, for its door's settings;
+its door has no LLM and reads no key. One without a profile gets none.
+
+A host's own policy builds it with `ResolvedLlm::new(&door_config, &llm_config, model, budget)`, which applies the same
+rules, or with `ResolvedLlm::door_only(&door_config)` for a `command` spec when it has no LLM. The run checks it again
+in its saved `check` step (`llm.invalid`), and drops that of a `command` spec without a profile.
+
+The two sections, from the rustdoc example of `LlmConfig`:
 
 ```toml
-[llm]
+[door]
 image = { reference = "registry.example.com/agents/door@sha256:9b1d0c3a" }
+egressNetwork = "agents-egress"
+
+[llm]
 upstream = "https://api.anthropic.com"
 keySecret = "anthropic-key"
-egressNetwork = "agents-egress"
 defaultModel = "claude-opus-5-5"
 betas = [
     "claude-code-20250219", "interleaved-thinking-2025-05-14", "context-management-2025-06-27",
@@ -224,7 +254,6 @@ betas = [
     "advanced-tool-use-2025-11-20", "fallback-credit-2026-06-01",
 ]
 budget = { default = 20 }
-doorLimits = { cpuMillis = 500, memoryBytes = 536870912 }
 [llm.models.claude-opus-5-5]
 input = 4
 output = 20
@@ -273,7 +302,7 @@ the API.
 [llm]
 keySecret = "claude-subscription"   # holds the token that `claude setup-token` printed
 keyKind = "oauthToken"
-# … image, upstream, egressNetwork, models and the rest as above
+# … upstream, models and the rest as above
 ```
 
 ### The secret store
@@ -301,8 +330,8 @@ used too and which a `*.` entry may not set. Any author may name any profile; a 
   token; the run refuses such a profile with `egress.invalid` for a `command` spec too, though its door has no
   upstream. A profile without hosts fails too, with the entry `egress.<name>`.
 - A `command` run with a profile gets a door without the LLM: it serves only the proxy, reads no key and has no
-  budget. It needs the policy's LLM section for the door's image, network and limits: without one the run refuses it
-  with `egress.door`. Use it for a setup step that needs the network, such as `npm ci`, or a scanner that asks
+  budget. It needs the catalog's [door section](#the-door-section): without one the run refuses it with `egress.door`.
+  Use it for a setup step that needs the network, such as `npm ci`, or a scanner that asks
   `api.osv.dev`. Its program reaches the hosts through the proxy variables, as an agent's tools do
   ([egress through the door](#egress-through-the-door)).
 
@@ -605,8 +634,8 @@ actor makes it before it creates the container and removes it after it, at the r
 - A network left behind (its removal failed `max_errors` times in a row, with a warning naming it) is the operator's:
   `docker network prune --filter label=cicada.agent-run` removes those no container uses.
 
-**The door.** A run's door runs the LLM section's `image`, as user 10001 whatever the image says, on the run's
-network as `door` and on the section's `egressNetwork`, both joined at its create, with the section's `doorLimits` and
+**The door.** A run's door runs the [door section's](#the-door-section) `image`, as user 10001 whatever the image says,
+on the run's network as `door` and on the section's `egressNetwork`, both joined at its create, with its `limits` and
 the agent's hardening. Its timeout is the run's time limit plus 90 minutes, as long as the agent may live. Its inputs
 are two secret files on a tmpfs at `/in`, owned by 10001: `/in/door.json`, its config with the run token, and
 `/in/key`, the real key read from the secret store at each create, so the key is in no state, journal, request or log.
@@ -1348,7 +1377,7 @@ docker build --target door -f images/agent/Dockerfile -t cicada-door .          
 The `door` target runs `cicada-sandbox door` as user 10001, with CA certificates to check the upstream,
 and the shell, `dd` and `chmod` that secret files need. It reads `/in/door.json` and its key files, writes
 `/out/usage.json`, and listens on `door:8080`, so the run token works on the run's network only; started where `door`
-does not resolve, it exits 2. Name it in the catalog's [LLM section](#the-llm-section). Rebuild the door and agent
+does not resolve, it exits 2. Name it in the catalog's [door section](#the-door-section). Rebuild the door and agent
 images together at each release: a door older than the node's config refuses a `door.json` it does not know and exits
 2, and an older runner misses what the node asks of it ([upgrading](../how-to/upgrading.md)).
 

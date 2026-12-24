@@ -108,9 +108,9 @@ impl From<Refusal> for PolicyError {
 /// | Rule | Refuses |
 /// | --- | --- |
 /// | `llm.missing` | a `claudeCode` spec that the policy answered without an LLM section ([`Resolved::llm`]); a `command` spec with an egress profile gets `egress.door` instead |
-/// | `llm.invalid` | a `claudeCode` spec, or a `command` spec with an egress profile, whose LLM section fails [`ResolvedLlm::check`], with the cause |
+/// | `llm.invalid` | a `claudeCode` spec, or a `command` spec with an egress profile, whose LLM section fails [`ResolvedLlm::check`], or whose door's settings alone ([`ResolvedLlm::door_only`]) are bad, with the cause |
 /// | `egress.invalid` | a `claudeCode` or `command` spec whose egress profile ([`Resolved::egress`]) has a host the door refuses, or the LLM upstream's host on any port, with the cause |
-/// | `egress.door` | a `command` spec with an egress profile that the policy answered without an LLM section, whose door settings its door uses |
+/// | `egress.door` | a `command` spec with an egress profile that the policy answered without its door's settings ([`Resolved::llm`]); the catalog answers so without a door section |
 /// | `tool.invalid` | a resolved MCP server ([`Resolved::tools`]) that the catalog's rules refuse, the reserved name `app` included, or app tools ([`Resolved::app`]) that the app section's rules refuse, with the cause |
 /// | `input.size` | stored inputs whose sizes in their listings add up to more than the run's `inputBytes` |
 /// | `trifecta` | a run whose marks, with the `private` and `untrusted` marks its stored inputs bring from the runs that made them, are all three ([`Marks::check`](crate::Marks::check)) |
@@ -177,8 +177,8 @@ pub struct Resolved {
     /// The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without
     /// (`llm.missing`) and checks it again (`llm.invalid`). A `command` spec with an egress profile needs one too, for
     /// its door's image, egress network and limits only (`egress.door`, `llm.invalid`): its door has no LLM. Dropped
-    /// by the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`]. None in a run checked
-    /// before 0.37.0, whose run file names the spec's model.
+    /// by the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`], or for a `command` spec
+    /// with [`ResolvedLlm::door_only`]. None in a run checked before 0.37.0, whose run file names the spec's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<ResolvedLlm>,
     /// The egress profile, whose hosts the run may reach besides the LLM. None for no host.

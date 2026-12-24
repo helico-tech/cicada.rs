@@ -51,6 +51,14 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// The catalog's door section.
+fn door_section() -> Value {
+    json!({
+        "image": {"reference": "registry.example.com/agents/door:1", "pull": "never"},
+        "egressNetwork": "agents-egress"
+    })
+}
+
 /// The catalog's LLM section: two models, the default `claude-opus-5-5`, and `claude-sonnet-5-5` with a step.
 /// These are test prices, not real ones: the step (200k tokens, twice the price) is made up.
 fn llm_section() -> Value {
@@ -60,10 +68,8 @@ fn llm_section() -> Value {
     stepped["above"] = json!({"tokens": 200_000, "input": 6, "output": 22.5, "cacheWrite5m": 7.5, "cacheWrite1h": 12,
         "cacheRead": 0.6});
     json!({
-        "image": {"reference": "registry.example.com/agents/door:1", "pull": "never"},
         "upstream": "https://api.anthropic.com",
         "keySecret": "anthropic-key",
-        "egressNetwork": "agents-egress",
         "models": {"claude-opus-5-5": price, "claude-sonnet-5-5": stepped},
         "defaultModel": "claude-opus-5-5",
         "betas": ["claude-code-20250219"],
@@ -71,15 +77,23 @@ fn llm_section() -> Value {
     })
 }
 
-/// The test catalog, with its LLM section and its server tool `web_search`.
+/// The test catalog, with its door section, its LLM section and its server tool `web_search`.
 fn catalog() -> Arc<Catalog> {
     let mut config = catalog_config();
+    config["door"] = door_section();
     config["llm"] = llm_section();
     config["llm"]["serverTools"] = json!({"web_search": {}});
     Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
 }
 
-/// The test catalog without its LLM section.
+/// The test catalog with its door section alone.
+fn catalog_with_door_only() -> Arc<Catalog> {
+    let mut config = catalog_config();
+    config["door"] = door_section();
+    Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap())
+}
+
+/// The test catalog without its door and LLM sections.
 fn catalog_without_llm() -> Arc<Catalog> {
     Arc::new(Catalog::new(serde_json::from_value(catalog_config()).unwrap()).unwrap())
 }
@@ -647,10 +661,11 @@ impl RunPolicy for WithLlm {
     }
 }
 
-/// The catalog's LLM section in the shape of `Resolved`'s, running `model`, with the door's `cpu_millis`.
+/// The catalog's door and LLM sections in the shape of `Resolved`'s, running `model`, with the door's `cpu_millis`.
 fn resolved_llm(model: &str, cpu_millis: u64) -> Value {
     let mut llm = llm_section();
     let section = llm.as_object_mut().unwrap();
+    section.extend(door_section().as_object().unwrap().clone());
     section.remove("defaultModel");
     section.insert("model".into(), json!(model));
     section.insert("budget".into(), json!(20));
@@ -834,6 +849,39 @@ async fn a_command_spec_with_a_profile_and_no_section_is_refused() {
     assert_eq!(refusal.rule, "egress.invalid");
     assert!(refusal.message.contains("the LLM upstream's host"), "{refusal:?}");
     assert_eq!(creates(&fake), 0);
+}
+
+/// Scenario: A catalog with a door section and no LLM section. A command run with a profile gets its door, without the
+/// LLM part, and completes; a Claude Code spec is refused with `llm.missing`; and a host policy's bad door settings
+/// are refused with `llm.invalid`.
+#[tokio::test(start_paused = true)]
+async fn a_catalog_with_a_door_and_no_llm_runs_command_specs_only() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: catalog_with_door_only(), secrets: None, ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    let door = created(&fake, &door_name);
+    assert_eq!(door.image, "registry.example.com/agents/door:1");
+    assert_eq!((door.cpu_millis, door.memory_bytes), (Some(500), Some(512 * MIB)), "the default limits");
+    let token = token(&test, "r1").await;
+    let expected = json!({"format": 1, "token": token, "egress": [{"host": "docs.rs", "port": 443}]});
+    assert_eq!(door_json(&test, &fake, "r1").await, expected, "no LLM part");
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+
+    start(&test, "r2", claude_code(json!({}))).await;
+    let end = output(&test, "r2").await;
+    assert_eq!((end.outcome, end.refusal.unwrap().rule.as_str()), (RunOutcome::Refused, "llm.missing"));
+    assert_eq!(creates(&fake), 2, "the first run's agent and door");
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut settings = resolved_llm("", 99);
+    settings["upstream"] = json!("");
+    let test = Host { policy: Arc::new(WithLlm(Some(settings))), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({"egress": "open"}))).await;
+    let refusal = output(&test, "r1").await.refusal.unwrap();
+    assert_eq!(refusal.rule, "llm.invalid");
+    assert!(refusal.message.contains("cpuMillis 99 under the least, 100"), "{refusal:?}");
 }
 
 /// Scenario: A run checked before the upgrade. Its saved check has no LLM section: it is not refused, and its run file
@@ -1654,6 +1702,7 @@ async fn the_door_gets_the_runs_server_tools() {
 #[tokio::test(start_paused = true)]
 async fn the_door_gets_the_kind_of_key() {
     let mut config = catalog_config();
+    config["door"] = door_section();
     config["llm"] = llm_section();
     config["llm"]["keyKind"] = json!("oauthToken");
     let policy = Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap());

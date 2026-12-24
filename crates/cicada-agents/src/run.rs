@@ -552,7 +552,9 @@ impl<R: Runs> AgentRuns<R> {
 /// (`llm.missing`), as is a `claudeCode` spec, or a `command` spec with a profile, whose section fails
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
 /// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
-/// takes its settings from it (`egress.door`); then a `claudeCode` spec whose MCP servers
+/// takes its settings from it (`egress.door`); a section without an LLM
+/// ([`ResolvedLlm::door_only`](crate::ResolvedLlm::door_only)) does for a `command` spec; then a `claudeCode` spec whose
+/// MCP servers
 /// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
 /// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`), while a `command` spec
 /// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers
@@ -788,7 +790,8 @@ impl Checked {
 
     /// The run's own rules of the policy's LLM section and egress profile, whatever the policy: a `command` spec
     /// without a profile has its section dropped, unchecked, so its run gets no door; a `claudeCode` spec needs one
-    /// (`llm.missing`); a section of either that has one passes its check (`llm.invalid`); a profile's hosts are ones
+    /// (`llm.missing`); a section of either that has one passes its check, a `command` spec's one without an LLM the
+    /// check of the door's settings alone (`llm.invalid`); a profile's hosts are ones
     /// its door accepts, none the upstream's (`egress.invalid`); and a `command` spec with a profile needs a section
     /// for its door's settings (`egress.door`).
     fn llm(spec: &RunSpec, mut resolved: Resolved) -> Checked {
@@ -803,7 +806,8 @@ impl Checked {
                 return Checked::Refused { refusal: Refusal::new("llm.missing", message) };
             }
             Some(llm) => {
-                if let Err(error) = llm.check() {
+                let checked = if command { llm.check_for_command() } else { llm.check() };
+                if let Err(error) = checked {
                     return Checked::Refused { refusal: Refusal::new("llm.invalid", clean(&error.message)) };
                 }
             }
@@ -818,8 +822,8 @@ impl Checked {
             }
             if resolved.llm.is_none() {
                 let message = format!(
-                    "egress profile {}: a command run reaches it through a door, which takes its image, network and \
-                     limits from the LLM section, and the policy answered none",
+                    "egress profile {}: a command run reaches it through a door, and the policy answered no settings \
+                     for one (the catalog's `door` section)",
                     quoted(&egress.profile)
                 );
                 return Checked::Refused { refusal: Refusal::new("egress.door", clean(&message)) };

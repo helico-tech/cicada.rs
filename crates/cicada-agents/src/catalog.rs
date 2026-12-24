@@ -10,7 +10,7 @@ use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
 use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
-use crate::llm::{LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
+use crate::llm::{DoorConfig, LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
 use crate::mcp::{
     APP, AppToolsConfig, McpServerConfig, ResolvedServer, check_app, check_server, check_tool, split_tool,
 };
@@ -29,9 +29,9 @@ const RUNNER_FOLDERS: [&str; 4] = ["/in", "/out", "/work", "/tmp"];
 
 /// The config of a [`Catalog`]: the images, the mounts, the egress profiles ([`EgressProfile`]), the MCP servers
 /// ([`McpServerConfig`], which has its own example), the app's own tools ([`AppToolsConfig`], which has its own
-/// example), the limits per group of authors, and the LLM of Claude Code runs ([`LlmConfig`], which has its own
-/// example). camelCase, and unknown fields refused, so a host builds it in Rust or
-/// reads it from any format serde reads, such as TOML:
+/// example), the limits per group of authors, the runs' door ([`DoorConfig`], which has its own example), and the LLM
+/// of Claude Code runs ([`LlmConfig`], which has its own example). camelCase, and unknown fields refused, so a host
+/// builds it in Rust or reads it from any format serde reads, such as TOML:
 ///
 /// ```
 /// use cicada_agents::{Catalog, CatalogConfig};
@@ -84,15 +84,18 @@ pub struct CatalogConfig {
     /// The groups of authors by name, each with its own maxima.
     #[serde(default)]
     pub groups: BTreeMap<String, GroupConfig>,
-    /// The LLM of `claudeCode` specs, and the door's settings of `command` specs with an egress profile; without it, a
-    /// run of either is refused (`llm.missing`, `egress.door`).
+    /// The door of the runs that have one: every `claudeCode` run, and each `command` run with an egress profile, which
+    /// is refused without it (`egress.door`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorConfig>,
+    /// The LLM of `claudeCode` specs, which are refused without it (`llm.missing`). It needs a `door`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmConfig>,
 }
 
 impl CatalogConfig {
-    /// A config with `limits` and no image, mount, egress profile, MCP server, app tools, group or LLM; add them to its
-    /// maps, and set its `app` and `llm`.
+    /// A config with `limits` and no image, mount, egress profile, MCP server, app tools, group, door or LLM; add them
+    /// to its maps, and set its `app`, `door` and `llm`.
     pub fn new(limits: LimitsConfig) -> Self {
         CatalogConfig {
             images: BTreeMap::new(),
@@ -102,6 +105,7 @@ impl CatalogConfig {
             app: None,
             limits,
             groups: BTreeMap::new(),
+            door: None,
             llm: None,
         }
     }
@@ -241,15 +245,16 @@ impl std::error::Error for CatalogError {}
 /// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into
 /// [`Resolved::app`]. A tool given twice is used once.
 ///
-/// It gives its LLM section to a `claudeCode` spec ([`Resolved::llm`]), and to a `command` spec with an egress profile,
-/// resolved as for a `claudeCode` spec that names no model or budget, for its door's settings; a `command` spec
-/// without a profile gets none. A `claudeCode` spec's section has the spec's model, or the section's
-/// `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
+/// It gives its door and LLM sections to a `claudeCode` spec ([`Resolved::llm`]), and to a `command` spec with an egress
+/// profile, for its door's settings: resolved as for a `claudeCode` spec that names no model or budget, or its door
+/// section alone when it has no LLM section ([`ResolvedLlm::door_only`]). A `command` spec without a profile gets none.
+/// A `claudeCode` spec's section has the spec's model, or the section's `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
 /// server tool it does not name (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it
 /// asks none; a budget of 0, over the section's `max`, or over its `default` when it has no `max`, is refused
 /// (`llm.budget`). One cap for every author: a host that wants one per group wraps the catalog in its own policy.
-/// Without a section it answers a `claudeCode` spec without one, and looks up neither its model nor its `serverTools`:
-/// the run refuses it (`llm.missing`), and a `command` spec with a profile too (`egress.door`).
+/// Without an LLM section it answers a `claudeCode` spec without one, and looks up neither its model nor its
+/// `serverTools`: the run refuses it (`llm.missing`). Without a door section it answers a `command` spec with a profile
+/// without one, and the run refuses that too (`egress.door`).
 #[derive(Clone, Debug)]
 pub struct Catalog {
     config: CatalogConfig,
@@ -259,8 +264,9 @@ impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
-    /// mount's target, an LLM section with a `defaultModel` it does not price, a budget `max` under its `default`
-    /// (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives doors
+    /// mount's target; a door section with an empty image reference, a malformed runtime or network name, or limits under
+    /// their floors (`door`); an LLM section without a door section (`door`), with a `defaultModel` it does not price, a
+    /// budget `max` under its `default` (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives doors
     /// that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the start of
     /// another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
     /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
@@ -307,7 +313,16 @@ impl Catalog {
                 )));
             }
         }
+        if let Some(door) = &config.door {
+            ResolvedLlm::door_only(door)
+                .map_err(|error| CatalogError { entry: "door".into(), message: error.message })?;
+        }
         if let Some(llm) = &config.llm {
+            let Some(door) = &config.door else {
+                let message =
+                    "missing: the LLM section needs it, for the image and the egressNetwork of its runs' doors";
+                return Err(CatalogError { entry: "door".into(), message: message.into() });
+            };
             if !llm.models.is_empty() && !llm.models.contains_key(&llm.default_model) {
                 let message = format!("defaultModel {}: not one of its models", quoted(&llm.default_model));
                 return Err(CatalogError { entry: "llm.defaultModel".into(), message });
@@ -318,7 +333,7 @@ impl Catalog {
                 let message = format!("max {}: under its default, {}", dollars(max), dollars(llm.budget.default));
                 return Err(CatalogError { entry: "llm.budget".into(), message });
             }
-            ResolvedLlm::new(llm, &llm.default_model, None)
+            ResolvedLlm::new(door, llm, &llm.default_model, None)
                 .map_err(|error| CatalogError { entry: "llm".into(), message: error.message })?;
             for name in llm.server_tools.keys() {
                 let error = |message: String| CatalogError { entry: format!("llm.serverTools.{name}"), message };
@@ -453,8 +468,9 @@ impl Catalog {
         }
         let mut resolved_image = ResolvedImage::new(&image.reference, image.pull);
         resolved_image.runtime.clone_from(&image.runtime);
-        let llm = match (&spec.harness, &self.config.llm) {
-            (HarnessSpec::ClaudeCode { model, budget, server_tools, .. }, Some(config)) => {
+        // A catalog with an LLM section has a door section.
+        let llm = match (&spec.harness, &self.config.door, &self.config.llm) {
+            (HarnessSpec::ClaudeCode { model, budget, server_tools, .. }, Some(door), Some(config)) => {
                 let model = model.as_deref().unwrap_or(&config.default_model);
                 if !config.models.contains_key(model) {
                     let message = format!("model {}: not one of the catalog's models", quoted(model));
@@ -470,13 +486,16 @@ impl Catalog {
                     }
                 }
                 config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
-                let llm =
-                    ResolvedLlm::new(config, model, *budget).and_then(|llm| llm.server_tools(config, server_tools));
+                let llm = ResolvedLlm::new(door, config, model, *budget)
+                    .and_then(|llm| llm.server_tools(config, server_tools));
                 Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }
-            // A command run with a profile gets a door without the LLM, which takes its settings from the section.
-            (HarnessSpec::Command { .. }, Some(config)) if spec.egress.is_some() => {
-                let llm = ResolvedLlm::new(config, &config.default_model, None);
+            // A command run with a profile gets a door without the LLM, whose upstream its profile may still not name.
+            (HarnessSpec::Command { .. }, Some(door), config) if spec.egress.is_some() => {
+                let llm = match config {
+                    Some(config) => ResolvedLlm::new(door, config, &config.default_model, None),
+                    None => ResolvedLlm::door_only(door),
+                };
                 Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }
             _ => None,

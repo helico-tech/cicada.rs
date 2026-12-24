@@ -67,7 +67,8 @@ pub struct DoorRequest {
     /// The run token the agent sends as its key.
     pub token: String,
     /// The run's LLM section: the door's image, the upstream, the key's secret, the egress network, the prices, the
-    /// betas, the budget and the door's limits.
+    /// betas, the budget and the door's limits; the door's settings alone for a `command` run under a catalog without
+    /// an LLM ([`ResolvedLlm::door_only`]).
     pub llm: ResolvedLlm,
     /// The run's time limit.
     #[serde(with = "cicada::time::serde_duration")]
