@@ -30,10 +30,10 @@ Names per run instead of a lock would let two suites run at once, on a Docker of
 
 ## Done when
 
-- [ ] A test without Docker: a second taker waits until the first one is dropped, and a holder that is killed blocks
+- [x] A test without Docker: a second taker waits until the first one is dropped, and a holder that is killed blocks
       nobody.
-- [ ] By hand, in the report: two runs of one class, started a second apart from two worktrees, both pass.
-- [ ] `e2e/README.md` says that a run waits for another one.
+- [x] By hand, in the report: two runs of one class, started a second apart from two worktrees, both pass.
+- [x] `e2e/README.md` says that a run waits for another one.
 
 ## Check
 

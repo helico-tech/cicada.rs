@@ -3,12 +3,13 @@
 //! module per test class, and `e2e/README.md` says how to run them.
 //!
 //! The suite runs only with `CICADA_E2E=1`; otherwise its one test returns at once, so `cargo test --workspace` needs
-//! no Docker. [`run_suite`] owns the life cycle: it builds the images, starts the stack once, runs the classes one after
+//! no Docker. [`run_suite`] owns the life cycle: it waits for another run on the machine to end, builds the images, starts the stack once, runs the classes one after
 //! another in the given order, and always saves the container logs to `target/e2e-logs/` and removes every container
 //! and volume afterwards, also when a scenario fails, the suite panics or the run is interrupted with Ctrl-C.
 
 pub mod cluster;
 pub mod docker;
+pub mod lock;
 pub mod ordering;
 
 use std::any::Any;
@@ -23,6 +24,7 @@ use futures::FutureExt;
 
 use crate::cluster::cluster;
 use crate::docker::{compose, docker_blocking};
+use crate::lock::RunLock;
 
 /// The containers started with `docker run` by the SQLite class; the teardown removes them as well.
 pub const SINGLE_CONTAINERS: [&str; 2] = ["cicada-rs-e2e-sqlite", "cicada-rs-e2e-auth"];
@@ -86,20 +88,22 @@ pub fn enabled() -> bool {
     std::env::var("CICADA_E2E").is_ok_and(|v| v == "1")
 }
 
-/// Runs `classes` in order against a fresh stack, then tears it down; see the crate documentation. Only the tests
+/// Runs `classes` in order against a fresh stack, then tears it down; see the crate documentation. It holds the
+/// machine's [`RunLock`] from before its first teardown until its last one is done. Only the tests
 /// whose `Class::test` name contains `CICADA_E2E_ONLY` run, when that is set (the stack still comes up first).
 ///
 /// # Panics
 ///
-/// When a test failed (after the teardown), or when the image or the stack cannot be brought up.
+/// When a test failed (after the teardown), when the image or the stack cannot be brought up, or when another run on
+/// the machine does not end within [`lock::MAX_WAIT`].
 pub fn run_suite(classes: Vec<Class>) {
     if !enabled() {
         println!("Skipping the E2E suite: set CICADA_E2E=1 to run it (needs Docker; see e2e/README.md).");
         return;
     }
     let only = std::env::var("CICADA_E2E_ONLY").ok().filter(|f| !f.is_empty());
+    let stack = Stack { _lock: RunLock::take() };
     let started = Instant::now();
-    let stack = Stack;
     teardown(false); // leftovers of an aborted run
     let build = Instant::now();
     docker::build_image();
@@ -194,8 +198,11 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "a panic".to_owned())
 }
 
-/// Tears the stack down when dropped: at the end of the run, and while unwinding from a panic.
-struct Stack;
+/// Tears the stack down when dropped: at the end of the run, and while unwinding from a panic. Lets go of the lock
+/// after that: a field is dropped after its struct. An interrupted run tears down and exits, which lets go of it too.
+struct Stack {
+    _lock: RunLock,
+}
 
 impl Drop for Stack {
     fn drop(&mut self) {

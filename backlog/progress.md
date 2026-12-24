@@ -192,6 +192,8 @@ Problems seen outside the task at hand that did not become a task.
   against its type. The parser half was run, the PostgreSQL half not.
 - 2026-12-24, D03. `send --wait -o json` that times out after a failed attempt gives `"error": null`; the error of
   that attempt is only in the `error:` line.
+- 2026-12-24, A20. A worktree whose base is older than A20 does not take the lock, so its E2E run still tears a
+  running suite down: rebase it first.
 
 ## Log
 
@@ -253,3 +255,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   client checks an actor's messages and state as you type.
 - 2026-12-24, D03. Without a named server the operator commands use the node on `127.0.0.1:8080`; `send --wait` prints
   how the message ended, and `send --create` creates the actor first.
+- 2026-12-24, A20. Two E2E runs on one machine no longer break each other: the second waits, at most 30 minutes, and
+  names the run that it waits for. Users see no change.

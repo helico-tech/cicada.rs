@@ -109,6 +109,17 @@ Needs a running Docker (OrbStack, Docker Desktop, Colima, …) with the `docker 
 CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 ```
 
+Only one run is active on a machine, as every run uses the same names and ports. A second one, also from another
+worktree, waits until the first has torn its stack down, and prints which process it waits for:
+
+```text
+E2E: waiting for another E2E run on this machine to end: process 4711, since 14:22:53, in /home/me/cicada.rs
+```
+
+It gives up with an error after 30 minutes. The lock is on the file `~/.cache/cicada-rs-e2e.lock` and goes with its
+process, so a killed run blocks nobody and the file never needs deleting. A stack you drive by hand (below) does not
+hold the lock: a run takes it down.
+
 Without `CICADA_E2E=1` the suite's one test returns at once, so `cargo test --workspace` needs no Docker.
 
 On Colima, containers see only the folders the profile mounts: by default the home folder, and not the temp folder
@@ -122,7 +133,7 @@ TMPDIR=~/.cache/cicada-tmp CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 
 Colima gives containers the name `host.docker.internal`, as Docker Desktop and OrbStack do.
 
-The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
+The test waits for another run, builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
 (the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose
 build installs curl from Debian's apt mirror and so needs network access), removes
 leftovers of an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
