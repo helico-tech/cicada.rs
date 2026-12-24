@@ -1,0 +1,35 @@
+{
+  "type": "counter",
+  "state": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "CounterState",
+    "description": "A counter.",
+    "type": "object",
+    "properties": {
+      "total": { "description": "The sum so far.", "type": "integer", "format": "int32" },
+      "mode": { "$ref": "#/$defs/Mode", "default": "open" }
+    },
+    "required": ["total"],
+    "$defs": {
+      "Mode": {
+        "description": "Whether it counts.",
+        "oneOf": [
+          { "description": "It counts.", "type": "string", "const": "open" },
+          { "type": "string", "const": "closed" }
+        ]
+      }
+    }
+  },
+  "messages": {
+    "Reset": { "description": "Back to zero.", "type": "object", "properties": {}, "title": "Reset" },
+    "Add": {
+      "description": "Adds to the total.",
+      "type": "object",
+      "properties": {
+        "amount": { "description": "How much.", "type": "integer", "format": "int32" },
+        "note": { "type": ["string", "null"] }
+      },
+      "required": ["amount"]
+    }
+  }
+}

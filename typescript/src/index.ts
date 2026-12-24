@@ -13,6 +13,7 @@ export type {
   OutcomeFilter,
   Page,
   PageOptions,
+  PayloadAnd,
   Receipt,
   Retention,
   RetryPolicy,

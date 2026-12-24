@@ -36,13 +36,13 @@ type's contract is available as JSON Schema: `{ type, state, messages }` (draft 
 
 ## Done when
 
-- [ ] A test generates from every file in `docs/reference/contracts/` and from the contracts of the sample service,
+- [x] A test generates from every file in `docs/reference/contracts/` and from the contracts of the sample service,
       and the output type-checks.
-- [ ] A test: the output for one small contract equals a file kept in the tests.
-- [ ] A type-level test: a wrong message name and a wrong payload do not compile (`@ts-expect-error`).
-- [ ] A test of the command against a fake server and against a folder.
-- [ ] The output is the same on every run: sorted, with no time in it.
-- [ ] `docs/guide/typescript.md` has the section.
+- [x] A test: the output for one small contract equals a file kept in the tests.
+- [x] A type-level test: a wrong message name and a wrong payload do not compile (`@ts-expect-error`).
+- [x] A test of the command against a fake server and against a folder.
+- [x] The output is the same on every run: sorted, with no time in it.
+- [x] `docs/guide/typescript.md` has the section.
 
 ## Check
 

@@ -9,7 +9,9 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
-    "noEmit": true
+    "noEmit": true,
+    // What `cicada-ts gen` writes imports the package by its name.
+    "paths": { "@helico-tech/cicada": ["./src/index.ts"] }
   },
   "include": ["src", "test"]
 }

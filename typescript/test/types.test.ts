@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { type ActorRef, Cicada } from "../src/index.ts";
+import { counter as generated, delete_ } from "./contracts.gen.ts";
 
 // Checked by `npm run check`: nothing here runs.
 type State = { total: number };
@@ -16,12 +17,54 @@ async function typed(cicada: Cicada, counter: Counter): Promise<void> {
   await cicada.send(counter, "Add", { amout: 5 });
   // @ts-expect-error: not the payload of Add
   await cicada.sendAndWait(counter, "Add", { amount: "5" }, { timeoutMs: 1 });
+  // @ts-expect-error: Add needs its payload
+  await cicada.send(counter, "Add");
+  // @ts-expect-error: Add needs its payload
+  await cicada.sendAndWait(counter, "Add");
+  await cicada.send(counter, "Reset");
   const state: State | null = await cicada.state(counter);
   // @ts-expect-error: the state is typed, not `any`
   state?.totl;
   (await cicada.waitState(counter, s => s.total > 1))?.total.toFixed();
   (await cicada.get(counter))?.state.total.toFixed();
   await cicada.delete(counter);
+}
+
+/** The references that `cicada-ts gen` writes. */
+async function fromContracts(cicada: Cicada): Promise<void> {
+  const a = generated("a");
+  await cicada.create(a, { total: 0, mode: "open" });
+  // @ts-expect-error: no such mode
+  await cicada.create(a, { total: 0, mode: "ajar" });
+  await cicada.send(a, "Add", { amount: 5, note: null }, { delay: "1s" });
+  // @ts-expect-error: no such message
+  await cicada.send(a, "Ad", { amount: 5 });
+  // @ts-expect-error: not the payload of Add
+  await cicada.send(a, "Add", { amout: 5 });
+  // @ts-expect-error: not the payload of Add
+  await cicada.send(a, "Add", { amount: 5, note: 1 });
+  // @ts-expect-error: Add needs its payload
+  await cicada.send(a, "Add");
+  await cicada.send(a, "Reset");
+  await cicada.sendAndWait(a, "Reset", {}, { timeoutMs: 1 });
+  // @ts-expect-error: Reset has no fields
+  await cicada.send(a, "Reset", { amount: 5 });
+  const state: generated.State | null = await cicada.state(a);
+  state?.total.toFixed();
+  // @ts-expect-error: not in the state
+  state?.totl;
+  const add: generated.Messages["Add"] = { amount: 5 };
+  await cicada.send(a, "Add", add);
+
+  const odd = delete_("a");
+  await cicada.create(odd, { tree: [[], [[]]], undescribed: 1, big: 9223372036854775807n, "a-b": ["a", null] });
+  await cicada.send(odd, "Shape", { kind: "box", side: 1 });
+  await cicada.send(odd, "Shape", { kind: "none" });
+  // @ts-expect-error: a circle has a radius
+  await cicada.send(odd, "Shape", { kind: "circle" });
+  await cicada.send(odd, "it's", { tree: "a", again: { tree: "b" } });
+  // @ts-expect-error: the `Tree` of this message is a text
+  await cicada.send(odd, "it's", { tree: [] });
 }
 
 async function plain(cicada: Cicada, ref: ActorRef): Promise<void> {
@@ -41,5 +84,6 @@ async function plain(cicada: Cicada, ref: ActorRef): Promise<void> {
 
 test("a reference with types is checked and a plain one is not", () => {
   void typed;
+  void fromContracts;
   void plain;
 });

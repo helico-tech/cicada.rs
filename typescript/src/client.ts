@@ -74,6 +74,11 @@ export interface SendOptions {
   retention?: Retention;
 }
 
+/** The last arguments of a send. The payload may be left out where `{}` is one: the node takes that then. */
+export type PayloadAnd<Options, Payload> = {} extends Payload
+  ? [payload?: Payload, options?: Options]
+  : [payload: Payload, options?: Options];
+
 /** The limits of a wait. */
 export interface WaitOptions {
   /**
@@ -283,9 +288,9 @@ export class Cicada {
   async send<M extends Messages = Messages, Name extends keyof M & string = keyof M & string>(
     actor: ActorRef<unknown, M> | string,
     type: Name,
-    payload?: M[Name],
-    options: SendOptions = {},
+    ...rest: PayloadAnd<SendOptions, M[Name]>
   ): Promise<Receipt> {
+    const [payload, options = {}] = rest as [M[Name]?, SendOptions?];
     const path = `${actorPath(actor)}/messages`;
     const id = options.id ?? crypto.randomUUID();
     const body = sendRequest(id, type, payload, options);
@@ -309,11 +314,11 @@ export class Cicada {
   async sendAndWait<M extends Messages = Messages, Name extends keyof M & string = keyof M & string>(
     actor: ActorRef<unknown, M> | string,
     type: Name,
-    payload?: M[Name],
-    options: SendOptions & WaitOptions = {},
+    ...rest: PayloadAnd<SendOptions & WaitOptions, M[Name]>
   ): Promise<Outcome | null> {
+    const [, options = {}] = rest as [M[Name]?, (SendOptions & WaitOptions)?];
     options.signal?.throwIfAborted();
-    const { id } = await this.send(actor, type, payload, options);
+    const { id } = await this.send(actor, type, ...(rest as PayloadAnd<SendOptions, M[Name]>));
     return this.waitOutcome(id, options);
   }
 

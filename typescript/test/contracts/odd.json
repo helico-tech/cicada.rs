@@ -1,0 +1,49 @@
+{
+  "type": "delete",
+  "version": 2,
+  "state": {
+    "description": "Names and forms that need care: */ alert(1)",
+    "type": "object",
+    "properties": {
+      "tree": { "$ref": "#/$defs/Tree" },
+      "string": { "$ref": "#/$defs/string" },
+      "parent": { "anyOf": [{ "$ref": "#" }, { "type": "null" }] },
+      "a-b": { "$ref": "#/$defs/Pair_of_a~1b" },
+      "big": { "const": 9223372036854775807 }
+    },
+    "required": ["tree", "undescribed"],
+    "additionalProperties": { "type": "integer" },
+    "$defs": {
+      "Tree": { "type": "array", "items": { "$ref": "#/$defs/Tree" } },
+      "State": { "type": "boolean" },
+      "string": { "type": "integer", "format": "int64" },
+      "Pair_of_a/b": {
+        "type": "array",
+        "prefixItems": [{ "type": "string" }, { "type": ["integer", "null"], "format": "uint8" }],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  },
+  "messages": {
+    "it's": {
+      "type": "object",
+      "properties": { "tree": { "$ref": "#/$defs/Tree" }, "again": { "$ref": "#" } },
+      "required": ["tree"],
+      "$defs": { "Tree": { "type": "string" } }
+    },
+    "Shape": {
+      "description": "Tagged, with the fields of another type.\n\nOn two lines.",
+      "oneOf": [
+        { "type": "object", "properties": { "kind": { "const": "circle" }, "r": { "type": "number" } }, "required": ["kind", "r"] },
+        { "type": "object", "properties": { "kind": { "const": "box" } }, "required": ["kind"], "$ref": "#/$defs/Box" },
+        { "type": "object", "properties": { "kind": { "const": "none" } }, "required": ["kind"], "$ref": "#/$defs/Empty" }
+      ],
+      "$defs": {
+        "Box": { "type": "object", "properties": { "side": { "not": { "const": 0 } } }, "required": ["side"] },
+        "Empty": { "type": "object", "properties": {} }
+      }
+    },
+    "Any": true
+  }
+}

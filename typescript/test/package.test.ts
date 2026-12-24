@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,14 +18,17 @@ test("the packed package holds what a user needs, and a project can use it", t =
   assert.deepEqual(archive.files.map(file => file.path).sort(), [
     ...[
       "address",
+      "cli",
       "client",
       "duration",
       "errors",
       "events",
+      "gen",
       "http",
       "index",
       "json",
       "pause",
+      "schema",
       "version",
       "wire.gen",
     ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
@@ -53,15 +56,44 @@ console.log(version);
     stdio: ["ignore", "inherit", "inherit"],
   });
 
-  // The blocks of the guide, in order as one program.
+  // The types of every contract of the ready-made actors and the sample service, by the command of the package.
+  const { bin } = JSON.parse(readFileSync(join(installed, "package.json"), "utf8")) as { bin: Record<string, string> };
+  const cli = join(installed, bin["cicada-ts"] ?? "");
+  const gen = (contracts: string, out: string): string => {
+    execFileSync(process.execPath, [cli, "gen", "--contracts", contracts, "--out", out], { cwd: project });
+    return readFileSync(join(project, out), "utf8");
+  };
+  for (const [folder, out] of [
+    ["docs/reference/contracts", "docs.gen.ts"],
+    ["sample-service/tests/contracts", "sample.gen.ts"],
+  ] as const) {
+    const contracts = join(root, "..", folder);
+    const text = gen(contracts, out);
+    assert.equal(text.match(/^export function /gm)?.length, readdirSync(contracts).length, folder);
+    assert.doesNotMatch(text, /unknown \/\*/, `${folder} has a keyword that the converter does not know`);
+  }
+  // Node runs the file as it is.
+  const made = 'import { cicadaRateLimiter } from "./docs.gen.ts"; console.log(cicadaRateLimiter("a").type);';
+  const evaluate = ["--input-type=module", "--eval", made];
+  const ran = execFileSync(process.execPath, evaluate, { cwd: project, encoding: "utf8" });
+  assert.equal(ran, "cicada.rate-limiter\n");
+
+  // The blocks of the guide, in order as one program, and those of its section on typed actors as another.
   const guide = readFileSync(join(root, "../docs/guide/typescript.md"), "utf8");
-  const blocks = Array.from(guide.matchAll(/^```ts\n(.*?)^```$/gms), ([, block]) => block);
-  assert.ok(blocks.length > 5);
-  writeFileSync(join(project, "guide.ts"), blocks.join("\n"));
+  const blocks = Array.from(guide.matchAll(/^```ts\n(.*?)^```$/gms), ([, block = ""]) => block);
+  const typed = blocks.filter(block => block.includes("cicada.gen.ts"));
+  assert.ok(blocks.length > 5 && typed.length > 0);
+  writeFileSync(join(project, "guide.ts"), blocks.filter(block => !typed.includes(block)).join("\n"));
+  writeFileSync(join(project, "typed.ts"), typed.join("\n"));
+  gen(join(root, "test/contracts"), "cicada.gen.ts");
   const node = ["--typeRoots", join(root, "node_modules/@types"), "--types", "node", "--lib", "esnext"];
-  execFileSync(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", ...node, "guide.ts"], {
-    cwd: project,
-    stdio: ["ignore", "inherit", "inherit"],
-  });
+  const strict = ["--strict", "--noEmit", "--erasableSyntaxOnly", "--isolatedModules"];
+  const files = ["docs.gen.ts", "sample.gen.ts", "cicada.gen.ts", "typed.ts"];
+  for (const program of [["--strict", "--noEmit", "guide.ts"], [...strict, "--allowImportingTsExtensions", ...files]]) {
+    execFileSync(process.execPath, [tsc, "--module", "nodenext", ...node, ...program], {
+      cwd: project,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+  }
   assert.equal(execFileSync(process.execPath, ["use.ts"], { cwd: project, encoding: "utf8" }).trim(), version);
 });

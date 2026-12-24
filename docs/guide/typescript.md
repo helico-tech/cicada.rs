@@ -45,7 +45,8 @@ An actor is `{ type, key }`. The key is the plain text, such as `jan@example.com
 singleton is `_`. Where answers and hints give an address, such as `counter/a`, pass that text as it is.
 
 The type you give to `state` is not checked at run time. A payload is checked by the node: one that does not fit the
-type's schema is an `InvalidError`.
+type's schema is an `InvalidError`. To have your editor and the compiler check both, generate
+[typed actors](#typed-actors).
 
 | Setting of `new Cicada(url, …)` | Default | What it does |
 | --- | --- | --- |
@@ -221,5 +222,56 @@ The answers have a few such integers of their own: `seq` of a message, `version`
 store is expected to reach.
 
 `JSON.stringify` of your own refuses a `bigint`; the client's calls do not.
+
+## Typed actors
+
+Every actor type has a [contract](core.md#the-contract-of-a-type): the JSON Schemas of its state and its messages. The
+package's command `cicada-ts gen` writes TypeScript types from them. Take the contracts from a running node:
+
+```sh
+npx cicada-ts gen --server http://127.0.0.1:8080 --out src/cicada.gen.ts
+```
+
+It writes every type the node knows, also those that only its workers host. A node with tokens needs yours in
+`CICADA_TOKEN`. Without a node, give a folder with contract files, such as the
+[snapshots of your Rust tests](core.md#contract-snapshots):
+
+```sh
+npx cicada-ts gen --contracts ./contracts --out src/cicada.gen.ts
+```
+
+The file has one function for each type. It takes a key and gives a reference that knows its state and its messages:
+
+```ts
+import { Cicada } from "@helico-tech/cicada";
+import { counter } from "./cicada.gen.ts";
+
+const cicada = new Cicada("http://127.0.0.1:8080", { token: process.env.CICADA_TOKEN });
+
+await cicada.create(counter("a"), { total: 0 });
+await cicada.send(counter("a"), "Add", { amount: 5 }); // "Add" and its payload are checked
+const state = await cicada.state(counter("a")); // typed as the state
+console.log(state?.total);
+
+const add: counter.Messages["Add"] = { amount: 5 };
+const empty: counter.State = { total: 0 };
+```
+
+A wrong message name, a wrong field or a payload you forgot does not compile. A message without fields needs no
+payload. The types have the name of the function: `counter.State`, `counter.Messages` and the types inside them.
+
+- The function of `cicada.rate-limiter` is `cicadaRateLimiter`. A name that JavaScript reserves gets a `_`: `delete_`.
+- A field with a default is optional, also in the state you read, as its contract does not require it.
+- An integer of 64 bits is `number | bigint`; see [Large integers](#large-integers).
+- A schema that the command cannot translate becomes `unknown`, with a comment that names the keyword.
+- Lengths, ranges and patterns are not in the types. The node still checks them.
+
+The output is the same for the same contracts, so commit the file and run the command again when a contract changes.
+The types are checked when you compile, not at run time: a node with another version of the contract can answer
+something else.
+
+To import the file by its `.ts` name, as Node runs it, set `allowImportingTsExtensions` or
+`rewriteRelativeImportExtensions` in your `tsconfig.json`. A project that is built first can import
+`./cicada.gen.js`.
 
 [ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for the worker, flows and tests.

@@ -187,6 +187,9 @@ Problems seen outside the task at hand that did not become a task.
   merges the two default fallbacks. The API's routes are not affected.
 - 2026-12-24, A16. A hand-written `Withdraw` with a wrong message id in its reply route can cancel another run's
   pending request in the pool; the helpers and `Step::reply_to` cannot.
+- 2026-12-24, T03. A JSON Schema `number` becomes `number`, but the client reads a whole number beyond 2^53 as a
+  `bigint`. PostgreSQL writes an `f64` of 1e17 without an exponent, so a very large float can come back as a `bigint`
+  against its type. The parser half was run, the PostgreSQL half not.
 
 ## Log
 
@@ -244,3 +247,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `test_term_while_reading_tool_versions_leaves_the_record_unusable`, this time in the case `full`; the script tests took
   385 s beside three builders and two reviewers. Nothing after them ran. The test failed the same way on `f35875ed`, so
   the batch is not at fault. The next gate waits for A17.
+- 2026-12-24, T03. `cicada-ts gen` writes TypeScript types from a node's contracts or a folder of snapshots, so the
+  client checks an actor's messages and state as you type.
