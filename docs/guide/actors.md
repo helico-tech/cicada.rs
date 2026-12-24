@@ -581,6 +581,10 @@ async fn on_cancel(&self, cleanup: &mut Cleanup, _task: String) -> HandlerResult
   the cleanup of a main take, or a second `release` of a granted `id`, fails for good.
 - **Moving to the helpers.** Code that moves from a hand-written request and wait to the helpers changes its step ids,
   which a running run cannot replay: drain its running runs, or give the flow a new type name.
+- **A pool that fails.** A turn of the pool that fails, such as on a read of the store, is tried again: the messages of
+  the helpers have a retry policy of 7 attempts over 63 seconds. A run cancelled while its request waits for such a
+  retry ends its cleanup when the pool answers that request: at once when a permit is free, else when its place in the
+  queue comes up. A request whose last attempt fails is never answered: delete the run.
 - **Reading the answer.** `state.selected_reply::<PermitNotice>("permit")` reads the answer and
   `state.at("permit:wait")` its time ([a run's progress](#read-a-runs-progress)).
 
@@ -598,11 +602,15 @@ third holds for both:
   the pool handled the old run's deletion.
 - An operator's `Release` of a grant whose run was not told yet leaves the run's wait open: cancel the run instead.
 
-**What frees a permit.** Only a `Release` with the current grant number, or a grant notice that failed before it ever
-reached its holder. No timeout frees a permit. A holder deleted after it got its number keeps the permit: release
-before you delete a holder, or have an operator send `Release` with the number read from the pool's state. A `Cancel`
-that loses the race to its grant does nothing; the holder then gets `granted` for a request it cancelled, and must
-release it.
+A run may be deleted while its request is still on its way to the pool, and a new run may start at the same address. The
+grant of the old request then reaches the new run, which did not ask for it and sends the permit back by itself.
+
+**What frees a permit.** Only a `Release` with the current grant number, or a grant notice that was refused or whose
+target was gone before it ever reached its holder. A grant notice that fails for another cause, such as a read of the
+store, keeps the permit and is sent again. No timeout frees a permit. A holder deleted after it got its number keeps the
+permit: release before you delete a holder, or have an operator send `Release` with the number read from the pool's
+state. A `Cancel` that loses the race to its grant does nothing; the holder then gets `granted` for a request it
+cancelled, and must release it.
 
 This does not hold for a flow run that acquired with a reply route (`take_permit` or `acquire_with`): the pool
 watches the run, and its deletion frees its permit, or takes its request out of the queue, and grants the next waiter.
@@ -871,11 +879,12 @@ A repeated ask of a holder answers `granted` again with the same grant and node,
 keep the first ask's needs and target.
 
 **The line.** An ask that only silent or full nodes could meet, or one that comes while the pool holds `maxHolders`,
-waits. After every message the pool grants waiting asks in line order, but skips asks it cannot place now, so an ask
-for a rare label does not hold up the others ([ADR 0068](../adr/0068-asks-in-the-placement-pool.md)); fairness is
-therefore not strict. A grant from the line is told in a turn of the pool's own (`Notify`); if that answer cannot be
-delivered, the place is freed again. A waiting ask stays until it is granted or cancelled, also when no node has its
-needs any more, as a node may come back; there is no time limit, so send `Cancel` yourself when you need one.
+waits. After every message the pool grants waiting asks in line order, but skips asks it cannot place now, so an ask for
+a rare label does not hold up the others ([ADR 0068](../adr/0068-asks-in-the-placement-pool.md)); fairness is therefore
+not strict. A grant from the line is told in a turn of the pool's own (`Notify`); if that answer is refused or its
+target is gone, the place is freed again; if it fails for another cause, such as a read of the store, the place stays
+held and the answer is sent again. A waiting ask stays until it is granted or cancelled, also when no node has its needs
+any more, as a node may come back; there is no time limit, so send `Cancel` yourself when you need one.
 
 **Releasing.** `PlacementMsg::release(holder, grant)` frees the place only when holder and grant match, so a late
 release of an older grant frees nothing. `PlacementMsg::cancel(holder)` withdraws a waiting ask and does nothing for a
@@ -919,8 +928,9 @@ waiting ask gets nothing. Pin the work's actors to `answer.node` with [`Target::
 that was told of its grant hears nothing when its node is declared gone later: the pool frees the place, and the run
 learns nothing. The pool watches the run as any target, so its deletion frees its place or takes its ask out of the
 line. `step.release(id)` gives the place back, and `cleanup.give_back(id)` in the cleanup, as for a permit; a `gone`
-answer leaves nothing to give back. The same rules on ids hold, and moving from a hand-written ask to the helpers
-changes the step ids. See the flow `Placer` in [placement.rs](../../crates/cicada-actors/tests/placement.rs).
+answer leaves nothing to give back. The retries and a new run at the address of a deleted one work as for a permit. The
+same rules on ids hold, and moving from a hand-written ask to the helpers changes the step ids. See the flow `Placer` in
+[placement.rs](../../crates/cicada-actors/tests/placement.rs).
 
 For a holder id of its own, a flow requests with `PlacementMsg::ask_with(&id, needs)` and
 `.map_err(HandlerError::permanent)`, and waits once, as the flow `Seeker` in the same file does; its cleanup uses
@@ -1299,8 +1309,8 @@ create](#find-or-create-in-another-system).
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once and a due `Remove` removes the run; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
-| Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy |
+| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
+| Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
 | Available | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
 
@@ -1481,7 +1491,8 @@ permanently at the commit, also when the target exists, and the journal does not
 and checks nothing.
 
 Enqueueing is not target success. The message is due now, uses the executing Continue's correlation id and has **no
-retry policy**. Target failure leaves flow progress intact; design business-failure reporting and recovery explicitly.
+retry policy**; only the steps that take and give back a permit or a place set one. Target failure leaves flow progress
+intact; design business-failure reporting and recovery explicitly.
 
 | Problem | Outcome |
 | --- | --- |

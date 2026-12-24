@@ -24,7 +24,7 @@
     },
     "Reply": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it.",
+      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run\nat the same address, is given back to the pool with a `Release`, also by an ended run.",
       "properties": {
         "request": {
           "description": "The id of the request's message, saved with its send entry.",

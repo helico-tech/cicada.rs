@@ -838,7 +838,7 @@
             "type": "string"
           },
           "notified": {
-            "description": "True once a `granted` answer to it committed; while false, a failed `Notify` frees the place.",
+            "description": "True once a `granted` answer to it committed; while false, a `Notify` that is refused or finds its target gone\nfrees the place.",
             "type": "boolean"
           },
           "replyRequest": {

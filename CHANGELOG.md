@@ -30,6 +30,14 @@ moves: a correction is a new version.
   next one follows the current schedule.
 - `cicada-actors` — A supervisor whose restart window is too long to add to a time, such as `Duration::MAX`, gives a
   child up at its limit. It used to count no restart and restart the child for ever.
+- `cicada-actors` — A flow that takes or gives back a permit or a place (`take_permit`, `take_place`, `release`,
+  `give_back`) survives a failed store call in the pool's turn: its messages have a retry policy of 7 attempts over 63
+  seconds. The run used to wait for ever, and its cancel too.
+- `cicada-actors` — The permit and the placement pool no longer free a grant from the queue because a store error kept
+  its notice from the holder: the holder keeps it and the notice is sent again. A notice that is refused, or whose
+  target is gone, frees it as before.
+- `cicada-actors` — A flow run that gets a grant of a pool for a request it did not make gives it back. The request of a
+  deleted run could be granted to a new run at the same address, and the pool then kept a holder that never released.
 - `cicada-sandbox` — An agent run checks out of, and gives its changes back against, a mounted repository that another
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild

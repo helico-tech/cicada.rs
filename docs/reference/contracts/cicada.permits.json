@@ -347,7 +347,7 @@
             ]
           },
           "notified": {
-            "description": "True once a `granted` notice to it committed; while false, a failed grant `Notify` frees the permit.",
+            "description": "True once a `granted` notice to it committed; while false, a grant `Notify` that is refused or finds its target\ngone frees the permit.",
             "type": "boolean"
           },
           "replyRequest": {

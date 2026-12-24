@@ -15,7 +15,7 @@ use cicada::runtime::limits::MAX_TYPE_LENGTH;
 use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::time::{self, MAX_INSTANT, Timestamp, format_duration, serde_duration};
 use cicada::turn::TurnError;
-use cicada::{Failed, Stopped};
+use cicada::{Failed, FailureCause, Stopped};
 use serde::{Deserialize, Serialize};
 
 use crate::ReplyTo;
@@ -328,8 +328,9 @@ pub enum PlacementMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_request: Option<MessageId>,
     },
-    /// A message of the pool itself ended `failed`: a `Notify` that failed for a holder never told of its grant frees
-    /// that place, as the holder never learned it. A failure of a watched target's message changes nothing. Only a
+    /// A message of the pool itself ended `failed`: a `Notify` that was refused, or whose target is gone, frees the
+    /// place of a holder never told of its grant, as the holder never learned it; one that failed for another cause,
+    /// such as a read of the store, is sent again. A failure of a watched target's message changes nothing. Only a
     /// notification that the store wrote counts.
     Failed(Failed),
     /// A watched target went away: every place held for it is freed and its waiting asks leave the line, once. One for
@@ -596,7 +597,8 @@ pub struct PlacementHolder {
     /// The node id of its place: a node the pool knows.
     #[schemars(length(min = 1, max = 200))]
     pub node: String,
-    /// True once a `granted` answer to it committed; while false, a failed `Notify` frees the place.
+    /// True once a `granted` answer to it committed; while false, a `Notify` that is refused or finds its target gone
+    /// frees the place.
     pub notified: bool,
     /// The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them
     /// on its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.
@@ -1340,8 +1342,10 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPlacement> {
 /// the commit that made room; each `granted` answer follows in a `Notify` that the pool sends itself, which reads the
 /// state when it runs. A place comes back by a `Release` that names its grant number, or when its holder's target is
 /// deleted. A holder whose target is gone before its `granted` answer ever committed costs nothing: the pool watches
-/// itself, and the `Failed` of its own `Notify` frees that place and grants the next ask that fits. A waiting ask stays
-/// until it is granted or cancelled, also when no node has its needs any more, or until its target is deleted.
+/// itself, and the `Failed` of its own `Notify` frees that place and grants the next ask that fits, unless it failed
+/// for another cause, such as a read of the store that failed on every attempt: the holder then keeps its place and the
+/// `Notify` is sent again. A waiting ask stays until it is granted or cancelled, also when no node has its needs any
+/// more, or until its target is deleted.
 ///
 /// The pool watches the target of each holder and waiting ask with
 /// [`Turn::watch_existing`](cicada::Turn::watch_existing), from the commit that first records it, and unwatches it at
@@ -1484,7 +1488,7 @@ impl Actor for PlacementActor {
                 let target = AnswerTarget { to, message_type, reply_request, headers, correlation_id };
                 tell(turn, &target, answer).await?;
             }
-            PlacementMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed),
+            PlacementMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed)?,
             PlacementMsg::Stopped(stopped) if turn.message().notification => went_away(turn, &stopped.actor),
             PlacementMsg::Failed(_) | PlacementMsg::Stopped(_) => {}
         }
@@ -1814,21 +1818,31 @@ async fn notify(turn: &mut Turn<PlacementActor>, holder: &str) -> HandlerResult 
     Ok(())
 }
 
-/// Frees the place of a `Notify` that the pool sent itself and that failed before the holder's `granted` answer ever
-/// committed: the holder never learned its place, so no work runs on it.
-fn undelivered(turn: &mut Turn<PlacementActor>, failed: &Failed) {
+/// Handles the `Failed` of a grant `Notify` that the pool sent itself, for a holder whose `granted` answer never
+/// committed. When the grant was refused or its target is gone, the causes `refused` and `commit`, it frees the place: the
+/// holder never learned its place, so no work runs on it. For any other cause, such as a read of the store that
+/// failed on every attempt, the holder may be there and wait: it keeps its place and is told again.
+fn undelivered(turn: &mut Turn<PlacementActor>, failed: &Failed) -> HandlerResult {
     let itself = turn.self_address();
     if &failed.actor != itself || failed.from.as_ref() != Some(itself) {
-        return;
+        return Ok(());
     }
     let Ok(PlacementMsg::Notify { holder }) =
         cicada::message::decode::<PlacementMsg>(&failed.message_type, &failed.payload)
     else {
-        return;
+        return Ok(());
     };
-    if let Some(i) = turn.state().holders.iter().position(|h| h.holder == holder && !h.notified) {
+    let Some(i) = turn.state().holders.iter().position(|h| h.holder == holder && !h.notified) else {
+        return Ok(());
+    };
+    if matches!(failed.cause, FailureCause::Refused | FailureCause::Commit) {
         turn.state_mut().holders.remove(i);
+        return Ok(());
     }
+    let record = &turn.state().holders[i];
+    let options = headers::step_options(&record.headers, record.correlation_id.as_deref());
+    turn.send_self_with(PlacementMsg::Notify { holder }, options)?;
+    Ok(())
 }
 
 /// An answer of this pool to `holder` without grant, node or reason.

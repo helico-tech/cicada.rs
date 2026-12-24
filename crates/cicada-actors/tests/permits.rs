@@ -1346,6 +1346,140 @@ async fn give_back_of_a_main_entry_that_is_no_take_fails_for_good_with_or_withou
     }
 }
 
+// A store error in the pool's turn, and a run created again at the address of a deleted one.
+
+/// Creates the run `taker/{run}` with `plan` and lets it send its request, which waits in the pool's mailbox.
+async fn take_unanswered(test: &TestActors, run: &str, plan: Plan) {
+    test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+    take(test, run, plan).await;
+    test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+}
+
+/// The pool's turn fails once with a store error while a flow takes a permit: the request's retry grants it.
+#[tokio::test(start_paused = true)]
+async fn take_permit_gets_its_permit_after_a_store_error_in_the_pools_turn() {
+    let test = node(1, 10).await;
+    take_unanswered(&test, "t1", Plan::default()).await;
+    let request = fail_next_turn::<Permits>(&test, FailureCause::Node, true).await;
+    test.run_until_idle().await;
+    assert_eq!(status(&test, &request).await, None, "pending again");
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Running);
+    test.advance_time_by(secs(1)).await;
+    let done = taker_state(&test, "t1").await;
+    assert_eq!(done.output.flatten().map(|n| (n.kind, n.grant)), Some((Granted, Some(1))));
+    assert_eq!(holders(&test).await, [(request.id.to_string(), 1)]);
+}
+
+/// The same failure, then the run is cancelled before the retry, so its `Cancel` finds no request at the pool: the
+/// cleanup's wait gets the grant of the retry and releases it.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_permit_completes_after_a_store_error_in_the_pools_turn() {
+    let test = node(1, 10).await;
+    take_unanswered(&test, "t1", Plan::default()).await;
+    fail_next_turn::<Permits>(&test, FailureCause::Node, true).await;
+    cancel_taker(&test, "t1").await;
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Cancelling);
+    test.advance_time_by(secs(1)).await;
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Cancelled);
+    assert!(holders(&test).await.is_empty() && waiting(&test).await.is_empty());
+}
+
+/// The `Release` of the main code, and the `Cancel` and the `Release` of the cleanup, are tried again after a store
+/// error in the pool's turn.
+#[tokio::test(start_paused = true)]
+async fn release_and_give_back_of_a_permit_survive_a_store_error_in_the_pools_turn() {
+    let test = node(1, 10).await;
+    let system = test.system();
+    let paused = addr(&pool());
+    take(&test, "t1", Plan { hold: 60, release: true, ..Plan::default() }).await;
+    take(&test, "t2", Plan::default()).await;
+
+    system.pause_mailbox(&paused).await.unwrap();
+    cancel_taker(&test, "t2").await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Permits>(&test, FailureCause::Node, true).await.message_type, "Cancel");
+    test.advance_time_by(secs(1)).await;
+    assert_eq!(taker_state(&test, "t2").await.status, FlowStatus::Cancelled);
+    assert!(waiting(&test).await.is_empty());
+
+    system.pause_mailbox(&paused).await.unwrap();
+    test.advance_time_by(secs(60)).await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Permits>(&test, FailureCause::Node, true).await.message_type, "Release");
+    assert_eq!(holders(&test).await.len(), 1);
+    test.advance_time_by(secs(1)).await;
+    assert!(holders(&test).await.is_empty(), "released by the main code");
+
+    take(&test, "t3", Plan { hold: 3600, ..Plan::default() }).await;
+    system.pause_mailbox(&paused).await.unwrap();
+    cancel_taker(&test, "t3").await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Permits>(&test, FailureCause::Node, true).await.message_type, "Release");
+    assert_eq!(holders(&test).await.len(), 1);
+    test.advance_time_by(secs(1)).await;
+    assert!(holders(&test).await.is_empty(), "released by the cleanup");
+}
+
+/// A grant from the queue whose `Notify` ends failed: for a store error the permit keeps its holder, a flow run here,
+/// which is told of it by another `Notify`; a refused one frees the permit for the next waiter.
+#[tokio::test(start_paused = true)]
+async fn an_undelivered_grant_keeps_its_permit_after_a_store_error_and_frees_it_when_refused() {
+    for (cause, kept) in [(FailureCause::Node, true), (FailureCause::Refused, false)] {
+        let test = node(1, 10).await;
+        ask(&test, "a").await;
+        take(&test, "t1", Plan::default()).await;
+        ask(&test, "b").await;
+        test.send(&pool(), PermitsMsg::Release { request: "a".into(), grant: 1 }).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the release");
+        let granted = holders(&test).await;
+        assert_eq!(fail_next_turn::<Permits>(&test, cause, false).await.message_type, "Notify");
+        test.run_until_idle().await;
+        assert_eq!(failed_notifies(&test).await.len(), 1);
+        let run = taker_state(&test, "t1").await;
+        if kept {
+            assert_eq!(holders(&test).await, granted);
+            assert_eq!(run.output.flatten().map(|n| (n.kind, n.grant)), Some((Granted, Some(2))));
+            assert_eq!(waiting(&test).await, ["b"]);
+        } else {
+            assert_eq!(run.status, FlowStatus::Running, "never told");
+            assert_eq!(holders(&test).await, [("b".to_owned(), 3)]);
+        }
+    }
+}
+
+/// A run is deleted while its request waits in the pool's mailbox, and a new run starts at the same address: the old
+/// request is granted to the new run, which gives the permit back and gets its own.
+#[tokio::test(start_paused = true)]
+async fn a_new_life_of_a_run_gives_back_a_permit_its_old_life_asked_for() {
+    let test = node(1, 10).await;
+    test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+    take(&test, "t1", Plan::default()).await;
+    test.system().delete_actor(&addr(&taker("t1"))).await.unwrap();
+    take(&test, "t1", Plan { hold: 60, ..Plan::default() }).await;
+    test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+    test.run_until_idle().await;
+    let own = message_of(&taker_state(&test, "t1").await.journal, "permit");
+    assert_eq!(holders(&test).await, [(own, 2)], "grant 1 went to the old request and came back");
+}
+
+/// The same with a new run that ended before the old request was granted.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_gives_back_a_permit_its_old_life_asked_for() {
+    let test = node(1, 10).await;
+    take_unanswered(&test, "t1", Plan::default()).await;
+    let old = fail_next_turn::<Permits>(&test, FailureCause::Node, true).await;
+    test.system().delete_actor(&addr(&taker("t1"))).await.unwrap();
+    take(&test, "t1", Plan { release: true, ..Plan::default() }).await;
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Done);
+    let version = test.version(&taker("t1")).await;
+    test.advance_time_by(secs(1)).await;
+    assert_eq!(status(&test, &old).await, Some(OutcomeStatus::Done));
+    assert_eq!(state(&test).await.next_grant, 3, "the old request was granted");
+    assert!(holders(&test).await.is_empty());
+    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Done);
+    assert_eq!(test.version(&taker("t1")).await, version, "the run is unchanged");
+}
+
 // Ensure: set a pool up from start-up code.
 
 /// Scenario: A new pool. `ensure` creates it with the state's capacity and queue bound.

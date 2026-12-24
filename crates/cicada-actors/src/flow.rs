@@ -506,7 +506,8 @@ pub enum FlowMsg {
     Continue,
     /// The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the
     /// request's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait
-    /// with it.
+    /// with it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run
+    /// at the same address, is given back to the pool with a `Release`, also by an ended run.
     Reply {
         /// The id of the request's message, saved with its send entry.
         request: MessageId,
@@ -1648,6 +1649,8 @@ struct Outbox {
     state: Option<Value>,
     /// The options of a create, its pin and labels; not saved, as the state is not.
     options: CreateOptions,
+    /// The retry policy of the message, which only a pool step sets.
+    retry: Option<RetryPolicy>,
 }
 
 /// What the first new entry, the first sleep not yet due, the first open wait, or the first misuse, of an execution
@@ -2158,6 +2161,22 @@ impl Step {
         S: Serialize + Sync + ?Sized + 'a,
         B: FnOnce(ReplyTo<T>) -> R::Message + Send,
     {
+        self.request_with(id, to, None, build).await
+    }
+
+    /// [`Step::request`] whose message has the retry policy `retry`.
+    async fn request_with<'a, R, S, T, B>(
+        &mut self,
+        id: &str,
+        to: impl Into<Target<'a, R, S>> + Send,
+        retry: Option<RetryPolicy>,
+        build: B,
+    ) -> Result<Request<T>, HandlerError>
+    where
+        R: ActorRef + Sync + 'a,
+        S: Serialize + Sync + ?Sized + 'a,
+        B: FnOnce(ReplyTo<T>) -> R::Message + Send,
+    {
         if self.latch.is_some() {
             return Err(HandlerError::new(Suspend));
         }
@@ -2173,7 +2192,7 @@ impl Step {
         self.latch = Some(Latch::InProgress("request", id.to_owned()));
         let run = self.address.clone();
         let latch = match self.prepare(id, "request", to, |message| build(ReplyTo::new(run, message.clone()))) {
-            Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(outbox))),
+            Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(Outbox { retry, ..outbox }))),
             Err(reason) => Latch::Permanent(reason),
         };
         self.latch = Some(latch);
@@ -2811,7 +2830,8 @@ impl Step {
             at: None,
         };
         let options = target.options;
-        Ok((entry, Outbox { message_type: encoded.message_type, payload: encoded.payload, state, options }))
+        let (message_type, payload) = (encoded.message_type, encoded.payload);
+        Ok((entry, Outbox { message_type, payload, state, options, retry: None }))
     }
 
     /// Checks that the journal has room for the new entry `id`.
@@ -2877,11 +2897,12 @@ impl Step {
     /// The send `id` of the message `make` encodes to the actor at `to`, which must exist when it commits:
     /// [`Step::send`] by address, for a helper whose target comes from a saved entry. It replays as a send does and
     /// calls `make` only for a new entry; a target that is the run and a message that does not encode fail the turn
-    /// for good.
+    /// for good. The message has the retry policy `retry`.
     fn send_to(
         &mut self,
         id: &str,
         to: &ActorAddress,
+        retry: Option<RetryPolicy>,
         make: impl FnOnce() -> Result<cicada::message::EncodedMessage, String>,
     ) -> HandlerResult {
         if self.latch.is_some() {
@@ -2915,6 +2936,7 @@ impl Step {
             payload: encoded.payload,
             state: None,
             options: CreateOptions::new(),
+            retry,
         };
         self.latch = Some(Latch::New(entry, Some(Box::new(outbox))));
         Err(HandlerError::new(Suspend))
@@ -3246,11 +3268,11 @@ impl Cleanup {
         match self.main_reply(&request)? {
             MainReply::Replied(outcome) => Ok(Some(Waited::Received(outcome))),
             MainReply::Open => {
-                self.step.send_to(&format!("{id}:cancel"), &to, cancel)?;
+                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel)?;
                 Ok(Some(self.step.wait_timeout(&format!("{id}:wait"), &request, timeout).await?))
             }
             MainReply::Closed => {
-                self.step.send_to(&format!("{id}:cancel"), &to, cancel)?;
+                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel)?;
                 Ok(Some(Waited::TimedOut))
             }
         }
@@ -3400,7 +3422,9 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// earliest), deadline or not: it decides without the clock and only records its claim time as the wait's `at` (ADR
 /// 0093). It cancels the armed continuation, if any (a deadline's), and arms a fresh one due now with `F::retry()` and
 /// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A done, cancelled or failed
-/// run ignores every `Reply`.
+/// run ignores every `Reply`. One exception holds for a run in any status: a `granted` answer of a permit or placement
+/// pool to a request the run did not make, such as one of a deleted run at the same address, is answered with a
+/// `Release` of that grant, which the pool would otherwise keep for a run that never uses it.
 ///
 /// A `Cancel` runs no flow code either. To a running run it cancels the armed continuation, unless that is the `Cancel`
 /// itself, marks the run cancelling and arms a cleanup `Continue` due now with `F::retry()` and its own correlation id,
@@ -3468,13 +3492,16 @@ impl<F: Flow> Actor for FlowActor<F> {
                     FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Remove => remove(turn),
+                    FlowMsg::Reply { request, value } if asked(turn.state(), &request).is_none() => {
+                        pools::return_grant(turn, &value).await
+                    }
                     _ => Ok(()),
                 };
             }
         };
         match message {
             FlowMsg::Continue | FlowMsg::Start { .. } => {}
-            FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value),
+            FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value).await,
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
             FlowMsg::Cancel | FlowMsg::Remove => return Ok(()),
         }
@@ -3762,17 +3789,27 @@ fn fail<F: Flow>(
     }
 }
 
+/// The target of the request `request` of the run, in either journal; `None` for a request the run did not make.
+fn asked<'s, I, O>(state: &'s FlowState<I, O>, request: &MessageId) -> Option<&'s ActorAddress> {
+    state.journal.iter().chain(&state.cleanup).find_map(|entry| match entry {
+        JournalEntry::Send { to, message, reply: true, .. } if message == request => Some(to),
+        _ => None,
+    })
+}
+
 /// Handles a `Reply` to a running or cancelling run, without flow code (ADR 0044): the checks that ignore it come before
 /// the check of its value, closed waits of both journals included, and nothing is written unless it is kept. Only the
-/// open wait at the end of the journal of `phase` can close.
-fn accept<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, request: MessageId, value: Value) -> HandlerResult {
+/// open wait at the end of the journal of `phase` can close. A pool's grant for a request the run did not make goes
+/// back to the pool.
+async fn accept<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    phase: Phase,
+    request: MessageId,
+    value: Value,
+) -> HandlerResult {
     let state = turn.state();
-    let target = state.journal.iter().chain(&state.cleanup).find_map(|entry| match entry {
-        JournalEntry::Send { to, message, reply: true, .. } if *message == request => Some(to),
-        _ => None,
-    });
-    let Some(target) = target else {
-        return Ok(());
+    let Some(target) = asked(state, &request) else {
+        return pools::return_grant(turn, &value).await;
     };
     if turn.message().from.as_ref() != Some(target) || state.replies.iter().any(|r| r.request == request) {
         return Ok(());
@@ -3874,7 +3911,7 @@ fn listed(requests: &[&MessageId], mode: WaitMode) -> String {
 
 /// Buffers the create and the message of a new send or request entry with the turn's raw operations, so that they
 /// commit with the entry and the next continuation, or not at all. The message keeps the entry's id and the executing
-/// message's correlation id, and has no retry policy and the default retention. A failed read of the registry keeps its
+/// message's correlation id, and has the default retention and no retry policy unless a pool step sent it. A failed read of the registry keeps its
 /// typed error, so the failure's cause is `node` and the executing `Continue`'s policy retries it; a refusal is
 /// permanent.
 async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, outbox: Outbox) -> HandlerResult {
@@ -3899,6 +3936,7 @@ async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, out
     }
     let mut options = SendOptions::new();
     options.id = Some(message.clone());
+    options.retry = outbox.retry;
     options.correlation_id = turn.message().correlation_id.clone();
     turn.send_raw(to, &outbox.message_type, outbox.payload, options).await.map_err(failed)?;
     Ok(())

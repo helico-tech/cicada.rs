@@ -8,10 +8,11 @@ use cicada::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Cleanup, JournalEntry, MAX_ID_LENGTH, MainReply, Request, Step};
+use super::{Cleanup, Flow, FlowActor, JournalEntry, MAX_ID_LENGTH, MainReply, Request, Step};
 use crate::ReplyTo;
 use crate::permits::{PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
 use crate::placement::{Placement, PlacementAnswer, PlacementAnswerKind, PlacementMsg, check_needs};
+use crate::supervisor::retry_policy;
 
 /// The longest id of a pool step: 100 characters less the longest suffix, `:release`.
 const MAX_POOL_ID: usize = MAX_ID_LENGTH - ":release".len();
@@ -62,6 +63,22 @@ impl Pool {
     }
 }
 
+/// Gives back the grant in the reply `value` to a request the run of this turn did not make: a `Release` to the pool
+/// that sent it. The pool answered a run that was deleted, and this one took its address. Nothing for a reply of
+/// another actor and for an answer without a grant.
+pub(super) async fn return_grant<F: Flow>(turn: &mut Turn<FlowActor<F>>, value: &Value) -> HandlerResult {
+    let Some(from) = turn.message().from.clone() else {
+        return Ok(());
+    };
+    let Some(Ok(Some(release))) = Pool::of(&from).map(|pool| pool.release(value)) else {
+        return Ok(());
+    };
+    let mut options = SendOptions::new().retry(retry_policy());
+    options.correlation_id = turn.message().correlation_id.clone();
+    turn.send_raw(&from, &release.message_type, release.payload, options).await?;
+    Ok(())
+}
+
 fn encode<M: serde::Serialize>(message: &M) -> Result<EncodedMessage, String> {
     message::encode(message).map_err(|e| e.to_string())
 }
@@ -76,6 +93,9 @@ impl Step {
     /// deadline. It returns the pool's one answer as is, data to branch on: `granted` with its grant number, `refused`
     /// when the queue is full, or `cancelled` when a `Cancel` took the waiting request out of the queue. It never
     /// returns `queued` nor `check`. Pass its error on with `?`: the run parks until the answer comes.
+    ///
+    /// The request, and the messages of [`Step::release`] and [`Cleanup::give_back`], have a retry policy: a turn of
+    /// the pool that fails, such as on a read of the store, runs again, up to 7 attempts over 63 seconds.
     ///
     /// The request ID is unique per run instance and attempt, a new life at the same address included, and replay
     /// keeps it: the pool's books show it as the holder's `request` and `replyRequest`. Give the permit back with
@@ -115,7 +135,7 @@ impl Step {
         self.check_helper_id("take_permit", id, MAX_POOL_ID)?;
         let acquire =
             |reply: ReplyTo<PermitNotice>| PermitsMsg::AcquireWithReply { request: reply.request.to_string(), reply };
-        let request = self.request(id, pool, acquire).await?;
+        let request = self.request_with(id, pool, Some(retry_policy()), acquire).await?;
         self.wait(&format!("{id}:wait"), &request).await
     }
 
@@ -171,7 +191,7 @@ impl Step {
             needs,
             reply,
         };
-        let request = self.request(id, pool, ask).await?;
+        let request = self.request_with(id, pool, Some(retry_policy()), ask).await?;
         self.wait(&format!("{id}:wait"), &request).await
     }
 
@@ -197,7 +217,7 @@ impl Step {
         match pool.release(&answer) {
             Err(reason) => Err(self.refuse(format!("release `{id}`: {reason}"))),
             Ok(None) => Ok(()),
-            Ok(Some(message)) => self.send_to(&format!("{id}:release"), &to, || Ok(message)),
+            Ok(Some(message)) => self.send_to(&format!("{id}:release"), &to, Some(retry_policy()), || Ok(message)),
         }
     }
 
@@ -279,14 +299,14 @@ impl Cleanup {
             MainReply::Replied(answer) => answer,
             MainReply::Closed => return Ok(()),
             MainReply::Open => {
-                self.step.send_to(&format!("{id}:cancel"), &to, || pool.cancel(&message))?;
+                self.step.send_to(&format!("{id}:cancel"), &to, Some(retry_policy()), || pool.cancel(&message))?;
                 self.step.wait(&format!("{id}:wait"), &request).await?
             }
         };
         match pool.release(&answer) {
             Err(reason) => Err(self.step.refuse(format!("give_back `{id}`: {reason}"))),
             Ok(None) => Ok(()),
-            Ok(Some(message)) => self.step.send_to(&released, &to, || Ok(message)),
+            Ok(Some(message)) => self.step.send_to(&released, &to, Some(retry_policy()), || Ok(message)),
         }
     }
 }

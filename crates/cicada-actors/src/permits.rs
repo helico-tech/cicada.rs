@@ -7,7 +7,7 @@ use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
 use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::turn::TurnError;
-use cicada::{Failed, Stopped};
+use cicada::{Failed, FailureCause, Stopped};
 use serde::{Deserialize, Serialize};
 
 use crate::ReplyTo;
@@ -143,9 +143,9 @@ pub enum PermitsMsg {
         /// A `check` of an audit; false: a grant.
         check: bool,
     },
-    /// A message of the pool itself ended `failed`: a grant `Notify` that failed for a holder that never got its
-    /// `granted` notice frees that permit, as the holder never learned its number. Only a notification that the store
-    /// wrote counts.
+    /// A message of the pool itself ended `failed`: a grant `Notify` that was refused, or whose target is gone, frees the
+    /// permit of a holder that never got its `granted` notice, as the holder never learned its number; one that failed
+    /// for another cause, such as a read of the store, is sent again. Only a notification that the store wrote counts.
     Failed(Failed),
     /// A watched flow run was deleted: its permits are freed and its waiting requests leave the queue. Nothing for any
     /// other actor. Only a notification that the store wrote counts.
@@ -312,7 +312,8 @@ pub struct PermitHolder {
     /// Its grant number: at least 1, below the pool's `nextGrant`.
     #[schemars(range(min = 1))]
     pub grant: u64,
-    /// True once a `granted` notice to it committed; while false, a failed grant `Notify` frees the permit.
+    /// True once a `granted` notice to it committed; while false, a grant `Notify` that is refused or finds its target
+    /// gone frees the permit.
     pub notified: bool,
     /// The headers of its `Acquire`, without trace context and within 1,024 bytes of names and values: the pool sets
     /// them on its own `Notify` for this request, so `CopyHeaders` carries them on to the notice; absent: none.
@@ -534,8 +535,10 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPermits> {
 ///
 /// A delivered permit comes back only by a `Release` that names its grant number, from the holder or an operator; no
 /// timeout and no audit frees one. A holder that is gone before its `granted` notice ever committed costs nothing: the
-/// pool watches itself, and the `Failed` of its own grant `Notify` frees that permit and grants the next waiter. A
-/// failed `check` frees nothing, and no `check` goes to a holder before its `granted` committed.
+/// pool watches itself, and the `Failed` of its own grant `Notify` frees that permit and grants the next waiter. Only a
+/// notice that was refused or whose target is gone does so: one that failed for another cause, such as a read of the
+/// store that failed on every attempt, keeps the holder and is sent again. A failed `check` frees nothing, and no
+/// `check` goes to a holder before its `granted` committed.
 ///
 /// A flow run acquires with `AcquireWithReply` (ADR 0091): its request acts as an actor's, with the run as the target,
 /// and gets exactly one answer as the run's `Reply`, with the request's headers and correlation id: `granted`, in its
@@ -609,7 +612,7 @@ impl Actor for PermitsActor {
                     notify(turn, &request, check).await?;
                 }
             }
-            PermitsMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed),
+            PermitsMsg::Failed(failed) if turn.message().notification => undelivered(turn, &failed)?,
             PermitsMsg::Stopped(stopped) if turn.message().notification => went_away(turn, &stopped.actor),
             PermitsMsg::Failed(_) | PermitsMsg::Stopped(_) => {}
         }
@@ -859,21 +862,30 @@ async fn tell(
     }
 }
 
-/// Frees the permit of a grant `Notify` that the pool sent itself and that failed before the holder's `granted` notice
-/// ever committed: the holder never learned its number, so no work runs under it.
-fn undelivered(turn: &mut Turn<PermitsActor>, failed: &Failed) {
+/// Handles the `Failed` of a grant `Notify` that the pool sent itself, for a holder whose `granted` notice never
+/// committed. When the grant was refused or its target is gone, the causes `refused` and `commit`, it frees the permit: the
+/// holder never learned its number, so no work runs under it. For any other cause, such as a read of the store that
+/// failed on every attempt, the holder may be there and wait: it keeps its permit and is told again.
+fn undelivered(turn: &mut Turn<PermitsActor>, failed: &Failed) -> HandlerResult {
     let itself = turn.self_address();
     if &failed.actor != itself || failed.from.as_ref() != Some(itself) {
-        return;
+        return Ok(());
     }
     let Ok(PermitsMsg::Notify { request, check: false }) =
         cicada::message::decode::<PermitsMsg>(&failed.message_type, &failed.payload)
     else {
-        return;
+        return Ok(());
     };
-    if let Some(i) = turn.state().holders.iter().position(|h| h.request == request && !h.notified) {
+    let Some(i) = turn.state().holders.iter().position(|h| h.request == request && !h.notified) else {
+        return Ok(());
+    };
+    if matches!(failed.cause, FailureCause::Refused | FailureCause::Commit) {
         turn.state_mut().holders.remove(i);
+        return Ok(());
     }
+    let holder = &turn.state().holders[i];
+    let again = (request, holder.headers.clone(), holder.correlation_id.clone());
+    notify_later(turn, vec![again], false)
 }
 
 #[cfg(test)]

@@ -2714,6 +2714,135 @@ async fn release_and_give_back_name_the_holder_of_the_answer() {
     assert!(holders(&test).await.is_empty(), "the give back named `another`");
 }
 
+// A store error in the pool's turn, and a run created again at the address of a deleted one.
+
+/// Creates the run `placer/{run}` with `spot` and lets it send its ask, which waits in the pool's mailbox.
+async fn place_unanswered(test: &TestActors, run: &str, spot: Spot) {
+    test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+    place(test, run, spot).await;
+    test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+}
+
+/// Cancels the run `placer/{run}` and runs what is due.
+async fn cancel_placer(test: &TestActors, run: &str) {
+    test.send(&placer(run), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+}
+
+/// A pool with one place, on `mac-1`.
+async fn one_place() -> TestActors {
+    let test = node_with(3600, 10).await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    test
+}
+
+/// The pool's turn fails once with a store error while a flow takes a place: the ask's retry grants it.
+#[tokio::test(start_paused = true)]
+async fn take_place_gets_its_place_after_a_store_error_in_the_pools_turn() {
+    let test = one_place().await;
+    place_unanswered(&test, "p1", spot(&["arm64"], 0, false)).await;
+    let ask = fail_next_turn::<Placement>(&test, FailureCause::Node, true).await;
+    test.run_until_idle().await;
+    assert_eq!(status(&test, &ask).await, None, "pending again");
+    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Running);
+    test.advance_time_by(secs(1)).await;
+    let answer = placer_state(&test, "p1").await.output.expect("an answer");
+    assert_eq!((answer.kind, answer.grant, answer.node), granted(1, "mac-1"));
+    assert_eq!(holders(&test).await, [holder(ask.id.as_str(), 1, "mac-1")]);
+}
+
+/// The same failure, then the run is cancelled before the retry, so its `Cancel` finds no ask at the pool: the
+/// cleanup's wait gets the grant of the retry and releases it.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_place_completes_after_a_store_error_in_the_pools_turn() {
+    let test = one_place().await;
+    place_unanswered(&test, "p1", spot(&["arm64"], 0, false)).await;
+    fail_next_turn::<Placement>(&test, FailureCause::Node, true).await;
+    cancel_placer(&test, "p1").await;
+    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Cancelling);
+    test.advance_time_by(secs(1)).await;
+    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Cancelled);
+    assert!(holders(&test).await.is_empty() && line(&test).await.is_empty());
+}
+
+/// The `Release` of the main code, and the `Cancel` and the `Release` of the cleanup, are tried again after a store
+/// error in the pool's turn.
+#[tokio::test(start_paused = true)]
+async fn release_and_give_back_of_a_place_survive_a_store_error_in_the_pools_turn() {
+    let test = one_place().await;
+    let system = test.system();
+    let paused = addr(&pool());
+    place(&test, "p1", spot(&["arm64"], 60, true)).await;
+    place(&test, "p2", spot(&["arm64"], 0, false)).await;
+
+    system.pause_mailbox(&paused).await.unwrap();
+    cancel_placer(&test, "p2").await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Placement>(&test, FailureCause::Node, true).await.message_type, "Cancel");
+    test.advance_time_by(secs(1)).await;
+    assert_eq!(placer_state(&test, "p2").await.status, FlowStatus::Cancelled);
+    assert!(line(&test).await.is_empty());
+
+    system.pause_mailbox(&paused).await.unwrap();
+    test.advance_time_by(secs(60)).await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Placement>(&test, FailureCause::Node, true).await.message_type, "Release");
+    assert_eq!(holders(&test).await.len(), 1);
+    test.advance_time_by(secs(1)).await;
+    assert!(holders(&test).await.is_empty(), "released by the main code");
+
+    place(&test, "p3", spot(&["arm64"], 3600, false)).await;
+    system.pause_mailbox(&paused).await.unwrap();
+    cancel_placer(&test, "p3").await;
+    system.resume_mailbox(&paused).await.unwrap();
+    assert_eq!(fail_next_turn::<Placement>(&test, FailureCause::Node, true).await.message_type, "Release");
+    assert_eq!(holders(&test).await.len(), 1);
+    test.advance_time_by(secs(1)).await;
+    assert!(holders(&test).await.is_empty(), "released by the cleanup");
+}
+
+/// A grant from the line whose `Notify` ends failed: for a store error the place keeps its holder, a flow run here,
+/// which is told of it by another `Notify`; a refused one frees the place for the next ask.
+#[tokio::test(start_paused = true)]
+async fn an_undelivered_grant_keeps_its_place_after_a_store_error_and_frees_it_when_refused() {
+    for (cause, kept) in [(FailureCause::Node, true), (FailureCause::Refused, false)] {
+        let test = one_place().await;
+        ask(&test, "r1", &["arm64"]).await;
+        place(&test, "p1", spot(&["arm64"], 0, false)).await;
+        ask(&test, "r2", &["arm64"]).await;
+        test.send(&pool(), PlacementMsg::release("r1", 1).unwrap()).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the release");
+        let line_grant = holders(&test).await;
+        assert_eq!(fail_next_turn::<Placement>(&test, cause, false).await.message_type, "Notify");
+        test.run_until_idle().await;
+        assert_eq!(failed_notifies(&test).await.len(), 1);
+        let run = placer_state(&test, "p1").await;
+        if kept {
+            assert_eq!(holders(&test).await, line_grant);
+            assert_eq!(run.output.map(|a| (a.kind, a.grant, a.node)), Some(granted(2, "mac-1")));
+            assert_eq!(line(&test).await, ["r2"]);
+        } else {
+            assert_eq!(run.status, FlowStatus::Running, "never told");
+            assert_eq!(holders(&test).await, [holder("r2", 3, "mac-1")]);
+        }
+    }
+}
+
+/// A run is deleted while its ask waits in the pool's mailbox, and a new run starts at the same address: the old ask
+/// is granted to the new run, which gives the place back and gets its own.
+#[tokio::test(start_paused = true)]
+async fn a_new_life_of_a_run_gives_back_a_place_its_old_life_asked_for() {
+    let test = one_place().await;
+    test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+    place(&test, "p1", spot(&["arm64"], 0, false)).await;
+    test.system().delete_actor(&addr(&placer("p1"))).await.unwrap();
+    place(&test, "p1", spot(&["arm64"], 60, false)).await;
+    test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+    test.run_until_idle().await;
+    let own = place_request(&placer_state(&test, "p1").await.journal);
+    assert_eq!(holders(&test).await, [holder(&own, 2, "mac-1")], "grant 1 went to the old ask and came back");
+}
+
 // Ensure: set a pool up from start-up code.
 
 /// Scenario: A new pool. `ensure` creates it with the state, its alert target included, and arms no check.

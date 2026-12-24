@@ -2,12 +2,13 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::store::{Message, OutcomeStatus};
-use cicada::{Failed, Stopped, TypeName, WatchTarget};
+use cicada::runtime::{CompleteTurnResult, LeaseTurnsResult, TurnFailure, TurnReport};
+use cicada::store::{Message, NodeId, OutcomeStatus};
+use cicada::{Failed, FailureCause, Stopped, TypeName, WatchTarget};
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
 
@@ -179,4 +180,21 @@ pub async fn hidden(test: &TestActors, message: &Message) -> bool {
 pub async fn listed(test: &TestActors, prefix: &str) -> Vec<String> {
     let page = test.system().outcomes(None, prefix, None, None, 500).await.unwrap();
     page.items.into_iter().map(|o| o.envelope.message_type).collect()
+}
+
+/// Runs the next due turn of an actor of type `R` as a node that fails it with `cause`, without its handler: with
+/// `node`, a read of the store that failed. Its own retry policy counts when it is `retryable`. Returns the message.
+pub async fn fail_next_turn<R: ActorRef>(test: &TestActors, cause: FailureCause, retryable: bool) -> Message {
+    let system = test.system();
+    let name = TypeName::parse(R::TYPE).unwrap();
+    let registered = system.types().await.unwrap().into_iter().map(|t| t.definition);
+    let hash = registered.into_iter().find(|t| t.name == name).expect("a registered type").contract_hash;
+    let owner = NodeId::new("faulty").unwrap();
+    let leased = system.lease_turns(&owner, &BTreeMap::from([(name, hash)]), 1).await.unwrap();
+    let LeaseTurnsResult::Leased(mut turns) = leased else { panic!("{leased:?}") };
+    let turn = turns.pop().expect("a due turn");
+    let report = TurnReport::Failed(TurnFailure { cause, retryable, reason: "injected".into() });
+    let completed = system.complete_turn(&turn.actor, turn.epoch, &turn.message.id, report).await.unwrap();
+    assert!(matches!(completed, CompleteTurnResult::Completed(_)), "{completed:?}");
+    turn.message
 }

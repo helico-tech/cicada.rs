@@ -108,6 +108,9 @@ Problems seen outside the task at hand that did not become a task.
   alone cannot start with `ifMissing` either.
 - 2026-12-24, A09. `FolderOutputStore::read_logs` (`crates/cicada-containers/src/outputs/folder.rs`) reads the whole
   log again for every page of 500 lines.
+- 2026-12-24, A05. ADR 0058 still says a grant notice that fails before its delivery frees the permit;
+  `docs/architecture.md` has the rule of today. `crates/cicada-actors/src/flow.rs:3914` is a comment line of 147
+  characters.
 
 ## Log
 
@@ -128,3 +131,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, gate with E2E on `a2003ab5` (P01, P02, A14, A04, A13): red. The script tests, the format check and clippy
   pass; the workspace tests stop at `a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks` (A15), so the
   crates after `cicada` and the E2E tests did not run.
+- 2026-12-24, A05. A flow that waits for a permit or a place gets its answer when a store call of the pool fails: the
+  grant is kept and told again, and no permit leaks.

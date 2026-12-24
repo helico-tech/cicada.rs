@@ -30,14 +30,14 @@ Check `placement.rs` for the same three faults and fix them the same way.
 
 ## Done when
 
-- [ ] A test on virtual time: the pool's turn fails once with a store error while a flow takes a permit; the flow
+- [x] A test on virtual time: the pool's turn fails once with a store error while a flow takes a permit; the flow
       gets its permit after the retry.
-- [ ] A test: the same failure, then the run is cancelled; the cancel completes.
-- [ ] A test: a grant that could not be delivered because of a store error keeps its holder; one that was refused
+- [x] A test: the same failure, then the run is cancelled; the cancel completes.
+- [x] A test: a grant that could not be delivered because of a store error keeps its holder; one that was refused
       frees it.
-- [ ] A test: a run is deleted while its request waits, a new run starts at the same key, the old request is
+- [x] A test: a run is deleted while its request waits, a new run starts at the same key, the old request is
       granted, and afterwards the pool has no holder for it.
-- [ ] The same cases pass for `take_place`.
+- [x] The same cases pass for `take_place`.
 
 ## Check
 
