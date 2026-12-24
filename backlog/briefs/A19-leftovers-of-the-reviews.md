@@ -50,6 +50,10 @@ Small code:
 21. `crates/cicada-conformance/tests/interrupt.rs`: `& wait`, as A14 did in `launcher.rs`, so that the shell stays the
     parent on every `sh`.
 22. `.gitignore`: the `.tgz` that `npm pack` leaves in `typescript/`.
+23. `typescript/test/client.test.ts`, near `:434`: the bound of 2,500 ms on a hanging wait leaves 440 ms on a busy
+    machine; 2,900 still catches a missing limit.
+24. `docs/guide/typescript.md` and the doc comment of `sendAndWait`: `signal` does not end a send under way, and an abort
+    after it throws without the message id. The settings table gives the bounds of `timeoutMs`.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
