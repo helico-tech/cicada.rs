@@ -1,6 +1,6 @@
-//! The warnings of the container actor when its output store or a network removal keeps failing, in a test binary of
-//! their own: tracing caches whether a log line is wanted per call site, so another test that logs the same line
-//! without a subscriber at the same time could hide it here.
+//! The warnings of the container actor when its output store or a network removal keeps failing, and when a job's
+//! outputs have no store, in a test binary of their own: tracing caches whether a log line is wanted per call site, so
+//! another test that logs the same line without a subscriber at the same time could hide it here.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -297,4 +297,31 @@ async fn a_network_removal_that_keeps_failing_logs_one_warning_naming_it() {
     assert_eq!(log.warnings(warned), 1, "once, at 3");
     let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
     assert!(text.lines().any(|line| line.contains(warned) && line.contains("net-j1")), "{text}");
+}
+
+/// Scenario: A job declares outputs and its actor has no store. The first start of a container warns that they go with
+/// it, and later ones do not; with `remove_on_end` off nothing is lost at the end, so nothing is said.
+#[tokio::test(start_paused = true)]
+async fn outputs_without_a_store_log_one_warning() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    for (remove_on_end, warnings) in [(false, 0), (true, 1)] {
+        let mut settings = ContainerSettings::new("app-").unwrap();
+        settings.remove_on_end = remove_on_end;
+        let test = TestActors::builder()
+            .with(move |node| node.host(ContainerActor::new(Job, Arc::new(FakeRuntime::new()), settings)))
+            .build()
+            .await
+            .unwrap();
+        for key in ["j1", "j2"] {
+            let job = Container::<Job>::named(key);
+            test.create(&job, &ContainerState::new(Run {})).await;
+            test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+        }
+        test.run_until_idle().await;
+        assert_eq!(log.warnings("the job declares outputs, but its actor has no output store"), warnings);
+    }
 }

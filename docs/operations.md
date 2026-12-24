@@ -264,10 +264,13 @@ The node's `--max-turn` does not change it, unless the job sets `None`. Keep the
 on each layer that writes ([containers](guide/containers.md)).
 
 A container actor that ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that
-node. The actor logs a warning at the first of them and when it gives up. Its container stays, and may still run, until you send `Remove`; the actor [removes most other ended
-containers](guide/containers.md#removal-at-the-end) itself. Send `Remove` before deleting an actor whose container is
-not removed yet; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
-[`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports containers whose actor is gone.
+node. The actor logs a warning at the first of them and when it gives up. Or a step was cut off at the turn limit 6
+times: the end's `reason` then names the step and the limit, and a pull that needs longer needs a
+[higher `MAX_TURN`](guide/containers.md#a-step-that-takes-too-long). Its container stays, and may still run, until you
+send `Remove`; the actor [removes most other ended containers](guide/containers.md#removal-at-the-end) itself. Send
+`Remove` before deleting an actor whose container is not removed yet; leftovers carry the spec's labels, so `sweep`
+with a label removes them, and an [`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports
+containers whose actor is gone.
 
 A node that serves the [transcripts](guide/agents.md#reading-a-transcript) of agent runs on its own Docker holds one
 Docker log stream per live viewer, at most 32 per `AgentRuns`. Viewers on other nodes, or past that cap, see events at

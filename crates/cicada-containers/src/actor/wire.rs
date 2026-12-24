@@ -222,7 +222,8 @@ pub enum FailureKind {
     RuntimeEnded,
     /// A started container was gone.
     Missing,
-    /// The runtime failed the settings' maximum errors in a row.
+    /// The runtime failed the settings' maximum errors in a row, or a step failed in every try of its poll, such as a
+    /// pull that takes longer than the turn limit. The container may still run.
     RuntimeErrors,
 }
 
@@ -412,7 +413,9 @@ struct RawState<R> {
     /// The end; present exactly once ended or removed.
     #[serde(default)]
     end: Option<ContainerEnd>,
-    /// The end held while the outputs are collected; present exactly while collecting.
+    /// The end held while the outputs are collected; present exactly while collecting. Its `outputs` are absent, or
+    /// have an `error` that says that the log was not read and is not stored yet: a marker until the log is in the
+    /// store.
     #[serde(default)]
     pending: Option<ContainerEnd>,
     /// Why the end could not be sent; absent or null when it was, or was not yet.

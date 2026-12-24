@@ -81,13 +81,13 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
   container never started or its log and outputs are safe in the end and the store. It used to stay until `Remove`. To
   keep every ended container, add `settings.remove_on_end = false;`. After an end that may lose something, such as
-  `runtimeErrors` or outputs that could not be collected, the container still stays until `Remove`
+  `runtimeErrors` or outputs that could not be collected, the container still stays until `Remove`. Without a store the
+  outputs folder of a job goes with the container; the actor warns once in the log when such a job starts
   ([removal at the end](docs/guide/containers.md#removal-at-the-end),
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-containers` — A turn of a container actor may take one hour by default, whatever the node's
-  `--max-turn` is, so the first run of a large image works without a setting. A pull that took longer than a turn was
-  started again up to 7 times, and then the job hung without an end. If your `--max-turn` is above one hour, set the
-  job's `MAX_TURN` to it; `const MAX_TURN: Option<Duration> = None;` keeps the node's limit
+  `--max-turn` is, so the first run of a large image works without a setting. If your `--max-turn` is above one
+  hour, set the job's `MAX_TURN` to it; `const MAX_TURN: Option<Duration> = None;` keeps the node's limit
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-containers` — The container actor checks its prefix label before it adopts, starts, reads, stops
   or removes a container, and leaves one without it alone. A `ContainerRuntime` of your own must keep a spec's labels,
@@ -189,6 +189,11 @@ moves: a correction is a new version.
   the key `build-7` and `ci-build-` with the key `7` name the same one. With another job's container there, the start
   ends `failed` as `notStarted`, and the reason says that the name is taken. `ContainerRuntime::create` fails with
   `Conflict` for such a container.
+- `cicada-containers` — A container job ends when Docker does not answer or a pull takes longer than the turn limit.
+  After 6 tries that were cut off, the job ends `failed` with the kind `runtimeErrors` and a reason that names the step
+  and the limit; its container stays until `Remove`. The job used to hang without an end, and so did a flow that waited
+  for it. A removal that is cut off keeps trying, and a store that does not answer no longer holds up the end
+  ([a step that takes too long](docs/guide/containers.md#a-step-that-takes-too-long)).
 - `cicada-containers` — A container removed by hand, whose name another job took, no longer gives its job the other
   job's progress, log or files. The job ends `missing`, or keeps its end with the taken name in `outputs.error` when
   only its outputs were still to be stored. A job without progress whose name went to a running container finds out when

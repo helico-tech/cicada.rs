@@ -367,3 +367,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   two E2E runs use the same container names and nothing keeps them apart: a builder runs no E2E while a gate runs.
 - 2026-12-24, D01. A node logs one line for each failed turn by default, with the actor, the message and the reason;
   `--turn-log off` or `quiet_turns()` turns it off.
+- 2026-12-24, C03. A container job whose step hangs or is cut off at its time limit ends `failed` with the reason,
+  where it used to wait for ever.

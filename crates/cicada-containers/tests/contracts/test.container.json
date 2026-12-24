@@ -208,7 +208,7 @@
           },
           {
             "const": "runtimeErrors",
-            "description": "The runtime failed the settings' maximum errors in a row.",
+            "description": "The runtime failed the settings' maximum errors in a row, or a step failed in every try of its poll, such as a\npull that takes longer than the turn limit. The container may still run.",
             "type": "string"
           }
         ]
@@ -458,7 +458,7 @@
             "type": "null"
           }
         ],
-        "description": "The end held while the outputs are collected; present exactly while collecting."
+        "description": "The end held while the outputs are collected; present exactly while collecting. Its `outputs` are absent, or\nhave an `error` that says that the log was not read and is not stored yet: a marker until the log is in the\nstore."
       },
       "phase": {
         "$ref": "#/$defs/Phase",

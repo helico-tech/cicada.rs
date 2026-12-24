@@ -302,7 +302,7 @@
           },
           {
             "const": "runtimeErrors",
-            "description": "The runtime failed the settings' maximum errors in a row.",
+            "description": "The runtime failed the settings' maximum errors in a row, or a step failed in every try of its poll, such as a\npull that takes longer than the turn limit. The container may still run.",
             "type": "string"
           }
         ]

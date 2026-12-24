@@ -2,7 +2,8 @@
 //! arms a poll; one armed poll at a time asks the runtime what is true, takes one step toward the goal, saves it and
 //! arms the next. The container's name is the settings' prefix plus the actor's key, so a step that runs again finds
 //! the container instead of making a second one. Runtime errors count in the state and back off; they never fail a
-//! turn, as a failed poll would be lost.
+//! turn. A turn that is cut off at its time limit does fail, and the poll's retry policy runs it again; the last
+//! attempt makes no call and ends the job or arms a new poll, as a poll that failed for good would be lost.
 
 mod text;
 mod wire;
@@ -10,10 +11,12 @@ mod wire;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::limits::storable_text;
+use cicada::store::Message;
 use cicada::time::{self, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
 use cicada_actors::ReplyTo;
@@ -131,13 +134,18 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// [`outputs`](Self::outputs) folder out and into the store, and each turn before it stores up to 10 000 log
     /// lines: set the limit above the time a copy of the folder's byte limit takes too.
     ///
-    /// A turn past the limit ends `failed` (`timeout`) without counting as a runtime error: the poll's own retry
-    /// policy runs the step again (7 attempts, waiting 1 to 32 s; every step is safe to repeat, and a container the
-    /// cut-off step made is found, not made again). After the last attempt the container waits for the next `Check`,
-    /// `Start`, `Stop` or `Remove`. A collecting step is the exception: after it failed 3 times, timeouts included,
-    /// its next try makes no copy and no log read, and sends the end with the failures and the last error in
-    /// [`outputs`](crate::OutputsReport::error) and the counts of what the store holds, so a copy that always takes
-    /// too long still ends. The limit is not part of the contract.
+    /// A turn past the limit is cut off and does not count as a runtime error: the poll's own retry policy runs the
+    /// step again, up to 6 times in all, waiting 1 to 32 s; every step is safe to repeat, and a container the cut-off
+    /// step made is found, not made again. After 6 failed tries the container ends `failed` with the kind
+    /// `runtimeErrors` and a reason that names the step and the limit, and stays until `Remove`. Two steps differ:
+    ///
+    /// - A collecting step gives up after 3 failed tries: the next makes no copy and no log read, and sends the end
+    ///   with its own outcome, the failures and the last error in [`outputs`](crate::OutputsReport::error), and the
+    ///   counts of what the store holds. The counts are 0 when the store does not answer either.
+    /// - A removal, of the container, its networks or its stored outputs, keeps trying without limit: 6 failed tries
+    ///   count as one error, with a warning in the log, and the next poll comes after the backoff.
+    ///
+    /// The limit is not part of the contract.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -269,7 +277,9 @@ pub trait ContainerJob: Send + Sync + 'static {
     }
 
     /// The output folder of the container of `request`, copied into the actor's store at its end; none by default.
-    /// Asked in the turn that copies, so only an actor with a store ([`ContainerActor::with_store`]) asks.
+    /// Asked in the turn that copies, by an actor with a store ([`ContainerActor::with_store`]). An actor without one
+    /// copies nothing, and the folder goes with the container at its end: under
+    /// [`remove_on_end`](ContainerSettings::remove_on_end) it warns once in the log when a job declares outputs.
     ///
     /// At an end the container ran for, the actor first stores the rest of its log, then copies this folder out
     /// ([`copy_out`](ContainerRuntime::copy_out), with its limits) and puts each file into the store, and the end
@@ -547,7 +557,7 @@ pub struct ContainerSettings {
     ///   ([`ContainerActor::with_store`]) the rest of the log and the job's [`outputs`](ContainerJob::outputs) are in
     ///   it, so [`OutputsReport::error`] is none. A log that [`logs`](ContainerRuntime::logs) can never read
     ///   (`Unsupported`) is no loss, and of a runtime without [`logs_since`](ContainerRuntime::logs_since) the tail is
-    ///   enough;
+    ///   enough. Without a store the tail is all that is kept: the job's outputs folder goes with the container;
     /// - the container never started (`notStarted`), and the job had got its networks or has none.
     ///
     /// After any other end it stays until `Remove`, with its networks: `runtimeErrors`, where it may still run,
@@ -631,7 +641,8 @@ fn retry_policy() -> RetryPolicy {
 /// `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network` end it `failed` at once, with the kind
 /// `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval doubled per error, up
 /// to the maximum; at the maximum errors in a row a container without an end ends `failed` with the kind
-/// `runtimeErrors`.
+/// `runtimeErrors`. So does one whose poll failed 6 times, such as at the turn limit
+/// ([`MAX_TURN`](ContainerJob::MAX_TURN)).
 ///
 /// Limit: a start refused with another error kind, such as `Other`, counts as an error, and the end comes from a later
 /// inspect, as `runtimeEnded` when the runtime reports the container `Failed`: a status bears no mark of a refused
@@ -657,12 +668,14 @@ pub struct ContainerActor<J> {
     runtime: Arc<dyn ContainerRuntime>,
     settings: ContainerSettings,
     store: Option<Arc<dyn OutputStore>>,
+    /// Whether the warning about outputs without a store was logged.
+    warned: AtomicBool,
 }
 
 impl<J: ContainerJob> ContainerActor<J> {
     /// The actor type of `job`, on `runtime`, with `settings`, and without a store.
     pub fn new(job: J, runtime: Arc<dyn ContainerRuntime>, settings: ContainerSettings) -> Self {
-        Self { job, runtime, settings, store: None }
+        Self { job, runtime, settings, store: None, warned: AtomicBool::new(false) }
     }
 
     /// This actor type with `store`: at an end the container ran for, the actor stores the rest of its log and its
@@ -887,6 +900,16 @@ fn delivered<J: ContainerJob>(turn: &mut ContainerTurn<J>, sent: Result<MessageI
     Ok(())
 }
 
+/// True for the last attempt of a message under its retry policy: a turn that fails now loses it.
+fn last_attempt(message: &Message) -> bool {
+    message.retry.as_ref().is_some_and(|policy| !policy.retries_after(message.failures + 1))
+}
+
+/// The error of the message's last failed attempt.
+fn last_error(message: &Message) -> &str {
+    message.last_error.as_deref().unwrap_or("unknown")
+}
+
 /// The status's exit code, when it has one.
 fn exit_code(status: &ContainerStatus) -> Option<i64> {
     match status {
@@ -903,11 +926,14 @@ impl<J: ContainerJob> ContainerActor<J> {
         let (Some(goal), phase) = (state.goal, state.phase) else {
             return Ok(());
         };
-        if phase == Phase::Removed {
-            return self.expire(turn).await;
-        }
         if phase == Phase::Ended && goal != Goal::Remove {
             return Ok(());
+        }
+        if last_attempt(turn.message()) {
+            return self.cut_off(turn, goal, phase).await;
+        }
+        if phase == Phase::Removed {
+            return self.expire(turn).await;
         }
         let name = match self.settings.name(&turn.self_ref().key) {
             Ok(name) => name,
@@ -929,6 +955,42 @@ impl<J: ContainerJob> ContainerActor<J> {
             (_, Phase::Ended) => self.remove(turn, &name).await,
             _ => self.stop(turn, &name).await,
         }
+    }
+
+    /// The last attempt of a poll whose others all failed, most likely cut off at the turn limit in a call that does
+    /// not return. It calls neither the runtime nor the store, as nothing would arm the next poll if it were cut off too.
+    /// A container without an end ends `failed` as `runtimeErrors`, a pending end goes out without its outputs, and a
+    /// removal counts one error and goes on with a new poll.
+    async fn cut_off(&self, turn: &mut ContainerTurn<J>, goal: Goal, phase: Phase) -> HandlerResult {
+        let failures = turn.message().failures;
+        let last = last_error(turn.message()).to_owned();
+        let step = match (goal, phase) {
+            (_, Phase::Collecting) => {
+                let report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
+                return self.record_pending(turn, report).await;
+            }
+            (_, Phase::Ended | Phase::Removed) => {
+                let what = if phase == Phase::Ended { "the container and its networks" } else { "the stored outputs" };
+                let key = turn.self_ref().key.clone();
+                let state = turn.state_mut();
+                state.errors = state.errors.saturating_add(1);
+                let errors = state.errors;
+                let message = "a removal failed in every attempt of its poll; it keeps trying";
+                tracing::warn!(key, what, failures, errors, error = last, "{message}");
+                return arm_after(turn, self.settings.backoff(errors));
+            }
+            (Goal::Run, Phase::New) => "the create step, which pulls the image and starts the container,",
+            (Goal::Run, Phase::Started) => "the check of the running container",
+            (Goal::Stop | Goal::Remove, Phase::New | Phase::Started) => "the stop",
+        };
+        let mut reason = format!("{step} failed {failures} times; last: {last}");
+        if last == "timeout" {
+            reason.push_str(&match J::MAX_TURN {
+                Some(limit) => format!(", past the job's MAX_TURN of {}", time::format_duration(limit)),
+                None => ", past the node's turn limit".to_owned(),
+            });
+        }
+        self.fail(turn, FailureKind::RuntimeErrors, None, reason, Log::Lost).await
     }
 
     /// Whether the container `name` is this actor's own, by its prefix label; `None` when there is none.
@@ -1061,6 +1123,15 @@ impl<J: ContainerJob> ContainerActor<J> {
 
     /// Saves the container as started with its deadline from now, and arms the next poll.
     fn started(&self, turn: &mut ContainerTurn<J>) -> HandlerResult {
+        if self.store.is_none()
+            && self.settings.remove_on_end
+            && self.job.outputs(&turn.state().request).is_some()
+            && !self.warned.swap(true, Ordering::Relaxed)
+        {
+            let message = "the job declares outputs, but its actor has no output store: they go with the container at \
+                           its end; add `with_store`, or turn `remove_on_end` off";
+            tracing::warn!(job = J::TYPE, "{message}");
+        }
         let now = turn.current_time();
         let timeout = self.job.timeout(&turn.state().request, self.settings.timeout);
         let deadline = timeout.map(|timeout| {
@@ -1609,9 +1680,8 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// another job that took the name.
     async fn give_up(&self, turn: &mut ContainerTurn<J>, store: &dyn OutputStore, name: &str) -> HandlerResult {
         let message = turn.message();
-        let last = message.last_error.as_deref().unwrap_or("unknown");
-        let mut report =
-            OutputsReport::failed(&format!("the collection failed {} times; last: {last}", message.failures));
+        let (failures, last) = (message.failures, last_error(message));
+        let mut report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
         match store.files(name).await {
             Ok(files) => {
                 report.stored = u32::try_from(files.len()).unwrap_or(u32::MAX);

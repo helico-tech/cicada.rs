@@ -32,11 +32,11 @@ With it, three texts that the last review of C01 named:
 
 ## Done when
 
-- [ ] A test on virtual time: a `create` that never returns ends the job `failed` with that reason, once, after the last
+- [x] A test on virtual time: a `create` that never returns ends the job `failed` with that reason, once, after the last
       attempt; nothing hangs.
-- [ ] A test for each other phase that had the hole, or a line in the brief that says why it has none.
-- [ ] A pull that is cut off once and then succeeds goes on as now.
-- [ ] `docs/guide/containers.md` says what happens when a pull takes longer than the limit.
+- [x] A test for each other phase that had the hole, or a line in the brief that says why it has none.
+- [x] A pull that is cut off once and then succeeds goes on as now.
+- [x] `docs/guide/containers.md` says what happens when a pull takes longer than the limit.
 
 ## Check
 

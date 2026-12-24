@@ -403,6 +403,8 @@ settings.remove_on_end = false;
 - Add it when your code reads a container after its end, such as with `copy_out` or `logs`, or give the actor a store
   that [keeps its outputs](../guide/containers.md#outputs-at-the-end). A `LogArchiver` needs one of the two as well: it
   may miss the last lines of a container that is removed at once.
+- Without a store, the outputs folder of a job goes with the container, and only the tail of its log is kept. The actor
+  warns once in the log when such a job starts: give it a store, or add the line above.
 - Keep the `Remove` your code sends after the end: it changes nothing for a removed container, and removes one that
   stayed, such as after `runtimeErrors`.
 - With an `output_retention`, the clock now starts at the end, as that is when the container is removed.
@@ -412,7 +414,9 @@ settings.remove_on_end = false;
 So the pull of a large image fits, where the node's limit held before (15 minutes by default). Two cases need work:
 
 - With a `--max-turn` above one hour, such as `3h`, a longer pull or output copy is now cut off after one hour, and
-  starts again. Put your limit in the job: `const MAX_TURN: Option<Duration> = Some(Duration::from_secs(3 * 3600));`.
+  starts again. After 6 tries a pull ends the job `failed`, and after 3 a copy leaves the outputs out of the end
+  ([a step that takes too long](../guide/containers.md#a-step-that-takes-too-long)). Put your limit in the job:
+  `const MAX_TURN: Option<Duration> = Some(Duration::from_secs(3 * 3600));`.
 - To keep the node's limit for a job, write `const MAX_TURN: Option<Duration> = None;` in it.
 
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A

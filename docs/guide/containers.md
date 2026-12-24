@@ -550,7 +550,7 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   create step (a pull of a missing image, the create, the folders and the copies) and a stop, which waits up to
   `stop_grace`; with [outputs](#outputs-at-the-end), the copy at the end is a third. It wins over `--max-turn` and
   `CICADA_MAX_TURN`, so an operator cannot lower it, and zero is refused at registration. It is not part of the
-  contract.
+  contract. [A step that takes too long](#a-step-that-takes-too-long) is tried 6 times, then the job ends.
 
 `spec` and `inputs` are sync and run at each create; their results are never stored. **Put secrets there, never in the
 request**: the request is in the state. Put secret `files` on the container's own file system, not on a volume, as
@@ -701,7 +701,7 @@ first reply.
 | `outOfMemory` | The runtime reported `Failed` with the reason `OUT_OF_MEMORY` |
 | `runtimeEnded` | The runtime reported another failure of a started container, such as a dead one |
 | `missing` | A started container was gone, or another job's container has its name now |
-| `runtimeErrors` | `max_errors` runtime errors in a row |
+| `runtimeErrors` | `max_errors` runtime errors in a row, or a step that was [cut off at the turn limit](#a-step-that-takes-too-long) 6 times |
 
 Match `FailureKind` with a wildcard arm, as it is `non_exhaustive`. An old saved `failed` end may have no kind.
 
@@ -723,6 +723,52 @@ job's](#rules-for-hosts) and ends this one `notStarted`. One past `Created`, sta
 adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still `Created`
 gets its inputs again, which is safe.
 
+### A step that takes too long
+
+Each step of the actor runs in one turn, which may take one hour, whatever the node's limit is. The image pull is part
+of the create step. When a pull takes longer, or Docker does not answer, the step is cut off and tried again after a
+wait of 1 to 32 s, and **the pull starts again from the beginning**. What a cut-off step made is found by its name, not
+made twice. A pull that is cut off and then succeeds goes on as if nothing had happened.
+
+After 6 failed tries the job ends `failed` with the kind `runtimeErrors`. The reason names the step and the limit:
+
+> the create step, which pulls the image and starts the container, failed 6 times; last: timeout, past the job's
+> MAX_TURN of PT1H
+
+A container it made stays until `Remove`, with its networks. A `Check`, or a `Start` or `Stop` sent again, starts the
+count of 6 anew: do not send them on a timer, or a step that hangs never ends the job.
+
+If your images need more than an hour, set a higher limit in the job:
+
+<!-- doctest
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_containers::{ContainerJob, ContainerSpec};
+# use serde::{Deserialize, Serialize};
+# #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+# struct Train {}
+# struct Training;
+@@8
+-->
+```rust
+impl ContainerJob for Training {
+    const TYPE: &'static str = "ml.training";
+    const MAX_TURN: Option<Duration> = Some(Duration::from_secs(3 * 3600)); // an 80 GB image over a slow line
+    type Request = Train;
+    fn spec(&self, name: &str, _: &Train) -> Result<ContainerSpec, String> {
+        Ok(ContainerSpec::new(name, "trainer:1"))
+    }
+}
+```
+
+What happens after a cut-off depends on the step:
+
+| Step | After its failed tries |
+| --- | --- |
+| Create, check or stop the container | 6 tries, then the job ends `runtimeErrors` |
+| [Store its log and outputs](#outputs-at-the-end) | 3 tries, then the end goes out with its own outcome and `outputs.error` |
+| Remove the container and its networks, or its [stored outputs](#retention) | It keeps trying, without limit, with a warning in the log after every 6 tries |
+
 ### Removal at the end
 
 You need no `Remove` for most containers: once the end is recorded and sent, the actor removes the container and its
@@ -731,7 +777,9 @@ job's networks, and its phase becomes `removed`. It does so after two kinds of e
 - **The container ran, and nothing of it is lost.** The tail of its log is in the end. With a
   [store](#outputs-at-the-end), the rest of the log and the outputs folder are in the store, and `outputs.error` is
   `null`. A log that `logs` can never read (`Unsupported`) is no loss: it goes with the container. A runtime without
-  `logs_since` puts no log in the store, and the tail in the end is then all that is kept.
+  `logs_since` puts no log in the store, and the tail in the end is then all that is kept. **Without a store, a job's
+  outputs folder goes with the container**: only the tail of the log is kept, and the actor warns once in the log when
+  such a job starts.
 - **The container never started** (`notStarted`), and the job had got its networks or has none.
 
 After any other end the container stays until `Remove`, as it may hold the only copy of its log and files. These are
@@ -860,15 +908,17 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   `{"stored": 12, "bytes": 40960, "skipped": 1, "firstSkipped": [{"path": "/out/core", "reason": "…"}], "error": null}`.
   `skipped` counts every entry the limits or the link rule of `copy_out` left out and every file the store refused,
   each with its reason; `firstSkipped` lists the first 10.
-- **Without an outputs folder** only the log is stored, and the counts are 0. **Without a store** nothing changes:
-  the end is recorded and sent in one commit, without `outputs`. Ends the container did not run for (`notStarted`,
+- **Without an outputs folder** only the log is stored, and the counts are 0. **Without a store** nothing is collected:
+  the end is recorded and sent at once, without `outputs`, and the folder [goes with the
+  container](#removal-at-the-end). Ends the container did not run for (`notStarted`,
   `missing`, `runtimeErrors`) never collect.
 - **Errors.** A runtime or store error a retry can cure counts as a runtime error and backs off; at `max_errors` in a
   row the end goes out with its outcome unchanged and `error: "(no outputs: failed N times in a row: …)"`, with a
   warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing and is not a runtime error, but
   after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
   `error: "(no outputs: the collection failed 3 times; last: …)"` and the counts of what the store already holds; so a
-  copy that always takes too long still ends, after about three turn limits. A relative
+  copy that always takes too long still ends, after about three turn limits. The counts are 0 when the store does not
+  answer either, and the end then goes out after 6 tries. A relative
   outputs path, a runtime without `copy_out`, and a container that someone else removed or whose name
   [another job took](#rules-for-hosts) end the collection at once with the error; a runtime without `logs_since` skips
   the log. What was stored before an error stays stored.
@@ -1024,11 +1074,9 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   before the container is removed, or one that [removes itself](actors.md#removing-ended-runs) before then, deletes the
   child actor with it and leaves the Docker container behind: give a flow a keep of some minutes, not zero. The [orphan
   watch](#find-containers-without-their-actor) finds such containers.
-- **An image pull and the stop grace run inside one turn**, which may take one hour, whatever the node's limit is. For a
-  pull that takes longer, raise the job's `MAX_TURN`: a pull that is cut off starts again. A `Stop` waits until the pull
-  is done, and the pull keeps one of the node's turns busy. A step past the limit ends `failed` (`timeout`) and does not
-  count as a runtime error: the poll's retry policy runs it again up to 7 times (1 to 32 s apart), finding by name what
-  the cut-off step made. Then the container waits for the next `Check`, `Start`, `Stop` or `Remove`.
+- **An image pull and the stop grace run inside one turn**, which may take one hour. For a pull that takes longer, raise
+  the job's `MAX_TURN`, or the job [ends `failed`](#a-step-that-takes-too-long). A `Stop` waits until the pull is done,
+  and the pull keeps one of the node's turns busy.
 - **Every node that can claim the actors must reach the same Docker.** See
   [Operations](../operations.md#containers-and-docker-placement).
 - **Stop before start creates nothing.** A `Stop` before any `Start` makes the container `stopped`; a later `Start`
