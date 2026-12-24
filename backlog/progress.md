@@ -376,3 +376,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   13,556 characters, so tasks in different crates no longer conflict there.
 - 2026-12-24, D02. `myapp dev` starts a node for one developer with no setting: its own store in `.cicada`, no tokens,
   and a changed contract that replaces the stored one; `--reset` starts empty.
+- 2026-12-24, A33. Every warning of the container actor is one line, and it warns whenever it gives up, also when
+  files were left out of an end.

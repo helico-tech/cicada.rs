@@ -21,6 +21,12 @@ pub(crate) fn reason(text: &str) -> String {
     first_bytes(&text, MAX_REASON_BYTES).to_owned()
 }
 
+/// `text` with each line break, and the blanks around it, as one space, so that a log line is one line, as those of the
+/// core's `TurnLog` are.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split(['\n', '\r']).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// The last `lines` lines of `text`, with their line ends; a final line end does not start a line.
 fn last_lines(text: &str, lines: u32) -> &str {
     let Some(skip) = (lines as usize).checked_sub(1) else {

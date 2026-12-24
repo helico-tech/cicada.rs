@@ -528,8 +528,8 @@ pub struct ContainerSettings {
     /// The runtime errors in a row that end a container without an end `failed`; 10. The removal of the container
     /// keeps trying; that of one of its job's [`networks`](ContainerJob::networks) stops at it with a warning. While
     /// the outputs are collected, they send the pending end with its outcome and the error in its report, with a
-    /// warning in the log. The deletion of stored outputs keeps trying past it, with one warning when the errors reach
-    /// it.
+    /// warning in the log. The deletion of stored outputs keeps trying past it. The first error in a row is always a
+    /// warning in the log.
     pub max_errors: u32,
     /// How long a container may run before it is stopped and ends `timedOut`; none. The default of
     /// [`ContainerJob::timeout`], which can change it per request.
@@ -854,13 +854,26 @@ fn correlated<J: ContainerJob>(turn: &ContainerTurn<J>) -> SendOptions {
 }
 
 /// Logs an error of `what` after which `actor` tries again: a warning for the first in a row, as the turn itself ends
-/// well and nothing else says it, and a `debug` line for the next ones.
+/// well and nothing else says it, and a `debug` line for the next ones. Either is one line, whatever the error holds.
 fn log_retry(actor: &ActorAddress, errors: u32, what: &str, error: &dyn fmt::Display) {
+    let error = text::one_line(&error.to_string());
     if errors == 1 {
         tracing::warn!(%actor, "{what} failed; the container's actor tries again: {error}");
     } else {
         tracing::debug!(%actor, errors, "{what} failed again; the container's actor tries again: {error}");
     }
+}
+
+/// Logs that the container of `actor` ends `failed` because it was given up, for `reason`, on one line.
+fn log_given_up(actor: &ActorAddress, reason: &str) {
+    tracing::warn!(%actor, "the container ends failed: {}", text::one_line(reason));
+}
+
+/// Logs that the end of the container of `actor` went out without its outputs, for the last `error` of `errors`, on one
+/// line. Call it once the end is recorded: a turn that is cut off before is tried again, and would log it twice.
+fn log_uncollected(actor: &ActorAddress, errors: u32, error: &str) {
+    let error = text::one_line(error);
+    tracing::warn!(%actor, errors, error, "the outputs were not collected; the end goes out without them");
 }
 
 /// Arms the next poll `wait` from now.
@@ -958,16 +971,18 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// The last attempt of a poll whose others all failed, most likely cut off at the turn limit in a call that does
-    /// not return. It calls neither the runtime nor the store, as nothing would arm the next poll if it were cut off too.
-    /// A container without an end ends `failed` as `runtimeErrors`, a pending end goes out without its outputs, and a
-    /// removal counts one error and goes on with a new poll.
+    /// not return. It calls neither the runtime nor the store, as nothing would arm the next poll if it were cut off
+    /// too. A container without an end ends `failed` as `runtimeErrors`, with a warning in the log; a pending end goes
+    /// out without its outputs, with a warning too, and a removal counts one error and goes on with a new poll.
     async fn cut_off(&self, turn: &mut ContainerTurn<J>, goal: Goal, phase: Phase) -> HandlerResult {
         let failures = turn.message().failures;
         let last = last_error(turn.message()).to_owned();
         let step = match (goal, phase) {
             (_, Phase::Collecting) => {
                 let report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
-                return self.record_pending(turn, report).await;
+                self.record_pending(turn, report).await?;
+                log_uncollected(turn.self_address(), failures, &last);
+                return Ok(());
             }
             (_, Phase::Ended | Phase::Removed) => {
                 let what = if phase == Phase::Ended { "the container and its networks" } else { "the stored outputs" };
@@ -976,7 +991,8 @@ impl<J: ContainerJob> ContainerActor<J> {
                 state.errors = state.errors.saturating_add(1);
                 let errors = state.errors;
                 let message = "a removal failed in every attempt of its poll; it keeps trying";
-                tracing::warn!(key, what, failures, errors, error = last, "{message}");
+                let error = text::one_line(&last);
+                tracing::warn!(key, what, failures, errors, error, "{message}");
                 return arm_after(turn, self.settings.backoff(errors));
             }
             (Goal::Run, Phase::New) => "the create step, which pulls the image and starts the container,",
@@ -990,6 +1006,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                 None => ", past the node's turn limit".to_owned(),
             });
         }
+        log_given_up(turn.self_address(), &reason);
         self.fail(turn, FailureKind::RuntimeErrors, None, reason, Log::Lost).await
     }
 
@@ -1284,7 +1301,8 @@ impl<J: ContainerJob> ContainerActor<J> {
                 return arm_after(turn, self.settings.backoff(errors));
             }
             let message = "the network was not removed; it is left to the operator";
-            tracing::warn!(container = name, network = network.name, errors, error = %e, "{message}");
+            let error = text::one_line(&e.to_string());
+            tracing::warn!(container = name, network = network.name, errors, error, "{message}");
         }
         self.removed(turn, name)
     }
@@ -1310,8 +1328,8 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// Deletes the stored outputs of a removed container once their saved time has come, and clears it; a poll before
-    /// it arms one then. An error a retry can cure backs off without limit; a name the store refuses, or an actor
-    /// without a store, clears it with a warning, as nothing can be deleted.
+    /// it arms one then. An error a retry can cure backs off without limit, with a warning for the first in a row; a
+    /// name the store refuses, or an actor without a store, clears it with a warning, as nothing can be deleted.
     async fn expire(&self, turn: &mut ContainerTurn<J>) -> HandlerResult {
         let Some(until) = turn.state().outputs_until else { return Ok(()) };
         let now = turn.current_time();
@@ -1329,17 +1347,13 @@ impl<J: ContainerJob> ContainerActor<J> {
                     let state = turn.state_mut();
                     state.errors = state.errors.saturating_add(1);
                     let errors = state.errors;
-                    if errors == self.settings.max_errors {
-                        let message = "the stored outputs were not deleted; the deletion keeps trying";
-                        tracing::warn!(container = name, errors, error = %e, "{message}");
-                    } else {
-                        tracing::debug!(container = name, errors, error = %e, "the stored outputs were not deleted yet");
-                    }
+                    log_retry(turn.self_address(), errors, "the deletion of the stored outputs", &e);
                     return arm_after(turn, self.settings.backoff(errors));
                 }
             },
         };
         if let Err(reason) = deleted {
+            let reason = text::one_line(&reason);
             tracing::warn!(key, reason, "the stored outputs cannot be deleted; they stay in the store");
         }
         let state = turn.state_mut();
@@ -1364,7 +1378,8 @@ impl<J: ContainerJob> ContainerActor<J> {
                     arm_after(turn, self.settings.backoff(errors))?;
                     return Ok(None);
                 }
-                tracing::warn!(container = name, error = %e, "the log was not read; the end goes out without it");
+                let error = text::one_line(&e.to_string());
+                tracing::warn!(container = name, error, "the log was not read; the end goes out without it");
                 return Ok(Some(Log::Unread(self.tail(&format!("(no logs: {e})")))));
             }
         };
@@ -1416,7 +1431,10 @@ impl<J: ContainerJob> ContainerActor<J> {
         match turn.send_raw(&to, &progress_type, payload, options).await {
             Ok(_) => {}
             Err(e @ TurnError::Store(_)) => return Err(e.into()),
-            Err(e) => tracing::warn!(container = name, seq, error = %e, "the progress was not sent"),
+            Err(e) => {
+                let error = text::one_line(&e.to_string());
+                tracing::warn!(container = name, seq, error, "the progress was not sent");
+            }
         }
         Ok(())
     }
@@ -1461,7 +1479,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         let actor = turn.self_address();
         if ends {
             let reason = format!("{what} failed {errors} times in a row: {error}");
-            tracing::warn!(%actor, "the container ends failed: {reason}");
+            log_given_up(actor, &reason);
             return self.fail(turn, FailureKind::RuntimeErrors, None, reason, Log::Lost).await;
         }
         log_retry(actor, errors, what, error);
@@ -1603,10 +1621,10 @@ impl<J: ContainerJob> ContainerActor<J> {
                 state.errors = state.errors.saturating_add(1);
                 let errors = state.errors;
                 if errors >= self.settings.max_errors {
-                    let message = "the outputs were not collected; the end goes out without them";
-                    tracing::warn!(container = name, errors, error, "{message}");
-                    let error = format!("failed {errors} times in a row: {error}");
-                    return self.finish(turn, name, OutputsReport::failed(&error)).await;
+                    let report = OutputsReport::failed(&format!("failed {errors} times in a row: {error}"));
+                    self.finish(turn, name, report).await?;
+                    log_uncollected(turn.self_address(), errors, &error);
+                    return Ok(());
                 }
                 log_retry(turn.self_address(), errors, "the collection of the outputs", &error);
                 arm_after(turn, self.settings.backoff(errors))
@@ -1677,19 +1695,24 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// Records the pending end of a collecting step that failed [`COLLECT_TRIES`] times, timeouts included, and sends
     /// it: no copy, log read or progress read, which may be what failed; the report names the last error and counts
     /// the files the store holds, none when it cannot list them. It checks no label, so the count can include files of
-    /// another job that took the name.
+    /// another job that took the name. A warning in the log says that the outputs were not collected.
     async fn give_up(&self, turn: &mut ContainerTurn<J>, store: &dyn OutputStore, name: &str) -> HandlerResult {
         let message = turn.message();
-        let (failures, last) = (message.failures, last_error(message));
+        let (failures, last) = (message.failures, last_error(message).to_owned());
         let mut report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
         match store.files(name).await {
             Ok(files) => {
                 report.stored = u32::try_from(files.len()).unwrap_or(u32::MAX);
                 report.bytes = files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
             }
-            Err(e) => tracing::warn!(container = name, error = %e, "the stored outputs could not be counted"),
+            Err(e) => {
+                let error = text::one_line(&e.to_string());
+                tracing::warn!(container = name, error, "the stored outputs could not be counted");
+            }
         }
-        self.record_pending(turn, report).await
+        self.record_pending(turn, report).await?;
+        log_uncollected(turn.self_address(), failures, &last);
+        Ok(())
     }
 
     /// Reads the last progress, then records the pending end with `outputs` and sends it. The container is checked to

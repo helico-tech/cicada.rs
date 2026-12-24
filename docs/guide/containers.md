@@ -765,8 +765,8 @@ What happens after a cut-off depends on the step:
 
 | Step | After its failed tries |
 | --- | --- |
-| Create, check or stop the container | 6 tries, then the job ends `runtimeErrors` |
-| [Store its log and outputs](#outputs-at-the-end) | 3 tries, then the end goes out with its own outcome and `outputs.error` |
+| Create, check or stop the container | 6 tries, then the job ends `runtimeErrors`, with a warning in the log |
+| [Store its log and outputs](#outputs-at-the-end) | 3 tries, or 6 when the store never answers, then the end goes out with its own outcome and `outputs.error`, with a warning in the log |
 | Remove the container and its networks, or its [stored outputs](#retention) | It keeps trying, without limit, with a warning in the log after every 6 tries |
 
 ### Removal at the end
@@ -916,12 +916,12 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   row the end goes out with its outcome unchanged and `error: "(no outputs: failed N times in a row: …)"`, with a
   warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing and is not a runtime error, but
   after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
-  `error: "(no outputs: the collection failed 3 times; last: …)"` and the counts of what the store already holds; so a
-  copy that always takes too long still ends, after about three turn limits. The counts are 0 when the store does not
-  answer either, and the end then goes out after 6 tries. A relative
-  outputs path, a runtime without `copy_out`, and a container that someone else removed or whose name
-  [another job took](#rules-for-hosts) end the collection at once with the error; a runtime without `logs_since` skips
-  the log. What was stored before an error stays stored.
+  `error: "(no outputs: the collection failed 3 times; last: …)"`, the counts of what the store already holds and a
+  warning in the log; so a copy that always takes too long still ends, after about three turn limits. The counts are 0
+  when the store does not answer either, and the end then goes out after 6 tries. A relative outputs path, a runtime
+  without `copy_out`, and a container that someone else removed or whose name [another job took](#rules-for-hosts) end
+  the collection at once with the error; a runtime without `logs_since` skips the log. What was stored before an error
+  stays stored.
 - **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` stops nothing
   more. A `Remove` waits until the end is sent.
 - **Next to a `LogArchiver`.** Give both the same store: the guarded append stores each line once, and the actor
@@ -972,10 +972,9 @@ let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
   not store its log again.
 - **The saved time decides.** A retention changed or unset after the removal does not move it; a restart keeps it.
   `Check` brings back a lost poll at the saved time, or at once when that passed.
-- **Errors.** A store that is `Unavailable` or fails with `Other` is tried again with the backoff, without limit; when
-  the errors in a row reach `max_errors`, the actor logs one warning. A
-  name the store refuses (`Invalid`), and a node without a store at the due time, clear the due time with a warning in
-  the log; the outputs then stay.
+- **Errors.** A store that is `Unavailable` or fails with `Other` is tried again with the backoff, without limit. The
+  actor logs a warning at the first error in a row and none for the next ones. A name the store refuses (`Invalid`),
+  and a node without a store at the due time, clear the due time with a warning in the log; the outputs then stay.
 - **What stays.** The actor's own state, with its end, stays after the deletion.
 
 Mind these limits:

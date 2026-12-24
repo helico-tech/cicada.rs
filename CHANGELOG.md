@@ -139,7 +139,9 @@ moves: a correction is a new version.
   the turn log has it: a node you build without `TurnLog` adds `.observe(TurnLog)` to see it
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - `cicada-containers` — A container job whose runtime or output store does not answer logs a warning at the first error
-  in a row, not only when it gives up, and always one when it gives up.
+  in a row, not only when it gives up, and always one when it gives up, also when a step was cut off too often. The
+  deletion of stored outputs after `output_retention` warns at the first error instead of at `max_errors`. Every
+  warning of the container actor is one line, also when the error has several.
 - `cicada-app` — The operator commands use `http://127.0.0.1:8080` when no `--server`, `CICADA_SERVER` or context names
   a server. They used to stop with `no server: …`; a script that relied on that names its server. `CICADA_TOKEN` is not
   sent there: pass `--token` or name the server. The commands of a host still need a server, and `worker` a store or a

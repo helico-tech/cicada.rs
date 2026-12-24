@@ -553,13 +553,12 @@ impl<R: Runs> AgentRuns<R> {
 /// [`ResolvedLlm::check`](crate::ResolvedLlm::check) (`llm.invalid`), or whose profile has a host its door would
 /// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
 /// takes its settings from it (`egress.door`); a section without an LLM
-/// ([`ResolvedLlm::door_only`](crate::ResolvedLlm::door_only)) does for a `command` spec; then a `claudeCode` spec whose
-/// MCP servers ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
+/// ([`ResolvedLlm::door_only`](crate::ResolvedLlm::door_only)) does for a `command` spec; then a `claudeCode` spec
+/// whose MCP servers ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
 /// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`), while a `command` spec
-/// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers
-/// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller
-/// retries a run. A run whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's
-/// model.
+/// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers `refused`, and
+/// a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller retries a run. A run
+/// whose check was saved before 0.37.0 keeps it: no section, and its run file names the spec's model.
 ///
 /// **Stored inputs** (ADR 0104). Between the spec's own check and the policy, the check lists each key a stored input
 /// ([`RunSpec::stored_inputs`]) names, once: the key starts with the runs' prefix (the containers' settings') and its

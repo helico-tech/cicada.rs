@@ -331,8 +331,8 @@ const TURNS: &str = "cicada::turns";
 /// The `sent` lines come after the line of the turn's end, as an observer sees the sends only once the commit
 /// succeeded; a turn without a commit logs none. A turn that ends without a commit is a `debug` line: every normal
 /// stop drops the turns still running, and the node logs a lost turn with its reason. No payload or state is logged;
-/// an error is logged as the turn committed it, with its line breaks folded into spaces. `took` is measured on tokio's clock, so a test on paused time sees
-/// virtual time.
+/// an error is logged as the turn committed it, with its line breaks folded into spaces. `took` is measured on tokio's
+/// clock, so a test on paused time sees virtual time.
 ///
 /// The span is an `error_span`, so that a filter at `warn` keeps its fields on warnings. A turn has one span, the last
 /// one an observer set ([`TurnStart::set_span`]): a host with a span observer of its own adds it after `TurnLog` to

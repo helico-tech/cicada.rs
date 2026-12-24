@@ -1,8 +1,10 @@
-//! The warnings of the container actor when its output store or a network removal keeps failing, and when a job's
-//! outputs have no store, in a test binary of their own: tracing caches whether a log line is wanted per call site, so
-//! another test that logs the same line without a subscriber at the same time could hide it here.
+//! The warnings of the container actor when its output store or a network removal keeps failing, when a job's tries run
+//! out, and when a job's outputs have no store, in a test binary of their own: tracing caches whether a log line is
+//! wanted per call site, so another test that logs the same line without a subscriber at the same time could hide it
+//! here.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,16 +69,35 @@ impl Actor for WatcherActor {
     }
 }
 
-/// The memory store, whose `put_file` and `remove` always fail with `Unavailable`.
-#[derive(Default)]
-struct Failing(MemoryOutputStore);
+/// What is wrong with a [`Faulty`] store; every text has two lines.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// `put_file` and `remove` always fail with `Unavailable`.
+    Down,
+    /// `put_file` always panics, `files` fails with `Unavailable`, and `remove` panics 6 times, so that a poll's tries
+    /// run out, and then refuses the name.
+    Panics,
+    /// `put_file` never returns.
+    PutHangs,
+    /// Neither `put_file` nor `files` ever returns.
+    FilesHangToo,
+}
+
+/// The memory store with a fault, and how often `remove` was called.
+struct Faulty(MemoryOutputStore, Fault, AtomicU32);
+
+impl Faulty {
+    fn new(fault: Fault) -> Self {
+        Self(MemoryOutputStore::default(), fault, AtomicU32::new(0))
+    }
+}
 
 fn unavailable() -> OutputError {
-    OutputError::new(OutputErrorKind::Unavailable, "the store is down")
+    OutputError::new(OutputErrorKind::Unavailable, "the store\n  is down")
 }
 
 #[async_trait]
-impl OutputStore for Failing {
+impl OutputStore for Faulty {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
         self.0.log_end(container).await
     }
@@ -92,16 +113,30 @@ impl OutputStore for Failing {
         self.0.read_logs(container, from, limit).await
     }
     async fn put_file(&self, _: &str, _: &CopyFile) -> Result<(), OutputError> {
-        Err(unavailable())
+        match self.1 {
+            Fault::Down => Err(unavailable()),
+            Fault::Panics => panic!("no file\n  today"),
+            Fault::PutHangs | Fault::FilesHangToo => std::future::pending().await,
+        }
     }
     async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
-        self.0.files(container).await
+        match self.1 {
+            Fault::Down | Fault::PutHangs => self.0.files(container).await,
+            Fault::Panics => Err(unavailable()),
+            Fault::FilesHangToo => std::future::pending().await,
+        }
     }
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
         self.0.read_file(container, path).await
     }
     async fn remove(&self, _: &str) -> Result<(), OutputError> {
-        Err(unavailable())
+        if self.1 != Fault::Panics {
+            return Err(unavailable());
+        }
+        if self.2.fetch_add(1, Ordering::SeqCst) < 6 {
+            panic!("no removal\n  today");
+        }
+        Err(OutputError::new(OutputErrorKind::Invalid, "a bad\n  name"))
     }
 }
 
@@ -128,7 +163,8 @@ impl Log {
 }
 
 /// Scenario: a store that keeps failing. While collecting, the errors in a row reach `max_errors` and the end goes out
-/// with one warning; while deleting, the deletion keeps trying past `max_errors` with one warning.
+/// with one warning; while deleting, the first error is the one warning and the deletion keeps trying past
+/// `max_errors`. The store's error has a line break, which the warnings fold.
 #[tokio::test(start_paused = true)]
 async fn a_store_that_keeps_failing_logs_one_warning() {
     let log = Log::default();
@@ -140,7 +176,7 @@ async fn a_store_that_keeps_failing_logs_one_warning() {
     let mut settings = ContainerSettings::new("app-").unwrap();
     settings.max_errors = 3;
     settings.output_retention = Some(Duration::ZERO);
-    let (runtime, store) = (Arc::new(fake.clone()), Arc::new(Failing::default()));
+    let (runtime, store) = (Arc::new(fake.clone()), Arc::new(Faulty::new(Fault::Down)));
     let test = TestActors::builder()
         .with(move |node| node.host(ContainerActor::new(Job, runtime, settings).with_store(store)).host(WatcherActor))
         .build()
@@ -157,19 +193,109 @@ async fn a_store_that_keeps_failing_logs_one_warning() {
     let first = "the collection of the outputs failed; the container's actor tries again";
     let given_up = "the outputs were not collected; the end goes out without them";
     assert_eq!((log.warnings(first), log.warnings(given_up)), (1, 0), "at the first error");
+    assert_eq!(log.warnings("the store is down"), 1, "on one line");
     test.advance_time_by(Duration::from_secs(600)).await;
     assert_eq!(log.warnings(first), 1, "none for the next errors");
     let state: ContainerState<Run> = test.state(&job).await;
     let error = state.end.and_then(|end| end.outputs).and_then(|outputs| outputs.error);
     assert!(error.as_deref().is_some_and(|e| e.starts_with("(no outputs: failed 3 times in a row: ")), "{error:?}");
-    assert_eq!(log.warnings("the outputs were not collected; the end goes out without them"), 1, "after 3 errors");
+    assert_eq!(log.warnings(given_up), 1, "after 3 errors");
+    assert_eq!(log.warnings("the store is down"), 2, "that one is on one line too");
 
     test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    let state: ContainerState<Run> = test.state(&job).await;
+    assert_eq!((state.phase, state.errors), (Phase::Removed, 1));
+    let deletion = "the deletion of the stored outputs failed; the container's actor tries again";
+    assert_eq!(log.warnings(deletion), 1, "at the first error");
     test.advance_time_by(Duration::from_secs(3600)).await;
     let state: ContainerState<Run> = test.state(&job).await;
-    assert_eq!(state.phase, Phase::Removed);
     assert!(state.errors > 3 && state.outputs_until.is_some(), "it keeps trying: {} errors", state.errors);
-    assert_eq!(log.warnings("the stored outputs were not deleted; the deletion keeps trying"), 1, "once, at 3");
+    assert_eq!(log.warnings(deletion), 1, "none for the next errors");
+}
+
+/// A collection that is cut off at the turn limit until its tries run out warns once as the end goes out, also when the
+/// store cannot even list its files, so that all tries of the poll run out.
+#[tokio::test(start_paused = true)]
+async fn a_collection_that_is_cut_off_logs_one_warning_when_the_end_goes_out() {
+    for (fault, failures) in [(Fault::PutHangs, 3), (Fault::FilesHangToo, 6)] {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+
+        let fake = FakeRuntime::new();
+        let settings = ContainerSettings::new("app-").unwrap();
+        let (runtime, store) = (Arc::new(fake.clone()), Arc::new(Faulty::new(fault)));
+        let test = TestActors::builder()
+            .with(move |node| {
+                node.host(ContainerActor::new(Job, runtime, settings).with_store(store)).host(WatcherActor)
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &NoState::default()).await;
+        let job = Container::<Job>::named("j1");
+        test.create(&job, &ContainerState::new(Run {})).await;
+        test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+        test.run_until_idle().await;
+        fake.put_file(NAME, CopyFile::new("/work/out/a", "x"));
+        fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+        test.advance_time_by(Duration::from_secs(10 * 3600)).await;
+        let state: ContainerState<Run> = test.state(&job).await;
+        let error = state.end.and_then(|end| end.outputs).and_then(|outputs| outputs.error);
+        assert_eq!(error, Some(format!("(no outputs: the collection failed {failures} times; last: timeout)")));
+        let given_up = "the outputs were not collected; the end goes out without them";
+        assert_eq!(log.warnings(given_up), 1, "once, after {failures} tries");
+        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        let line = text.lines().find(|line| line.contains(given_up)).unwrap();
+        assert!(line.contains("test.warnings/j1") && line.contains("timeout"), "the actor and the reason: {line}");
+    }
+}
+
+/// The warnings of a collection and of a deletion whose tries run out, and of a name the store refuses, are one line
+/// each, though every error has two.
+#[tokio::test(start_paused = true)]
+async fn an_error_of_several_lines_of_the_store_is_folded_in_the_warnings() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let fake = FakeRuntime::new();
+    let mut settings = ContainerSettings::new("app-").unwrap();
+    settings.output_retention = Some(Duration::ZERO);
+    let (runtime, store) = (Arc::new(fake.clone()), Arc::new(Faulty::new(Fault::Panics)));
+    let test = TestActors::builder()
+        .with(move |node| node.host(ContainerActor::new(Job, runtime, settings).with_store(store)).host(WatcherActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &NoState::default()).await;
+    let job = Container::<Job>::named("j1");
+    test.create(&job, &ContainerState::new(Run {})).await;
+    test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+    test.run_until_idle().await;
+    fake.put_file(NAME, CopyFile::new("/work/out/a", "x"));
+    fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(Duration::from_secs(600)).await;
+    let state: ContainerState<Run> = test.state(&job).await;
+    assert!(state.end.is_some());
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(Duration::from_secs(600)).await;
+    let state: ContainerState<Run> = test.state(&job).await;
+    assert_eq!((state.phase, state.outputs_until), (Phase::Removed, None));
+
+    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    for (message, error) in [
+        ("the stored outputs could not be counted", "the store is down"),
+        ("the outputs were not collected; the end goes out without them", "no file today"),
+        ("a removal failed in every attempt of its poll; it keeps trying", "no removal today"),
+        ("the stored outputs cannot be deleted; they stay in the store", "a bad name"),
+    ] {
+        let line = text.lines().find(|line| line.contains(message)).unwrap_or_else(|| panic!("{message}: {text}"));
+        assert!(line.contains("WARN") && line.contains(error), "on one line: {line}");
+    }
 }
 
 /// A runtime that cannot be reached logs a line at the first error in a row, with the container's actor and the reason,
@@ -208,6 +334,52 @@ async fn a_runtime_that_cannot_be_reached_logs_a_line_at_once_and_one_when_the_j
     let state: ContainerState<Run> = test.state(&job).await;
     assert_eq!(state.end.and_then(|end| end.kind), Some(FailureKind::RuntimeErrors));
     assert_eq!((log.warnings(failing), log.warnings(given_up)), (1, 1), "after 3 errors");
+}
+
+/// A test job whose every create step fails before it calls the runtime, with a text of two lines.
+struct Broken;
+
+impl ContainerJob for Broken {
+    const TYPE: &'static str = "test.warnings-broken";
+    type Request = Run;
+
+    fn spec(&self, _: &str, _: &Run) -> Result<ContainerSpec, String> {
+        panic!("no spec\n  today")
+    }
+}
+
+/// A job whose tries of a step run out, not its errors in a row, warns once as it ends, on one line.
+#[tokio::test(start_paused = true)]
+async fn a_job_whose_tries_run_out_logs_one_line_when_it_ends() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let settings = ContainerSettings::new("app-").unwrap();
+    let runtime = Arc::new(FakeRuntime::new());
+    let test = TestActors::builder()
+        .with(move |node| node.host(ContainerActor::new(Broken, runtime, settings)).host(WatcherActor))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &NoState::default()).await;
+    let job = Container::<Broken>::named("j1");
+    test.create(&job, &ContainerState::new(Run {})).await;
+    test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+    test.run_until_idle().await;
+    let ended = "the container ends failed";
+    assert_eq!(log.warnings(ended), 0, "not while it tries");
+    test.advance_time_by(Duration::from_secs(600)).await;
+    let state: ContainerState<Run> = test.state(&job).await;
+    let end = state.end.unwrap();
+    assert_eq!(end.kind, Some(FailureKind::RuntimeErrors));
+    assert!(end.reason.contains("no spec\n  today"), "the end keeps the text as it is: {}", end.reason);
+    assert_eq!(log.warnings(ended), 1, "once");
+    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    let line = text.lines().find(|line| line.contains(ended)).unwrap();
+    assert!(line.contains("test.warnings-broken/j1") && line.contains("failed 6 times"), "{line}");
+    assert!(line.contains("no spec today"), "on one line: {line}");
 }
 
 /// A log that cannot be read warns at the first error, and when the end goes out without it.

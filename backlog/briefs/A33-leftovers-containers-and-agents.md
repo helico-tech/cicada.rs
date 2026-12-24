@@ -16,9 +16,16 @@ that turns out to be more than an hour's work goes back to the backlog as a task
 
 Add what `backlog/progress.md` names under Found since for these two crates.
 
+Notes on what was done:
+
+- Point 1: the deletion never gives up, so the warning at the first error replaces the one at `max_errors`.
+- Point 3: C03 had already wrapped the line in `docs/operations.md`; only the comment was left.
+- From Found: `crates/cicada-agents/src/run.rs:556` is wrapped. `FolderOutputStore::read_logs` (A09)
+  stays as it is: its doc names the limit. A27 did the other notes for these two crates.
+
 ## Done when
 
-- [ ] Each point is done, or the brief says why not. A change of behaviour has a test.
+- [x] Each point is done, or the brief says why not. A change of behaviour has a test.
 
 ## Check
 
