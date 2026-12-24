@@ -154,8 +154,9 @@ function object(schema: Record<string, unknown>, refs: Refs): Type {
   const fields = sorted({ ...Object.fromEntries([...required].map(name => [name, true])), ...properties });
   if (fields.length === 0) {
     if (others.length === 0) return { text: more === false ? NO_FIELDS : ANY_OBJECT };
-    const value = union(others.map(other => ({ type: convert(other, refs) })));
-    return { text: `{ ${after("[key: string]:", indent(value.text))} }` };
+    const { text } = union(others.map(other => ({ type: convert(other, refs) })));
+    if (text.startsWith("\n")) return { text: `{${indent(`\n[key: string]:${text};`)}\n}` };
+    return { text: `{ [key: string]: ${indent(text)} }` };
   }
   const lines = fields.map(([name, field]) => {
     const head = `${docComment(describe(field))}${fieldName(name)}${required.has(name) ? "" : "?"}:`;

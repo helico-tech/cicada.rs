@@ -1,5 +1,5 @@
 // The conformance app of fixtures/worker.json as a TypeScript worker, for the referee `cicada-conformance`
-// (docs/how-to/test-a-worker.md): `cicada-conformance --command 'node typescript/conformance/main.ts'`.
+// (docs/how-to/test-a-worker.md): `cicada-conformance --command 'exec node typescript/conformance/main.ts'`.
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Cicada } from "../src/index.ts";

@@ -54,7 +54,7 @@ type's schema is an `InvalidError`. To have your editor and the compiler check b
 | Setting of `new Cicada(url, …)` | Default | What it does |
 | --- | --- | --- |
 | `token` | none | Sent as `Authorization: Bearer <token>` |
-| `timeoutMs` | 10,000 | The time one request may take, its answer included |
+| `timeoutMs` | 10,000 | The time one request may take, its answer included: more than 0, at most 2,147,483,647 (24 days) |
 | `sendAttempts` | 3 | How often a send is tried in all |
 | `retryDelayMs` | 200 | The pause before the second try of a send, doubled for each further one |
 | `fetch` | the global one | Your own `fetch`, for example to add a header or to use a proxy |
@@ -146,6 +146,9 @@ const full = await cicada.waitState<Counter>(counter, s => s.total >= 10, { time
   by 2 seconds at most.
 - A wait goes on while the node restarts or cannot be reached. A wrong host looks the same, so `cause` tells you.
 - `signal`, an `AbortSignal`, ends a wait early. The wait then throws the signal's reason.
+- In `sendAndWait` the `signal` does not end a send that is under way. When it aborts during the send or after it, the
+  call throws the signal's reason, which does not have the message's id. The message may have been sent. To find it
+  again, pass an `id` of your own.
 - A wait asks again after 50 ms, then less and less often, up to once a second.
 
 ## Errors
@@ -224,6 +227,10 @@ const cents = BigInt(ledger?.balance ?? 0) * 100n;
 The answers have a few such integers of their own: `seq` of a message, `version` of an actor and `ord` of a row. Only
 `ord` has the type `number | bigint`. The others have the type `number`, but are a `bigint` too beyond 2^53, a count no
 store is expected to reach.
+
+A field for fractions, such as an `f64` in Rust, has the type `number`. It can come back as a `bigint` too, when its
+value is a whole number beyond 2^53: PostgreSQL keeps 1e17 as `100000000000000000`, which reads as an integer. Where
+that can happen, use `Number(value)`.
 
 `JSON.stringify` of your own refuses a `bigint`; the client's calls do not.
 
@@ -565,6 +572,8 @@ const report = defineActor({
 
 - After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again
   when the lease is over.
+- A handler that ignores its signal can still run when the same worker starts the actor's next turn, for example after
+  a lost lease. What it still does on its `turn` is dropped, but its calls to other services are not.
 - The worker reports the whole state in one request. A node takes 1 MiB at most; for larger states raise
   `serve --max-body`.
 
@@ -587,10 +596,10 @@ killed, the messages of its turns run again once their leases are over.
 | `maxTurnMs` | 900,000 | The longest time a handler may take |
 | `shutdownGracePeriodMs` | 30,000 | The time the running handlers have to end at a stop, before their signals abort |
 | `cancelTimeoutMs` | 5,000 | The time a handler has to end after its signal aborted |
-| `log` | `console.error` | Told of failed handlers, turns that are given up and a node that is away |
+| `log` | `console.error` | Told of failed handlers, turns that are given up, a node that is away and an error that ends `run` |
 
 `run` goes on while the node is away. It throws when going on has no use, for example for a refused token. Its turns
-end first, as at a stop.
+end first, as at a stop, which can take 45 seconds; `log` gets the error at once.
 
 ### Change the state or the messages
 

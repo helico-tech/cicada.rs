@@ -7,6 +7,7 @@
     "properties": {
       "tree": { "$ref": "#/$defs/Tree" },
       "string": { "$ref": "#/$defs/string" },
+      "as": { "$ref": "#/$defs/as" },
       "parent": { "anyOf": [{ "$ref": "#" }, { "type": "null" }] },
       "a-b": { "$ref": "#/$defs/Pair_of_a~1b" },
       "big": { "const": 9223372036854775807 }
@@ -17,6 +18,10 @@
       "Tree": { "type": "array", "items": { "$ref": "#/$defs/Tree" } },
       "State": { "type": "boolean" },
       "string": { "type": "integer", "format": "int64" },
+      "as": {
+        "type": "object",
+        "additionalProperties": { "oneOf": [{ "description": "By name.", "const": "name" }, { "const": "id" }] }
+      },
       "Pair_of_a/b": {
         "type": "array",
         "prefixItems": [{ "type": "string" }, { "type": ["integer", "null"], "format": "uint8" }],

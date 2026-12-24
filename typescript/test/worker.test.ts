@@ -206,6 +206,25 @@ test("an error of a handler drops its effects and is logged; a PermanentFailure 
   }
 });
 
+test("a handler that throws what has no text fails too", async () => {
+  const noText = (message: unknown) => Object.assign(new Error(), { message });
+  const silent = "an error that has no text";
+  const cases: [unknown, string][] = [
+    [Object.create(null), silent],
+    [noText(Object.create(null)), silent],
+    [noText(5), "5"],
+    [noText({ code: 1 }), "[object Object]"],
+    [undefined, "undefined"],
+  ];
+  for (const [thrown, reason] of cases) {
+    const { worker, reports } = harness(() => {
+      throw thrown;
+    });
+    await worker.runOnce();
+    assert.deepEqual(reports, [{ kind: "failed", cause: "handler", retryable: true, reason }]);
+  }
+});
+
 test("a send is what it was at the call, and the state what it was when the handler returned", async () => {
   type State = { count: number };
   const object: Codec<State> = { schema: true, parse: input => input as State };
@@ -249,6 +268,8 @@ test("a value that no node takes fails at the call and for good, and names what 
     ["send: payload: expected a value", turn => turn.send("other/a", "Go", undefined)],
     ["surrogate", turn => turn.send("other/a", "Go", "\ud800")],
     ["send: An actor is", turn => turn.send("other", "Go", {})],
+    ["address type/key with the key encoded: 'undefined'", turn => turn.send(undefined as never, "Go", {})],
+    ["watch: An actor is", turn => turn.watch(undefined as never)],
     ["sendSelf: JSON has no NaN", turn => turn.sendSelf("Add", Number.NaN)],
     ["sendSelf: counter has no message 'Go'", turn => turn.sendSelf("Go" as "Add", 1)],
   ];
@@ -270,6 +291,7 @@ test("a value that no node takes fails at the call and for good, and names what 
   assert.ok(reports[0]?.kind === "returned" && reports[0].state.kind === "unchanged");
   assert.deepEqual(reports[0].effects.sends, []);
 });
+
 test("an uncertain completion sends the same report again; a rejection replaces it for good", async t => {
   let ran = 0;
   const { worker, source, released } = harness(turn => {
@@ -664,6 +686,21 @@ test("16 turns run side by side, a 17th waits for a place, and each has its own 
   await run;
 });
 
+test("one request asks for 100 turns at most, also with more places", async () => {
+  const { worker, asked, reported } = many(150, turn => aborted(turn.signal), {
+    concurrency: 150,
+    shutdownGracePeriodMs: 0,
+  });
+  await worker.register();
+  const stop = new AbortController();
+  const run = worker.run(stop.signal);
+  await settle();
+  assert.deepEqual(asked, [100, 50]);
+  stop.abort();
+  await run;
+  assert.equal(reported.length, 150);
+});
+
 test("a stop takes no new turns and reports the handlers that end within 30 seconds", async t => {
   const failed = new Error("on its own");
   const { worker, queue, asked, reported, released, lease } = many(2, async turn => {
@@ -766,8 +803,8 @@ test("what goes wrong in one turn leaves the others alone", async t => {
   await run;
 });
 
-test("a worker that cannot go on lets its turns end first", async t => {
-  const { worker, source, reported } = many(2, async turn => {
+test("a worker that cannot go on says so at once, and lets its turns end first", async t => {
+  const { worker, source, reported, logged } = many(2, async turn => {
     if (turn.actor === "counter/1") await new Promise(resolve => setTimeout(resolve, 1_000));
   });
   await worker.register();
@@ -778,12 +815,13 @@ test("a worker that cannot go on lets its turns end first", async t => {
   let error: unknown;
   const run = worker.run(new AbortController().signal).catch(reason => (error = reason));
   await settle();
+  assert.deepEqual(logged, ["The worker w stops, once its turns have ended"]);
   await time.advance(995);
   assert.deepEqual([error, reported.length], [undefined, 1]);
   await time.advance(5);
   await run;
   assert.ok(error instanceof UnauthorizedError);
-  assert.equal(reported.length, 2);
+  assert.deepEqual([reported.length, logged.length], [2, 1]);
 });
 
 test("a turn whose lease is over before it starts is given back, and the rest of its batch runs", async t => {

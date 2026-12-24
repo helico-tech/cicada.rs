@@ -20,7 +20,8 @@ export interface ActorRef<State = unknown, M extends Messages = Messages> {
 
 /** The canonical address `type/key` of `actor`, which is also its path below `/actors/`. */
 export function addressOf(actor: ActorRef | string): string {
-  if (typeof actor !== "string") return canonical(actor.type, actor.key);
+  // Untyped code may give undefined, or null: those are refused below, and named.
+  if (typeof actor === "object" && actor !== null) return canonical(actor.type, actor.key);
   const [, type = "", key = ""] = /^([^/]*)\/([^/]*)$/.exec(actor) ?? [];
   if (!/^(?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})+$/.test(key)) {
     throw new TypeError(`An actor is { type, key }, or its address type/key with the key encoded: '${actor}'`);

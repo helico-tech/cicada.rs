@@ -36,7 +36,7 @@ const RESERVED = new Set(
 /** What a type cannot be called. */
 const RESERVED_TYPES = new Set([
   ...RESERVED,
-  ..."any bigint boolean never number object string symbol unknown".split(" "),
+  ..."any as bigint boolean never number object string symbol unknown".split(" "),
 ]);
 
 /** Reads `value` as a contract, or throws and says what is wrong with it. */

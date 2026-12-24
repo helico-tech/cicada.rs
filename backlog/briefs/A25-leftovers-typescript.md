@@ -30,8 +30,8 @@ Add what `backlog/progress.md` names under Found since for this area, when it is
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] A test for 29, 30, 40, 41 and 43; the others change no behaviour.
+- [x] Each point is done, or the report says why not.
+- [x] A test for 29, 30, 40, 41 and 43; the others change no behaviour.
 
 ## Check
 

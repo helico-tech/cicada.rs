@@ -43,6 +43,7 @@ export namespace delete_ {
   /** Names and forms that need care: *\/ alert(1) */
   export type State = {
     "a-b"?: Pair_of_a_b;
+    as?: as_;
     big?: 9223372036854775807n;
     parent?: State | null;
     string?: string_;
@@ -89,6 +90,13 @@ export namespace delete_ {
   export type Tree = Tree[];
 
   export type Tree2 = string;
+
+  export type as_ = {
+    [key: string]:
+      /** By name. */
+      | "name"
+      | "id";
+  };
 
   export type string_ = number | bigint;
 }

@@ -386,7 +386,12 @@ function fitting<T>(call: string, work: () => T): T {
   }
 }
 
+/** The text of what was thrown. It never throws: a handler may throw anything, and its turn must still be reported. */
 function reasonOf(error: unknown): string {
-  // Half a surrogate pair would make a report that no node reads.
-  return (error instanceof Error ? error.message || error.name : String(error)).toWellFormed();
+  try {
+    // Half a surrogate pair would make a report that no node reads.
+    return String(error instanceof Error ? error.message || error.name : error).toWellFormed();
+  } catch {
+    return "an error that has no text";
+  }
 }

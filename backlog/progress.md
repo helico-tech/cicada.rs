@@ -314,3 +314,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `turn.state` in place, and `testTurn` runs one turn in a test without a node.
 - 2026-12-24, T11. A release carries the TypeScript package as a file that `npm install` takes, built from the tag
   with the same bytes every time.
+- 2026-12-24, A25. Small repairs to the TypeScript package: a handler that throws something odd ends its turn as
+  failed, a worker logs at once why it stops, and an answer with broken text is an error.

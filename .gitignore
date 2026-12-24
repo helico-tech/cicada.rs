@@ -1,6 +1,7 @@
 /target
 node_modules/
 /typescript/dist/
+/typescript/*.tgz
 *.db
 *.db-shm
 *.db-wal

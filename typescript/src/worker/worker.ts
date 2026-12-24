@@ -32,7 +32,7 @@ export interface WorkerOptions {
   shutdownGracePeriodMs?: number;
   /** How long a handler may take to end once its signal aborted; 5 seconds by default. */
   cancelTimeoutMs?: number;
-  /** Told what went wrong and does not stop the worker, such as an error of a handler; `console.error` by default. */
+  /** Told at once what goes wrong, such as an error of a handler or a refused token; `console.error` by default. */
   log?: (text: string, error?: unknown) => void;
 }
 
@@ -149,7 +149,7 @@ export class Worker {
    * before they are interrupted. A node that cannot be reached is asked again.
    *
    * It rejects when going on has no use: a refused token, a contract that is not the registered one, or an answer that
-   * no node gives. Its turns end first, as at a stop.
+   * no node gives. Its turns end first, as at a stop; the log has the error at once.
    */
   async run(signal: AbortSignal): Promise<void> {
     let reachable = true;
@@ -164,7 +164,11 @@ export class Worker {
             reachable = true;
           } catch (error) {
             if (signal.aborted) return;
-            if (!isUnavailable(error)) throw error;
+            if (!isUnavailable(error)) {
+              // Now, as the call rejects only when the running turns have ended.
+              this.#log(`The worker ${this.#owner} stops, once its turns have ended`, error);
+              throw error;
+            }
             if (reachable) this.#log("The node gives no turns now; the worker asks again", error);
             reachable = false;
           }

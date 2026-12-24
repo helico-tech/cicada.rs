@@ -50,15 +50,23 @@ export class Http {
     const body = call.body === undefined ? undefined : writeJson(call.body);
     const timeout = AbortSignal.timeout(Math.ceil(call.timeoutMs ?? this.timeoutMs));
     const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout;
-    const { response, text } = await this.#attempt(method, path, call.signal, async () => {
+    const { response, bytes } = await this.#attempt(method, path, call.signal, async () => {
       const headers = body === undefined ? {} : { "content-type": "application/json" };
       const response = await this.#send(method, path, call.query, { headers, body: body ?? null, signal });
-      return { response, text: await response.text() };
+      return { response, bytes: await response.arrayBuffer() };
     });
     const { status, headers } = response;
-    if ((call.expect ?? [200]).includes(status)) return { status, headers, text };
+    if ((call.expect ?? [200]).includes(status)) {
+      try {
+        // Not `response.text()`: it puts U+FFFD for what is not UTF-8, and the state read would not be the one stored.
+        return { status, headers, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+      } catch (cause) {
+        throw new ResponseError(`${method} ${path} answered text that is not UTF-8`, { cause });
+      }
+    }
     if (response.ok) throw new ResponseError(`${method} ${path} answered an unexpected ${status}`);
-    throw apiError(status, response.statusText, text);
+    // The status says what is wrong, whatever a proxy wrote as its text.
+    throw apiError(status, response.statusText, new TextDecoder().decode(bytes));
   }
 
   /** Opens a stream of server-sent events. `signal` ends it, also while its body is read. */

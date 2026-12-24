@@ -262,6 +262,9 @@ export class Cicada {
   /**
    * Sends a message and waits until it ended: {@link send}, then {@link waitOutcome}. `timeoutMs` is for the wait after
    * the send. When it runs out the message stays: wait again with the id, which the `WaitTimeoutError` names.
+   *
+   * `signal` does not end a send that is under way. An abort during or after it rejects with the signal's reason, which
+   * does not have the id: the message may have been sent. Pass an `id` of your own to find it again.
    */
   async sendAndWait<M extends Messages = Messages, Name extends keyof M & string = keyof M & string>(
     actor: ActorRef<unknown, M> | string,

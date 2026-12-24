@@ -157,6 +157,10 @@ test("each form of a schema gives its type", () => {
     [{ type: "object", additionalProperties: false }, "{ [key: string]: never }"],
     [{ type: "object", additionalProperties: { type: "string" } }, "{ [key: string]: string }"],
     [
+      { type: "object", additionalProperties: { oneOf: [{ const: "a", description: "First." }, { const: "b" }] } },
+      '{\n  [key: string]:\n    /** First. */\n    | "a"\n    | "b";\n}',
+    ],
+    [
       { type: "object", additionalProperties: false, patternProperties: { "^-?\\d+$": { type: "boolean" } } },
       "{ [key: string]: boolean }",
     ],

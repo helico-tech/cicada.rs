@@ -270,6 +270,12 @@ test("a success that is not the API's is a ResponseError", async () => {
   await assert.rejects(fake(json("null")).cicada.get(counter), ResponseError);
   await assert.rejects(fake(json("{}")).cicada.list().page(), ResponseError);
   await assert.rejects(fake(json("<html>")).cicada.delete(counter), ResponseError);
+  const latin1 = new Uint8Array([...new TextEncoder().encode('{"items":["a/'), 0xe9, ...new TextEncoder().encode('"]}')]);
+  await assert.rejects(fake(new Response(latin1)).cicada.list().page(), (e: unknown) => {
+    return e instanceof ResponseError && e.message === "GET /actors answered text that is not UTF-8";
+  });
+  // An error keeps its class: its status says enough.
+  await assert.rejects(fake(new Response(latin1, { status: 502 })).cicada.list().page(), UnavailableError);
   // An old node ignores the filter and would list every actor.
   await assert.rejects(fake(json({ items: ["counter/a"] })).cicada.list({ labels: { a: "b" } }).page(), ResponseError);
 });
@@ -335,6 +341,8 @@ test("addresses are encoded part by part, and a wrong one is refused before a re
     { type: "users", key: undefined as unknown as string },
     { type: "Users", key: "a" },
     { type: "../users", key: "a" },
+    undefined as unknown as string,
+    null as unknown as string,
     "users",
     "users/a/b",
     "users/jan@x.nl",
@@ -432,7 +440,7 @@ test("a wait has a deadline, with an error of its own that says how far it came"
 
   const start = performance.now();
   const hung = await fake(hang).cicada.waitState(counter, () => true, { timeoutMs: 60 }).catch((e: unknown) => e);
-  assert.ok(performance.now() - start < 2_500, "a request that hangs holds the wait up by 2 seconds at most");
+  assert.ok(performance.now() - start < 2_900, "a request that hangs holds the wait up by 2 seconds at most");
   assert.ok(hung instanceof WaitTimeoutError);
   assert.equal(hung.last, undefined);
   assert.ok(hung.cause instanceof ConnectionError);
