@@ -11,6 +11,8 @@ that turns out to be more than an hour's work goes back to the backlog as a task
 2. After D01. `log_retry` and "the container ends failed" print the runtime's error as it is, so an error of Docker with
    line breaks spans several lines. Fold it as the turn log does (`one_line` in `crates/cicada/src/observer.rs`).
 3. After D01. Two unwrapped lines: `crates/cicada/src/observer.rs:334` (a comment) and `docs/operations.md:267`.
+4. After C03. A job that ends because its tries ran out logs no "the container ends failed" warning, as an end at
+   `max_errors` does: one line in `cut_off` of `crates/cicada-containers/src/actor/mod.rs`, with a test.
 
 Add what `backlog/progress.md` names under Found since for these two crates.
 
