@@ -69,11 +69,12 @@ impl std::fmt::Debug for SqliteOptions {
 /// [`Backend`] on one SQLite database file in WAL mode, for single-host deployments.
 ///
 /// Concurrency: all writes of this instance go through one writer connection, serialised by an async mutex, and each
-/// write is one explicit `BEGIN IMMEDIATE` … `COMMIT` transaction; that transaction is the atomic commit (S2). Several
-/// instances, also in other processes, may open the same file: SQLite admits one writer at a time and the others wait
-/// up to the busy timeout. A write that still cannot get the lock fails with [`StoreError::Unavailable`], without side
-/// effects, and leaves the connection usable. Reads use a small pool of separate read-only connections, which WAL lets
-/// run alongside the writer and which see every committed write (S3).
+/// write is one explicit `BEGIN IMMEDIATE` … `COMMIT` transaction; that transaction is the atomic commit (S2). A sweep
+/// takes one for each part (`support::SWEEP_PART`). Several instances, also in other processes, may open the same file:
+/// SQLite admits one writer at a time and the others wait up to the busy timeout. A write that still cannot get the
+/// lock fails with [`StoreError::Unavailable`], without side effects, and leaves the connection usable. Reads use a
+/// small pool of separate read-only connections, which WAL lets run alongside the writer and which see every committed
+/// write (S3).
 ///
 /// Durability (S1): `synchronous = FULL`, so an acknowledged commit survives power loss.
 ///
@@ -286,6 +287,50 @@ async fn lists_by_actor(c: &mut SqliteConnection, prefix: &str, status: Option<O
     );
     Ok(fetch_optional(c, sqlx::query(AssertSqlSafe(sql)).bind(prefix).bind(SORTED_OUTCOMES)).await?.is_none())
 }
+
+/// The pause between two parts of a sweep. A write of another process that found the file locked tries again every
+/// 100 ms at the latest (SQLite's busy handler): without the pause it could miss every gap until its busy timeout.
+const SWEEP_PAUSE: Duration = Duration::from_millis(100);
+
+/// The two statements of one kind of sweep (see [`SqliteStore::sweep`]), with numbered parameters: cutoff, now, then the
+/// time to go on from and the limit in `find`, and a JSON array of the ids in `apply`.
+struct Sweep {
+    find: &'static str,
+    apply: &'static str,
+}
+
+macro_rules! sweep {
+    ($action:literal, due: $due:literal, oldest: $time:literal) => {
+        Sweep {
+            find: concat!(
+                "SELECT message_id, ",
+                $time,
+                " AS at FROM outcomes WHERE ",
+                $time,
+                " >= ?3 AND ",
+                $due,
+                " ORDER BY ",
+                $time,
+                " LIMIT ?4"
+            ),
+            apply: concat!($action, " WHERE message_id IN (SELECT value FROM json_each(?3)) AND ", $due),
+        }
+    };
+}
+
+const REMOVE_EXPIRED: Sweep = sweep!(
+    "DELETE FROM outcomes",
+    due: "finished_at <= ?1 AND (visible_until IS NULL OR visible_until <= ?2)",
+    oldest: "finished_at"
+);
+
+const STRIP_HIDDEN: Sweep = sweep!(
+    "UPDATE outcomes SET error = NULL, stripped = 1,
+         envelope = json_set(envelope, '$.payload', json('null'), '$.headers', json('{}'),
+                             '$.correlationId', json('null'), '$.lastError', json('null'))",
+    due: "stripped = 0 AND visible_until IS NOT NULL AND visible_until <= ?2",
+    oldest: "visible_until"
+);
 
 type Query<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments>;
 
@@ -628,6 +673,37 @@ impl SqliteStore {
                 reader.conn().rollback().await;
                 Err(e)
             }
+        }
+    }
+
+    /// Runs `sweep` over every outcome that is due for it, oldest first, at most [`support::SWEEP_PART`] in one
+    /// transaction; returns how many it changed. A reader finds the outcomes of a part, so the writer is held only to
+    /// change them, and pauses between two parts, so that waiting writes go first.
+    async fn sweep(&self, sweep: &Sweep) -> StoreResult<u64> {
+        let (mut from, mut swept) = (i64::MIN, 0);
+        loop {
+            let mut tx = self.read().await?;
+            let find = sqlx::query(sweep.find)
+                .bind(self.cutoff(tx.now))
+                .bind(micros(tx.now))
+                .bind(from)
+                .bind(support::SWEEP_PART as i64);
+            let found =
+                fetch_all(tx.conn(), find, |r| Ok((col::<String>(r, "message_id")?, col::<i64>(r, "at")?))).await;
+            let found = tx.end(found).await?;
+            let Some((_, last)) = found.last() else { return Ok(swept) };
+            from = *last;
+            let more = found.len() == support::SWEEP_PART;
+            let ids: Value = found.into_iter().map(|(id, _)| id).collect();
+            // The condition again: another process may have changed an outcome since the read.
+            let mut tx = self.write().await?;
+            let apply = sqlx::query(sweep.apply).bind(self.cutoff(tx.now)).bind(micros(tx.now)).bind(ids.to_string());
+            let applied = execute(tx.conn(), apply).await;
+            swept += tx.end(applied).await?;
+            if !more {
+                return Ok(swept);
+            }
+            tokio::time::sleep(SWEEP_PAUSE).await;
         }
     }
 
@@ -2210,33 +2286,10 @@ impl Backend for SqliteStore {
     }
 
     async fn sweep_expired(&self) -> StoreResult<u64> {
-        let mut tx = self.write().await?;
-        let now = tx.now;
-        let result = async {
-            // Hidden records lose their content (the minimal record stays for dedup).
-            execute(
-                tx.conn(),
-                sqlx::query(
-                    "UPDATE outcomes SET error = NULL, stripped = 1,
-                         envelope = json_set(envelope, '$.payload', json('null'), '$.headers', json('{}'),
-                                             '$.correlationId', json('null'), '$.lastError', json('null'))
-                     WHERE stripped = 0 AND visible_until IS NOT NULL AND visible_until <= ?",
-                )
-                .bind(micros(now)),
-            )
-            .await?;
-            execute(
-                tx.conn(),
-                sqlx::query(
-                    "DELETE FROM outcomes WHERE finished_at <= ? AND (visible_until IS NULL OR visible_until <= ?)",
-                )
-                .bind(self.cutoff(now))
-                .bind(micros(now)),
-            )
-            .await
-        }
-        .await;
-        tx.end(result).await
+        let removed = self.sweep(&REMOVE_EXPIRED).await?;
+        // Hidden records lose their content (the minimal record stays for dedup).
+        self.sweep(&STRIP_HIDDEN).await?;
+        Ok(removed)
     }
 
     async fn deliver_now(&self, id: &MessageId) -> StoreResult<DeliverNowResult> {

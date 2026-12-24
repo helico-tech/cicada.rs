@@ -358,7 +358,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// query sees its own committed snapshot.
     async fn stats(&self, prefix: &str) -> StoreResult<StoreStats>;
 
-    /// Removes outcomes past retention and strips hidden records; returns how many outcomes were removed.
+    /// Removes outcomes past retention and strips hidden records; returns how many outcomes were removed. An SQL store
+    /// works in parts, oldest first, each its own transaction, until nothing is left, and other writes get their turn
+    /// in between. A sweep that fails or is dropped keeps the parts it finished; the next one goes on from there.
     async fn sweep_expired(&self) -> StoreResult<u64>;
 
     // ---- nodes and running turns (display only; leases stay the only authority) ----

@@ -133,6 +133,10 @@ moves: a correction is a new version.
 - `cicada` — A node removes expired outcomes when it starts, and then every `sweep_interval`. It used to wait one
   interval first, an hour by default, so a node that was restarted more often never removed any and its store kept
   growing.
+- `cicada` — A sweep of a long backlog gets done, and other work goes on meanwhile. A sweep now strips or removes at
+  most 5,000 outcomes in one transaction, oldest first. It used to do all of them in one: on PostgreSQL a backlog that
+  took more than 30 seconds failed at every sweep and only grew, and on SQLite every commit of the node, and its stop,
+  waited for the whole sweep.
 - `cicada` — A turn whose task panics after its handler no longer renews its lease for ever: the lease expires and the
   message runs again. No such panic is known.
 - `cicada` — An actor whose messages use `Keep::Last` no longer slows down its own commits, and on SQLite those of every

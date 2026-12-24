@@ -197,6 +197,11 @@ pub const NODE_ROW_KEPT: Duration = Duration::from_secs(24 * 3600);
 /// How long a worker's row may go without a record before any worker's record removes it, unless it holds a lease.
 pub const WORKER_ROW_KEPT: Duration = Duration::from_secs(24 * 3600);
 
+/// The most outcomes that one transaction of a sweep strips or removes in an SQL store. A sweep of more takes several
+/// transactions, so a long backlog neither runs into a time limit nor keeps other writes waiting.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) const SWEEP_PART: usize = 5_000;
+
 /// The JSON form of a node's hosted types, as stored in the node table.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub fn hosted_to_json(hosted: &BTreeSet<TypeName>) -> Value {

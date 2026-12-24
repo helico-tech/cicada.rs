@@ -27,13 +27,13 @@ hour at a stretch, has its whole backlog removed at the first start of the new v
 
 ## Done when
 
-- [ ] Measure first: the time of today's sweep over 1,000,000 expired records on SQLite and on PostgreSQL, in the
+- [x] Measure first: the time of today's sweep over 1,000,000 expired records on SQLite and on PostgreSQL, in the
       report, with the time after the change.
-- [ ] A test on both SQL stores: with more expired records than one part holds, one sweep removes them all, and no
+- [x] A test on both SQL stores: with more expired records than one part holds, one sweep removes them all, and no
       transaction touches more than a part.
-- [ ] A test: a commit of an actor gets through while a long sweep runs on SQLite.
-- [ ] A test: a node that stops during a long sweep stops in time.
-- [ ] The conformance suite passes on every store.
+- [x] A test: a commit of an actor gets through while a long sweep runs on SQLite.
+- [x] A test: a node that stops during a long sweep stops in time.
+- [x] The conformance suite passes on every store.
 
 ## Check
 

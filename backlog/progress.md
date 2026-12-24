@@ -283,3 +283,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `control_a_pause_a_resume_and_a_purge_by_a_commit_…` on PostgreSQL: "unexpected response from SSLRequest: 0x00" when it
   connected. PostgreSQL's log has nothing at that time and 13 of 500 connections were in use, so the port that Colima
   forwards is the likely cause. The script tests, the format check and clippy pass; the rest did not run.
+- 2026-12-24, A18. A sweep works in parts of at most 5,000 records, so a store with a large backlog gets cleaned up
+  instead of failing at PostgreSQL's 30 s limit, and commits get their turn between the parts.

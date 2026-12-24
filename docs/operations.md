@@ -504,7 +504,7 @@ its fields are then on no line.
 
 | Signal | Likely cause / response |
 | --- | --- |
-| Claiming failed / retention sweep failed | Store unavailable; inspect connectivity and capacity |
+| Claiming failed / retention sweep failed | Store unavailable; inspect connectivity and capacity. What a sweep did before it failed stays done, and the next one goes on |
 | Commit refused or rejected | Inspect error, target and contract/control assumptions |
 | Lease lost / claim arrived after deadline | Slow store, process pause or blocked runtime |
 | Handler still running, does not yield | Move blocking work to spawn_blocking |

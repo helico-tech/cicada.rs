@@ -172,6 +172,12 @@ the failed ones always reads the index by status. The migration is additive.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 
+A node's sweep (S10) removes expired outcomes and then strips hidden ones, in parts of at most 5,000, oldest first, each
+its own transaction. A sweep that fails, or that a stop cuts off, keeps the parts it finished, and the next one goes on.
+PostgreSQL skips the rows another transaction holds, so nodes that sweep at once share the work. SQLite finds a part on
+a reader, holds the writer only to change it, and pauses 100 ms before the next, in which other processes on the file
+get their turn.
+
 ## Turn semantics
 
 1. **Claim.** An eligible owner atomically takes the lease of an unpaused instance with a due head message and no

@@ -78,15 +78,15 @@ macro_rules! transaction {
 
 /// [`Backend`] on PostgreSQL: the multi-node reference backend. Any number of nodes (processes, hosts) may open a store on the same database and schema; the database is their only coordination.
 ///
-/// **Transactions.** Every operation is one transaction at `READ COMMITTED` on a pooled connection. A transaction that
-/// writes an instance or its mailbox first locks the instance's `actors` row (`SELECT … FOR UPDATE`), so all writes to
-/// one instance are serialised (S3); `commit` locks the committing instance together with every instance it sends to,
-/// creates, pauses, resumes, purges or deletes, in address order, which avoids deadlocks between commits. A commit
-/// that deletes and creates one address restarts it in its row (a new life), so a transaction waiting for that row
-/// finds the actor; for an address that is absent, the row it inserts to hold the lock is the create. `claim_due`
-/// locks candidates with `FOR UPDATE SKIP LOCKED`, so concurrent claims from many nodes never wait for each other and
-/// never share an instance (S4). Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run,
-/// up to 8 times.
+/// **Transactions.** Every operation is one transaction at `READ COMMITTED` on a pooled connection, except a sweep,
+/// which takes one for each part (`support::SWEEP_PART`). A transaction that writes an instance or its mailbox first
+/// locks the instance's `actors` row (`SELECT … FOR UPDATE`), so all writes to one instance are serialised (S3);
+/// `commit` locks the committing instance together with every instance it sends to, creates, pauses, resumes, purges or
+/// deletes, in address order, which avoids deadlocks between commits. A commit that deletes and creates one address
+/// restarts it in its row (a new life), so a transaction waiting for that row finds the actor; for an address that is
+/// absent, the row it inserts to hold the lock is the create. `claim_due` locks candidates with `FOR UPDATE SKIP
+/// LOCKED`, so concurrent claims from many nodes never wait for each other and never share an instance (S4).
+/// Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8 times.
 ///
 /// **Trees.** A removal (`delete`, or a commit that stops or deletes) locks the instance, then its children, then
 /// theirs, each level with its own statement. A child is created only in a commit that holds its parent's row lock, so
@@ -358,6 +358,36 @@ impl PostgresStore {
         true
     }
 
+    /// Runs the statement `sweep` until nothing is left that is due for it, oldest first, at most
+    /// [`support::SWEEP_PART`] outcomes in one transaction; returns how many it changed.
+    async fn sweep(&self, sweep: &'static str) -> StoreResult<u64> {
+        // Each part goes on from the time where the one before it ended: it does not read again the outcomes that were
+        // kept, or the index entries of removed ones that no vacuum has cleaned up.
+        let (mut from, mut swept) = (time::from_micros(0), 0);
+        loop {
+            let (part, last) = transaction!(self, false, |tx| -> (i64, Option<Timestamp>) {
+                // Reads a part through its index, in order. With statistics from before the backlog the planner takes
+                // the outcomes that are due for few, and reads and sorts all of them for every part.
+                sqlx::raw_sql("SET LOCAL enable_sort = off").execute(&mut *tx.c).await?;
+                let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
+                commit(
+                    sqlx::query_as(sweep)
+                        .bind(cutoff)
+                        .bind(now)
+                        .bind(from)
+                        .bind(support::SWEEP_PART as i64)
+                        .fetch_one(&mut *tx.c)
+                        .await?,
+                )
+            })?;
+            swept += part as u64;
+            match last {
+                Some(last) if part == support::SWEEP_PART as i64 => from = last,
+                _ => return Ok(swept),
+            }
+        }
+    }
+
     // ---- type registry ----
 
     async fn register_in(tx: &mut Tx, def: &TypeDef) -> Result<RegisterResult, TxError> {
@@ -407,6 +437,44 @@ impl PostgresStore {
         Err(corrupt(format!("type {} kept changing while registering", def.name)))
     }
 }
+
+/// The statement of one part of a sweep (see [`PostgresStore::sweep`]): it changes the outcomes that are due and returns
+/// how many and the time of the last one. Its parameters, all of which it names: cutoff, now, the time to go on from,
+/// the limit. It skips the outcomes another transaction holds, so two nodes that sweep at once share the work and do
+/// not wait for each other.
+macro_rules! sweep {
+    ($action:literal, due: $due:literal, oldest: $time:literal) => {
+        concat!(
+            "WITH part AS (SELECT message_id, ",
+            $time,
+            " AS at FROM outcomes WHERE ",
+            $time,
+            " >= $3 AND ",
+            $due,
+            " ORDER BY ",
+            $time,
+            " LIMIT $4 FOR UPDATE SKIP LOCKED),
+             swept AS (",
+            $action,
+            " WHERE message_id = ANY (ARRAY(SELECT message_id FROM part)))
+             SELECT count(*), max(at) FROM part"
+        )
+    };
+}
+
+const REMOVE_EXPIRED: &str = sweep!(
+    "DELETE FROM outcomes",
+    due: "finished_at <= $1 AND (visible_until IS NULL OR visible_until <= $2)",
+    oldest: "finished_at"
+);
+
+const STRIP_HIDDEN: &str = sweep!(
+    "UPDATE outcomes SET error = NULL, stripped = true,
+         envelope = envelope || jsonb_build_object('payload', 'null'::jsonb, 'headers', '{}'::jsonb,
+                                                   'correlationId', NULL, 'lastError', NULL)",
+    due: "$1::timestamptz IS NOT NULL AND NOT stripped AND visible_until IS NOT NULL AND visible_until <= $2",
+    oldest: "visible_until"
+);
 
 /// The names of `types` and, in the same order, the contract hash of each, for the claim's check of the registered
 /// hash (ADR 0100).
@@ -2275,27 +2343,10 @@ impl Backend for PostgresStore {
     }
 
     async fn sweep_expired(&self) -> StoreResult<u64> {
-        transaction!(self, false, |tx| -> u64 {
-            let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
-            // Hidden records lose their content (the minimal record stays for dedup).
-            sqlx::query(
-                "UPDATE outcomes SET error = NULL, stripped = true,
-                     envelope = envelope || jsonb_build_object('payload', 'null'::jsonb, 'headers', '{}'::jsonb,
-                                                               'correlationId', NULL, 'lastError', NULL)
-                 WHERE NOT stripped AND visible_until IS NOT NULL AND visible_until <= $1",
-            )
-            .bind(now)
-            .execute(&mut *tx.c)
-            .await?;
-            let removed = sqlx::query(
-                "DELETE FROM outcomes WHERE finished_at <= $1 AND (visible_until IS NULL OR visible_until <= $2)",
-            )
-            .bind(cutoff)
-            .bind(now)
-            .execute(&mut *tx.c)
-            .await?;
-            commit(removed.rows_affected())
-        })
+        let removed = self.sweep(REMOVE_EXPIRED).await?;
+        // Hidden records lose their content (the minimal record stays for dedup).
+        self.sweep(STRIP_HIDDEN).await?;
+        Ok(removed)
     }
 
     // ---- nodes and running turns ----

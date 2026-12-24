@@ -8,3 +8,4 @@ mod contention;
 mod open_race;
 mod runtime;
 mod sqlite_store;
+mod sweep;

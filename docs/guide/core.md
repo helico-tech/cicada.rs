@@ -818,7 +818,9 @@ store retention. These policies affect visibility, while a minimal record preser
 | `Keep::keep_for(age)` | Keep readable for the positive duration |
 | `Keep::last(count)` | Keep the newest 1–10,000 matching `Last` records per instance/outcome, within store retention |
 
-`Retention::REMOVE_ON_DONE` is a useful shortcut. A started node sweeps expired outcomes at once, then every `sweep_interval`.
+`Retention::REMOVE_ON_DONE` is a useful shortcut. A started node sweeps expired outcomes at once, then every
+`sweep_interval`. A sweep takes at most 5,000 outcomes in one transaction, oldest first, so other work goes on during a
+long one. A node that stops leaves the rest to the next sweep.
 A hidden outcome returns 404; resending its id within the dedup window still counts as a duplicate.
 
 ## Message causes
