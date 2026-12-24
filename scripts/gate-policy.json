@@ -15,6 +15,7 @@
       {"name": "app-alone-tests", "argv": ["cargo", "test", "-p", "cicada-app"]},
       {"name": "dependency-trees", "argv": ["bash", "scripts/ci/dependency-trees.sh"]},
       {"name": "client-tests", "argv": ["bash", "scripts/ci/client-tests.sh"]},
+      {"name": "typescript", "argv": ["bash", "scripts/ci/typescript.sh"]},
       {"name": "advisories", "argv": ["cargo", "deny", "check", "advisories"]}
     ],
     "docs": [

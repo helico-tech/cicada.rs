@@ -30,6 +30,7 @@ FILES = {
     "skills/actor-design/assets/design-template.md": "# Template\n",
     "scripts/skill-archive-format": "2\n",
     ".claude-plugin/plugin.json": '{"name": "cicada", "version": "0.9.0"}\n',
+    "typescript/package.json": '{"name": "@acme/cicada", "version": "0.9.0"}\n',
     "CHANGELOG.md": "# Changelog\n\n## 0.9.0 — 2026-11-01\n\n- Old.\n",
     **{f"fixtures/{name}": f'{{"format": 1, "name": "{name}"}}\n'
        for name in ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")},
@@ -41,6 +42,7 @@ RELEASE = {
     "skills/cicada/SKILL.md": FILES["skills/cicada/SKILL.md"].replace("0.9.0", "1.0.0"),
     "skills/actor-design/SKILL.md": FILES["skills/actor-design/SKILL.md"].replace("0.9.0", "1.0.0"),
     ".claude-plugin/plugin.json": FILES[".claude-plugin/plugin.json"].replace("0.9.0", "1.0.0"),
+    "typescript/package.json": FILES["typescript/package.json"].replace("0.9.0", "1.0.0"),
     "CHANGELOG.md": "# Changelog\n\n## 1.0.0 — 2026-11-15\n\n- First.\n\n## 0.9.0 — 2026-11-01\n\n- Old.\n",
 }
 NOTES = "\n- First.\n\n"
@@ -481,6 +483,24 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotEqual(self.remote("refs/heads/main"), self.c)
                 self.assertIsNone(self.remote("refs/tags/v1.0.0"))
                 self.assertEqual(self.writes(), [])
+
+    def test_release_check_requires_the_version_of_the_typescript_package(self):
+        package = "typescript/package.json"
+        cases = {
+            "other version": ('{"version": "0.9.0"}', f"{package} says version 0.9.0"),
+            "absent version": ('{"name": "@acme/cicada"}', "must be a JSON object with a string version"),
+            "missing": (None, f"{package} is missing"),
+        }
+        for name, (text, problem) in cases.items():
+            with self.subTest(name):
+                if text is None:
+                    (self.s.root / package).unlink()
+                else:
+                    self.s.write(package, text)
+                done = subprocess.run(["bash", "scripts/release-check.sh", "--before-push", "v1.0.0"],
+                                      cwd=self.s.root, env=self.s.env, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(problem, done.stderr)
 
     def test_release_check_requires_format_two_and_both_skill_versions(self):
         design = "skills/actor-design/SKILL.md"

@@ -123,6 +123,12 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A01. The upgrade guide's `SELECT count(*) FROM outcomes` works as written only for the default schema;
   with `PostgresOptions::schema` the table needs its schema in front. `docs/guide/http.md:251` is longer than 120
   columns.
+- 2026-12-24, T01. `.github/workflows/ci.yml` installs no Node 26, which `client-tests` and now `typescript` need;
+  automatic Actions are off, so nothing fails today. The brief of P01, the model for the task that opens a version,
+  predates the package: the next one also runs `npm version X.Y.Z --no-git-tag-version` in `typescript/` (see
+  `docs/how-to/releasing.md`).
+- 2026-12-24, T01. `npm pack` in `typescript/` leaves a `.tgz` that `.gitignore` does not cover, and the header
+  comment of `scripts/release-check.sh` has a line over 120 columns.
 
 ## Log
 
@@ -149,3 +155,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   terminal; `serve` takes `--max-body` (`CICADA_MAX_BODY`).
 - 2026-12-24, A01. A bulk retry with a filter sends each failed message once, however often and from however many
   places it runs; migration 15 marks what was retried.
+- 2026-12-24, T01. The npm package `@helico-tech/cicada` exists in `typescript/`, with the wire types generated from
+  `docs/openapi.json`; the gate checks it.

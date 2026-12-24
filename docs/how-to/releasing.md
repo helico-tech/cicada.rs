@@ -7,8 +7,10 @@ A release is a tag `vX.Y.Z` on `main` (ADR 0016). All crates share the version i
 
 Prerequisites: Python 3.11+, the Rust toolchain with fmt/clippy, local PostgreSQL, Docker for E2E, Node 26 or later
 as `node` on PATH, `jq`, and `gh` signed in with release rights. The full gate's `client-tests` check runs the example
-client's JavaScript tests with Node's built-in test runner; no npm packages are needed. Missing or older Node fails
-the check. With nvm, select Node 26+ in the shell running the gate and pre-push hook; the gate preserves PATH.
+client's JavaScript tests with Node's built-in test runner, without npm packages. Its `typescript` check installs the
+locked packages of `typescript/` with `npm ci`, which needs the network, and runs that package's type check and tests.
+Missing or older Node fails both. With nvm, select Node 26+ in the shell running the gate and pre-push hook; the gate
+preserves PATH.
 `CICADA_GATE_PG_URL` defaults to the compose database on port 55432. Only the
 work loop installs the shared hook or publishes, each on the owner's word; the tests of the gate use temporary
 repositories and fake publication tools. Automatic push, PR and tag Actions are disabled (ADR 0046).
@@ -38,6 +40,8 @@ Landed implementation changes collect under one `## X.Y.Z — unreleased` headin
 - When setting the batch version, the builder updates `Cargo.toml`, runs `cargo check` for `Cargo.lock`, regenerates
   `docs/openapi.json`, and keeps `metadata.cicada-version` in both `skills/cicada/SKILL.md` and
   `skills/actor-design/SKILL.md`, and `version` in `.claude-plugin/plugin.json`, equal to the workspace version.
+  `npm version X.Y.Z --no-git-tag-version` in `typescript/` sets the version of the TypeScript package, in
+  `typescript/package.json`, `typescript/package-lock.json` and `typescript/src/version.ts`.
   README tag lines and installation pins wait for the release.
 - A process or documentation change that touches no crate leaves versions and the changelog alone.
 
@@ -131,7 +135,7 @@ python3 scripts/gate.py run --e2e       # also the unfiltered Docker suite
 `run` uses the commit's [policy](../../scripts/gate-policy.json) and matching `gate.py`. Full checks cover all
 Python script tests, fmt, clippy with warnings denied, workspace tests with PostgreSQL, isolated core/app features
 with warnings denied, app-alone tests, driver/TLS/crypto-provider/terminal dependency checks, the example client's
-JavaScript tests, and RustSec advisories in `Cargo.lock`.
+JavaScript tests, the type check and tests of the TypeScript package, and RustSec advisories in `Cargo.lock`.
 
 The full gate's `advisories` check runs `cargo deny check advisories` with the root [deny.toml](../../deny.toml).
 Install the version its configuration expects:

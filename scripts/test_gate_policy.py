@@ -124,29 +124,56 @@ class PolicyTests(unittest.TestCase):
                                           capture_output=True, text=True)
                     self.assertNotEqual(done.returncode, 0)
 
-    def test_client_tests_need_node_26_and_never_skip(self):
+    def test_the_node_checks_need_node_26_and_never_skip(self):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]
-        self.assertIn(["bash", "scripts/ci/client-tests.sh"], full)
-        script = ROOT / "scripts/ci/client-tests.sh"
-        self.assertIn("set -euo pipefail", script.read_text())
-        self.assertIn("node --test examples/tests/websocket_session_client.test.mjs", script.read_text())
+        checks = {
+            "client-tests": ["node --test examples/tests/websocket_session_client.test.mjs"],
+            "typescript": ["npm ci", "npm run check", "npm test"],
+        }
+        for name, commands in checks.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                self.assertIn(["bash", f"scripts/ci/{name}.sh"], full)
+                script = ROOT / f"scripts/ci/{name}.sh"
+                for line in ["set -euo pipefail", *commands]:
+                    self.assertIn(line, script.read_text())
+                bash = subprocess.run(["sh", "-c", "command -v bash"], capture_output=True, text=True).stdout.strip()
+                bin_dir = Path(temp) / "bin"
+                bin_dir.mkdir()
+                for tool in ("bash", "env"):
+                    found = subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True, text=True)
+                    (bin_dir / tool).symlink_to(found.stdout.strip())
+                env = {"PATH": str(bin_dir), "TMPDIR": temp}
+                missing = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn(f"{name}: node not found on PATH; install Node 26 or later", missing.stderr)
+                node = bin_dir / "node"
+                node.write_text('#!/bin/sh\ncase "$1" in -p) echo 24;; --version) echo v24.22.1;; *) exit 0;; esac\n')
+                node.chmod(0o755)
+                old = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertNotEqual(old.returncode, 0, "an old node fails, it does not pass by running nothing")
+                self.assertIn(f"{name}: node v24.22.1 is older than 26", old.stderr)
+
+    def test_the_typescript_check_leaves_no_files_behind_but_a_developers_own(self):
         with tempfile.TemporaryDirectory() as temp:
-            bash = subprocess.run(["sh", "-c", "command -v bash"], capture_output=True, text=True).stdout.strip()
-            bin_dir = Path(temp) / "bin"
+            root, bin_dir = Path(temp) / "repo", Path(temp) / "bin"
+            package = root / "typescript"
+            package.mkdir(parents=True)
             bin_dir.mkdir()
-            for tool in ("bash", "env"):
-                found = subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True, text=True)
-                (bin_dir / tool).symlink_to(found.stdout.strip())
-            env = {"PATH": str(bin_dir), "TMPDIR": temp}
-            missing = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("node not found on PATH; install Node 26 or later", missing.stderr)
-            node = bin_dir / "node"
-            node.write_text('#!/bin/sh\ncase "$1" in -p) echo 24;; --version) echo v24.22.1;; *) exit 0;; esac\n')
-            node.chmod(0o755)
-            old = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
-            self.assertNotEqual(old.returncode, 0, "an old node fails, it does not pass by running nothing")
-            self.assertIn("node v24.22.1 is older than 26", old.stderr)
+            for tool, body in {"node": "echo 26", "npm": 'mkdir -p node_modules dist; [ "$1" != "$FAIL" ]'}.items():
+                (bin_dir / tool).write_text(f"#!/bin/sh\n{body}\n")
+                (bin_dir / tool).chmod(0o755)
+
+            def run(fail=""):
+                env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAIL": fail}
+                return subprocess.run(["bash", str(ROOT / "scripts/ci/typescript.sh")], cwd=root, env=env,
+                                      capture_output=True, text=True).returncode
+
+            self.assertEqual((run(), list(package.iterdir())), (0, []))
+            for command in ("ci", "run", "test"):
+                self.assertNotEqual(run(fail=command), 0, command)
+                self.assertEqual(list(package.iterdir()), [], command)
+            (package / "node_modules").mkdir()
+            self.assertEqual((run(), list(package.iterdir())), (0, [package / "node_modules"]))
 
     def test_advisories_are_checked_and_each_accepted_one_has_a_reason(self):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]

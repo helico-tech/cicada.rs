@@ -35,11 +35,11 @@ A package in `typescript/` that holds nothing yet but its wire types, and the ch
 
 ## Done when
 
-- [ ] `bash scripts/ci/typescript.sh` passes from the repository root, from a clone without `node_modules`.
-- [ ] Changing a schema in a copy of the OpenAPI document makes the drift test fail; show the output in your report.
-- [ ] `python3 -m unittest discover -s scripts -p 'test_gate_policy.py'` passes (Python 3.11 or later).
-- [ ] `npm pack --dry-run` in `typescript/` lists only what a user needs.
-- [ ] The script tests and the docs tests pass.
+- [x] `bash scripts/ci/typescript.sh` passes from the repository root, from a clone without `node_modules`.
+- [x] Changing a schema in a copy of the OpenAPI document makes the drift test fail; show the output in your report.
+- [x] `python3 -m unittest discover -s scripts -p 'test_gate_policy.py'` passes (Python 3.11 or later).
+- [x] `npm pack --dry-run` in `typescript/` lists only what a user needs.
+- [x] The script tests and the docs tests pass.
 
 ## Check
 

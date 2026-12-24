@@ -11,6 +11,8 @@ moves: a correction is a new version.
 
 ### Added
 
+- `typescript/` — The npm package `@helico-tech/cicada`, with the types of the HTTP API's requests and answers. It has
+  no client yet and is not attached to a release; [the guide](docs/guide/typescript.md) says how to try it.
 - `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
   stored log because its file was too large. Over HTTP a `notice` event says it.
 - `cicada-app` — `serve --max-body BYTES` (`CICADA_MAX_BODY`) sets the largest request body, 1 MiB by default. Raise it
