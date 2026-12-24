@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 16: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 17: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -35,7 +35,9 @@
 //! of the projection completes, so every node runs schema 14 before any node declares a projection. Migration 15 is
 //! additive: it adds the mark of a retried outcome; an operator's retry through a node of version 14 that keeps running
 //! sets no mark, so a later retry by filter sends that message again. Migration 16 is additive: it adds an index on the
-//! outcomes of an actor, which a node of version 15 never uses. Start the new nodes before stopping the old ones.
+//! outcomes of an actor, which a node of version 15 never uses. Migration 17 is additive: it replaces the index of the
+//! hidden outcomes by one without the stripped ones, which the sweep of a node of version 16 uses as well. Start the
+//! new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -290,6 +292,13 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 16: the outcomes of one actor. `outcomes_by_actor` serves the listing for an address; the other indexes of the
     // listing go by time, over the outcomes of every actor. Additive (see the module docs).
     &["CREATE INDEX outcomes_by_actor ON outcomes (actor_address, finished_at, message_id)"],
+    // 17: the outcomes to strip. `outcomes_to_strip` replaces `outcomes_visible_until`, which only the strip of a sweep
+    // read: an outcome leaves it once it is stripped, so a sweep does not walk over those again. The strip states
+    // `stripped = 0` literally, so SQLite can prove this partial index applies. Additive (see the module docs).
+    &[
+        "DROP INDEX outcomes_visible_until",
+        "CREATE INDEX outcomes_to_strip ON outcomes (visible_until) WHERE stripped = 0 AND visible_until IS NOT NULL",
+    ],
 ];
 
 /// The schema version this code writes.

@@ -26,9 +26,9 @@ index. The upgrade guide has one line on migrations of `outcomes` in 0.41.0: say
 
 ## Done when
 
-- [ ] A test on both SQL stores: the plan of the strip names the new index.
-- [ ] Measured, in the report: a sweep with nothing to do over 1,000,000 stripped records, before and after, on both.
-- [ ] A database of 0.40.2 opens after the migration, and the conformance suite passes on every store.
+- [x] A test on both SQL stores: the plan of the strip names the new index.
+- [x] Measured, in the report: a sweep with nothing to do over 1,000,000 stripped records, before and after, on both.
+- [x] A database of 0.40.2 opens after the migration, and the conformance suite passes on every store.
 
 ## Check
 

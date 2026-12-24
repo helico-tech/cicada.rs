@@ -294,9 +294,9 @@ const SWEEP_PAUSE: Duration = Duration::from_millis(100);
 
 /// The two statements of one kind of sweep (see [`SqliteStore::sweep`]), with numbered parameters: cutoff, now, then the
 /// time to go on from and the limit in `find`, and a JSON array of the ids in `apply`.
-struct Sweep {
-    find: &'static str,
-    apply: &'static str,
+pub(crate) struct Sweep {
+    pub(crate) find: &'static str,
+    pub(crate) apply: &'static str,
 }
 
 macro_rules! sweep {
@@ -324,7 +324,7 @@ const REMOVE_EXPIRED: Sweep = sweep!(
     oldest: "finished_at"
 );
 
-const STRIP_HIDDEN: Sweep = sweep!(
+pub(crate) const STRIP_HIDDEN: Sweep = sweep!(
     "UPDATE outcomes SET error = NULL, stripped = 1,
          envelope = json_set(envelope, '$.payload', json('null'), '$.headers', json('{}'),
                              '$.correlationId', json('null'), '$.lastError', json('null'))",

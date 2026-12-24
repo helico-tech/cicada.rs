@@ -153,7 +153,7 @@ other types. The same holds after a node with `ActorSystemBuilder::replace_contr
 version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 16. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 17. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -211,7 +211,10 @@ a running schema-14 node sets no mark. Migration 16 adds the index `outcomes_by_
 message_id)`, for the listing of one actor's outcomes. On PostgreSQL the planner chooses it. SQLite reads the
 actor at the very address in order through it, and sorts the outcomes of the longer addresses that a prefix matches when
 they are at most 10,000; with more it goes by time. With a status the actor's own outcomes count too, and a listing of
-the failed ones always reads the index by status. The migration is additive.
+the failed ones always reads the index by status. The migration is additive. Migration 17 replaces the index
+`outcomes_visible_until` by `outcomes_to_strip`, on the `visible_until` of the outcomes that have one and are not
+stripped yet, so a sweep does not read again what it stripped before. It is additive: the sweep of a running schema-14
+node uses the new index too.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 

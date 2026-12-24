@@ -473,7 +473,7 @@ const REMOVE_EXPIRED: &str = sweep!(
     oldest: "finished_at"
 );
 
-const STRIP_HIDDEN: &str = sweep!(
+pub(crate) const STRIP_HIDDEN: &str = sweep!(
     "UPDATE outcomes SET error = NULL, stripped = true,
          envelope = envelope || jsonb_build_object('payload', 'null'::jsonb, 'headers', '{}'::jsonb,
                                                    'correlationId', NULL, 'lastError', NULL)",

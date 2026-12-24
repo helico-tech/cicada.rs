@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, Row, SqliteConnection};
 
+use crate::store::sqlite::store::STRIP_HIDDEN;
 use crate::store::sqlite::{SqliteOptions, SqliteStore, schema};
 
 /// type `maintenance.cleanup`, key `_`: stateless in version 1, `NoState` now.
@@ -1223,4 +1224,46 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
     let listed = store.outcomes(None, "notes/a", time::from_micros(0), None, 10).await.unwrap().items;
     assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m2", "m3"]);
     store.close().await;
+}
+
+/// Migration 17 replaces the index of the strip: a database of schema version 14 (0.40.2) opens at 17, and a sweep
+/// strips the hidden outcome it holds through an index without the ones that are stripped already.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_a_sweep_skips_what_it_stripped() {
+    let db = Db::at_version(14).await;
+    let (now, hour) = (now_micros(), 3_600_000_000_i64);
+    db.exec(
+        &format!(
+            "INSERT INTO outcomes
+                (message_id, actor_address, status, error, finished_at, envelope, visible_until, stripped)
+                VALUES ('kept', 'notes/a', 'done', 'an error', {now}, '{{}}', NULL, 0),
+                       ('visible', 'notes/a', 'done', 'an error', {now}, '{{}}', {now} + {hour}, 0),
+                       ('hidden', 'notes/a', 'done', 'an error', {now}, '{{}}', {now} - {hour}, 0),
+                       ('stripped', 'notes/a', 'done', 'an error', {now}, '{{}}', {now} - {hour}, 1)"
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    assert_eq!(store.sweep_expired().await.unwrap(), 0, "nothing is past the retention");
+    store.close().await;
+    let touched = "SELECT message_id FROM outcomes WHERE error IS NULL";
+    assert_eq!(Db::texts(&db.file, touched).await, ["hidden"], "only the hidden one that was not stripped before");
+    let stripped = "SELECT message_id FROM outcomes WHERE stripped = 1 ORDER BY message_id";
+    assert_eq!(Db::texts(&db.file, stripped).await, ["hidden", "stripped"]);
+
+    let mut c = Db::raw(&db.file).await;
+    let mut plans = Vec::new();
+    for sql in [STRIP_HIDDEN.find, STRIP_HIDDEN.apply] {
+        let rows = sqlx::query(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}"))).fetch_all(&mut c).await.unwrap();
+        plans.push(rows.iter().map(|row| row.get::<String, _>("detail")).collect::<Vec<_>>());
+    }
+    c.close().await.unwrap();
+    assert_eq!(plans[0], ["SEARCH outcomes USING INDEX outcomes_to_strip (visible_until>? AND visible_until<?)"]);
+    assert!(plans[1][0].ends_with("(message_id=?)"), "a part is changed by its ids: {plans:?}");
+    let old = "SELECT name FROM sqlite_master WHERE name = 'outcomes_visible_until'";
+    assert!(Db::texts(&db.file, old).await.is_empty(), "the old index is gone");
 }

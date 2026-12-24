@@ -251,6 +251,9 @@ moves: a correction is a new version.
   most 5,000 outcomes in one transaction, oldest first. It used to do all of them in one: on PostgreSQL a backlog that
   took more than 30 seconds failed at every sweep and only grew, and on SQLite every commit of the node, and its stop,
   waited for the whole sweep.
+- `cicada` — A sweep no longer reads the hidden outcomes it stripped before, which stay until the retention ends. With
+  millions of them a sweep could take seconds without anything to do, on SQLite too. Schema migration 17 replaces the
+  index it uses; it is additive. See [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - `cicada` — A turn whose task panics after its handler no longer renews its lease for ever: the lease expires and the
   message runs again. No such panic is known.
 - `cicada` — An actor whose messages use `Keep::Last` no longer slows down its own commits, and on SQLite those of every

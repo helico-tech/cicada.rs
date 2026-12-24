@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 16 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 17 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -283,10 +283,10 @@ clients require, as 0.6.0 does, needs its clients upgraded together with the nod
 
 ## Upgrade to 0.41.0
 
-**Migrations 15 and 16 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
+**Migrations 15, 16 and 17 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
 against the migrated schema. Migration 15 adds the column `outcomes.retried_by` and marks the failed and cancelled
 messages whose copy the store still holds. Migration 16 adds an index on `outcomes` for the listing of one actor's
-outcomes.
+outcomes, and migration 17 replaces the index that a sweep uses.
 
 On PostgreSQL the migrations lock the table `outcomes` until they are done. Sends, turn commits and reads of a message's
 status on the running nodes wait for them, and one that waits longer than the socket timeout (30 s by default) fails as

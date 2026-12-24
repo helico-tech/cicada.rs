@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 16.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 17.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -47,7 +47,9 @@
 //! that commits: every read, send and commit of a running node that touches the table waits, and fails as unavailable
 //! after its socket timeout. The upgrade guide says what to do with a large table. Migration 16 is additive: it adds
 //! an index on the outcomes of an actor, which a node of version 15 never uses, and holds writes to `outcomes` while it
-//! builds. Start the new nodes before stopping the old ones.
+//! builds. Migration 17 is additive: it replaces the index of the hidden outcomes by one without the stripped ones,
+//! which the sweep of a node of version 16 uses as well, and locks `outcomes` like migration 15. Start the new nodes
+//! before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -281,6 +283,14 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // listing go by time, over the outcomes of every actor. It holds writes to `outcomes` while it builds. Additive
     // (see the module docs).
     &["CREATE INDEX outcomes_by_actor ON {s}.outcomes (actor_address, finished_at, message_id)"],
+    // 17: the outcomes to strip. `outcomes_to_strip` replaces `outcomes_visible_until`, which only the strip of a sweep
+    // read: an outcome leaves it once it is stripped, so a sweep does not walk over those again. It locks `outcomes`
+    // until it commits. Additive (see the module docs).
+    &[
+        "DROP INDEX {s}.outcomes_visible_until",
+        "CREATE INDEX outcomes_to_strip ON {s}.outcomes (visible_until)
+            WHERE NOT stripped AND visible_until IS NOT NULL",
+    ],
 ];
 
 /// The schema version this code writes.
@@ -416,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_16() {
-        assert_eq!(VERSION, 16);
+    fn the_schema_is_at_version_17() {
+        assert_eq!(VERSION, 17);
     }
 }

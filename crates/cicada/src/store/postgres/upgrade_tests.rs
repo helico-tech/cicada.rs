@@ -23,7 +23,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::store::postgres::schema::{self, quote};
-use crate::store::postgres::store::outcome_page_sql;
+use crate::store::postgres::store::{STRIP_HIDDEN, outcome_page_sql};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 
 static SCHEMAS: AtomicU32 = AtomicU32::new(0);
@@ -903,6 +903,53 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
                 .unwrap();
         c.close().await.unwrap();
         assert!(plan.iter().any(|step| step.contains("outcomes_by_actor")), "{plan:#?}");
+    })
+    .await;
+}
+
+/// Migration 17 replaces the index of the strip: a database of schema version 14 (0.40.2) opens at 17, and a sweep
+/// strips the hidden outcome it holds through an index without the ones that are stripped already.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_a_sweep_skips_what_it_stripped() {
+    Old::run(14, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.outcomes
+                (message_id, actor_address, status, error, finished_at, envelope, visible_until, stripped)
+                SELECT 'm' || n, 'notes/a', 'done', 'an error', now() - interval '1 hour', '{"payload": 1}',
+                       CASE n WHEN 1 THEN NULL WHEN 2 THEN now() + interval '1 day' ELSE now() - interval '1 hour' END,
+                       n > 3
+                FROM generate_series(1, 20000) AS n"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        assert_eq!(store.sweep_expired().await.unwrap(), 0, "nothing is past the retention");
+        store.close().await;
+        let touched = "SELECT message_id FROM {s}.outcomes WHERE error IS NULL";
+        assert_eq!(db.texts(touched).await, ["m3"], "only the hidden one that was not stripped before");
+        assert_eq!(db.texts("SELECT count(*) FROM {s}.outcomes WHERE stripped").await, ["19998"]);
+
+        let mut c = Old::connect(&db.url).await;
+        let s = quote(&db.name);
+        sqlx::raw_sql(AssertSqlSafe(format!("SET search_path TO {s}; SET enable_sort = off; ANALYZE outcomes")))
+            .execute(&mut c)
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        let plan: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN {STRIP_HIDDEN}")))
+            .bind(now - chrono::TimeDelta::days(7))
+            .bind(now)
+            .bind(time::from_micros(0))
+            .bind(5000_i64)
+            .fetch_all(&mut c)
+            .await
+            .unwrap();
+        c.close().await.unwrap();
+        assert!(plan.iter().any(|step| step.contains("Index Scan using outcomes_to_strip")), "{plan:#?}");
+        let old = "SELECT indexname FROM pg_indexes WHERE indexname = 'outcomes_visible_until' AND schemaname = ";
+        assert!(db.texts(&format!("{old}'{}'", db.name)).await.is_empty(), "the old index is gone");
     })
     .await;
 }
