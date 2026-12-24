@@ -23,6 +23,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     a cause that tells the worker why, unless a stored actor of an older contract would then no longer end its turns.
 47. Found by A25. `crates/cicada-client/src/lib.rs:866`: invalid UTF-8 in a successful answer is replaced without a word,
     as reqwest's `text()` does; the TypeScript client now refuses it. Refuse it here too.
+48. After A29. `skills/cicada/SKILL.md:87` still says that `--no-auth` is "for a trusted machine only"; the rule is now
+    a trusted network, as in `docs/operations.md` and `docs/guide/app.md`. `docs/guide/http.md:158` and `:460`: prose
+    over 120 columns. `.github/workflows/ci.yml` installs no Node 26, which `client-tests` and `typescript` need.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
