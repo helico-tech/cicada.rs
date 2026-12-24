@@ -27,6 +27,10 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 57. After F04. The JSON sample of a dropped signal in `docs/guide/actors.md` has `"until": null`, while the example above it
     waits with `signal_timeout`, so the real entry has a time there. 44 older comment lines of
     `crates/cicada-actors/src/flow.rs` are over 120 columns: `cargo fmt --check` does not see comments.
+58. After C03. `docs/guide/design.md:340`, the reconcile pattern: say that the last attempt of a poll makes no outside call
+    and arms the next step or ends the work, as a turn that is cut off seven times leaves nothing armed. A poll whose claim
+    is lost five times (`crates/cicada/src/runtime/executor.rs:201`: the node crashes in its turn) fails without running the
+    handler, so nothing of the actor's own helps there: name the watch or the supervisor that does.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
