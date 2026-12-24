@@ -64,6 +64,11 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   a message without a record says so.
 - 2026-12-24, K06. Added from what T02 found. The decoder gets wider instead of the schema narrower, so that no contract
   hash changes.
+- F03 design (2026-12-24): `step.run` keeps its signature; its `Err` is now the step's final error, saved in the
+  journal as `stepFailed`. A helper that suspends no longer returns an `Err`: it stays pending and the runner drops the
+  flow's future, or every `match` on a step would also see false errors. A step's error passed on, bare or as the
+  `source` of another, ends the run at once; one made from its text alone is retried like any error of the flow.
+  `FLOW_VERSION` 3 and ADR 0113 are shared by F03 to F07.
 
 ## For the owner
 
