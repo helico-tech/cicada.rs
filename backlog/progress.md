@@ -83,6 +83,11 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   to its end: the actor checks the owner before it reads progress or collects, or the texts name the limit. A07 rebases
   on it: at the cap, read no more and go on to the files, even if the cut mark meets a conflict, with a test beside a
   `LogArchiver` (the reviewer's test is `target/review-3-race.rs` in its worktree). A07 holds the ADR number 0110.
+- F08, after its first review (head `0498787d`): `App` refuses a projection whose source no `App::host` names
+  (`crates/cicada-app/src/lib.rs`, `check_node_settings`), so a flow given by name works only without an `App`. The fix:
+  `Projection` gets a provided method that names the sources another program hosts, empty by default; `FlowRuns` gives
+  the ones added by name, and `App` skips those and still refuses a mistyped source of any other projection. It touches
+  `cicada`, so its builder goes on when A23 has landed.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 
 ## For the owner
