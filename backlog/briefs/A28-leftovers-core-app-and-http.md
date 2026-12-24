@@ -48,6 +48,10 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     the turn log's. One is enough.
 60. After D02. With `API_TOKEN` set, the sample's own login still runs under `dev`, as it does not look at `ctx.dev`
     (`sample-service/src/app.rs:84`). The sample shows how a host does it, so let it.
+61. After D02. `docs/guarantees.md`, S8: name `type_versions_registering_over_replaces_any_other_contract`, which checks that
+    a replaced hash claims nothing. `sample-service/src/main.rs:1` and `src/app.rs:49` list only `serve` and `worker` as
+    the commands of a node. `CHANGELOG.md`: a blank line splits the list under Added before the entry on `myapp dev`. The
+    text of the warning for a lower version (`log_replace_over`, `crates/cicada/src/runtime/system.rs`) has no test.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
