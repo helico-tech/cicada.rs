@@ -38,21 +38,25 @@ Comments that are wrong or unreadable:
 17. Lines over 120 columns that rustfmt leaves: `crates/cicada-actors/src/flow.rs:3914`, `topic.rs:176`,
     `tests/node_down.rs:2`, `examples/src/node_down.rs:5`, `crates/cicada/src/tests/postgres/store.rs:490`,
     `docs/guide/http.md:251`, `scripts/release-check.sh`.
+18. `crates/cicada-actors/tests/permits.rs`, near `:1025`: the doc comment says that a `Withdraw` that names its own
+    message is refused, and the test does not check it. Add the case.
+19. `docs/how-to/upgrading.md`, 0.41.0: what it costs when the nodes of the pools are upgraded last: a run in its cleanup
+    ends `failed` at once, and its request or grant stays in the pool until the run is deleted.
 
 Small code:
 
-18. `crates/cicada-sandbox/src/changes.rs:102`: a trust file that cannot be written ends the checkout `badInput`; the
+20. `crates/cicada-sandbox/src/changes.rs:102`: a trust file that cannot be written ends the checkout `badInput`; the
     guide's table gives the runner's own faults `runnerFailed`.
-19. `crates/cicada-conformance/tests/interrupt.rs`: `& wait`, as A14 did in `launcher.rs`, so that the shell stays the
+21. `crates/cicada-conformance/tests/interrupt.rs`: `& wait`, as A14 did in `launcher.rs`, so that the shell stays the
     parent on every `sh`.
-20. `.gitignore`: the `.tgz` that `npm pack` leaves in `typescript/`.
+22. `.gitignore`: the `.tgz` that `npm pack` leaves in `typescript/`.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
 ## Done when
 
 - [ ] Each point is done, or the report says why not.
-- [ ] A test for 18; the others change no behaviour.
+- [ ] A test for 20; the others change no behaviour.
 
 ## Check
 
