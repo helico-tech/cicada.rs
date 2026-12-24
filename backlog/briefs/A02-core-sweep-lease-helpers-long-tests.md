@@ -62,10 +62,10 @@ async fn two_days_of_a_ten_second_timer() {
 
 ## Done when
 
-- [ ] A test on virtual time: a node starts on a store that holds an expired outcome, and the record is gone before
+- [x] A test on virtual time: a node starts on a store that holds an expired outcome, and the record is gone before
       one sweep interval has passed.
-- [ ] A test shows that dropping the turn's guard ends the renewing task: the lease is not renewed after the drop.
-- [ ] The ticker test passes, and a test still shows the panic for an actor that sends to itself without a delay.
+- [x] A test shows that dropping the turn's guard ends the renewing task: the lease is not renewed after the drop.
+- [x] The ticker test passes, and a test still shows the panic for an actor that sends to itself without a delay.
 
 ## Check
 

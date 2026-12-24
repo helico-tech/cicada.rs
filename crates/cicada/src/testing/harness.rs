@@ -235,7 +235,8 @@ impl TestActors {
     }
 
     /// Moves virtual time forward by `duration`. Every message that becomes due on the way is handled at its due time,
-    /// so an hourly self-send runs twice in `advance_time_by(2 hours)`. Returns the number of turns run.
+    /// so an hourly self-send runs twice in `advance_time_by(2 hours)`. Returns the number of turns run. The limit of
+    /// [`Self::run_until_idle`] applies to each due time on the way, not to the whole call.
     pub async fn advance_time_by(&self, duration: Duration) -> usize {
         let target = time::add(self.now(), duration).expect("virtual time stays in range");
         let mut turns = self.run_until_idle().await;
@@ -247,7 +248,7 @@ impl TestActors {
                     if next > now {
                         tokio::time::sleep(time::between(now, next)).await;
                     }
-                    turns += self.run_until_idle_max(DEFAULT_MAX_TURNS - turns).await;
+                    turns += self.run_until_idle().await;
                 }
                 _ => break,
             }
@@ -256,7 +257,7 @@ impl TestActors {
         if target > now {
             tokio::time::sleep(time::between(now, target)).await;
         }
-        turns + self.run_until_idle_max(DEFAULT_MAX_TURNS - turns).await
+        turns + self.run_until_idle().await
     }
 
     /// All pending messages of `r` in delivery order; empty when the instance is absent.

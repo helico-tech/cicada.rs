@@ -351,7 +351,7 @@ pub struct NodeConfig {
     pub shutdown_grace_period: Duration,
     /// On stop, how long cancelled turns may take to end after the grace period. Default 5 s.
     pub shutdown_cancel_timeout: Duration,
-    /// How often expired outcomes are swept from the store. Default 1 h.
+    /// How often expired outcomes are swept from the store, the first time when the node starts. Default 1 h.
     pub sweep_interval: Duration,
     /// The claim limit (ADR 0025): a message with this many lost claims ends `failed` with the error
     /// `claim limit: <n> lost claims` when this node claims it, without running its handler, and its watchers are told.
@@ -792,12 +792,12 @@ impl ActorSystem {
         let interval = self.inner.config.sweep_interval;
         lifecycle.background.push(tokio::spawn(async move {
             loop {
-                sleep(interval).await;
                 match store.sweep_expired().await {
                     Ok(removed) if removed > 0 => tracing::debug!("Swept {removed} expired outcomes"),
                     Ok(_) => {}
                     Err(e) => tracing::warn!("Retention sweep failed: {e}"),
                 }
+                sleep(interval).await;
             }
         }));
         self.inner.state.store(NodeState::Started as u8, Ordering::SeqCst);

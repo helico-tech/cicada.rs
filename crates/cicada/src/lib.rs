@@ -26,6 +26,7 @@ pub mod retry;
 pub mod runtime;
 pub mod schema;
 pub mod store;
+mod task;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(test)]

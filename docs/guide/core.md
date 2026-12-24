@@ -766,7 +766,7 @@ Pass a `NodeConfig` to `.config(..)`, or use the [App flags](app.md#run-it-as-a-
 | `concurrency` | 16 | Turns running at once on this node. |
 | `shutdown_grace_period` | 30 s | Running turns may finish on stop; then they are cancelled and their leases released. |
 | `shutdown_cancel_timeout` | 5 s | How long a cancelled turn may take to end before it is left to its lease. |
-| `sweep_interval` | 1 h | Deletion of expired outcomes. |
+| `sweep_interval` | 1 h | Deletion of expired outcomes: when the node starts, then once per interval. |
 | `max_lost_claims` | `Some(5)` | The [claim limit](#claim-limit): a message with this many lost claims ends `failed` without running; `None` turns it off, `Some(0)` fails the start. Set one value on every node. |
 Store retention defaults to 7 days and is also the deduplication window. SQLite has a 5 s busy timeout; PostgreSQL
 has a pool of 20 and a 30 s transaction timeout. See [sizing and tuning](../operations.md).
@@ -818,7 +818,7 @@ store retention. These policies affect visibility, while a minimal record preser
 | `Keep::keep_for(age)` | Keep readable for the positive duration |
 | `Keep::last(count)` | Keep the newest 1–10,000 matching `Last` records per instance/outcome, within store retention |
 
-`Retention::REMOVE_ON_DONE` is a useful shortcut. Expiry is cleaned by the sweep (default hourly).
+`Retention::REMOVE_ON_DONE` is a useful shortcut. A started node sweeps expired outcomes at once, then every `sweep_interval`.
 A hidden outcome returns 404; resending its id within the dedup window still counts as a duplicate.
 
 ## Message causes
@@ -917,7 +917,8 @@ assert!(test.failures().await.is_empty());
 ```
 
 `advance_time_by(duration)` processes work along the virtual timeline. `pending`, `outcome`, `version` and `state_json`
-inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too.
+inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too. More than 10,000 turns
+at one due time panic, as an actor is then most likely sending to itself without a delay.
 
 **Projections.** Declare a [projection](#projections-lists-for-a-screen) on the test node as on any node.
 `run_until_idle`, and so `advance_time_by`, runs a scan of each declared projection once the turns are idle, in the

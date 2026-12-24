@@ -89,6 +89,13 @@ moves: a correction is a new version.
   at the transaction's limit of 30 seconds with a round trip of 0.4 ms. It now removes them in parts of 1,000,
   and a parent that watches all its children no longer makes it slow. Many pending messages in the tree still cost a few
   round trips each.
+- `cicada` — A node removes expired outcomes when it starts, and then every `sweep_interval`. It used to wait one
+  interval first, an hour by default, so a node that was restarted more often never removed any and its store kept
+  growing.
+- `cicada` — A turn whose task panics after its handler no longer renews its lease for ever: the lease expires and the
+  message runs again. No such panic is known.
+- `cicada-test` — `TestActors::advance_time_by` runs more than 10,000 turns in one call. The limit that finds an actor
+  sending to itself without a delay now counts per due time, not over the whole call.
 
 ## 0.40.2 — 2026-12-14
 

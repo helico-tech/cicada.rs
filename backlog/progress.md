@@ -212,3 +212,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, A12. A node started with `--no-auth` refuses requests that come from a web page, on the API and the
   host's routes; `--allowed-hosts` names other hosts, and `HttpContext::refuse_web_pages` gives the check to a host's
   routes.
+- 2026-12-24, A02. A node sweeps old records when it starts; a turn whose task panics stops renewing its lease, so
+  another node takes the actor; a test may advance the time by days with a ticking actor.

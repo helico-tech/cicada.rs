@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use chrono::TimeDelta;
 use futures::{FutureExt, StreamExt};
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +28,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ActorChange, ActorChanges};
 use crate::store::projection::{CompleteResult, ProjectionRow, ReplaceResult};
 use crate::store::{Backend, PageCursor, Store, StoreError};
+use crate::task::AbortOnDrop;
 use crate::time::{self, Timestamp};
 
 /// The actors of one page of a scan.
@@ -317,15 +317,6 @@ impl Work {
                 .collect(),
             last_scan_at: state.last_scan.map(at),
         })
-    }
-}
-
-/// A task that is aborted when its handle is dropped.
-struct AbortOnDrop<T>(JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

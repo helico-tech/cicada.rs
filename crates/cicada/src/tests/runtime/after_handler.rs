@@ -13,8 +13,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::prelude::*;
 use crate::runtime::{CreateActorResult, NodeConfig, OpError};
 use crate::store::{
-    Backend, Claim, CommitRequest, CommitResult, Message, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage, Store,
-    StoreError, StoreResult, TurnOutcome, TypeDef,
+    Backend, Claim, CommitRequest, CommitResult, Message, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage,
+    RenewResult, Store, StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::{ActorSystem, ActorType};
 use async_trait::async_trait;
@@ -412,6 +412,50 @@ async fn an_error_from_decoding_the_ref_fails_the_message_instead_of_crash_loopi
     assert!(outcome.error.as_deref().unwrap().contains("not allowed"), "{:?}", outcome.error);
     assert_eq!(f.runs(), 0);
     assert_eq!(system.run_due_turns(1).await.unwrap(), 0);
+}
+
+/// The commit panics in the turn's own task; counts the renewals.
+#[derive(Default)]
+struct PanickingCommit {
+    renewals: AtomicI32,
+}
+
+#[async_trait]
+impl Faults for PanickingCommit {
+    async fn renew(
+        &self,
+        inner: &dyn Backend,
+        address: &ActorAddress,
+        epoch: i64,
+        ttl: Duration,
+    ) -> StoreResult<RenewResult> {
+        self.renewals.fetch_add(1, Ordering::SeqCst);
+        inner.renew(address, epoch, ttl).await
+    }
+
+    async fn commit(&self, _inner: &dyn Backend, _commit: CommitRequest) -> StoreResult<CommitResult> {
+        sleep(Duration::from_secs(15)).await; // one heartbeat of 10 s passes
+        panic!("the commit panics");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_whose_task_panics_after_the_handler_stops_renewing_and_another_node_takes_the_actor() {
+    let f = Fixture::new();
+    let memory = virtual_store();
+    let store = Faulty::new(memory.clone(), PanickingCommit::default());
+    let broken = f.node(store.clone(), "broken");
+    let other = f.node(memory.clone(), "other");
+    broken.create(&t(), &TallyState::default()).await.unwrap();
+    let m = accepted_by(&broken, TallyMsg::Bump).await;
+    assert_eq!(broken.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(store.faults.renewals.load(Ordering::SeqCst), 1, "renewed while the turn ran");
+    assert!(outcome_of(&memory, &m.id).await.is_none());
+
+    sleep(Duration::from_secs(31)).await; // more than the lease of 30 s
+    assert_eq!(store.faults.renewals.load(Ordering::SeqCst), 1, "not renewed after the panic");
+    assert_eq!(other.run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(outcome_of(&memory, &m.id).await.map(|o| o.status), Some(OutcomeStatus::Done));
 }
 
 /// The commit of a failure keeps failing.

@@ -46,7 +46,8 @@
 //! **Task structure.** Each turn is one task that tells the observers it starts and spawns three children: *work*
 //! (load, the handler under its timeout, checks), *keeper* (heartbeat and local-deadline watchdog; it aborts *work*
 //! when the lease is lost) and *overtime* (a warning about handlers that ignore cancellation). The turn task awaits
-//! *work*, then commits while the keeper keeps renewing.
+//! *work*, then commits while the keeper keeps renewing. *Keeper* and *overtime* end with the turn task, also when it
+//! panics, so its lease then expires.
 //!
 //! **Holders.** The same executor runs the turns of a node, whose leases live in its store, and of a
 //! [`Worker`](super::Worker), whose leases come from a [`TurnSource`] (ADR 0039). The work task ends in a
@@ -83,6 +84,7 @@ use crate::store::{
     Backend, Claim, CommitRequest, CommitResult, Message, MessageId, NodeId, RenewResult, Store, StoreError,
     TurnOutcome,
 };
+use crate::task::AbortOnDrop;
 use crate::turn::{HandlerFailure, TurnInfo};
 use crate::watch::FailureCause;
 
@@ -451,20 +453,21 @@ impl TurnExecutor {
             guard.clone(),
             phase.clone(),
         ));
-        let keeper = tokio::spawn(self.clone().keep_lease(
+        // Both end with this task, also when it panics: a keeper left behind would hold the actor for ever.
+        let keeper = AbortOnDrop(tokio::spawn(self.clone().keep_lease(
             guard.clone(),
             phase.clone(),
             work.abort_handle(),
             claim.actor.clone(),
             claim.epoch,
             claim.message.id.clone(),
-        ));
-        let overtime = tokio::spawn(overtime_warning(
+        )));
+        let overtime = AbortOnDrop(tokio::spawn(overtime_warning(
             work.abort_handle(),
             claim.actor.clone(),
             claim.message.id.clone(),
             hosted.max_turn,
-        ));
+        )));
 
         let report = tokio::select! {
             biased;
@@ -489,9 +492,9 @@ impl TurnExecutor {
                 // stops, so that a `cancelled` completion stays within the lease it confirmed, but not longer than
                 // its cancel timeout: then the turn is abandoned, and its lease expires on its own.
                 if self.renew_while_stopping.is_none() {
-                    keeper.abort();
+                    keeper.0.abort();
                 }
-                overtime.abort();
+                overtime.0.abort();
                 work.abort();
                 // Wait for the worker to stop (at its next `.await`; code that does not yield runs on until it
                 // returns): only then is it known whether the handler ended, and a release cannot let another node
@@ -500,7 +503,7 @@ impl TurnExecutor {
                     Some(keep_for) => {
                         let stopped = tokio::time::timeout(keep_for, &mut work).await.is_ok();
                         if !stopped {
-                            keeper.abort();
+                            keeper.0.abort();
                             guard.lose("its work did not stop within the cancel timeout; it is abandoned");
                             tracing::warn!(
                                 "Turn of {} for {} did not stop within {keep_for:?} of its cancellation; it is no \
@@ -525,10 +528,9 @@ impl TurnExecutor {
                         claim.actor, claim.message.id
                     );
                 } else {
-                    keeper.abort();
+                    keeper.0.abort();
                     let _ = self.holder.release(&claim.actor, claim.epoch).await;
                 }
-                keeper.abort();
                 return;
             }
         };
@@ -537,8 +539,6 @@ impl TurnExecutor {
             // The heartbeat keeps running while the commit is retried.
             Some(report) => self.finish(&claim, report, &guard, observed).await,
         }
-        keeper.abort();
-        overtime.abort();
     }
 
     /// Ends the turn with `report`: a node commits the decision it derives, a worker completes it through its source.

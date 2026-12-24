@@ -1,7 +1,7 @@
 //! The dispatch loop in real time on an in-memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -287,6 +287,39 @@ async fn the_retention_sweep_runs_periodically() {
     system.start().await.unwrap();
     eventually(5 * SECOND, || async { store.faults.0.load(Ordering::SeqCst) >= 3 }).await;
     stop_all(&[&system]).await;
+}
+
+/// The outcomes the sweeps removed.
+#[derive(Default)]
+struct SweptOutcomes(AtomicU64);
+
+#[async_trait]
+impl Faults for SweptOutcomes {
+    async fn sweep_expired(&self, inner: &dyn Backend) -> StoreResult<u64> {
+        let removed = inner.sweep_expired().await?;
+        self.0.fetch_add(removed, Ordering::SeqCst);
+        Ok(removed)
+    }
+}
+
+/// A node that is restarted more often than its sweep interval still removes expired outcomes.
+#[tokio::test(start_paused = true)]
+async fn a_node_sweeps_when_it_starts() {
+    let memory = virtual_store();
+    let a = Counter::new("a");
+    let first = node(memory.clone(), "first").host(CounterActor).build();
+    first.create(&a, &CounterState::default()).await.unwrap();
+    first.send(&a, CounterMsg::Add { n: 1 }).await.unwrap();
+    assert_eq!(first.run_due_turns(1).await.unwrap(), 1);
+    tokio::time::sleep(crate::time::DEFAULT_RETENTION + SECOND).await;
+
+    let store = Faulty::new(memory.clone(), SweptOutcomes::default());
+    let second = node(store.clone(), "second").host(CounterActor).build();
+    second.start().await.unwrap();
+    tokio::time::sleep(SECOND).await; // the interval is an hour
+    assert_eq!(store.faults.0.load(Ordering::SeqCst), 1, "the node removed the expired outcome");
+    assert_eq!(memory.sweep_expired().await.unwrap(), 0, "nothing is left to remove");
+    stop_all(&[&second]).await;
 }
 
 /// Claims fail while `failures` is positive (counting down).
