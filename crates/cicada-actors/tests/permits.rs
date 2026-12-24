@@ -274,9 +274,14 @@ async fn a_pool_of_capacity_0_grants_nothing() {
 
 /// Sends `message` to the pool and checks that it is refused for good, with the state and the holders unchanged.
 async fn assert_refused(test: &TestActors, message: PermitsMsg) -> cicada::Failed {
+    assert_refused_with(test, message, SendOptions::new()).await
+}
+
+/// [`assert_refused`] for a message sent with `options`.
+async fn assert_refused_with(test: &TestActors, message: PermitsMsg, options: SendOptions) -> cicada::Failed {
     let before = state(test).await;
     let version = test.version(&pool()).await;
-    let m = test.send(&pool(), message).await;
+    let m = test.send_with(&pool(), message, options).await;
     test.run_until_idle().await;
     assert_eq!(status(test, &m).await, Some(OutcomeStatus::Failed));
     let failed = told(test).await.into_iter().find(|f| f.message_id == m.id).expect("a Failed");
@@ -1031,6 +1036,9 @@ async fn a_withdraw_out_of_bounds_is_refused_for_good() {
     let itself = serde_json::json!({"run": addr(&pool()), "request": "m1"});
     let reply = serde_json::from_value(itself).unwrap();
     assert_refused(&test, PermitsMsg::Withdraw { request: "b".into(), reply }).await;
+    let own = PermitsMsg::Withdraw { request: "b".into(), reply: route("r1", "w1") };
+    let failed = assert_refused_with(&test, own, SendOptions::new().id(MessageId::new("w1").unwrap())).await;
+    assert!(failed.error.contains("cannot cancel its own message w1"), "{}", failed.error);
     assert!(test.pending(&agent("r1")).await.is_empty());
 }
 

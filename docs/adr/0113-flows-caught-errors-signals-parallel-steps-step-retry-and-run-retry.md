@@ -6,7 +6,8 @@ Date: 2026-12-24
 
 Accepted (0.41.0) for the parts below, F03 to F06. The task F07 adds a part here. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
-by itself. No guarantee changes.
+by itself. Changes [ADR 0092](0092-a-flow-step-knows-it-may-have-run.md): a turn that commits also sets `rerun`, when it
+saves a part of a parallel step or counts a failed attempt of a step with a policy of its own. No guarantee changes.
 
 ## Caught errors
 
@@ -30,7 +31,8 @@ meant "suspended": an `Err` said nothing about the step.
   as before. An error that the flow makes of the text alone is one of the flow code, and follows the retry policy.
 - A helper that starts something new or has to wait no longer returns to the flow. It stays pending, and the runner
   drops the flow's future as soon as a helper has decided the turn. Misuse, such as a repeated id, does the same. Only
-  the lookups of `Cleanup`, which do not wait, still return their refusal.
+  the lookups of `Cleanup`, which do not wait, still return their refusal, and `Step::take_place` returns a permanent
+  error for needs out of bounds, before it sends anything.
 - A cleanup follows the same rules over its own journal. `Cleanup::main_result` and `FlowState::result` are `None` for
   a failed step; the main journal shows its entry. `Cleanup::failure` is the error that ended the run, never one that
   was handled.
@@ -178,7 +180,9 @@ a conversion.
   and nothing new is on the wire. `tries` counts for any unfinished step now.
 - The policy is not saved. The code gives it at each attempt.
 - The policy covers the errors that a closure returns. A panic, a turn past its maximum duration and a lost claim follow
-  the flow's policy or the claim limit, as before; the first two count as attempts of the step.
+  the flow's policy or the claim limit, as before; the first two count as attempts of the step. A closure that blocks
+  its thread past the maximum and then returns is the exception: its turn fails without another try, and the run stays
+  `running` with nothing armed. Blocking code belongs in `spawn_blocking`.
 - An attempt that fails in a turn that commits is a warning in the log, the final one of every step included.
 - A closure may return any `std::error::Error`, a `HandlerError`, an `anyhow::Error`, a boxed error or a text
   (`StepFailure`), with its causes in the reason. Only a `HandlerError` can be permanent.

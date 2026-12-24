@@ -7,6 +7,7 @@ use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::MessageId;
 use cicada::{ActorAddress, ActorRef};
 use serde::Serialize;
+use tokio::time::Instant;
 
 use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
 
@@ -14,6 +15,8 @@ use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome}
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 /// The longest pause between two reads of [`FlowHandle::result`].
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+/// How long after its deadline [`FlowHandle::result`] waits for the answer of a read.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// A run of the flow `F` in reach of `api`: [`FlowRun::start`] gives one, and [`FlowRun::handle`] makes one for a run
 /// that somebody else started. It awaits the run's result, reads its status, sends it signals and cancels it, the same
@@ -85,40 +88,43 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// once when it has ended already. A failed run is an `Ok` too: only the wait itself can be an error.
     ///
     /// [`ActorApiError::TimedOut`] when `timeout` passes first; the text says what the run was doing. The wait only
-    /// reads, so the run goes on, and a later call waits again. The timeout covers the whole call, a read that hangs
-    /// included.
+    /// reads, so the run goes on, and a later call waits again.
     ///
-    /// It reads the run's state at once, then after 50 ms, and doubles the pause up to 1 s. A read that fails with
-    /// [`ActorApiError::Unavailable`], such as a node that restarts or a wrong port, is tried again until the time runs
-    /// out, whose text then holds that error. Every other error ends the wait.
+    /// It reads the run's state at once, then after 50 ms, and doubles the pause up to 1 s. It reads once more when the
+    /// timeout passes, so an end just before that is seen. A read without an answer by then has one more second, so the
+    /// call takes at most a second longer than `timeout`. A read that fails with [`ActorApiError::Unavailable`], such as
+    /// a node that restarts or a wrong port, is tried again until the time runs out, whose text then holds that error.
+    /// Every other error ends the wait.
     ///
     /// On a `TestActors` node no turn runs by itself: call `test.run_until_idle()`, or `test.advance_time_by(..)` for a
     /// run that sleeps, before this.
     pub async fn result(&self, timeout: Duration) -> Result<FlowOutcome<F::Output>, ActorApiError> {
         let run = self.address()?;
+        let started = Instant::now();
+        let left = |until: Duration| until.saturating_sub(started.elapsed());
         let mut last = "no answer yet".to_owned();
-        let ended = async {
-            let mut pause = FIRST_PAUSE;
-            loop {
-                match self.state(&run).await {
-                    Ok(state) => {
-                        last = format!("it is {}", state.status.name());
-                        let failure = state.failure.as_deref();
-                        if let Some(outcome) = outcome(state.status, &run, state.output, failure) {
-                            return Ok(outcome);
-                        }
+        let mut pause = FIRST_PAUSE;
+        loop {
+            let at_deadline = left(timeout).is_zero();
+            match tokio::time::timeout(left(timeout.saturating_add(GRACE)), self.state(&run)).await {
+                Ok(Ok(state)) => {
+                    last = format!("it is {}", state.status.name());
+                    let failure = state.failure.as_deref();
+                    if let Some(outcome) = outcome(state.status, &run, state.output, failure) {
+                        return Ok(outcome);
                     }
-                    Err(e @ ActorApiError::Unavailable(_)) => last = format!("the last read failed: {e}"),
-                    Err(e) => return Err(e),
                 }
-                tokio::time::sleep(pause).await;
-                pause = (pause * 2).min(LONGEST_PAUSE);
+                Ok(Err(e @ ActorApiError::Unavailable(_))) => last = format!("the last read failed: {e}"),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => break, // no answer in the grace
             }
-        };
-        match tokio::time::timeout(timeout, ended).await {
-            Ok(ended) => ended,
-            Err(_) => Err(ActorApiError::TimedOut(format!("{run} had not ended after {timeout:?}: {last}"))),
+            if at_deadline {
+                break;
+            }
+            tokio::time::sleep(pause.min(left(timeout))).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
         }
+        Err(ActorApiError::TimedOut(format!("{run} had not ended after {timeout:?}: {last}")))
     }
 
     /// Asks the run to stop: sends it [`FlowMsg::Cancel`] and returns once that is queued. The run stops at its next

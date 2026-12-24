@@ -272,6 +272,10 @@ Problems seen outside the task at hand that did not become a task.
   peak memory is not measured. `.claude/skills/work/SKILL.md` says to wait for room when the gate fails with
   `docker-memory:`, but the same prefix is printed when Docker is down. `e2e/README.md` does not say that a direct run
   of the suite skips the check.
+- 2026-12-24, A26. A26. `crates/cicada-actors/tests/flow_handle.rs`: `the_timeout_covers_a_read_that_hangs` asserts 6
+  s for a timeout of 5 s, so its name no longer fits. `docs/guide/design.md`, "Two things can still lose the poll": an
+  operator's purge or cancel does too. Many comment lines in `crates/cicada-actors` are over 120 columns, which no
+  check sees.
 
 ## Log
 
@@ -414,3 +418,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   builds with 1.6 GB in place of 2.4, and builders and reviewers keep large loads out of the VM.
 - 2026-12-24, F06. A flow step takes any error type, so a call of a service needs no `map_err`; a step can have a
   retry policy of its own; a retry policy is made without a `Result`.
+- 2026-12-24, A26. Small leftovers of the flows and the ready-made actors: the handle of a run reads once more at its
+  deadline, the guide names what loses a poll, and four behaviours have a test they lacked.

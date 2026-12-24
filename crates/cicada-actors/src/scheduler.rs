@@ -113,7 +113,8 @@ impl ActorRef for Scheduler {
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum SchedulerMsg {
     /// Cancels the armed tick, if there is one, and arms a `Tick` at the next slot of the schedule. An armed tick that
-    /// is already due runs first. Safe to repeat: one tick stays armed. It also arms a chain again that ended.
+    /// is already due runs first, unless it waits for a retry or was moved with a deliver-now. Safe to repeat: one tick
+    /// stays armed. It also arms a chain again that ended.
     Start,
     /// Sends the stored message to the target, with the retry policy of the state, and keeps the armed tick. A tick sends
     /// it with its slot, which the delivery carries in the header `cicada-slot`; a client sends it without one, to run
@@ -124,9 +125,9 @@ pub enum SchedulerMsg {
         slot: Option<Timestamp>,
     },
     /// Replaces each field it gives and keeps the counts. A changed schedule on a started scheduler cancels the armed
-    /// tick and arms one at the new schedule's next slot; an armed tick that is already due runs first, and the schedule
-    /// it has already leaves the tick alone. A new target, message or retry policy counts from the next `Run`, also one
-    /// that is already waiting. With no field it changes nothing.
+    /// tick and arms one at the new schedule's next slot; an armed tick that is already due runs first, as at a
+    /// `Start`, and the schedule it has already leaves the tick alone. A new target, message or retry policy counts from
+    /// the next `Run`, also one that is already waiting. With no field it changes nothing.
     Update {
         /// The new schedule.
         schedule: Option<Schedule>,

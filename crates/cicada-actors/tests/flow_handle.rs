@@ -129,6 +129,18 @@ async fn a_wait_beside_the_run_sees_its_end() {
     assert_eq!(outcome.unwrap(), done("w1"));
 }
 
+/// The reads are at 0, 50, 150, 350 and 750 ms, and the next pause would go past the deadline.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_ends_between_the_last_pause_and_the_deadline_is_seen() {
+    let test = node().await;
+    let run = work("w1").start(test.system(), sleeping(1)).await.unwrap();
+    let started = test.now();
+    let wait = async { (run.result(Duration::from_millis(1500)).await, test.now()) };
+    let ((outcome, at), _) = tokio::join!(wait, test.advance_time_by(2 * SECOND));
+    assert_eq!(outcome.unwrap(), done("w1"));
+    assert_eq!(at, started + Duration::from_millis(1500), "read once more at the deadline");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_handle_reaches_a_run_somebody_else_started() {
     let test = node().await;
@@ -152,8 +164,11 @@ async fn a_missing_run_is_no_such_instance_at_once() {
     assert_eq!(test.now(), started, "no wait");
 }
 
-/// Reads give `answers` in turn, then the last one for ever; an empty list never answers.
-struct Reads(Mutex<VecDeque<Result<Option<Value>, ActorApiError>>>);
+/// Reads give `answers` in turn, then the last one for ever; an empty list never answers. Each read takes `pause`.
+struct Reads {
+    answers: Mutex<VecDeque<Result<Option<Value>, ActorApiError>>>,
+    pause: Duration,
+}
 
 #[async_trait::async_trait]
 impl ActorCalls for Reads {
@@ -176,8 +191,9 @@ impl ActorCalls for Reads {
     }
 
     async fn read_state(&self, _: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
+        tokio::time::sleep(self.pause).await;
         let answer = {
-            let mut answers = self.0.lock().unwrap();
+            let mut answers = self.answers.lock().unwrap();
             if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() }
         };
         match answer {
@@ -188,7 +204,7 @@ impl ActorCalls for Reads {
 }
 
 fn reads<const N: usize>(answers: [Result<Option<Value>, ActorApiError>; N]) -> Reads {
-    Reads(Mutex::new(answers.into()))
+    Reads { answers: Mutex::new(answers.into()), pause: Duration::ZERO }
 }
 
 fn state(change: impl FnOnce(&mut FlowState<Job, String>)) -> Result<Option<Value>, ActorApiError> {
@@ -214,8 +230,37 @@ async fn an_unavailable_read_is_asked_again_and_named_when_time_runs_out() {
 #[tokio::test(start_paused = true)]
 async fn the_timeout_covers_a_read_that_hangs() {
     let api = reads([]);
+    let started = tokio::time::Instant::now();
     let error = work("w1").handle(&api).result(5 * SECOND).await.unwrap_err();
     assert_eq!(error, ActorApiError::TimedOut("test.work/w1 had not ended after 5s: no answer yet".into()));
+    assert_eq!(started.elapsed(), 6 * SECOND, "a second after the deadline");
+}
+
+/// Reads of 400 ms, at 0, 450 and 950 ms, and the last one at the deadline.
+#[tokio::test(start_paused = true)]
+async fn a_read_has_a_second_after_the_deadline_to_answer() {
+    let running = || state(|_| {});
+    let ended = state(|s| (s.status, s.output) = (FlowStatus::Done, Some("done".into())));
+    let mut api = reads([running(), running(), running(), ended]);
+    api.pause = Duration::from_millis(400);
+    let started = tokio::time::Instant::now();
+    assert_eq!(work("w1").handle(&api).result(Duration::from_millis(1500)).await.unwrap(), done("w1"));
+    assert_eq!(started.elapsed(), Duration::from_millis(1900));
+
+    // A read that is open at the deadline and the one after it share that second.
+    let mut api = reads([running()]);
+    api.pause = Duration::from_millis(900);
+    let started = tokio::time::Instant::now();
+    work("w1").handle(&api).result(SECOND).await.unwrap_err();
+    assert_eq!(started.elapsed(), 2 * SECOND);
+
+    // A read that takes longer than that ends the wait, with what the read before it said.
+    let mut api = reads([running()]);
+    api.pause = 3 * SECOND;
+    let started = tokio::time::Instant::now();
+    let error = work("w1").handle(&api).result(Duration::from_millis(3500)).await.unwrap_err();
+    assert_eq!(error, ActorApiError::TimedOut("test.work/w1 had not ended after 3.5s: it is running".into()));
+    assert_eq!(started.elapsed(), Duration::from_millis(4500));
 }
 
 #[tokio::test(start_paused = true)]

@@ -6,6 +6,10 @@ Date: 2026-11-24
 
 Accepted for capacity-permits. Builds on ADR 0028.
 
+Amended 2026-12-24 (task `A05`): a grant notice that fails frees the permit only when the send was refused or the holder
+is gone. After another failure, such as a store error, the pool keeps the grant and sends the notice again. Before, any
+failed notice freed the permit.
+
 ## Context
 
 The rate limiter spaces out starts, but nothing caps how many jobs run at once. A build farm, a pool of licensed

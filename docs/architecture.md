@@ -346,7 +346,13 @@ had not ended. A claim the store answers after its caller is gone is released, n
 claim whose answer arrives after its local lease deadline: nothing runs under it, and it is not a lost claim. A claim
 that arrives with less than one heartbeat of its lease left runs, and its keeper renews it at once.
 
-An admin cancel of a running turn is recorded by the store as the turn's epoch and read by the keeper at its next renewal, so it takes up to one heartbeat. The keeper aborts *work*, waits for it to stop and commits `cancelled` itself, fenced by its epoch, so G1 and G3 hold and no other node runs the message meanwhile. Whether the cancel request or the handler's end came first is decided once, by one atomic flag: a request that lost is ignored and the turn commits normally. No request can reach a later turn, because each stores the epoch it was for. A lease ends only with its turn or with its actor: no operation takes it away from a running turn (ADR 0015), and a delete, from outside or by a turn, ends it with the actor, whose message ends `purged` and is never handled again (ADR 0024).
+An admin cancel of a running turn is recorded by the store as the turn's epoch and read by the keeper at its next
+renewal, so it takes up to one heartbeat. The keeper aborts *work*, waits for it to stop and commits `cancelled` itself,
+fenced by its epoch, so G1 and G3 hold and no other node runs the message meanwhile. Whether the cancel request or the
+handler's end came first is decided once, by one atomic flag: a request that lost is ignored and the turn commits
+normally. No request can reach a later turn, because each stores the epoch it was for. A lease ends only with its turn
+or with its actor: no operation takes it away from a running turn (ADR 0015), and a delete, from outside or by a turn,
+ends it with the actor, whose message ends `purged` and is never handled again (ADR 0024).
 
 ### Leases outside the node
 
@@ -652,6 +658,20 @@ full, at the longest wait or on a public `Flush`.
 `cicada.heartbeat-watch` sends a stored alarm to a fixed target once when no `Beat` was handled within the allowed
 silence, measured from the last handled `Beat`, then waits for the next `Beat`. `Rearm` re-arms a lost timer at the
 unchanged deadline.
+
+#### Node-down monitor
+
+`cicada.node-down` (ADR 0054) is a singleton, `cicada.node-down/_`, that reads the node table through a source of the
+host and publishes a `NodeDown` to a topic for each node that went silent.
+
+- A `Poll` of its own reads the table, at most five seconds and 1,000 rows, and the next is due ten seconds after the
+  check ends.
+- A row alerts when it was silent for two minutes or more at two successful samples in a row. The first sample, and one
+  two minutes or more after the last successful one, alerts for nothing, as every row is old after a store outage.
+- The alerts, the `startedAt` and `lastSeen` of each alerted row, and the next `Poll` are one commit. The same pair
+  alerts once; a newer heartbeat or a new row can alert again.
+- A failed, slow, invalid or oversized read keeps what was alerted, sets `lastProblem` and polls again.
+- A topic that is gone rejects the commit and loses the timer; `Rearm` arms it again.
 
 #### Event
 

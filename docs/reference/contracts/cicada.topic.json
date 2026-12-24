@@ -165,7 +165,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Sends the topic one `Deliver` for each subscriber, with the correlation id of the publish.",
+      "description": "Sends the topic one `Deliver` for each subscriber, with the correlation id of the publish, and watches the topic\nitself when it has a subscriber.",
       "properties": {
         "message": {
           "$ref": "#/$defs/StoredMessage",

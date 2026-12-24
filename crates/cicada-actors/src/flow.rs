@@ -2393,7 +2393,9 @@ impl Step {
     /// the turn counts the attempt in [`FlowState::tries`], logs a warning and arms the next `Continue` after the
     /// policy's pause. A panic, a turn past its maximum duration and a node that stopped fail or lose the turn, and the
     /// flow's policy or the next claim runs it again, also under [`RetryPolicy::none`]: only the idempotency key keeps
-    /// a call from acting twice. A panic and a turn past its maximum count as attempts of the step.
+    /// a call from acting twice. A panic and a turn past its maximum count as attempts of the step. A closure that
+    /// blocks its thread past the maximum and then returns is not tried again: the turn fails for good, and the run
+    /// stays `running` with nothing armed. Run blocking code in `tokio::task::spawn_blocking`.
     pub async fn run_with<T, E, K: ?Sized, C, Fut>(
         &mut self,
         id: &str,

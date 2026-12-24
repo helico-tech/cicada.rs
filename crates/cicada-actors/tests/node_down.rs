@@ -1,8 +1,8 @@
 //! The node-down monitor, on virtual time with `TestActors` and a scripted source: the first and repeated dead samples,
-//! the two-minute boundary, a monitor that did not sample for a while, new episodes between polls, absent and recovered rows without a message, failed, slow,
-//! invalid and oversized reads that keep history, early, forged and redriven polls, polls not listed once done,
-//! `Rearm`, a topic that is gone and its repair, two hosts of the singleton and a lost claim. And the source of an
-//! unstarted `ActorSystem` against real node rows of the in-memory store.
+//! the two-minute boundary, a monitor that did not sample for a while, new episodes between polls, absent and recovered
+//! rows without a message, failed, slow, invalid and oversized reads that keep history, early, forged and redriven
+//! polls, polls not listed once done, `Rearm`, a topic that is gone and its repair, two hosts of the singleton and a
+//! lost claim. And the source of an unstarted `ActorSystem` against real node rows of the in-memory store.
 
 mod common;
 

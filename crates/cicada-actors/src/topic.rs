@@ -47,7 +47,8 @@ pub enum TopicMsg {
         /// The subscriber.
         subscriber: ActorAddress,
     },
-    /// Sends the topic one `Deliver` for each subscriber, with the correlation id of the publish.
+    /// Sends the topic one `Deliver` for each subscriber, with the correlation id of the publish, and watches the topic
+    /// itself when it has a subscriber.
     Publish {
         /// The message for the subscribers.
         message: StoredMessage,
@@ -173,12 +174,12 @@ pub struct SubscriberRetry {
 }
 
 /// The topic type. It delivers to each subscriber in a turn of its own, so a subscriber that is gone fails its own
-/// delivery and nobody else's; it drops that subscriber when it is told of the failure through the watch on itself, which
-/// each `Subscribe` and each `Publish` to somebody sets, so the subscribers of its first state are dropped too. It does
-/// not watch its subscribers. A delivery whose send is refused at the call (no registered type, or a type that
+/// delivery and nobody else's; it drops that subscriber when it is told of the failure through the watch on itself,
+/// which each `Subscribe` and each `Publish` to somebody sets, so the subscribers of its first state are dropped too.
+/// It does not watch its subscribers. A delivery whose send is refused at the call (no registered type, or a type that
 /// does not take the message) is refused for good, sends nothing and keeps the subscriber; one whose read of the store
-/// fails is tried again. One subscriber gets the messages in the order they were published, but for a delivery that
-/// was tried again.
+/// fails is tried again. One subscriber gets the messages in the order they were published, but for a delivery that was
+/// tried again.
 ///
 /// A subscriber may give a retry policy in its `Subscribe`; each delivery to it is sent with that policy, read when the
 /// delivery runs, so its failed turns are tried again before the message ends `failed`. Without one, a failed turn ends

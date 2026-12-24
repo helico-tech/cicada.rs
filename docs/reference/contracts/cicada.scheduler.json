@@ -18,7 +18,7 @@
     },
     "Start": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Cancels the armed tick, if there is one, and arms a `Tick` at the next slot of the schedule. An armed tick that\nis already due runs first. Safe to repeat: one tick stays armed. It also arms a chain again that ended.",
+      "description": "Cancels the armed tick, if there is one, and arms a `Tick` at the next slot of the schedule. An armed tick that\nis already due runs first, unless it waits for a retry or was moved with a deliver-now. Safe to repeat: one tick\nstays armed. It also arms a chain again that ended.",
       "properties": {},
       "title": "Start",
       "type": "object"
@@ -191,7 +191,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Replaces each field it gives and keeps the counts. A changed schedule on a started scheduler cancels the armed\ntick and arms one at the new schedule's next slot; an armed tick that is already due runs first, and the schedule\nit has already leaves the tick alone. A new target, message or retry policy counts from the next `Run`, also one\nthat is already waiting. With no field it changes nothing.",
+      "description": "Replaces each field it gives and keeps the counts. A changed schedule on a started scheduler cancels the armed\ntick and arms one at the new schedule's next slot; an armed tick that is already due runs first, as at a\n`Start`, and the schedule it has already leaves the tick alone. A new target, message or retry policy counts from\nthe next `Run`, also one that is already waiting. With no field it changes nothing.",
       "properties": {
         "message": {
           "anyOf": [

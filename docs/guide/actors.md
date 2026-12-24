@@ -219,7 +219,7 @@ A slot takes two turns: `Tick` arms the next tick and queues `Run`; `Run` forwar
 
 | Message | Use |
 | --- | --- |
-| `Start` | Start or repair the tick chain; safe to repeat; a slot already due still delivers |
+| `Start` | Start or repair the tick chain; safe to repeat; a slot already due still delivers, unless its tick waits for a retry or was moved with a deliver-now |
 | `Run` | Deliver now, even before Start, without moving the tick |
 | `Update` | Replace supplied schedule/target/message/retry fields; a changed schedule rearms the tick, after a slot already due |
 
@@ -1427,8 +1427,9 @@ match run.result(Duration::from_secs(30)).await {
 
 - **A run somebody else started.** `FlowRun::<F>::named(key).handle(&api)` gives the same handle without a call.
 - **A timeout changes nothing.** `TimedOut` says what the run was doing; call `result` again to wait on. The wait polls,
-  first after 50 ms and at most once a second. A node that does not answer is asked again until the time runs out, and
-  the text then holds the last error.
+  first after 50 ms and at most once a second, and once more when the time runs out. A read without an answer
+  by then has one more second, so a node that hangs holds the call a second longer. A node that cannot be reached is
+  asked again until the time runs out, and the text then holds the last error.
 - **A run that is gone.** A run that was never started, was deleted or [removed itself](#removing-ended-runs) is
   `NoSuchInstance`, at once.
 - **Tokens.** Over HTTP `status` and `result` read the actor, which needs an [`operator`
@@ -1526,13 +1527,13 @@ let receipt: String = charged.map_err(|e| e.context(format!("charging order {ord
 ```
 
 The run then fails with `charging order 7: card declined`: the context keeps the error, its causes and whether it is
-permanent. An error made
-from its text alone, such as `HandlerError::msg(format!("charge: {e}"))`, is a new error of the flow's code: the turn
-is tried again with the flow's retry policy before the run fails. Use `HandlerError::permanent(format!("charge: {e}"))`
-to end the run at once with a text of your own.
+permanent. An error made from its text alone, such as `HandlerError::msg(format!("charge: {e}"))`, is a new error of the
+flow's code: the turn is tried again with the flow's retry policy before the run fails. Use
+`HandlerError::permanent(format!("charge: {e}"))` to end the run at once with a text of your own.
 
 `step.run` returns an error only for a step that failed for good. The other helpers, such as `step.sleep` and
-`step.wait`, give your code no error to handle; pass theirs on with `?`. A step in a cleanup follows the same rules.
+`step.wait`, give your code no error to handle; pass theirs on with `?`. `step.take_place` is the exception: for needs
+out of bounds it returns a permanent error, before it asks for anything. A step in a cleanup follows the same rules.
 
 ### A retry policy for one step
 
@@ -1563,7 +1564,9 @@ tries its welcome mail for longer than its other steps.
   the attempts in `tries`.
 - **`none()` is not "at most once".** The policy counts errors that the closure returns. After a panic, a turn past its
   maximum duration or a node that stopped, the step runs again, and only its key keeps the call from acting twice. A
-  panic and a turn past its maximum count as attempts.
+  panic and a turn past its maximum count as attempts. One exception: a closure that blocks its thread past the maximum
+  and then returns is not tried again, and the run stays `running` with nothing armed; run blocking code in
+  `tokio::task::spawn_blocking`.
 - **The code decides at each attempt.** The run does not save the policy, so a deploy changes it for running runs too. A
   public `Continue` tries at once and starts the count again.
 
@@ -1603,7 +1606,8 @@ Each call is a step of its own: call `i` has the id `fetch:i`, so its key ends i
 
 **A call that fails does not stop the others.** The turn waits for all of them. Each call has the attempts of
 `Flow::retry()`, or of the policy given to `all_with`, for itself. A panic is different: it fails the turn at once,
-drops the calls that still run and saves nothing, so the next try of the turn makes every call again.
+drops the calls that still run and saves nothing, so the next try of the turn makes every call again that no earlier
+turn saved.
 
 | What happened in the turn | What follows |
 | --- | --- |
@@ -2042,7 +2046,7 @@ An actor sends one from its turn with `turn.send(&run, FlowMsg::signal("approval
 error does not end the run, and `dropped` says why. Send the right one:
 
 ```json
-{"kind": "signal", "id": "approval", "until": null, "outcome": null,
+{"kind": "signal", "id": "approval", "until": "2026-12-31T10:00:00Z", "outcome": null,
  "dropped": "the signal does not decode as the type the flow asks for: missing field `by`",
  "at": "2026-12-24T10:00:00Z"}
 ```
@@ -2581,9 +2585,9 @@ rules apply, one new entry per turn, with a separate 1000-entry limit and ids. S
 `<run address>/cancel/<id>`; request routes still name the run itself. Only `Ok` after replaying every cleanup entry,
 with no new entry, commits `cancelled` in a separate turn.
 
-`cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`. An error
-that the main code [handled](#when-a-step-fails) is not a reason. It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
-through it.
+`cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`. It gives the
+same answer in every turn of the cleanup. An error that the main code [handled](#when-a-step-fails) is not a reason. An
+error of the cleanup itself ends the run at once and is never seen through it.
 
 **Cancel a child run.** A parent's `Cancel` stops no child run, and deleting the parent deletes a `Target::child` run
 at once, which then runs no cleanup. `cleanup.cancel_flow::<O>(id, timeout)` cancels the child that the

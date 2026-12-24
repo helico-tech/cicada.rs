@@ -128,4 +128,3 @@ served node (`cicada-actors` as a dev-dependency). Asserts on the `bool` of `sta
 - An error type of its own for `result`: a second type to match, for one more kind.
 - `Option` for a missing run in `status` and `result`: one more layer to unwrap for what is nearly always a mistake.
 - The change stream instead of polling: an open connection per wait, and no replay (ADR 0035).
-- `ensure` of the ready-made actors on `&dyn ActorCalls`: the same small change, but not asked here.

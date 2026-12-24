@@ -337,7 +337,23 @@ local task can send readings or `Beat` messages to an actor that runs anywhere.
 
 ### Reconcile an outside resource
 
-A resource with a stable outside name, such as a container, can be reconciled instead of held. A message only records the goal; one armed poll at a time asks the outside system what is true and takes one step toward the goal; the name derived from the actor's key makes a repeated step find what an earlier one made. Errors count and back off instead of failing a turn, as a failed poll would be lost. A resource without a durable outside identity, such as a process known only by its PID, needs a host-held handle instead, as above. The [container actor](containers.md#the-container-actor) is the worked case ([ADR 0057](../adr/0057-a-reconciled-container-actor.md)).
+A resource with a stable outside name, such as a container, can be reconciled instead of held. A message only records
+the goal; one armed poll at a time asks the outside system what is true and takes one step toward the goal; the name
+derived from the actor's key makes a repeated step find what an earlier one made. Errors count and back off instead of
+failing a turn, as a failed poll would be lost. A resource without a durable outside identity, such as a process known
+only by its PID, needs a host-held handle instead, as above. The
+[container actor](containers.md#the-container-actor) is the worked case
+([ADR 0057](../adr/0057-a-reconciled-container-actor.md)).
+
+Two things can still lose the poll, and then nothing is armed:
+
+- **A turn cut off at its maximum duration.** Send the poll with a retry policy. A call that hangs can use up every
+  attempt, so the last one makes no outside call: it arms the next poll or ends the work as failed. An attempt is the
+  last when the `retry` policy of `turn.message()` says `!policy.retries_after(message.failures + 1)`.
+- **A node that dies in the turn.** After five lost claims, the [claim limit](core.md#claim-limit), the poll fails
+  without running the handler, so no code of the actor helps. Have another actor [watch](core.md#watches) it: that one
+  gets a `Failed` with the cause `claim-limit`, and sends the message that arms a poll again. A
+  [supervisor](actors.md#supervisor) does not restart a child for this cause.
 
 ## Choose a pattern
 
