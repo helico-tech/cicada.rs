@@ -11,7 +11,7 @@ mod source;
 mod system;
 mod worker;
 
-pub use actor_api::{ActorApi, ActorApiError, SendReceipt};
+pub use actor_api::{ActorApi, ActorApiError, ActorCalls, SendReceipt};
 pub use completion::{CompleteTurnResult, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnReport, TurnSend};
 pub use resolver::RegisteredType;
 pub use results::{

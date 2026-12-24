@@ -1,5 +1,5 @@
-//! The actor API of start-up code (ADR 0086): the calls an `App`'s hooks and tasks need, behind one object-safe trait
-//! that the node on the store implements and that an HTTP client can implement too.
+//! The actor API (ADR 0086), as two object-safe traits: [`ActorCalls`], the calls that the node on the store and an
+//! HTTP client both have, and [`ActorApi`], those with what an `App`'s hooks and tasks get besides.
 
 use std::collections::BTreeSet;
 
@@ -26,8 +26,8 @@ pub struct SendReceipt {
     pub duplicate: bool,
 }
 
-/// A failed call of an [`ActorApi`]. Each kind is defined by what failed, the same in every implementation, and carries
-/// a detail that says why.
+/// A failed call of [`ActorCalls`], or of something built on it, such as a wait. Each kind is defined by what failed,
+/// the same in every implementation, and carries a detail that says why.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ActorApiError {
@@ -48,6 +48,10 @@ pub enum ActorApiError {
     /// a node that cannot start.
     #[error("fatal: {0}")]
     Fatal(String),
+    /// The time a wait was given ran out before what it waits for happened; nothing changed. Only waits, such as the
+    /// result of a flow run, give it: a single call that takes too long is `Unavailable`.
+    #[error("timed out: {0}")]
+    TimedOut(String),
 }
 
 impl From<OpError> for ActorApiError {
@@ -63,23 +67,35 @@ impl From<OpError> for ActorApiError {
     }
 }
 
-/// The calls start-up code (`App::on_start` and `App::task` of `cicada-app`) makes on the actors, the same on a node on
-/// the store ([`ActorSystem`]) and over HTTP. Object-safe: hooks get an `Arc<dyn ActorApi>`, whose typed `create`,
-/// `create_with`, `send` and `send_with` (inherent methods of `dyn ActorApi`) need no import.
+/// Code that only calls actors takes a `&dyn ActorCalls`: it creates, sends, watches and reads, the same on a node on
+/// the store ([`ActorSystem`]) and over HTTP (`ActorClient` of `cicada-client`). Start-up code of an `App` gets an
+/// [`ActorApi`], which has these calls too and converts into `&dyn ActorCalls` by itself.
 ///
-/// An existing actor, a stored watch and a repeated send id are success; every refusal is an [`ActorApiError`], so `?`
-/// stops on it. The node on the store does not check state and payload against the registered schema; an HTTP
-/// implementation goes through the HTTP door, which does (ADR 0026), so for a type the node does not host it is
-/// stricter. Work that needs more than these calls takes the node from [`Self::store_node`], which is `None` where there
-/// is no store.
+/// Object-safe; the typed `create`, `create_with`, `send` and `send_with` are inherent methods of `dyn ActorCalls` and
+/// need no import. An existing actor, a stored watch and a repeated send id are success; every refusal is an
+/// [`ActorApiError`], so `?` stops on it. The node on the store does not check state and payload against the registered
+/// schema; an HTTP implementation goes through the HTTP door, which does (ADR 0026), so for a type the node does not
+/// host it is stricter.
+///
+/// ```
+/// # use cicada::prelude::*;
+/// use cicada::{ActorApiError, ActorCalls};
+/// # #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)] struct Counter { id: String }
+/// # impl ActorRef for Counter { const TYPE: &'static str = "counter"; type Message = CounterMsg; }
+/// # #[derive(Debug, serde::Serialize, serde::Deserialize, JsonSchema)] #[serde(tag = "type")]
+/// # enum CounterMsg { Add { amount: i64 } }
+/// # #[derive(Default, serde::Serialize)] struct CounterState { total: i64 }
+///
+/// /// Runs with a node, `add(&system)`, and with an HTTP client, `add(&client)`.
+/// async fn add(actors: &dyn ActorCalls) -> Result<(), ActorApiError> {
+///     let counter = Counter { id: "c1".into() };
+///     actors.create(&counter, &CounterState::default()).await?;
+///     actors.send(&counter, CounterMsg::Add { amount: 1 }).await?;
+///     Ok(())
+/// }
+/// ```
 #[async_trait]
-pub trait ActorApi: Send + Sync {
-    /// The id of the node, or of the worker, that runs the start-up code.
-    fn node_id(&self) -> &NodeId;
-
-    /// The names of the types this node or worker hosts.
-    fn hosted_types(&self) -> BTreeSet<TypeName>;
-
+pub trait ActorCalls: Send + Sync {
     /// Creates `address` with its initial `state` and `options`: `true` when it was created, `false` when it existed
     /// and was left untouched.
     async fn create_actor_with(
@@ -103,14 +119,33 @@ pub trait ActorApi: Send + Sync {
     /// watcher must exist and its type must declare `Failed` and `Stopped`; the target need not exist.
     async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError>;
 
+    /// The state of the actor at `address` as its last commit left it, or `None` when it does not exist.
+    async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError>;
+}
+
+/// Start-up code of an `App` (`App::on_start` and `App::task` of `cicada-app`) gets an `Arc<dyn ActorApi>`: the calls
+/// of [`ActorCalls`] with the node or the worker they run in. Code that only calls actors takes a `&dyn ActorCalls`
+/// instead, which `&*api` converts into.
+///
+/// Object-safe, and the same on a node on the store ([`ActorSystem`]) and in a worker over HTTP. The calls of
+/// [`ActorCalls`], and the typed `create`, `create_with`, `send` and `send_with` (inherent methods of `dyn ActorApi`),
+/// need no import. Work that needs more than these calls takes the node from [`Self::store_node`], which is `None`
+/// where there is no store.
+pub trait ActorApi: ActorCalls {
+    /// The id of the node, or of the worker, that runs the start-up code.
+    fn node_id(&self) -> &NodeId;
+
+    /// The names of the types this node or worker hosts.
+    fn hosted_types(&self) -> BTreeSet<TypeName>;
+
     /// The node on the store, for the calls that are not on this trait; `None` by default, where there is no store.
     fn store_node(&self) -> Option<ActorSystem> {
         None
     }
 }
 
-impl dyn ActorApi + '_ {
-    /// Creates `r` with `initial_state`; see [`ActorApi::create_actor_with`].
+impl dyn ActorCalls + '_ {
+    /// Creates `r` with `initial_state`; see [`ActorCalls::create_actor_with`].
     pub async fn create<R: ActorRef, S: serde::Serialize + ?Sized>(
         &self,
         r: &R,
@@ -119,7 +154,7 @@ impl dyn ActorApi + '_ {
         self.create_with(r, initial_state, CreateOptions::default()).await
     }
 
-    /// Creates `r` with `initial_state` and `options`; see [`ActorApi::create_actor_with`]. A ref or a state that
+    /// Creates `r` with `initial_state` and `options`; see [`ActorCalls::create_actor_with`]. A ref or a state that
     /// cannot be encoded is `Invalid`.
     pub async fn create_with<R: ActorRef, S: serde::Serialize + ?Sized>(
         &self,
@@ -133,13 +168,13 @@ impl dyn ActorApi + '_ {
         self.create_actor_with(&address, state, options).await
     }
 
-    /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it. See [`ActorApi::send_message`].
+    /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it. See [`ActorCalls::send_message`].
     pub async fn send<R: ActorRef>(&self, to: &R, msg: impl Into<R::Message>) -> Result<SendReceipt, ActorApiError> {
         self.send_with(to, msg, SendOptions::default()).await
     }
 
-    /// Sends `msg` to `to` with `options`; see [`ActorApi::send_message`]. A ref or a message that cannot be encoded is
-    /// `Invalid`.
+    /// Sends `msg` to `to` with `options`; see [`ActorCalls::send_message`]. A ref or a message that cannot be encoded
+    /// is `Invalid`.
     pub async fn send_with<R: ActorRef>(
         &self,
         to: &R,
@@ -152,18 +187,52 @@ impl dyn ActorApi + '_ {
     }
 }
 
+impl dyn ActorApi + '_ {
+    /// Creates `r` with `initial_state`; see [`ActorCalls::create_actor_with`].
+    pub async fn create<R: ActorRef, S: serde::Serialize + ?Sized>(
+        &self,
+        r: &R,
+        initial_state: &S,
+    ) -> Result<bool, ActorApiError> {
+        self.calls().create(r, initial_state).await
+    }
+
+    /// Creates `r` with `initial_state` and `options`; see [`ActorCalls::create_actor_with`]. A ref or a state that
+    /// cannot be encoded is `Invalid`.
+    pub async fn create_with<R: ActorRef, S: serde::Serialize + ?Sized>(
+        &self,
+        r: &R,
+        initial_state: &S,
+        options: CreateOptions,
+    ) -> Result<bool, ActorApiError> {
+        self.calls().create_with(r, initial_state, options).await
+    }
+
+    /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it. See [`ActorCalls::send_message`].
+    pub async fn send<R: ActorRef>(&self, to: &R, msg: impl Into<R::Message>) -> Result<SendReceipt, ActorApiError> {
+        self.calls().send(to, msg).await
+    }
+
+    /// Sends `msg` to `to` with `options`; see [`ActorCalls::send_message`]. A ref or a message that cannot be encoded
+    /// is `Invalid`.
+    pub async fn send_with<R: ActorRef>(
+        &self,
+        to: &R,
+        msg: impl Into<R::Message>,
+        options: SendOptions,
+    ) -> Result<SendReceipt, ActorApiError> {
+        self.calls().send_with(to, msg, options).await
+    }
+
+    fn calls(&self) -> &(dyn ActorCalls + '_) {
+        self
+    }
+}
+
 /// The node on the store: the unchecked [`ActorSystem::create_actor_with`], [`ActorSystem::send_message`] and
-/// [`ActorSystem::watch`], their refusals as errors, and itself as [`ActorApi::store_node`].
+/// [`ActorSystem::watch`], their refusals as errors, and the state of [`ActorSystem::get_actor`].
 #[async_trait]
-impl ActorApi for ActorSystem {
-    fn node_id(&self) -> &NodeId {
-        ActorSystem::node_id(self)
-    }
-
-    fn hosted_types(&self) -> BTreeSet<TypeName> {
-        ActorSystem::hosted_types(self)
-    }
-
+impl ActorCalls for ActorSystem {
     async fn create_actor_with(
         &self,
         address: &ActorAddress,
@@ -213,6 +282,21 @@ impl ActorApi for ActorSystem {
             WatchResult::NoSuchInstance => Err(no_such_instance(watcher)),
             WatchResult::NotAWatcher(why) => Err(ActorApiError::Invalid(why)),
         }
+    }
+
+    async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
+        Ok(ActorSystem::get_actor(self, address).await?.map(|actor| actor.state))
+    }
+}
+
+/// The node on the store, itself as [`ActorApi::store_node`].
+impl ActorApi for ActorSystem {
+    fn node_id(&self) -> &NodeId {
+        ActorSystem::node_id(self)
+    }
+
+    fn hosted_types(&self) -> BTreeSet<TypeName> {
+        ActorSystem::hosted_types(self)
     }
 
     fn store_node(&self) -> Option<ActorSystem> {

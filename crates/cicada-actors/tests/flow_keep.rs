@@ -241,7 +241,7 @@ impl Node {
     /// Starts the run `key` doing `job` with a host start, without a route, and runs what is due.
     async fn start(&self, key: &str, job: Job) {
         let api: &dyn ActorApi = self.test.system();
-        assert!(kept(key).start(api, job).await.unwrap(), "created");
+        assert!(kept(key).start(api, job).await.unwrap().created(), "created");
         self.test.run_until_idle().await;
     }
 

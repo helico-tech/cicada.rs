@@ -1,47 +1,30 @@
-//! [`HttpActorApi`]: the actor API of start-up code (ADR 0086) over HTTP, for a worker over HTTP (ADR 0088).
+//! The actor API (ADR 0086) over HTTP: [`ActorCalls`] on [`ActorClient`], and [`HttpActorApi`], [`ActorApi`] for a
+//! worker over HTTP (ADR 0088).
 
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use cicada::address::TypeName;
 use cicada::api::{CreateActorRequest, CreateActorResponse, WatchRequest, WatchView, problem_types};
-use cicada::runtime::{ActorApi, ActorApiError, SendReceipt, Worker};
+use cicada::runtime::{ActorApi, ActorApiError, ActorCalls, SendReceipt, Worker};
 use cicada::store::NodeId;
 use cicada::{ActorAddress, CreateOptions, SendOptions, WatchTarget};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{ActorClient, Answer, ClientError, encode, http_path, receipt, unavailable_status, unavailable_transport};
+use super::{
+    ActorClient, Answer, ClientError, actor_view, encode, http_path, receipt, unavailable_status, unavailable_transport,
+};
 
 /// The actor API over HTTP: an [`ActorClient`] with the id and the hosted types of the [`Worker`] it serves, so that
 /// `App::on_start` and `App::task` of `cicada-app` run in a worker over HTTP as on a node on the store.
 ///
-/// Each call is one request on a route of today's API, which the `worker` scope of `serve`'s `App::tokens` covers:
-/// [`create_actor_with`](ActorApi::create_actor_with) is `PUT /actors/{address}` (`201` created, `200` existed),
-/// [`send_message`](ActorApi::send_message) is `POST /actors/{address}/messages` (`202`, or `200` for a repeated id)
-/// and [`watch`](ActorApi::watch) is `PUT /watches` (`201` new, `200` stored already). [`node_id`](ActorApi::node_id)
-/// and [`hosted_types`](ActorApi::hosted_types) are the worker's and make no request;
-/// [`store_node`](ActorApi::store_node) is `None`. The server checks state and payload against the registered schema
-/// (ADR 0026), also for types the worker does not host.
-///
-/// **Retries.** None of its own: a send keeps the client's retry with the same id on transport errors and `503`
-/// ([`ActorClient::send_attempts`]), which can only make it arrive once; the other calls are one request. A caller that
-/// retries an [`Unavailable`](ActorApiError::Unavailable) send itself gives it an id in [`SendOptions`].
-///
-/// **Errors**, by the HTTP status of the response, never by the status a problem body claims: `400`, `409`, `413` and
-/// `422` are [`Invalid`](ActorApiError::Invalid), as is a request this client cannot build; a `404` of
-/// `no-such-type` is [`NoSuchType`](ActorApiError::NoSuchType), of `no-such-instance`
-/// [`NoSuchInstance`](ActorApiError::NoSuchInstance), any other `404` (a wrong base URL) `Fatal`; `408`, `429`, `502`,
-/// `503`, `504`, a transport failure and a timeout of the [`reqwest::Client`] are
-/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, any other status and a success whose body cannot
-/// be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has this as `actorApi`. Each detail names the
-/// call and keeps the problem's detail.
-///
-/// **The HTTP client.** The [`reqwest::Client`] keeps its authentication, TLS, timeouts, redirects and retries, as for
-/// the [turn source](crate::turns). A redirect is `Fatal` only with a client that does not follow redirects, as
-/// `cicada-app` builds a worker's. A default client follows them, sends a POST again on a `307` or `308`, and gives up
-/// after too many with a transport error, which is `Unavailable`; so use a client without redirects.
+/// Its calls, their errors and their retries are those of [`ActorCalls`] on `ActorClient`; code without a worker uses
+/// the client itself. [`node_id`](ActorApi::node_id) and [`hosted_types`](ActorApi::hosted_types) are the worker's and
+/// make no request; [`store_node`](ActorApi::store_node) is `None`. The `worker` scope of `serve`'s `App::tokens`
+/// covers create, send and watch, but not [`read_state`](ActorCalls::read_state), which is `Fatal` with the server's
+/// `403`.
 ///
 /// ```no_run
 /// # async fn example(worker: cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {
@@ -127,16 +110,32 @@ fn decoded<T: DeserializeOwned>(what: &str, answer: &Answer) -> Result<T, ActorA
     answer.decode().map_err(|e| ActorApiError::Fatal(format!("{what}: {e}")))
 }
 
+/// Each call is one request on a route of the API: [`create_actor_with`](ActorCalls::create_actor_with) is `PUT
+/// /actors/{address}` (`201` created, `200` existed), [`send_message`](ActorCalls::send_message) is `POST
+/// /actors/{address}/messages` (`202`, or `200` for a repeated id), [`watch`](ActorCalls::watch) is `PUT /watches`
+/// (`201` new, `200` stored already) and [`read_state`](ActorCalls::read_state) is `GET /actors/{address}`. The server
+/// checks state and payload against the registered schema (ADR 0026). Called on the client itself, a method of the same
+/// name is the client's own, with a [`ClientError`]; these are the ones of a `&dyn ActorCalls`.
+///
+/// **Retries.** None of its own: a send keeps the client's retry with the same id on transport errors and `503`
+/// ([`ActorClient::send_attempts`]), which can only make it arrive once; the other calls are one request. A caller that
+/// retries an [`Unavailable`](ActorApiError::Unavailable) send itself gives it an id in [`SendOptions`].
+///
+/// **Errors**, by the HTTP status of the response, never by the status a problem body claims: `400`, `409`, `413` and
+/// `422` are [`Invalid`](ActorApiError::Invalid), as is a request this client cannot build; a `404` of `no-such-type`
+/// is [`NoSuchType`](ActorApiError::NoSuchType), of `no-such-instance`
+/// [`NoSuchInstance`](ActorApiError::NoSuchInstance), or `None` for a read, any other `404` (a wrong base URL) `Fatal`;
+/// `408`, `429`, `502`, `503`, `504`, a transport failure and a timeout of the [`reqwest::Client`] are
+/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, any other status and a success whose body cannot
+/// be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has the failures as `actorApi`. Each detail
+/// names the call and keeps the problem's detail.
+///
+/// **The HTTP client.** The [`reqwest::Client`] keeps its authentication, TLS, timeouts, redirects and retries, as for
+/// the [turn source](crate::turns). A redirect is `Fatal` only with a client that does not follow redirects, as
+/// `cicada-app` builds a worker's. A default client follows them, sends a POST again on a `307` or `308`, and gives up
+/// after too many with a transport error, which is `Unavailable`; so use a client without redirects.
 #[async_trait]
-impl ActorApi for HttpActorApi {
-    fn node_id(&self) -> &NodeId {
-        &self.node_id
-    }
-
-    fn hosted_types(&self) -> BTreeSet<TypeName> {
-        self.hosted.clone()
-    }
-
+impl ActorCalls for ActorClient {
     async fn create_actor_with(
         &self,
         address: &ActorAddress,
@@ -146,8 +145,8 @@ impl ActorApi for HttpActorApi {
         let what = format!("Creating {address}");
         let request = CreateActorRequest { state, pinned_to: options.pinned_to, labels: options.labels };
         let body = encode(&request).map_err(|e| client_error(&what, e))?;
-        let url = http_path(address).and_then(|p| self.client.url(&p, &[])).map_err(|e| client_error(&what, e))?;
-        let answer = self.client.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
+        let url = http_path(address).and_then(|p| self.url(&p, &[])).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
         match answer.status {
             StatusCode::CREATED | StatusCode::OK => {
                 decoded::<CreateActorResponse>(&what, &answer)?;
@@ -165,7 +164,7 @@ impl ActorApi for HttpActorApi {
         options: SendOptions,
     ) -> Result<SendReceipt, ActorApiError> {
         let what = format!("Sending '{message_type}' to {to}");
-        let answer = self.client.send_answer(to, message_type, payload, options).await;
+        let answer = self.send_answer(to, message_type, payload, options).await;
         let answer = answer.map_err(|e| client_error(&what, e))?;
         match answer.status {
             StatusCode::ACCEPTED | StatusCode::OK => receipt(&answer, answer.status == StatusCode::OK)
@@ -178,8 +177,8 @@ impl ActorApi for HttpActorApi {
         let what = format!("Watching {target} by {watcher}");
         let request = WatchRequest { target: target.clone(), watcher: watcher.clone() };
         let body = encode(&request).map_err(|e| client_error(&what, e))?;
-        let url = self.client.url("/watches", &[]).map_err(|e| client_error(&what, e))?;
-        let answer = self.client.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
+        let url = self.url("/watches", &[]).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(&what, e))?;
         match answer.status {
             StatusCode::CREATED | StatusCode::OK => {
                 decoded::<WatchView>(&what, &answer)?;
@@ -187,6 +186,58 @@ impl ActorApi for HttpActorApi {
             }
             _ => Err(unexpected(&what, &answer)),
         }
+    }
+
+    async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
+        let what = format!("Reading {address}");
+        let url = http_path(address).and_then(|p| self.url(&p, &[])).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::GET, url, None).await.map_err(|e| client_error(&what, e))?;
+        match actor_view(&answer) {
+            Ok(view) => Ok(view.map(|actor| actor.state)),
+            Err(ClientError::Api(_)) => Err(unexpected(&what, &answer)),
+            Err(e) => Err(client_error(&what, e)),
+        }
+    }
+}
+
+/// The calls of the client.
+#[async_trait]
+impl ActorCalls for HttpActorApi {
+    async fn create_actor_with(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        options: CreateOptions,
+    ) -> Result<bool, ActorApiError> {
+        ActorCalls::create_actor_with(&self.client, address, state, options).await
+    }
+
+    async fn send_message(
+        &self,
+        to: &ActorAddress,
+        message_type: &str,
+        payload: Value,
+        options: SendOptions,
+    ) -> Result<SendReceipt, ActorApiError> {
+        ActorCalls::send_message(&self.client, to, message_type, payload, options).await
+    }
+
+    async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError> {
+        ActorCalls::watch(&self.client, target, watcher).await
+    }
+
+    async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
+        self.client.read_state(address).await
+    }
+}
+
+impl ActorApi for HttpActorApi {
+    fn node_id(&self) -> &NodeId {
+        &self.node_id
+    }
+
+    fn hosted_types(&self) -> BTreeSet<TypeName> {
+        self.hosted.clone()
     }
 }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cicada::prelude::*;
 use cicada::runtime::SendReceipt;
 use cicada::testing::TestActors;
-use cicada::{ActorApi, ActorApiError, Failed, Stopped, Store, WatchTarget};
+use cicada::{ActorApi, ActorApiError, ActorCalls, Failed, Stopped, Store, WatchTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -128,6 +128,18 @@ async fn create_is_true_then_false() {
     assert!(api.create(&counter("c1"), &CounterState::default()).await.unwrap());
     assert!(!api.create(&counter("c1"), &CounterState { total: 5 }).await.unwrap());
     assert_eq!(test.state::<_, CounterState>(&counter("c1")).await.total, 0, "the existing actor is untouched");
+}
+
+/// The typed calls are on both traits' objects, and an `ActorApi` converts into `ActorCalls`.
+#[tokio::test(start_paused = true)]
+async fn the_state_reads_as_the_last_commit_left_it() {
+    let test = node().await;
+    let calls: &dyn ActorCalls = api(&test);
+    assert!(calls.create(&counter("c1"), &CounterState { total: 1 }).await.unwrap());
+    calls.send(&counter("c1"), CounterMsg::Add { amount: 2 }).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(calls.read_state(&address("counter/c1")).await.unwrap(), Some(json!({ "total": 3 })));
+    assert_eq!(calls.read_state(&address("counter/c2")).await.unwrap(), None);
 }
 
 #[tokio::test(start_paused = true)]

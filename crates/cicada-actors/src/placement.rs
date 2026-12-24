@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
-use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::time::{self, MAX_INSTANT, Timestamp, format_duration, serde_duration};
 use cicada::turn::TurnError;
 use cicada::{Failed, FailureCause, Stopped};
@@ -75,16 +75,16 @@ impl Placement {
     ///
     /// ```
     /// # use std::time::Duration;
-    /// # use cicada::runtime::ActorApi;
+    /// # use cicada::ActorCalls;
     /// use cicada_actors::{Placement, PlacementState};
     ///
-    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    /// async fn at_start(api: &dyn ActorCalls) -> Result<(), Box<dyn std::error::Error>> {
     ///     let state = PlacementState::new(Duration::from_secs(60), 1000, 100, 1000)?;
     ///     Placement::named("gpu").ensure(api, state).await?;
     ///     Ok(())
     /// }
     /// ```
-    pub async fn ensure(&self, api: &dyn ActorApi, state: PlacementState) -> Result<bool, ActorApiError> {
+    pub async fn ensure(&self, api: &dyn ActorCalls, state: PlacementState) -> Result<bool, ActorApiError> {
         let created = api.create(self, &state).await?;
         if !created {
             let configure = PlacementMsg::Configure {

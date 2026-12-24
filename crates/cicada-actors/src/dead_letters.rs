@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_DEPTH;
-use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::time::Timestamp;
 use cicada::turn::TurnError;
 use cicada::{Failed, FailureCause, Stopped, WatchTarget};
@@ -34,15 +34,15 @@ impl DeadLetters {
     /// call runs, or reached over HTTP.
     ///
     /// ```
-    /// use cicada::runtime::ActorApi;
+    /// use cicada::ActorCalls;
     /// use cicada_actors::DeadLetters;
     ///
-    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    /// async fn at_start(api: &dyn ActorCalls) -> Result<(), Box<dyn std::error::Error>> {
     ///     DeadLetters::default().ensure(api).await?;
     ///     Ok(())
     /// }
     /// ```
-    pub async fn ensure(&self, api: &dyn ActorApi) -> Result<bool, ActorApiError> {
+    pub async fn ensure(&self, api: &dyn ActorCalls) -> Result<bool, ActorApiError> {
         let created = api.create(self, &DeadLettersState::default()).await?;
         let address = self.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
         api.watch(&WatchTarget::Every, &address).await?;

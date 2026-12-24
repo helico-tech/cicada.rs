@@ -164,7 +164,9 @@ impl Node {
         spec.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let spec: RunSpec = serde_json::from_value(spec).unwrap();
         let run = FlowRun::named(key);
-        assert!(run.start(&self.system, RunRequest::new(spec, Author::new("e2e", ["agents"]))).await.unwrap());
+        assert!(
+            run.start(&self.system, RunRequest::new(spec, Author::new("e2e", ["agents"]))).await.unwrap().created()
+        );
         run
     }
 
@@ -426,7 +428,7 @@ async fn a_run_gives_back_its_changes_as_a_patch() {
         "prompt": "Change", "mounts": ["repo"], "checkout": {"mount": "repo", "commit": commit}, "changes": true});
     let run = FlowRun::named("changes");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+    assert!(run.start(&node.system, request).await.unwrap().created());
     let end = node.end(&run).await;
     assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}");
     let changes = end.changes.clone().expect("the changes");
@@ -545,7 +547,7 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     let spec = json!({"harness": {"kind": "claudeCode"}, "image": "fake-claude", "prompt": "Ask the door"});
     let run = FlowRun::named("door");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+    assert!(run.start(&node.system, request).await.unwrap().created());
 
     let filter = format!("name=^{AGENT_PREFIX}door-");
     let door = eventually("the door runs", secs(60), async || {
@@ -664,7 +666,7 @@ async fn a_runs_egress_passes_a_listed_host_only() {
         "prompt": format!("Fetch {}", urls.join(" "))});
     let run = FlowRun::named("egress");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+    assert!(run.start(&node.system, request).await.unwrap().created());
 
     let end = node.end(&run).await;
     let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));
@@ -810,7 +812,7 @@ async fn a_runs_tools_go_through_its_doors_mcp() {
         "prompt": "Use the tools mcp remote__search remote__other"});
     let run = FlowRun::named("mcp");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+    assert!(run.start(&node.system, request).await.unwrap().created());
 
     let filter = format!("name=^{AGENT_PREFIX}door-");
     let key = eventually("the door's key file", secs(60), async || {
@@ -954,7 +956,7 @@ async fn the_apps_tools_go_through_its_doors_mcp() {
         "prompt": "Use the tools mcp app__echo app__lookup app__other"});
     let run = FlowRun::named("app-tools");
     let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("e2e", ["agents"]));
-    assert!(run.start(&node.system, request).await.unwrap());
+    assert!(run.start(&node.system, request).await.unwrap().created());
 
     let end = node.end(&run).await;
     let outputs = end.outputs.as_deref().unwrap_or_else(|| panic!("the agent ran: {end:?}"));

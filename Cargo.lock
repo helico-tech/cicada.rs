@@ -641,6 +641,7 @@ dependencies = [
  "async-trait",
  "axum",
  "cicada",
+ "cicada-actors",
  "cicada-axum",
  "cicada-test",
  "futures",

@@ -1,0 +1,152 @@
+//! [`FlowHandle`]: a run as the code that started it sees it, on a node or over HTTP.
+
+use std::fmt;
+use std::time::Duration;
+
+use cicada::runtime::{ActorApiError, ActorCalls};
+use cicada::{ActorAddress, ActorRef};
+
+use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
+
+/// The first pause between two reads of [`FlowHandle::result`].
+const FIRST_PAUSE: Duration = Duration::from_millis(50);
+/// The longest pause between two reads of [`FlowHandle::result`].
+const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+
+/// A run of the flow `F` in reach of `api`: [`FlowRun::start`] gives one, and [`FlowRun::handle`] makes one for a run
+/// that somebody else started. It awaits the run's result, reads its status and cancels it, the same with an
+/// `ActorSystem` and with an `ActorClient` of `cicada-client`.
+///
+/// It borrows `api` and keeps nothing else: drop it, or make another one, at any time. A task that outlives the borrow
+/// owns the system or the client, both cheap to clone, and calls [`FlowRun::handle`] itself.
+///
+/// A run that does not exist, also one that was deleted or removed itself after its [`Flow::keep`], is
+/// [`ActorApiError::NoSuchInstance`]. Over HTTP, [`Self::status`] and [`Self::result`] read the actor, which a token of
+/// the scope `worker` may not: that is [`ActorApiError::Fatal`] with the server's `403`.
+///
+/// ```
+/// # use cicada::prelude::*;
+/// # use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
+/// # use cicada_test::TestActors;
+/// # use std::time::Duration;
+/// # struct Greet;
+/// # impl Flow for Greet {
+/// #     const TYPE: &'static str = "greet";
+/// #     type Input = String;
+/// #     type Output = String;
+/// #     async fn run(&self, _step: &mut Step, name: String) -> Result<String, HandlerError> {
+/// #         Ok(format!("Hello {name}"))
+/// #     }
+/// # }
+/// # #[tokio::main(flavor = "current_thread", start_paused = true)]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # let test = TestActors::builder().with(|node| node.host(FlowActor::new(Greet))).build().await?;
+/// # let api = test.system();
+/// let run = FlowRun::<Greet>::named("g1").start(api, "Ada".to_owned()).await?;
+/// # test.run_until_idle().await;
+/// match run.result(Duration::from_secs(30)).await? {
+///     FlowOutcome::FlowDone { output, .. } => assert_eq!(output, "Hello Ada"),
+///     FlowOutcome::FlowFailed { reason, .. } => panic!("{reason}"),
+///     FlowOutcome::FlowCancelled { .. } => panic!("cancelled"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub struct FlowHandle<'a, F> {
+    api: &'a dyn ActorCalls,
+    run: FlowRun<F>,
+    created: bool,
+}
+
+impl<'a, F: Flow> FlowHandle<'a, F> {
+    pub(super) fn new(api: &'a dyn ActorCalls, run: FlowRun<F>, created: bool) -> Self {
+        Self { api, run, created }
+    }
+
+    /// Whether the [`FlowRun::start`] that gave this handle created the run; `false` when it found one, whose input it
+    /// kept, and always on a handle of [`FlowRun::handle`].
+    pub fn created(&self) -> bool {
+        self.created
+    }
+
+    /// The run's ref, for calls the handle does not have, such as `ActorClient::state` for the run's progress.
+    pub fn run(&self) -> &FlowRun<F> {
+        &self.run
+    }
+
+    /// The run's status now.
+    pub async fn status(&self) -> Result<FlowStatus, ActorApiError> {
+        Ok(self.state(&self.address()?).await?.status)
+    }
+
+    /// Waits for the run's end and returns how it ended: done with its output, cancelled, or failed with its reason. At
+    /// once when it has ended already. A failed run is an `Ok` too: only the wait itself can be an error.
+    ///
+    /// [`ActorApiError::TimedOut`] when `timeout` passes first; the text says what the run was doing. The wait only
+    /// reads, so the run goes on, and a later call waits again. The timeout covers the whole call, a read that hangs
+    /// included.
+    ///
+    /// It reads the run's state at once, then after 50 ms, and doubles the pause up to 1 s. A read that fails with
+    /// [`ActorApiError::Unavailable`], such as a node that restarts or a wrong port, is tried again until the time runs
+    /// out, whose text then holds that error. Every other error ends the wait.
+    ///
+    /// On a `TestActors` node no turn runs by itself: call `test.run_until_idle()`, or `test.advance_time_by(..)` for a
+    /// run that sleeps, before this.
+    pub async fn result(&self, timeout: Duration) -> Result<FlowOutcome<F::Output>, ActorApiError> {
+        let run = self.address()?;
+        let mut last = "no answer yet".to_owned();
+        let ended = async {
+            let mut pause = FIRST_PAUSE;
+            loop {
+                match self.state(&run).await {
+                    Ok(state) => {
+                        last = format!("it is {}", state.status.name());
+                        let failure = state.failure.as_deref();
+                        if let Some(outcome) = outcome(state.status, &run, state.output, failure) {
+                            return Ok(outcome);
+                        }
+                    }
+                    Err(e @ ActorApiError::Unavailable(_)) => last = format!("the last read failed: {e}"),
+                    Err(e) => return Err(e),
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(LONGEST_PAUSE);
+            }
+        };
+        match tokio::time::timeout(timeout, ended).await {
+            Ok(ended) => ended,
+            Err(_) => Err(ActorApiError::TimedOut(format!("{run} had not ended after {timeout:?}: {last}"))),
+        }
+    }
+
+    /// Asks the run to stop: sends it [`FlowMsg::Cancel`] and returns once that is queued. The run stops at its next
+    /// turn, runs its cleanup, [`Flow::on_cancel`], and is cancelled when that succeeded: [`Self::result`] waits for
+    /// that. A run that ended first keeps its end, so the result can still be done or failed.
+    pub async fn cancel(&self) -> Result<(), ActorApiError> {
+        self.api.send(&self.run, FlowMsg::Cancel).await?;
+        Ok(())
+    }
+
+    fn address(&self) -> Result<ActorAddress, ActorApiError> {
+        self.run.address().map_err(|e| ActorApiError::Invalid(e.to_string()))
+    }
+
+    async fn state(&self, address: &ActorAddress) -> Result<FlowState<F::Input, F::Output>, ActorApiError> {
+        let state = self.api.read_state(address).await?;
+        let state = state.ok_or_else(|| ActorApiError::NoSuchInstance(format!("{address} does not exist")))?;
+        serde_json::from_value(state)
+            .map_err(|e| ActorApiError::Fatal(format!("The state of {address} cannot be read: {e}")))
+    }
+}
+
+impl<F> Clone for FlowHandle<'_, F> {
+    fn clone(&self) -> Self {
+        Self { api: self.api, run: self.run.clone(), created: self.created }
+    }
+}
+
+impl<F: Flow> fmt::Debug for FlowHandle<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlowHandle").field("run", &self.run).field("created", &self.created).finish_non_exhaustive()
+    }
+}

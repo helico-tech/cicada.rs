@@ -270,22 +270,30 @@ For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../ope
 
 ### The actor API of start-up code
 
-`cicada::ActorApi` ([ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)) is the small set of calls
-that start-up code needs, such as [App](app.md#run-it-as-a-binary)'s `on_start` hooks and background tasks, which get
-the node as an `Arc<dyn ActorApi>`. `ActorSystem` implements it, and over HTTP
-[`HttpActorApi`](http.md#the-actor-api-over-http). Its six calls:
+Two traits hold the calls that work the same on a node and over HTTP
+([ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)):
 
-| Call | Result |
+- `cicada::ActorCalls`: create, send, watch and read. Code of yours that only calls actors takes a `&dyn ActorCalls`;
+  `ActorSystem` and [`ActorClient`](http.md#the-client) implement it.
+- `cicada::ActorApi`: those calls with the node or worker they run in. Start-up code, [App](app.md#run-it-as-a-binary)'s
+  `on_start` hooks and background tasks, gets it as an `Arc<dyn ActorApi>`. `ActorSystem` implements it, and over HTTP
+  [`HttpActorApi`](http.md#the-actor-api-over-http). Pass it on as `&*api` where a `&dyn ActorCalls` is asked.
+
+| Call of `ActorCalls` | Result |
 | --- | --- |
-| `node_id()`, `hosted_types()` | As on `ActorSystem` |
 | `create_actor_with(address, state, options)` | `true` when created, `false` when the actor existed and was left untouched |
 | `send_message(to, message_type, payload, options)` | A `SendReceipt { id, deliver_at, duplicate }`; a repeated id is `Ok` with `duplicate: true` |
 | `watch(target, watcher)` | `true` when the watch is new |
+| `read_state(address)` | The state as JSON, or `None` when the actor does not exist |
+
+| Added by `ActorApi` | Result |
+| --- | --- |
+| `node_id()`, `hosted_types()` | As on `ActorSystem` |
 | `store_node()` | `Some(ActorSystem)` on a node on the store, otherwise `None` |
 
-The typed `create`, `create_with`, `send` and `send_with` are methods of `dyn ActorApi` itself, so an
-`Arc<dyn ActorApi>` needs no import. On the struct, `ActorSystem`'s own methods win and still return
-`CreateActorResult` and `SendResult`; through the trait they return `bool` and `SendReceipt`:
+The typed `create`, `create_with`, `send` and `send_with` are methods of `dyn ActorCalls` and `dyn ActorApi`
+themselves, so an `Arc<dyn ActorApi>` needs no import. On the struct, `ActorSystem`'s own methods win and still return
+`CreateActorResult` and `SendResult`; through the traits they return `bool` and `SendReceipt`:
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -321,6 +329,7 @@ A refusal is an error, `cicada::ActorApiError`, named by what failed:
 | `Invalid` | The call was malformed or refused by a check (payload, schema, limits, an id used for another target or message type, a watcher type without `Failed` and `Stopped`): change it |
 | `Unavailable` | Temporary: a retry can fix it, and a mutation may have applied |
 | `Fatal` | A retry cannot fix it and it is not the caller's input, such as corrupt stored data or a node that cannot start |
+| `TimedOut` | The time given to a wait ran out, such as [a flow run's result](actors.md#start-a-run-and-await-its-result); nothing changed. No call of the two traits gives it |
 
 On the store, `StoreError::Unavailable` is `Unavailable`, and `StoreError::Corrupt` and `OpError::Start` are `Fatal`;
 `impl From<OpError> for ActorApiError` gives that mapping to a host's own `ActorApi`. The store side does not check

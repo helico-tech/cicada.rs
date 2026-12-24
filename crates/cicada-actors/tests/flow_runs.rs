@@ -126,7 +126,7 @@ async fn node() -> TestActors {
 
 async fn start(test: &TestActors, key: &str, job: Job) {
     let api: &dyn ActorApi = test.system();
-    assert!(review(key).start(api, job).await.unwrap(), "created");
+    assert!(review(key).start(api, job).await.unwrap().created(), "created");
     test.run_until_idle().await;
 }
 
@@ -229,7 +229,7 @@ async fn a_read_filtered_by_type_returns_only_that_flows_runs_and_a_flow_not_add
     let test = node().await;
     start(&test, "r1", Job { ask: Some("c1".into()), ..Job::default() }).await;
     let api: &dyn ActorApi = test.system();
-    assert!(FlowRun::<Other>::named("o1").start(api, ()).await.unwrap());
+    assert!(FlowRun::<Other>::named("o1").start(api, ()).await.unwrap().created());
     test.run_until_idle().await;
 
     assert_eq!(sources(&rows(&test, &[("type", "review")], false).await), ["review/r1"]);
@@ -395,7 +395,7 @@ async fn a_list_of_a_typed_and_a_named_flow_holds_the_runs_of_both() {
         .await
         .unwrap();
     let api: &dyn ActorApi = test.system();
-    assert!(chore("c1").start(api, 0).await.unwrap());
+    assert!(chore("c1").start(api, 0).await.unwrap().created());
     test.advance_time_by(Duration::from_secs(1)).await;
     start_onboarding(&test, "u1").await;
     test.run_until_idle().await;

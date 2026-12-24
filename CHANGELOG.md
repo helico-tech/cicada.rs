@@ -48,6 +48,15 @@ moves: a correction is a new version.
   their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
   attempts. A node that stops while one runs makes all of them again
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
+- `cicada-actors` — `FlowRun::start(&api, input)` gives a `FlowHandle`: `run.result(timeout)` awaits the run's end and
+  gives its output, `run.cancel()` stops it and `run.status()` reads it. `FlowRun::handle(&api)` gives one for a run
+  that somebody else started. It works with an `ActorSystem` and with an `ActorClient` alone
+  ([start a run and await its result](docs/guide/actors.md#start-a-run-and-await-its-result)).
+- `cicada`, `cicada-client` — The trait `ActorCalls`: create, send, watch and `read_state`, on `ActorSystem`,
+  `ActorClient` and `HttpActorApi`. The `ensure` of the dead letters, scheduler, permits and placement takes it, so a
+  set-up script needs only an `ActorClient`
+  ([the actor API](docs/guide/core.md#the-actor-api-of-start-up-code)).
+- `cicada` — `ActorApiError::TimedOut`: the time given to a wait, such as the result of a flow run, ran out.
 - `cicada-actors` — `FlowRuns::named("flows.onboarding")` and `.flow_named(…)` list the runs of flows by type name, for
   flows your host has no Rust type of, such as those of a worker in another language. They mix with `of` and `flow`
   ([list the runs](docs/guide/actors.md#list-the-runs)).
@@ -76,6 +85,12 @@ moves: a correction is a new version.
   `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no turns of flows; saved runs replay. Record your
   contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add an arm for `JournalEntry::StepFailed` to an
   exhaustive `match`. A struct literal of `FlowState` needs the new field `tries`, 0 for a new run. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+- **BREAKING** `cicada-actors` — `FlowRun::start` returns a `FlowHandle` instead of a `bool`. Where you used the `bool`,
+  add `.created()`.
+- **BREAKING** `cicada`, `cicada-client` — `ActorApi` extends the new trait `ActorCalls`, which has `create_actor_with`,
+  `send_message`, `watch` and the new `read_state`. Split your own `impl ActorApi` in two. Code that makes one of these
+  calls on an `HttpActorApi` itself adds `use cicada::ActorCalls;`. Hooks stay as they are. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-app` — A node with `--no-auth` answers `403` to a request that may come from a web page: a `Host`
   such as `node.example.com`, an `Origin` that is not the node, or a cross-site `Sec-Fetch-Site`. `localhost`, IP

@@ -13,19 +13,21 @@
 //! changed every flow's contract (ADR 0044): the same test file runs this code under a new type name next to a
 //! registration of 0.17 that an upgraded binary cannot host.
 //!
-//! A host registers the flow like any actor type, creates a run and sends it `Continue`:
+//! A host registers the flow like any actor type, starts a run and awaits its result:
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::{FlowActor, FlowMsg, FlowState};
+//! # use std::time::Duration;
+//! # use cicada_actors::FlowActor;
 //! # use cicada_examples::flow_onboarding::{OnboardingFlow, OnboardingInput, onboarding};
 //! # use cicada_examples::steps::OnboardingServices;
 //! # async fn run<S: OnboardingServices>(store: cicada::Store, services: S) -> Result<(), Box<dyn std::error::Error>> {
 //! let system = ActorSystem::builder(store).host(FlowActor::new(OnboardingFlow { services })).build();
 //! system.start().await?;
-//! let run = onboarding::<S>("bob");
-//! system.create(&run, &FlowState::<_>::new(OnboardingInput { email: "bob@example.test".into() })).await?;
-//! system.send(&run, FlowMsg::Continue).await?;
+//! let input = OnboardingInput { email: "bob@example.test".into() };
+//! let run = onboarding::<S>("bob").start(&system, input).await?;
+//! let outcome = run.result(Duration::from_secs(120)).await?; // `FlowDone` with the workspace id
+//! # let _ = outcome;
 //! # Ok(()) }
 //! ```
 //!

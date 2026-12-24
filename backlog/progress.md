@@ -339,3 +339,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   a quiet machine, and builders start while one runs.
 - 2026-12-24, F08. `FlowRuns` lists flows by name, so a node shows the runs of flows that a worker in another process
   or language hosts.
+- 2026-12-24, F01. Starting a flow gives a handle with `status`, `result(timeout)` and `cancel`, the same on a node
+  and with only the HTTP client.

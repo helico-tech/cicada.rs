@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
-use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::turn::TurnError;
 use cicada::{Failed, FailureCause, Stopped};
 use serde::{Deserialize, Serialize};
@@ -43,15 +43,15 @@ impl Permits {
     /// handles wins. Safe to repeat. A refusal is the [`ActorApiError`] of the create or of the send.
     ///
     /// ```
-    /// # use cicada::runtime::ActorApi;
+    /// # use cicada::ActorCalls;
     /// use cicada_actors::{Permits, PermitsState};
     ///
-    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    /// async fn at_start(api: &dyn ActorCalls) -> Result<(), Box<dyn std::error::Error>> {
     ///     Permits::named("builds").ensure(api, PermitsState::new(4, 100)?).await?;
     ///     Ok(())
     /// }
     /// ```
-    pub async fn ensure(&self, api: &dyn ActorApi, state: PermitsState) -> Result<bool, ActorApiError> {
+    pub async fn ensure(&self, api: &dyn ActorCalls, state: PermitsState) -> Result<bool, ActorApiError> {
         let capacity = state.capacity;
         let created = api.create(self, &state).await?;
         if !created {

@@ -118,42 +118,34 @@ and `created`, so read the actor to see its actual placement. [Core placement](c
 explains stable ids, waiting work and moving an actor. The same options carry [labels](core.md#label-an-actor), such as
 `CreateOptions::new().label("repo", "monorepo")`, and an existing actor keeps its labels too.
 
-`ActorClient::wait_state(&r, every, until)` polls an actor's state until `until` returns `Some`: it reads
-at once, then every `every`, and returns what `until` gave. This waits for a run of the
-[onboarding flow](../../examples/src/flow_onboarding.rs) to end, done, cancelled or failed, then reads its outcome:
+To start a flow run and await its result, use [its handle](actors.md#start-a-run-and-await-its-result) with the client.
+For any other actor, `ActorClient::wait_state(&r, every, until)` polls the state until `until` returns `Some`: it reads
+at once, then every `every`, and returns what `until` gave. This waits until the
+[reports actor](../../examples/src/sync.rs) has seen a run of its sync:
 
 <!-- doctest
-# use cicada_actors::FlowRun;
-# use cicada_examples::flow_onboarding::{OnboardingFlow, OnboardingInput};
-# use cicada_examples::steps::OnboardingServices;
-@@6
-# async fn example<S: OnboardingServices>(client: &ActorClient, run: &FlowRun<OnboardingFlow<S>>) -> anyhow::Result<()> {
-@@8
-# let _ = outcome;
+# use cicada_client::ActorClient;
+# async fn example(client: &ActorClient) -> anyhow::Result<()> {
+@@10
+# let _ = runs;
 # Ok(()) }
 -->
 ```rust,no_run
 use std::time::Duration;
 
-use cicada::ActorRef;
-use cicada_actors::{FlowState, FlowStatus};
-use cicada_client::ActorClient;
+use cicada_examples::sync::{Reports, ReportsState};
 
-let every = Duration::from_secs(1);
-let ended = |s: FlowState<OnboardingInput, String>| {
-    (!matches!(s.status, FlowStatus::Running | FlowStatus::Cancelling)).then_some(s)
-};
+let reports = Reports { tenant: "acme".into() };
+let seen = |s: ReportsState| (!s.runs.is_empty()).then_some(s.runs);
+let wait = client.wait_state(&reports, Duration::from_secs(1), seen);
 // Err(Elapsed): time ran out; Err(ClientError): the wait failed.
-let ended = tokio::time::timeout(Duration::from_secs(600), client.wait_state(run, every, ended)).await??;
-let Some(state) = ended else { anyhow::bail!("run {} was deleted", run.key) };
-let outcome = state.outcome(&run.address()?); // FlowDone with the workspace id, FlowCancelled or FlowFailed
+let runs = tokio::time::timeout(Duration::from_secs(600), wait).await??;
+let Some(runs) = runs else { anyhow::bail!("the reports actor does not exist") };
 ```
 
-- **Wait for any end.** A closure that waits for `done` only keeps a failed run's wait going until the timeout. Return
-  the state from the closure and call `outcome` on it afterwards: `outcome` borrows the state, which a closure that
-  returns `s.outcome(..)` would drop.
-- **`None`.** The actor does not exist at a read, the first or a later one, for example because someone deleted the
-  run. The wait does not wait for an actor to appear; say what `None` means for your program.
+- **Wait for every end.** A closure that waits for success only keeps waiting after a failure, until the timeout.
+- **`None`.** The actor does not exist at a read, the first or a later one, for example because someone deleted it.
+  The wait does not wait for an actor to appear; say what `None` means for your program.
 - **Errors.** A transport error, such as a refused connection or a body that breaks off, and `408`, `429`, `502`,
   `503` or `504`, is asked again after `every`, without limit, and dropped. Any other error ends the wait: another status, `500` included, a state that does not decode as the
   closure's type (`ClientError::Body`), an invalid ref or a base URL that is not http or https. An `every` of zero is
@@ -341,6 +333,8 @@ repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serv
 
 ### The actor API over HTTP
 
+`ActorClient` implements [`ActorCalls`](core.md#the-actor-api-of-start-up-code), so a function that takes a
+`&dyn ActorCalls` runs with a client as with a node: `Permits::ensure`, `FlowRun::start`, or one of yours.
 `cicada_client::HttpActorApi` ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
 [actor API](core.md#the-actor-api-of-start-up-code) of a worker over HTTP, which App gives its hooks and tasks.
 `HttpActorApi::new(client, &worker)` takes the worker's id and hosted types:
@@ -364,14 +358,15 @@ assert!(api.store_node().is_none());
 
 `create_actor_with` is `PUT /actors/{address}` (`201` is `true`, `200` is `false`), `send_message` is
 `POST /actors/{address}/messages` (`200` is a duplicate), and `watch` is `PUT /watches`, also for every type; the
-watcher must exist and take `Failed` and `Stopped`. `node_id()` and `hosted_types()` are the worker's, without a
+watcher must exist and take `Failed` and `Stopped`. `read_state` is `GET /actors/{address}`, which a `worker` token does
+not reach: it is `Fatal` with the `403`. `node_id()` and `hosted_types()` are the worker's, without a
 request. Only a send is retried, with the same id, on transport errors and `503` (`send_attempts`, 3 by default).
 Errors follow the response's status, never a problem body's, and each detail names the call:
 
 | Response | `ActorApiError` |
 | --- | --- |
 | 400, 409, 413, 422, a request the client cannot build | `Invalid` |
-| 404 with `urn:cicada:problem:no-such-type` / `no-such-instance` | `NoSuchType` / `NoSuchInstance` |
+| 404 with `urn:cicada:problem:no-such-type` / `no-such-instance` | `NoSuchType` / `NoSuchInstance`; `None` for a read of an actor that does not exist |
 | Any other 404, such as a wrong base URL | `Fatal` |
 | 408, 429, 502, 503, 504, transport failure or timeout | `Unavailable` |
 | 401, 403, 500, any other status, a success whose body does not decode | `Fatal` |

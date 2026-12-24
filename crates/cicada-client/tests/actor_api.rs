@@ -82,6 +82,9 @@ async fn create_send_and_watch_answer_as_on_the_store() {
     assert_eq!(again.id, first.id);
     test.run_until_idle().await;
     assert_eq!(test.state::<_, AccountState>(&acme).await.balance, 5, "enqueued once");
+    let state = api.read_state(&acme.address().unwrap()).await.unwrap();
+    assert_eq!(state, Some(json!({"balance": 5, "owner": ""})));
+    assert_eq!(api.read_state(&account("acme", 9).address().unwrap()).await.unwrap(), None, "no such actor");
     let watcher = Watcher { id: "w".into() };
     api.create(&watcher, &NoState {}).await.unwrap();
     let watcher = watcher.address().unwrap();
@@ -160,6 +163,8 @@ async fn statuses_of_a_fake_server_have_their_kinds() {
         assert_eq!(kind(&send), expected, "send, HTTP {status}: {send:?}");
         let watch = api.watch(&WatchTarget::Every, &address).await;
         assert_eq!(kind(&watch), expected, "watch, HTTP {status}: {watch:?}");
+        let read = api.read_state(&address).await;
+        assert_eq!(kind(&read), expected, "read, HTTP {status}: {read:?}");
         if let Err(e) = &create {
             assert!(e.to_string().contains("Creating account/acme:7"), "the detail names the call: {e}");
         }
@@ -168,6 +173,7 @@ async fn statuses_of_a_fake_server_have_their_kinds() {
     let api: &dyn ActorApi = &closed;
     assert_eq!(kind(&api.create(&acme, &AccountState::default()).await), "unavailable", "a closed port");
     assert_eq!(kind(&api.send(&acme, AccountMsg::Deposit { amount: 1 }).await), "unavailable");
+    assert_eq!(kind(&api.read_state(&address).await), "unavailable");
 }
 
 /// An unreadable success body is fatal.
@@ -180,6 +186,8 @@ async fn a_success_with_a_body_that_cannot_be_read_is_fatal() {
         let create = api.create(&acme, &AccountState::default()).await;
         let send = api.send(&acme, AccountMsg::Deposit { amount: 1 }).await;
         let watch = api.watch(&WatchTarget::Every, &acme.address().unwrap()).await;
+        let read = api.read_state(&acme.address().unwrap()).await;
+        assert_eq!(kind(&read), "fatal", "read {status}: {read:?}");
         if status != 202 {
             assert_eq!(kind(&create), "fatal", "create {status}: {create:?}");
             assert_eq!(kind(&watch), "fatal", "watch {status}: {watch:?}");

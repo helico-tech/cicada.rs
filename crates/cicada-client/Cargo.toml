@@ -22,6 +22,7 @@ thiserror.workspace = true
 # The worker tests serve two servers on SQLite and PostgreSQL too.
 cicada = { workspace = true, features = ["sqlite", "postgres"] }
 axum.workspace = true
+cicada-actors.workspace = true
 cicada-axum.workspace = true
 cicada-test.workspace = true
 futures.workspace = true

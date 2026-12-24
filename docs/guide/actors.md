@@ -145,9 +145,11 @@ system.start().await?;
 DeadLetters::default().ensure(&system).await?;
 ```
 
-`ensure` takes any `ActorApi`: an `ActorSystem`, or the `Arc<dyn ActorApi>` of an `App` hook as `&*system`. It always
-watches every actor. For a narrower watch, such as one type with `WatchTarget::parse("billing.*")?`, create the actor
-with `DeadLettersState::default()` and call `watch` yourself.
+`ensure` takes any `ActorCalls`: an `ActorSystem`, the `Arc<dyn ActorApi>` of an `App` hook as `&*system`, or an
+`ActorClient`, so a set-up script needs only the URL of a node. The same holds for the `ensure` of the scheduler, the
+permits and the placement below. `DeadLetters::ensure` always watches every actor. For a narrower watch, such as one
+type with `WatchTarget::parse("billing.*")?`, create the actor with `DeadLettersState::default()` and call `watch`
+yourself.
 
 Only store `Failed` notifications create letters. Capacity defaults to 1000, with the oldest dropped first.
 Letters keep the message, error, cause, attempts, recorded time and notification sequence.
@@ -1235,8 +1237,9 @@ See the [wire contract](../reference/contracts/cicada.job-graph.json),
 
 Use a `Flow` for a job whose durable progress is an ordered sequence of results.
 Host it with `FlowActor::new(flow)` under the type name chosen by the flow.
-Start a run with one call: `FlowRun::<F>::named(key).start(api, input).await?` from start-up code or a
-client of the node, or `run.start_in(turn, input)?` in an actor's turn. Both create the run and send
+Start a run with one call: `FlowRun::<F>::named(key).start(&api, input).await?` from any code outside a turn, which
+gives a handle that [awaits the result](#start-a-run-and-await-its-result), or `run.start_in(turn, input)?` in an
+actor's turn. Both create the run and send
 `FlowMsg::Continue`, and both are safe to repeat while the run exists: the create keeps an existing run and its first
 input, and an ended run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed
 attempts from zero again, so a host that calls `start` at every boot of a crash loop restarts that count each time.
@@ -1346,6 +1349,97 @@ step order or id: running runs still fail their replay, so drain them or use a n
 
 Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
 entry, killed turns and panics fail the turn: fix the cause and send a public Continue.
+
+### Start a run and await its result
+
+`start` takes an `ActorSystem`, an `ActorClient` or the `ActorApi` of an `App` hook (`&*api`), and returns a
+`FlowHandle`. This code has only the URL of a node, and the flow type `Onboarding`:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{Flow, Step};
+# struct Onboarding;
+# impl Flow for Onboarding {
+#     const TYPE: &'static str = "onboarding";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, _step: &mut Step, user: String) -> Result<String, HandlerError> { Ok(user) }
+# }
+# async fn onboard() -> anyhow::Result<()> {
+@@15
+# Ok(()) }
+-->
+```rust,no_run
+use std::time::Duration;
+
+use cicada::ActorApiError;
+use cicada_actors::{FlowOutcome, FlowRun};
+use cicada_client::ActorClient;
+
+let client = ActorClient::new("http://localhost:8080");
+let run = FlowRun::<Onboarding>::named("user-42").start(&client, "ann@example.test".to_owned()).await?;
+match run.result(Duration::from_secs(30)).await {
+    Ok(FlowOutcome::FlowDone { output, .. }) => println!("workspace {output}"),
+    Ok(FlowOutcome::FlowFailed { reason, .. }) => println!("failed: {reason}"),
+    Ok(FlowOutcome::FlowCancelled { .. }) => println!("cancelled"),
+    Err(ActorApiError::TimedOut(why)) => println!("{why}"), // the run goes on
+    Err(e) => return Err(e.into()),
+}
+```
+
+| Call | Gives |
+| --- | --- |
+| `run.result(timeout).await` | How the run ended, at once when it has ended already. A failed run is an `Ok` |
+| `run.status().await` | The `FlowStatus` now |
+| `run.cancel().await` | Nothing, once the `Cancel` is queued; `result` then waits for the [cleanup](#cleaning-up-after-a-cancel) |
+| `run.created()` | Whether this `start` made the run, or found it and kept its first input |
+| `run.run()` | The `FlowRun`, for other calls such as `client.state(run.run())` |
+
+- **A run somebody else started.** `FlowRun::<F>::named(key).handle(&api)` gives the same handle without a call.
+- **A timeout changes nothing.** `TimedOut` says what the run was doing; call `result` again to wait on. The wait polls,
+  first after 50 ms and at most once a second. A node that does not answer is asked again until the time runs out, and
+  the text then holds the last error.
+- **A run that is gone.** A run that was never started, was deleted or [removed itself](#removing-ended-runs) is
+  `NoSuchInstance`, at once.
+- **Tokens.** Over HTTP `status` and `result` read the actor, which needs an [`operator`
+  token](app.md#authentication). With a `worker` token they are `Fatal` with the server's `403`; `start` and `cancel`
+  work.
+
+**Test a flow.** In a `#[tokio::test(start_paused = true)]`, drive the turns before you ask for the result, as
+[`TestActors`](core.md#testing-with-testactors) runs none by itself:
+
+<!-- doctest
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_actors::{Flow, Step};
+# struct Welcome;
+# impl Flow for Welcome {
+#     const TYPE: &'static str = "welcome";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
+#         step.run("mail", |_key| async move { Ok(format!("mail-{user}")) }).await
+#     }
+# }
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@8
+# Ok(())
+# }
+-->
+```rust
+use cicada_actors::{FlowActor, FlowOutcome, FlowRun};
+use cicada_test::TestActors;
+
+let test = TestActors::builder().with(|node| node.host(FlowActor::new(Welcome))).build().await?;
+let run = FlowRun::<Welcome>::named("u1").start(test.system(), "ann".to_owned()).await?;
+test.run_until_idle().await;
+let outcome = run.result(Duration::from_secs(1)).await?;
+assert!(matches!(outcome, FlowOutcome::FlowDone { output, .. } if output == "mail-ann"));
+```
+
+For a flow that sleeps, or a step that is tried again, move the time instead: `test.advance_time_by(duration).await`
+runs everything that comes due on the way.
 
 ### When a step fails
 
@@ -1933,9 +2027,9 @@ one turn later. So a failed main code still frees what the run holds, through `o
 on every attempt does not notify watchers and leaves no dead letter: read its status and reason.
 
 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route would get, borrowing the output:
-`FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. A client that reads a
-run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
-Output>` to get a typed output.
+`FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. Code that has read a
+run's state uses it instead of matching on `status`, `output` and `failure`; code that waits for the end uses
+[the handle](#start-a-run-and-await-its-result). Read the state as `FlowState<Input, Output>` to get a typed output.
 
 An ended run's state holds `ended_at` (`endedAt` on the wire), the store time of the turn that ended it
 ([ADR 0106](../adr/0106-a-flow-run-records-its-end.md)): the turn that returned the output for `done`, and the
@@ -1966,8 +2060,7 @@ time from the host's settings. One time holds for every end: done, cancelled or 
 #     .await
 #     .unwrap();
 # let run = FlowRun::<Report>::named("2026-12-12");
-# let api: &dyn cicada::runtime::ActorApi = test.system();
-# assert!(run.start(api, "2026-12-12".to_owned()).await.unwrap(), "created");
+# run.start(test.system(), "2026-12-12".to_owned()).await.unwrap();
 # test.run_until_idle().await;
 # let state: FlowState<String> = test.state(&run).await;
 # assert!(state.removes_at.is_some(), "the end armed the removal");
@@ -2203,13 +2296,15 @@ and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. 
 
 ### Cancelling a run
 
-Send `FlowMsg::Cancel` to end a running flow and keep its progress. Sending only queues it; **read the run's status**
-to confirm cancellation. This test cancels the sleeping flow from the [FlowMsg example](../../crates/cicada-actors/src/flow.rs):
+Call `run.cancel()` on the [handle](#start-a-run-and-await-its-result) to end a running flow and keep its progress. It
+sends `FlowMsg::Cancel`, as an actor does in its turn. That only queues it; **await the result** to confirm
+cancellation. This test cancels the sleeping flow from the
+[FlowMsg example](../../crates/cicada-actors/src/flow.rs):
 
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, Step};
+# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step};
 # use cicada_test::TestActors;
 # struct Nightly;
 # impl Flow for Nightly {
@@ -2222,22 +2317,22 @@ to confirm cancellation. This test cancels the sleeping flow from the [FlowMsg e
 #     }
 # }
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
-# async fn main() {
-# let test = TestActors::builder().with(|node| node.host(FlowActor::new(Nightly))).build().await.unwrap();
-# let run = FlowRun::<Nightly>::named("n1");
-# test.create(&run, &FlowState::<_>::new("n1".to_owned())).await;
-# test.send(&run, FlowMsg::Continue).await;
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let test = TestActors::builder().with(|node| node.host(FlowActor::new(Nightly))).build().await?;
+# let run = FlowRun::<Nightly>::named("n1").start(test.system(), "n1".to_owned()).await?;
 # test.run_until_idle().await;
 @@4
+# let state: FlowState<String> = test.state(run.run()).await;
 # assert_eq!(state.journal.len(), 1, "the saved sleep stays");
-# assert!(test.pending(&run).await.is_empty(), "the timer is cancelled");
+# assert!(test.pending(run.run()).await.is_empty(), "the timer is cancelled");
+# Ok(())
 # }
 -->
 ```rust
-test.send(&run, FlowMsg::Cancel).await; // queued; not cancelled yet
+run.cancel().await?; // queued; not cancelled yet
 test.run_until_idle().await;
-let state: FlowState<String> = test.state(&run).await;
-assert_eq!((state.status, state.armed), (FlowStatus::Cancelled, None));
+let outcome = run.result(Duration::from_secs(1)).await?;
+assert!(matches!(outcome, FlowOutcome::FlowCancelled { .. }));
 ```
 
 The Cancel turn runs no flow code. Its one commit cancels the armed Continue, sets status `cancelling` and arms a

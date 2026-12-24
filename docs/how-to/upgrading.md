@@ -363,6 +363,16 @@ nodes of 0.40.2 then claim no more turns of the type; you raise no `VERSION`. Ru
 also those between two attempts of a step. Record the contract snapshots of your flows again with
 `CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed` and `tries`.
 
+**`FlowRun::start` returns a handle, and the actor API is two traits.** Three edits in Rust:
+
+- `FlowRun::start` returns a [`FlowHandle`](../guide/actors.md#start-a-run-and-await-its-result) instead of a `bool`.
+  Where you used the `bool`, add `.created()`: `if run.start(api, input).await?.created()`.
+- Your own `ActorApi`, such as a fake in a test, becomes two impls: `create_actor_with`, `send_message` and `watch` move
+  to `impl ActorCalls`, with the new `read_state`; `node_id`, `hosted_types` and `store_node` stay in `impl ActorApi`,
+  which needs no `#[async_trait]`.
+- Code that calls `create_actor_with`, `send_message` or `watch` on an `HttpActorApi` itself adds
+  `use cicada::ActorCalls;`. A hook with its `Arc<dyn ActorApi>` stays as it is.
+
 **The container actor checks its prefix label**, `cicada.container.prefix`, before it adopts, starts, reads, stops or
 removes a container, and leaves one without it alone ([rules for hosts](../guide/containers.md#rules-for-hosts)). It has
 labelled every container it makes since 0.22.1, so most hosts have nothing to do. Two cases need work:

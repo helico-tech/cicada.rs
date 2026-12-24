@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::Message;
 use cicada::time::Timestamp;
 use cicada::turn::TurnError;
@@ -41,7 +41,7 @@ impl Scheduler {
     ///
     /// ```
     /// # use cicada::prelude::*;
-    /// # use cicada::runtime::ActorApi;
+    /// # use cicada::ActorCalls;
     /// # use serde::{Deserialize, Serialize};
     /// # #[derive(Debug, Clone, Serialize, Deserialize)]
     /// # struct Reports;
@@ -51,13 +51,13 @@ impl Scheduler {
     /// # enum ReportsMsg { Build { full: bool } }
     /// use cicada_actors::{Schedule, Scheduler, SchedulerState};
     ///
-    /// async fn at_start(api: &dyn ActorApi) -> Result<(), Box<dyn std::error::Error>> {
+    /// async fn at_start(api: &dyn ActorCalls) -> Result<(), Box<dyn std::error::Error>> {
     ///     let state = SchedulerState::new(Schedule::daily(2, 0)?, &Reports, ReportsMsg::Build { full: true })?;
     ///     Scheduler::named("nightly-reports").ensure(api, state).await?;
     ///     Ok(())
     /// }
     /// ```
-    pub async fn ensure(&self, api: &dyn ActorApi, state: SchedulerState) -> Result<bool, ActorApiError> {
+    pub async fn ensure(&self, api: &dyn ActorCalls, state: SchedulerState) -> Result<bool, ActorApiError> {
         let created = api.create(self, &state).await?;
         if !created {
             let retry = match state.retry {

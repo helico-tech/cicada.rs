@@ -26,7 +26,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::{ActorApi, ActorApiError};
+use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::NodeId;
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
@@ -39,7 +39,10 @@ use crate::ReplyRoute;
 use crate::reply::send_encoded_reply;
 use crate::supervisor::retry_policy;
 
+mod handle;
 mod pools;
+
+pub use handle::FlowHandle;
 
 /// The most entries a journal may hold.
 const MAX_ENTRIES: usize = 1_000;
@@ -303,50 +306,66 @@ impl<F: Flow> FlowRun<F> {
         FlowState::new(input)
     }
 
-    /// Starts this run of `input` from start-up code or a client of the node: creates it with [`Self::initial`] and
-    /// sends it [`FlowMsg::Continue`]; `true` when this call created it. Safe to repeat while the run exists: a create
-    /// keeps an existing run and its input, and an ended run ignores the `Continue`; once the run is gone, after a
-    /// delete or its [`Flow::keep`], a call creates a new run that starts from its first step. But a `Continue` to a
-    /// running run re-arms it, and the fresh `Continue` counts its failed attempts from zero: a host that calls this at
-    /// every boot of a crash loop restarts that count each time. A refusal is the [`ActorApiError`] of the create or
-    /// the send; when the create succeeds and the send fails, the run exists without a `Continue`, and a later call
-    /// starts it.
+    /// Starts this run of `input` from code outside a turn, with a node (`&system`), an HTTP client (`&client`) or the
+    /// `ActorApi` of an `App` hook (`&*api`): creates it with [`Self::initial`], sends it [`FlowMsg::Continue`], and
+    /// returns its [`FlowHandle`], which awaits the result, reads the status and cancels.
+    ///
+    /// A run that exists is not an error: the handle attaches to it, and [`FlowHandle::created`] is `false`. Safe to
+    /// repeat while the run exists: a create keeps an existing run and its input, and an ended run ignores the
+    /// `Continue`; once the run is gone, after a delete or its [`Flow::keep`], a call creates a new run that starts
+    /// from its first step. But a `Continue` to a running run re-arms it, and the fresh `Continue` counts its failed
+    /// attempts from zero: a host that calls this at every boot of a crash loop restarts that count each time;
+    /// [`Self::handle`] attaches without a `Continue`. A refusal is the [`ActorApiError`] of the create or the send;
+    /// when the create succeeds and the send fails, the run exists without a `Continue`, and a later call starts it.
     ///
     /// [`FlowMsg::start`] is the other start: it also asks for the run's [`FlowOutcome`] through a reply route.
     ///
     /// ```
+    /// # use std::time::Duration;
     /// # use cicada::prelude::*;
-    /// # use cicada::runtime::ActorApi;
-    /// # use cicada_actors::{Flow, FlowActor, FlowRun, FlowStatus, Step};
+    /// # use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
     /// # use cicada_test::TestActors;
     /// struct Welcome;
     ///
     /// impl Flow for Welcome {
     ///     const TYPE: &'static str = "welcome";
     ///     type Input = String;
-    ///     type Output = ();
+    ///     type Output = String;
     ///
-    ///     async fn run(&self, step: &mut Step, _user: String) -> HandlerResult {
-    ///         step.run("mail", |_key| async { Ok(()) }).await
+    ///     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
+    ///         step.run("mail", |_key| async move { Ok(format!("mail-{user}")) }).await
     ///     }
     /// }
     ///
     /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
     /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let test = TestActors::builder().with(|node| node.host(FlowActor::new(Welcome))).build().await?;
-    /// # let api: &dyn ActorApi = test.system();
-    /// let run = FlowRun::<Welcome>::named("u1");
-    /// assert!(run.start(api, "u1".to_owned()).await?, "created");
-    /// assert!(!run.start(api, "u1".to_owned()).await?, "existed: kept as it was");
+    /// # let system = test.system();
+    /// let run = FlowRun::<Welcome>::named("u1").start(system, "u1".to_owned()).await?;
+    /// assert!(run.created());
     /// # test.run_until_idle().await;
-    /// # assert_eq!(test.state::<_, cicada_actors::FlowState<String>>(&run).await.status, FlowStatus::Done);
+    /// let outcome = run.result(Duration::from_secs(30)).await?;
+    /// assert!(matches!(outcome, FlowOutcome::FlowDone { output, .. } if output == "mail-u1"));
+    ///
+    /// let again = FlowRun::<Welcome>::named("u1").start(system, "u1".to_owned()).await?;
+    /// assert!(!again.created(), "existed: kept as it was");
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn start(&self, api: &dyn ActorApi, input: F::Input) -> Result<bool, ActorApiError> {
+    pub async fn start<'a>(
+        &self,
+        api: &'a dyn ActorCalls,
+        input: F::Input,
+    ) -> Result<FlowHandle<'a, F>, ActorApiError> {
         let created = api.create(self, &Self::initial(input)).await?;
         api.send(self, FlowMsg::Continue).await?;
-        Ok(created)
+        Ok(FlowHandle::new(api, self.clone(), created))
+    }
+
+    /// A [`FlowHandle`] for this run, which somebody else started: it awaits, reads or cancels the run through `api`.
+    /// This makes no call, so it does not say whether the run exists; the first call of the handle does.
+    pub fn handle<'a>(&self, api: &'a dyn ActorCalls) -> FlowHandle<'a, F> {
+        FlowHandle::new(api, self.clone(), false)
     }
 
     /// Starts this run of `input` from an actor's turn: buffers its create with [`Self::initial`] and a
@@ -476,8 +495,8 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 /// refuses it for good, so upgrade them all before a flow requests. `Remove` is what a run sends itself after its
 /// [`Flow::keep`] (ADR 0101); a host or a worker of 0.34 or earlier does not know it.
 ///
-/// A host cancels a run by sending it `Cancel`, as any other message, and reads its status to learn that it ended: the
-/// `Cancel` marks it cancelling, and the cleanup's own turns mark it cancelled.
+/// A host cancels a run with [`FlowHandle::cancel`], which sends it `Cancel`, and awaits its end with
+/// [`FlowHandle::result`]: the `Cancel` marks it cancelling, and the cleanup's own turns mark it cancelled.
 ///
 /// ```
 /// # use std::time::Duration;
@@ -1166,15 +1185,7 @@ impl<I, O> FlowState<I, O> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn outcome(&self, run: &ActorAddress) -> Option<FlowOutcome<&O>> {
-        let run = run.clone();
-        match self.status {
-            FlowStatus::Running | FlowStatus::Cancelling => None,
-            FlowStatus::Done => self.output.as_ref().map(|output| FlowOutcome::FlowDone { run, output }),
-            FlowStatus::Cancelled => Some(FlowOutcome::FlowCancelled { run }),
-            FlowStatus::Failed => {
-                Some(FlowOutcome::FlowFailed { run, reason: self.failure.clone().unwrap_or_default() })
-            }
-        }
+        outcome(self.status, run, self.output.as_ref(), self.failure.as_deref())
     }
 
     /// The typed checks of ADR 0044, beyond what the schema says.
@@ -3954,6 +3965,22 @@ impl<F: Flow> Actor for FlowActor<F> {
             }
         };
         settle(turn, phase, step, returned, || self.flow.keep()).await
+    }
+}
+
+/// How the run at `run` ended by its saved `status`, `output` and `failure`; `None` while it runs or cancels.
+fn outcome<O>(
+    status: FlowStatus,
+    run: &ActorAddress,
+    output: Option<O>,
+    failure: Option<&str>,
+) -> Option<FlowOutcome<O>> {
+    let run = run.clone();
+    match status {
+        FlowStatus::Running | FlowStatus::Cancelling => None,
+        FlowStatus::Done => output.map(|output| FlowOutcome::FlowDone { run, output }),
+        FlowStatus::Cancelled => Some(FlowOutcome::FlowCancelled { run }),
+        FlowStatus::Failed => Some(FlowOutcome::FlowFailed { run, reason: failure.unwrap_or_default().to_owned() }),
     }
 }
 

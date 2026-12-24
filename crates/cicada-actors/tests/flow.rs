@@ -7039,15 +7039,18 @@ async fn a_run_started_twice_is_created_once_and_ends_once() {
     let test = helper_node(&calls).await;
     let api: &dyn ActorApi = test.system();
 
-    assert!(helped("h").start(api, Helped::default()).await.unwrap(), "the first start creates the run");
-    assert!(!helped("h").start(api, Helped { sleep: true, fail: true }).await.unwrap(), "the second finds it");
+    assert!(helped("h").start(api, Helped::default()).await.unwrap().created(), "the first start creates the run");
+    assert!(
+        !helped("h").start(api, Helped { sleep: true, fail: true }).await.unwrap().created(),
+        "the second finds it"
+    );
     test.run_until_idle().await;
     let state = helped_state(&test, "h").await;
     assert_eq!(state.input, Helped::default(), "the create kept the first input");
     assert_eq!((state.status, state.journal.len()), (FlowStatus::Done, 1));
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the step ran once");
 
-    assert!(!helped("h").start(api, Helped::default()).await.unwrap(), "a start after the end");
+    assert!(!helped("h").start(api, Helped::default()).await.unwrap().created(), "a start after the end");
     test.run_until_idle().await;
     assert_eq!(helped_state(&test, "h").await, state, "the ended run ignores the Continue");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
