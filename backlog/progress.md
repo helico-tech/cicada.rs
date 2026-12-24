@@ -135,13 +135,14 @@ Questions, blocked tasks, and what waits for a yes.
   it leaves out that a retry is refused when the flow went on after the failed step. The fix is that sentence and the
   snapshots. The branch is `task/F07` at `065183ba`, its worktree is kept. The question: a fourth round for that
   (recommended), or not? F10, F02 and F09 wait for it, and with them S01 and the rest of the TypeScript tasks.
-- To know: on 2026-12-24 the loop ran the Docker VM out of memory (8 GB for all projects). A24's builder loaded a million
-  rows while a gate built an image. Between 21:12 and 21:16 local time the kernel killed the Java process of
-  a FusionAuth container several times, which restarted by itself, and the Redpanda of another project once, which has no
-  restart policy and was started again at 21:16, not by the loop. A server process of the PostgreSQL of another project was killed at
-  20:54 as well; it has a limit of its own of 3 GB, so whether the loop caused that is not known. All are up and healthy
-  at 21:23. A34 makes the loop careful. The question: a larger VM, 16 GB of the machine's 64, which restarts all
-  containers in it?
+- To know: on 2026-12-24 the Docker VM ran out of memory (8 GB for all projects), and the loop had part in it. Three loads
+  ran at once: an image build of another project (20:38 to 21:16, not the loop's), the image build of our gate
+  (21:03 to 21:16), and a million rows that A24's builder loaded at about 21:10. Between 21:12 and 21:16 local time the
+  kernel killed the Java process of a FusionAuth container several times, which restarted by itself, and the Redpanda of
+  another project once, which has no restart policy and was started again at 21:16, not by the loop. A server process
+  of the PostgreSQL of another project was killed at 20:54 as well; it has a limit of its own of 3 GB, so the cause is not known. All
+  were up and healthy at 21:23. A34 makes the loop careful. The question: a larger VM, 16 GB of the machine's 64, which
+  restarts all containers in it?
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
@@ -395,6 +396,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, A33. Every warning of the container actor is one line, and it warns whenever it gives up, also when
   files were left out of an end.
 - 2026-12-24, gate with E2E on `0534adfd`: green in 35 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
-  C01, F04, D01, C03 and A32. Building the sample's image took 821 s of it, against 76 s the time before.
+  C01, F04, D01, C03 and A32. Building the sample's image took 821 s of it, against 76 s the time before, as two other
+  loads ran in the Docker VM (see For the owner).
 - 2026-12-24, A24. A sweep that has nothing to strip takes about 1 ms on a store with a million old records, where it
   took up to 378 ms on PostgreSQL and 1.3 s on SQLite (migration 17).
