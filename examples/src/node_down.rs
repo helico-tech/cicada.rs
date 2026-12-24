@@ -2,7 +2,7 @@
 //!
 //! The node table marks a node dead after two minutes without a heartbeat, but nobody looks at it at night. The
 //! [`NodeDownMonitorActor`](cicada_actors::NodeDownMonitorActor) reads the table every ten seconds and publishes one
-//! [`NodeDown`] to a topic for each node row it sees silent for two minutes or more. [`start`] sets it up once per
+//! [`NodeDown`] to a topic for each node row it sees silent for two minutes or more, twice in a row. [`start`] sets it up once per
 //! store: it creates the topic [`alerts`] with the [`Pager`] subscribed, has the pager watch the monitor, creates the
 //! monitor unpinned and sends it `Rearm`. The host reads the table through an [`ActorSystem`] that it builds on the same
 //! store and never starts, so the reader writes no row of its own.

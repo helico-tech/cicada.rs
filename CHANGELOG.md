@@ -46,6 +46,11 @@ moves: a correction is a new version.
   target is gone, frees it as before.
 - `cicada-actors` — A flow run that gets a grant of a pool for a request it did not make gives it back. The request of a
   deleted run could be granted to a new run at the same address, and the pool then kept a holder that never released.
+- `cicada-actors` — The node-down monitor no longer reports every healthy node after a store outage of two minutes or
+  more. A node is reported once two good samples in a row found it silent, so about ten seconds later than before. The
+  first sample of a new monitor, and the first after a gap of two minutes, reports nothing.
+- `cicada-actors` — A topic drops a subscriber that is gone also when it was created with it in its `TopicState`. Such
+  a topic used to keep it and send to it at every publish, until the topic handled its first `Subscribe`.
 - `cicada-sandbox` — An agent run checks out of, and gives its changes back against, a mounted repository that another
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild

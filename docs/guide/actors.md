@@ -197,7 +197,8 @@ when the delivery runs, so a failed turn is tried again before the message fails
 a failed turn fails the message at once. Subscribing again keeps the subscriber's place and replaces its policy
 (`subscribe` removes it); unsubscribing removes it.
 
-A missing instance rejects its delivery and the topic drops that subscriber after the failure notification.
+A missing instance rejects its delivery and the topic drops that subscriber after the failure notification, also one
+that was in the `TopicState` the topic was created with.
 An unregistered type or unsupported message permanently refuses delivery but keeps the subscription: unsubscribe it
 explicitly. The topic watches itself; forged notifications and non-self-sent deliveries do nothing.
 One turn per subscriber per publication makes large fan-outs expensive.
@@ -414,9 +415,16 @@ start(&system).await?;
 | `NodeDownMonitorMsg::Poll` | Only the armed self-sent timer counts: read, publish new episodes and arm the next poll; an early timer rearms at the same time without reading |
 
 Each due poll bounds its read to five seconds; the next is due ten seconds after the check ends. Pauses, outages
-and queueing can delay it. A node row is dead when sample time minus `lastSeen` is **at least 120 seconds**. A row
-already dead at the first check alerts too. Enqueues of `TopicMsg::Publish`, watermarks in `alerted`,
-`lastCheckedAt` and the next timer commit together, so competing hosts or a replay do not duplicate a kept observation.
+and queueing can delay it. A node row is dead when sample time minus `lastSeen` is **at least 120 seconds**. The monitor
+alerts when a row was dead at two good samples in a row, so about ten seconds after it first finds it dead. A row
+already dead at the first check alerts at the second.
+
+The first good sample alerts for nothing, and so does one that comes 120 seconds or more after the last good sample.
+After a store outage every row is old, because no node could write its heartbeat; the nodes have until the next sample
+to write a new one.
+
+Enqueues of `TopicMsg::Publish`, watermarks in `alerted`, `lastCheckedAt` and the next timer commit together, so
+competing hosts or a replay do not duplicate a kept observation.
 
 For each still-dead node id, `alerted` keeps its `(startedAt, lastSeen)` watermark. The same pair alerts no more
 while kept; a newer heartbeat or a different `startedAt` alerts again once dead, even without an alive sample in
@@ -425,8 +433,9 @@ the monitor resets this history.
 
 Receivers declare `NodeDown(cicada_actors::NodeDown)` in a `#[serde(tag = "type")]` message family. The wire payload
 contains `node`, `startedAt`, `lastSeen`, `detectedAt` and optional `hostname`, `cicadaVersion`, `label`.
-`detectedAt` is the sample time, not the time of death. Topic chooses subscribers when it handles `Publish` and
-checks membership again at `Deliver`. Successful publication proves neither receiver handling nor that anyone was paged.
+`detectedAt` is the time of the sample that alerted, not the time of death. Topic chooses subscribers when it handles
+`Publish` and checks membership again at `Deliver`. Successful publication proves neither receiver handling nor that
+anyone was paged.
 
 Check both parts of the monitor's health:
 

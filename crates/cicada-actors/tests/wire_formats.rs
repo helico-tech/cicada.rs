@@ -1913,12 +1913,14 @@ async fn the_states_the_actors_write_pass_their_samples() {
     assert!(written["lastBeatAt"].is_string(), "{written}");
     assert_state_sample::<HeartbeatWatchState>(&written);
 
-    // A monitor that alerts a dead row, then reads nothing: the second check keeps `alerted` and adds `lastProblem`.
+    // A monitor that alerts a row dead at two checks, then reads nothing: the third check keeps `alerted` and adds
+    // `lastProblem`.
     let nodes = Topic::named("nodes");
     test.create(&nodes, &TopicState::default()).await;
     test.create(&NodeDownMonitor, &NodeDownMonitorState::new(nodes).unwrap()).await;
     test.send(&NodeDownMonitor, NodeDownMonitorMsg::Rearm).await;
     test.run_until_idle().await;
+    test.advance_time_by(10 * second).await;
     let written = test.state_json(&NodeDownMonitor).await.unwrap();
     assert_eq!(written["alerted"]["web-1"]["lastSeen"], "2025-12-31T23:50:00Z", "{written}");
     for key in ["armed", "nextPollAt", "lastCheckedAt"] {
@@ -1932,7 +1934,7 @@ async fn the_states_the_actors_write_pass_their_samples() {
     assert_state_sample::<NodeDownMonitorState>(&written);
 }
 
-/// A source that gives one sample with a dead row `web-1`, then fails.
+/// A source that gives a sample with a dead row `web-1` twice, then fails.
 #[derive(Default)]
 struct FixedSample(std::sync::Mutex<usize>);
 
@@ -1940,7 +1942,7 @@ impl NodeSnapshotSource for FixedSample {
     async fn snapshot(&self) -> Result<NodeSnapshot, NodeReadError> {
         let mut reads = self.0.lock().unwrap();
         *reads += 1;
-        if *reads > 1 {
+        if *reads > 2 {
             return Err(NodeReadError("down".into()));
         }
         let at = |text: &str| text.parse().unwrap();

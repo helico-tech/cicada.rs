@@ -173,8 +173,9 @@ pub struct SubscriberRetry {
 }
 
 /// The topic type. It delivers to each subscriber in a turn of its own, so a subscriber that is gone fails its own
-/// delivery and nobody else's; it drops that subscriber when it is told of the failure through the watch on itself. It
-/// does not watch its subscribers. A delivery whose send is refused at the call (no registered type, or a type that
+/// delivery and nobody else's; it drops that subscriber when it is told of the failure through the watch on itself, which
+/// each `Subscribe` and each `Publish` to somebody sets, so the subscribers of its first state are dropped too. It does
+/// not watch its subscribers. A delivery whose send is refused at the call (no registered type, or a type that
 /// does not take the message) is refused for good, sends nothing and keeps the subscriber; one whose read of the store
 /// fails is tried again. One subscriber gets the messages in the order they were published, but for a delivery that
 /// was tried again.
@@ -212,6 +213,11 @@ impl Actor for TopicActor {
             }
             TopicMsg::Publish { message } => {
                 let correlation_id = turn.message().correlation_id.clone();
+                // A topic created with its subscribers handled no `Subscribe`, so nothing else set this watch.
+                if !turn.state().subscribers.is_empty() {
+                    let itself = turn.self_address().clone();
+                    turn.watch(&itself)?;
+                }
                 for subscriber in turn.state().subscribers.clone() {
                     let mut options = SendOptions::new().retry(retry_policy());
                     options.correlation_id = correlation_id.clone();

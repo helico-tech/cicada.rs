@@ -1,5 +1,6 @@
 //! The node-down monitor (ADR 0054): a singleton that reads the node table every ten seconds and publishes one
-//! [`NodeDown`] through a [`Topic`] for each observed silence of a node row of two minutes or more.
+//! [`NodeDown`] through a [`Topic`] for each silence of a node row of two minutes or more, once two samples in a row
+//! saw it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -23,7 +24,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(10);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most node rows a sample may hold; a larger one counts as the problem `tooManyNodes`. It also bounds `alerted`.
 pub const MAX_NODES: usize = 1000;
-/// The silence after which a node row is dead: the threshold of the node view (`GET /nodes`).
+/// The silence after which a node row is dead: the threshold of the node view (`GET /nodes`). A monitor whose last
+/// successful sample is this old or older starts anew: it alerts for nothing and judges from its next sample.
 pub const DEAD_AFTER: Duration = Duration::from_secs(120);
 
 /// The node-down monitor, `cicada.node-down/_`: one for each store.
@@ -204,8 +206,8 @@ impl NodeDownMonitorState {
     }
 }
 
-/// A node row that was silent for two minutes or more when the monitor read it: a sampled observation, not proof that
-/// the machine failed. Consumers declare it in their family as `NodeDown(cicada_actors::NodeDown)`.
+/// A node row that was silent for two minutes or more at two samples of the monitor in a row: an observation, not proof
+/// that the machine failed. Consumers declare it in their family as `NodeDown(cicada_actors::NodeDown)`.
 ///
 /// On the wire, as the payload of the message `NodeDown`: `{"node":"n1","startedAt":…,"lastSeen":…,"detectedAt":…}`,
 /// with `hostname`, `cicadaVersion` and `label` when the row has them.
@@ -218,7 +220,7 @@ pub struct NodeDown {
     pub started_at: Timestamp,
     /// Store time of the row's latest heartbeat in the sample; it may be stale by the time the alert is handled.
     pub last_seen: Timestamp,
-    /// Store time of the sample that saw the row dead, not the time the node died.
+    /// Store time of the sample that reported the row, not the time the node died.
     pub detected_at: Timestamp,
     /// The OS host name of the row, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,7 +237,7 @@ pub struct NodeDown {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 enum Alert {
-    /// A node row was seen dead.
+    /// A node row was seen dead twice.
     NodeDown(NodeDown),
 }
 
@@ -280,12 +282,15 @@ impl NodeSnapshotSource for ActorSystem {
 /// a [`NodeDownMonitorState`], then send it `Rearm`; it never stops itself.
 ///
 /// Each due `Poll` reads the source, bounded to five seconds, and checks the whole sample. A row whose `lastSeen` is
-/// two minutes or more before the sample time is dead. For each dead row whose `startedAt` and `lastSeen` are not its
-/// watermark in `alerted`, it publishes one [`NodeDown`] to the topic (with the crate's shared retry policy) and keeps
-/// the pair, so a row seen dead from the start alerts too, and a newer heartbeat or a new row can alert again. Rows
-/// that are absent or not dead leave `alerted`, without any recovery message. The publishes, `alerted`, the sample
-/// time in `lastCheckedAt` and the next `Poll`, ten seconds after the end of the check, are one commit; competing hosts
-/// and a turn replayed after a lost commit share the one lease of the singleton, so an observed pair is published once.
+/// two minutes or more before the sample time is dead. For each dead row that was dead at the last successful sample
+/// too, and whose `startedAt` and `lastSeen` are not its watermark in `alerted`, it publishes one [`NodeDown`] to the
+/// topic (with the crate's shared retry policy) and keeps the pair, so a row seen dead from the start alerts at the
+/// second sample, and a newer heartbeat or a new row can alert again. The first sample, and one whose last successful
+/// sample is two minutes old or older, alerts for nothing: after a store outage every row is old until its node has
+/// written again. Rows that are absent or not dead leave `alerted`, without any recovery message. The publishes,
+/// `alerted`, the sample time in `lastCheckedAt` and the next `Poll`, ten seconds after the end of the check, are one
+/// commit; competing hosts and a turn replayed after a lost commit share the one lease of the singleton, so an observed
+/// pair is published once.
 ///
 /// A failed, slow, invalid or oversized read publishes nothing, keeps `alerted`, sets `lastProblem` and arms the next
 /// `Poll`: the turn succeeds, so a watch of the monitor is not told; read `lastProblem`. One bad row refuses the whole
@@ -354,9 +359,12 @@ impl<S: NodeSnapshotSource> NodeDownMonitorActor<S> {
     }
 }
 
-/// Publishes a `NodeDown` for each dead row whose watermark is new and keeps the dead rows' watermarks.
+/// Publishes a `NodeDown` for each dead row that was dead at the last sample too and whose watermark is new, and keeps
+/// the watermarks of the alerted rows that are still dead.
 fn publish<S: NodeSnapshotSource>(turn: &mut Turn<NodeDownMonitorActor<S>>, snapshot: NodeSnapshot) -> HandlerResult {
     let topic = turn.state().topic.clone();
+    // Without a recent sample to compare with, a silence can be the store's or the monitor's own: nothing is new.
+    let previous = turn.state().last_checked_at.filter(|last| time::between(*last, snapshot.as_of) < DEAD_AFTER);
     let mut alerted = BTreeMap::new();
     for node in snapshot.nodes {
         if time::between(node.last_seen, snapshot.as_of) < DEAD_AFTER {
@@ -364,6 +372,9 @@ fn publish<S: NodeSnapshotSource>(turn: &mut Turn<NodeDownMonitorActor<S>>, snap
         }
         let mark = NodeDownWatermark { started_at: node.started_at, last_seen: node.last_seen };
         if turn.state().alerted.get(&node.id) != Some(&mark) {
+            if previous.is_none_or(|last| time::between(node.last_seen, last) < DEAD_AFTER) {
+                continue;
+            }
             let alert = Alert::NodeDown(NodeDown {
                 node: node.id.clone(),
                 started_at: node.started_at,

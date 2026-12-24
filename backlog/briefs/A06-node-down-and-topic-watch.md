@@ -23,10 +23,10 @@ whichever the actor allows without a new message.
 
 ## Done when
 
-- [ ] A test on virtual time: three nodes heartbeat, the monitor's mailbox is paused for longer than `DEAD_AFTER`
+- [x] A test on virtual time: three nodes heartbeat, the monitor's mailbox is paused for longer than `DEAD_AFTER`
       while the nodes go on, the mailbox resumes, and no node is reported down.
-- [ ] A test: a node that stops for good is still reported down, one sample later than today at most.
-- [ ] A test: a topic created with two subscribers, one of them is deleted, and the next publish reaches only the
+- [x] A test: a node that stops for good is still reported down, one sample later than today at most.
+- [x] A test: a topic created with two subscribers, one of them is deleted, and the next publish reaches only the
       other and the list no longer holds the deleted one.
 
 ## Check

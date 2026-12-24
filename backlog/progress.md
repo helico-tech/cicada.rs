@@ -129,6 +129,10 @@ Problems seen outside the task at hand that did not become a task.
   `docs/how-to/releasing.md`).
 - 2026-12-24, T01. `npm pack` in `typescript/` leaves a `.tgz` that `.gitignore` does not cover, and the header
   comment of `scripts/release-check.sh` has a line over 120 columns.
+- 2026-12-24, A06. `docs/operations.md:449` promises too much: after an outage a node can still be reported when its
+  heartbeat misses the monitor's next sample, 10 s later; "that heartbeat again before the next sample" would be
+  exact. Only the doc comment of `Subscribe` in `topic.rs` says that a topic watches itself, and `Publish` now does it
+  too.
 
 ## Log
 
@@ -157,3 +161,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   places it runs; migration 15 marks what was retried.
 - 2026-12-24, T01. The npm package `@helico-tech/cicada` exists in `typescript/`, with the wire types generated from
   `docs/openapi.json`; the gate checks it.
+- 2026-12-24, A06. The node-down monitor reports a node only after a second clear look, so a store outage no longer
+  reports every node; a topic created with subscribers drops the deleted ones.

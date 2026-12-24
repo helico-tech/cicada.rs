@@ -460,9 +460,11 @@ Busy-store reads can time out repeatedly and suppress alerts indefinitely (`last
 row, a backwards sample time or more than 1000 rows rejects the entire sample: no alerts, unchanged history and
 `lastCheckedAt`, with polling continuing. A good sample clears `lastProblem`.
 
-A new monitor alerts for every retained dead row; a resumed monitor alerts for newly observed episodes while
-keeping its watermarks. Either can produce a burst after downtime. Each new heartbeat followed by two minutes
-of silence can alert again; there is no rate limit. Apply one in the receiver if needed.
+A row alerts once it was dead at two good samples in a row. The first good sample, and one that comes two minutes or
+more after the last, alerts for nothing, so a store outage does not report the nodes that heartbeat again after it.
+From the next sample on, a new monitor alerts for every retained dead row, and a resumed monitor for newly observed
+episodes while keeping its watermarks. Either can produce a burst after downtime. Each new heartbeat followed by two
+minutes of silence can alert again; there is no rate limit. Apply one in the receiver if needed.
 
 Sampling creates no death history. Clean-stop removal or pruning before a read leaves no trace; a heartbeat can
 race an alert, making its `lastSeen` stale on arrival. Shared node ids share one row, and HTTP workers have none.

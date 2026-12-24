@@ -96,6 +96,8 @@ async fn a_failed_read_shows_in_last_problem_and_not_in_the_pager() {
     table.set(Some(vec![web("2026-03-01T00:07:30Z")]));
     test.advance_time_by(10 * SECOND).await;
     assert_eq!(read_problem(test.system()).await.unwrap(), None);
+    assert!(lines(&test).await.is_empty(), "the first good read alerts for nothing");
+    test.advance_time_by(10 * SECOND).await;
     assert_eq!(lines(&test).await.len(), 1);
 }
 

@@ -7,6 +7,10 @@ Date: 2026-11-16
 Accepted for node-down-alert after Opus 5.5 review and resolution of its notes under the owner's autonomous design delegation. Adds a ready-made actor/event contract;
 extends the observability convention of ADR 0048 without changing leases, pinning or the node-table schema.
 
+Amended 2026-12-24 (task `A06`): a row alerts only when it was dead at the last successful sample too. The first sample,
+and one two minutes or more after the last successful one, alerts for nothing. After a store outage every heartbeat is
+old, and the monitor used to report every healthy node.
+
 ## Context
 
 Node rows already expose heartbeat age and are pruned after a day. Polling them from every host with an independent
@@ -20,8 +24,9 @@ duplicate the serialization and atomic sending already available to an actor. To
 - Poll every ten seconds through guarded durable self messages, with five-second reads and at most 1000 rows of
   persisted work. Read errors/timeouts/overflow retain history, report a bounded problem and rearm. Rearm repairs a
   lost timer without clearing history. A broken Topic follows ordinary failed-turn semantics and needs repair/Rearm.
-- At the existing two-minute dead threshold, commit one Topic Publish and an id/startedAt/lastSeen watermark together.
-  A newer heartbeat/new row can start another observed episode; absent/non-dead rows clear their watermark.
+- At the existing two-minute dead threshold, seen at two successful samples in a row, commit one Topic Publish and an
+  id/startedAt/lastSeen watermark together. A newer heartbeat/new row can start another observed episode; absent/non-dead rows clear
+  their watermark.
 - Publish NodeDown with node identity, row timestamps, sample time and optional details. Topic owns subscriber
   delivery; no core watch notification or recovery message. These are observations, not physical-death assertions.
 - Keep current clean-stop removal, daily pruning and duplicate-id semantics. Missed/pruned rows have no history;

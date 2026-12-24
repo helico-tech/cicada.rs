@@ -187,6 +187,22 @@ async fn a_subscriber_that_went_away_is_dropped_after_its_first_rejected_deliver
     assert_eq!(log(&test, "b").await, ["first", "second"]);
 }
 
+/// Scenario: A subscriber of the first state went away. The topic never handled a `Subscribe`, and still drops it.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_subscriber_that_the_topic_was_created_with_is_dropped() {
+    let test = TestActors::builder().with(|node| node.host(TopicActor).host(WorkerActor)).build().await.unwrap();
+    let subscribed = ["a", "b"].map(worker);
+    for worker in &subscribed {
+        test.create(worker, &WorkerState::default()).await;
+    }
+    let state = TopicState { subscribers: subscribed.iter().map(addr).collect(), ..TopicState::default() };
+    test.create(&topic(), &state).await;
+    test.system().delete_actor(&addr(&worker("a"))).await.unwrap();
+    publish(&test, "shipped").await;
+    assert_eq!(log(&test, "b").await, ["shipped"]);
+    assert_eq!(subscribers(&test).await, ["worker/b"]);
+}
+
 /// Scenario: The failures of a subscriber are not the topic's business.
 #[tokio::test(start_paused = true)]
 async fn a_failure_of_a_subscriber_tells_the_topic_nothing() {
