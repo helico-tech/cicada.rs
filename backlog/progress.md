@@ -328,3 +328,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   runner's own failure, and the hint for a moved catalog key names only keys that are valid.
 - 2026-12-24, A23. For who works on Cicada: the conformance suite on the real clock holds on a busy machine, as a case
   that ran later than it may runs again with a longer tick; a case that races never does.
+- 2026-12-24, gate with E2E on `08d62468`: green in 16 minutes, beside two builders and a reviewer: all full checks, and
+  E2E 110 passed, 0 failed. It covers T12, A08, T05, T11, A25, A29 and A31. With A23 landed, a gate no longer waits for
+  a quiet machine, and builders start while one runs.
