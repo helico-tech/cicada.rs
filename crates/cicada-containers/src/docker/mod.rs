@@ -34,8 +34,8 @@ use crate::logs::{Counter, Pager, check_max_lines};
 use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkRemoval, NetworkSpec, Resource,
-    RuntimeInfo, Skipped, Swept, VolumeSpec,
+    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkRemoval, NetworkSpec, PREFIX_LABEL,
+    Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -265,8 +265,8 @@ impl DockerRuntime {
         spec.check_runtime()?;
         let name = spec.name.as_str();
         let docker = self.docker().await?;
-        if self.find(docker, name).await?.is_some() {
-            return Ok(());
+        if let Some(found) = self.find(docker, name).await? {
+            return spec.check_owner(found.label(PREFIX_LABEL));
         }
         if let Some(bad) = map::bad_env_name(spec) {
             return Err(ContainerError::new(
@@ -285,7 +285,11 @@ impl DockerRuntime {
         let options = CreateContainerOptionsBuilder::new().name(name).build();
         match docker.create_container(Some(options), body).await {
             Ok(_) => Ok(()),
-            Err(e) if status_code(&e) == Some(409) => Ok(()), // created by someone else since the inspect
+            // Created by someone else since the inspect.
+            Err(e) if status_code(&e) == Some(409) => match self.find(docker, name).await? {
+                Some(found) => spec.check_owner(found.label(PREFIX_LABEL)),
+                None => Ok(()),
+            },
             Err(e) => Err(fail("create", name, &e)),
         }
     }
@@ -411,6 +415,13 @@ struct Found {
     info: ContainerInspectResponse,
 }
 
+impl Found {
+    /// The value of its label `key`.
+    fn label(&self, key: &str) -> Option<&String> {
+        self.info.config.as_ref()?.labels.as_ref()?.get(key)
+    }
+}
+
 /// The error of a failed pull of `image`: `ImageNotFound` when the registry has no such image, else the kind of
 /// [`kind_of`]; the message ends with `source`, where its credentials came from.
 fn pull_failed(image: &str, error: &DockerError, source: &str) -> ContainerError {
@@ -487,6 +498,12 @@ impl ContainerRuntime for DockerRuntime {
             Some(found) => Self::status(name, &found),
             None => Ok(ContainerStatus::Missing),
         }
+    }
+
+    async fn has_label(&self, name: &str, label: &Label) -> Result<Option<bool>, ContainerError> {
+        let docker = self.docker().await?;
+        let found = self.find(docker, name).await?;
+        Ok(found.map(|found| found.label(&label.key) == Some(&label.value)))
     }
 
     async fn logs(&self, name: &str, tail_lines: u32) -> Result<String, ContainerError> {

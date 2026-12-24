@@ -379,7 +379,8 @@ pub struct ContainerState<R> {
     /// The store time after which the container's stored outputs are deleted from the actor's
     /// [`OutputStore`](crate::OutputStore): set by the removal when the actor has a store and an
     /// [`output_retention`](crate::ContainerSettings::output_retention), capped at the largest instant, never moved,
-    /// and cleared once they are deleted. Only in the phase `Removed`.
+    /// and cleared once they are deleted. Only in the phase `Removed`, and never when the end or its report
+    /// says that another job's container has the name.
     pub outputs_until: Option<Timestamp>,
 }
 

@@ -24,12 +24,12 @@ the name is taken.
 
 ## Done when
 
-- [ ] A test of the copy: a tree of more empty folders than the read limit allows ends with the limit's error, after
+- [x] A test of the copy: a tree of more empty folders than the read limit allows ends with the limit's error, after
       reading no more than the limit.
-- [ ] A test with `FakeRuntime`: a container with the same name and another prefix label exists; the job's start
+- [x] A test with `FakeRuntime`: a container with the same name and another prefix label exists; the job's start
       fails with the reason, and the other container is still there and running.
-- [ ] A test: a container left by the same actor before a crash is still adopted.
-- [ ] `docs/guide/containers.md` says in one sentence that a prefix must not be the start of another prefix's names,
+- [x] A test: a container left by the same actor before a crash is still adopted.
+- [x] `docs/guide/containers.md` says in one sentence that a prefix must not be the start of another prefix's names,
       and what happens if it is.
 
 ## Check

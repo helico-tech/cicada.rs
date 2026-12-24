@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
-    NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PullPolicy, Resource, RuntimeInfo, Tmpfs,
-    Ulimit, VolumeSpec,
+    NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PREFIX_LABEL, PullPolicy, Resource,
+    RuntimeInfo, Tmpfs, Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
 use cicada_e2e::docker::{docker, docker_blocking};
@@ -40,6 +40,7 @@ pub fn class() -> Class {
             vec![
                 step!(info_gives_linux_and_the_arch_the_cli_prints),
                 step!(a_repeated_create_keeps_the_first_spec),
+                step!(a_container_of_another_prefix_conflicts_and_is_not_owned),
                 step!(an_exited_container_is_not_run_again),
                 step!(stop_ends_with_143_under_init_and_137_without),
                 step!(stop_leaves_a_created_container_created),
@@ -197,6 +198,27 @@ async fn a_repeated_create_keeps_the_first_spec() {
     );
     assert_eq!(status(&first.name).await, ContainerStatus::Created);
     runtime().remove(&first.name).await.unwrap();
+}
+
+async fn a_container_of_another_prefix_conflicts_and_is_not_owned() {
+    let (ours, theirs) = (Label::new(PREFIX_LABEL, "ci-"), Label::new(PREFIX_LABEL, "ci-build-"));
+    let labelled = |label: &Label| {
+        let mut spec = spec("owner", "echo never");
+        spec.labels.insert(label.key.clone(), label.value.clone());
+        spec
+    };
+    let name = labelled(&ours).name;
+    assert_eq!(runtime().has_label(&name, &ours).await.unwrap(), None, "a missing one");
+    runtime().create(&labelled(&theirs)).await.unwrap();
+    runtime().create(&labelled(&theirs)).await.unwrap();
+    assert_eq!(kind(runtime().create(&labelled(&ours)).await), ErrorKind::Conflict);
+    assert_eq!(runtime().has_label(&name, &theirs).await.unwrap(), Some(true));
+    assert_eq!(runtime().has_label(&name, &ours).await.unwrap(), Some(false));
+    runtime().remove(&name).await.unwrap();
+
+    runtime().create(&spec("owner", "echo never")).await.unwrap();
+    assert_eq!(kind(runtime().create(&labelled(&ours)).await), ErrorKind::Conflict, "without the label");
+    runtime().remove(&name).await.unwrap();
 }
 
 async fn an_exited_container_is_not_run_again() {
@@ -465,7 +487,7 @@ async fn copy_out_collects_regular_files_and_skips_links() {
 async fn copy_out_keeps_within_its_limits() {
     let script = "mkdir -p /sizes /five /two && head -c 10 /dev/zero > /sizes/a && head -c 5000 /dev/zero > /sizes/b \
         && head -c 20 /dev/zero > /sizes/c && for i in 1 2 3 4 5; do echo $i > /five/$i; done \
-        && echo 1 > /two/1 && echo 2 > /two/2";
+        && echo 1 > /two/1 && echo 2 > /two/2 && for i in $(seq 21); do mkdir -p /tree/$i; done";
     let spec = spec("copy-limits", script);
     let name = ran(&spec).await;
     // A read limit above every file, so only the byte limit decides: the big file is skipped, the small ones kept.
@@ -488,6 +510,9 @@ async fn copy_out_keeps_within_its_limits() {
     assert_eq!(sorted(&out).1, [("/five", "more than 2 files; the rest was not read")]);
     let out = runtime().copy_out(name, "/two", CopyLimits::new(2, 100)).await.unwrap();
     assert_eq!((out.files.len(), out.skipped.len()), (2, 0), "exactly at the limit: {out:?}");
+    let out = runtime().copy_out(name, "/tree", CopyLimits::new(10, 100).with_max_read(20 * 512)).await.unwrap();
+    assert!(out.files.is_empty(), "{out:?}");
+    assert_eq!(sorted(&out).1, [("/tree", "the rest was not read: over the read limit of 10240 bytes")]);
     for zero in [CopyLimits::new(0, 100), CopyLimits::new(2, 0)] {
         assert_eq!(kind(runtime().copy_out(name, "/two", zero).await), ErrorKind::InvalidSpec, "{zero:?}");
     }

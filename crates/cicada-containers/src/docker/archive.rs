@@ -63,7 +63,7 @@ pub(super) fn settle(name: &str, read: Result<CopyOut, ArchiveError>) -> Result<
     }
 }
 
-/// Feeds the entries of the tar `reader` to `collector` until the archive ends or the file limit stops it.
+/// Feeds the entries of the tar `reader` to `collector` until the archive ends or a limit stops it.
 fn collect(reader: impl Read, mut collector: Collector) -> io::Result<CopyOut> {
     let mut archive = Archive::new(reader);
     for entry in archive.entries()? {
@@ -218,6 +218,26 @@ mod tests {
         assert_eq!(out.files, [CopyFile::new("/out/first", "first")]);
         assert_eq!(out.skipped, [SkippedFile::new("/out", "the rest was not read: over the read limit of 4000 bytes")]);
         assert!(made.load(Ordering::Relaxed) <= 2, "not read: {} chunks", made.load(Ordering::Relaxed));
+    }
+
+    /// A tree of a million empty folders, each made only when the reader asks, ends at the read limit.
+    #[tokio::test]
+    async fn a_tree_of_empty_folders_ends_at_the_read_limit() {
+        let made = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&made);
+        let root = Bytes::copy_from_slice(raw(EntryType::Directory, 0, 0o755, "out/").as_bytes());
+        let folders = stream::iter(0..1_000_000).map(move |i| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let folder = raw(EntryType::Directory, 0, 0o755, &format!("out/{i}/"));
+            Ok(Bytes::copy_from_slice(folder.as_bytes()))
+        });
+        let stream = stream::iter(vec![Ok(root)]).chain(folders);
+        let limits = CopyLimits::new(10, 1000).with_max_read(100 * 512);
+        let out = read_archive(stream, collector("/out", limits)).await.unwrap();
+        assert!(out.files.is_empty());
+        let reason = "the rest was not read: over the read limit of 51200 bytes";
+        assert_eq!(out.skipped, [SkippedFile::new("/out", reason)]);
+        assert_eq!(made.load(Ordering::Relaxed), 101, "100 folders, and the header that is past the limit");
     }
 
     #[tokio::test]

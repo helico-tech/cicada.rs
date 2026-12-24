@@ -18,7 +18,7 @@ use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secre
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
     CopyOut, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogPage, LogStream, MountKind, NetworkInfo,
-    NetworkRemoval, NetworkSpec, Networking, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    NetworkRemoval, NetworkSpec, Networking, PREFIX_LABEL, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The exit code of a container the fake stops, as Docker reports one ended by SIGTERM.
@@ -515,14 +515,18 @@ impl ContainerRuntime for FakeRuntime {
             return Err(error);
         }
         let mut state = self.enter(call)?;
-        state.containers.entry(spec.name.clone()).or_insert_with(|| FakeContainer {
+        if let Some(found) = state.containers.get(&spec.name) {
+            return spec.check_owner(found.spec.labels.get(PREFIX_LABEL));
+        }
+        let container = FakeContainer {
             spec: spec.clone(),
             status: ContainerStatus::Created,
             logs: Vec::new(),
             files: BTreeMap::new(),
             dirs: BTreeMap::new(),
             secret_files: Vec::new(),
-        });
+        };
+        state.containers.insert(spec.name.clone(), container);
         Ok(())
     }
 
@@ -645,17 +649,29 @@ impl ContainerRuntime for FakeRuntime {
         let root = collector.root().to_owned();
         let root: Vec<&str> = root.split('/').skip(1).collect();
         let on_tmpfs = |parts: &[&str]| deepest_mount(parts, &mounts).is_some_and(|m| m.mounted == Mounted::Tmpfs);
-        let mut entries: Vec<(Vec<&str>, &CopyFile)> = container
-            .files
-            .values()
-            .map(|file| (file.path.split('/').skip(1).collect::<Vec<_>>(), file))
-            .filter(|(parts, _)| parts.starts_with(&root) && !(ended && on_tmpfs(parts)))
-            .collect();
-        // Docker's archive walks a folder part by part: `/out/a/c` before `/out/a-b`.
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let shown = |parts: &[&str]| parts.starts_with(&root) && !(ended && on_tmpfs(parts));
+        // Files, and `None` for the folders: those `make_dirs` made and the parents of the files. Docker's archive walks
+        // a folder part by part, itself first: `/out/a`, `/out/a/c`, `/out/a-b`.
+        let mut entries: BTreeMap<Vec<&str>, Option<&CopyFile>> = BTreeMap::new();
+        for file in container.files.values() {
+            let parts: Vec<&str> = file.path.split('/').skip(1).collect();
+            if shown(&parts) {
+                entries.extend((root.len()..parts.len()).map(|len| (parts[..len].to_vec(), None)));
+                entries.insert(parts, Some(file));
+            }
+        }
+        let made = container.dirs.keys().map(|path| path.split('/').skip(1).collect::<Vec<_>>());
+        entries.extend(made.filter(|parts| shown(parts)).map(|parts| (parts, None)));
         for (parts, file) in entries {
             // Named as in Docker's archive: relative to the folder that holds `path`.
             let entry = parts[root.len() - 1..].join("/");
+            let Some(file) = file else {
+                let Ok(go_on) = collector.offer(&entry, EntryKind::Folder, 0, 0, |_| Ok::<_, Infallible>(()));
+                if !go_on {
+                    break;
+                }
+                continue;
+            };
             let size = file.contents.len() as u64;
             let Ok(go_on) = collector.offer(&entry, EntryKind::File, size, file.mode, |buf| {
                 buf.copy_from_slice(&file.contents);
@@ -1594,6 +1610,21 @@ mod tests {
         let out = now(fake.copy_out("job-1", "/out", ROOMY)).unwrap();
         let paths: Vec<&str> = out.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["/out/a/b/d", "/out/a/c", "/out/a-b", "/out/b"]);
+    }
+
+    /// The parents of files and the folders `make_dirs` made count 512 bytes each, as in Docker's archive.
+    #[test]
+    fn copy_out_counts_the_folders_below_the_path() {
+        let fake = FakeRuntime::new();
+        now(fake.create(&ContainerSpec::new("job-1", "alpine:3"))).unwrap();
+        now(fake.make_dirs("job-1", &[CopyDir::new("/out/z/made"), CopyDir::new("/other")])).unwrap();
+        fake.put_file("job-1", CopyFile::new("/out/a/b/c", "x"));
+        let read = |bytes| now(fake.copy_out("job-1", "/out", CopyLimits::new(10, 100).with_max_read(bytes))).unwrap();
+        let out = read(4 * 512 + 1);
+        assert_eq!((out.files.len(), skipped(&out)), (1, vec![]), "a, a/b, z and z/made");
+        let out = read(4 * 512);
+        assert_eq!(out.files.len(), 1, "read before the folders of z");
+        assert_eq!(skipped(&out), [("/out", "the rest was not read: over the read limit of 2048 bytes")]);
     }
 
     #[test]

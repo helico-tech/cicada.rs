@@ -659,6 +659,76 @@ async fn a_container_removed_during_the_collection_delivers_what_is_stored() {
     assert_eq!(stored_log(&store, NAME).await, ["kept"]);
 }
 
+/// The name changes hands while a collection backs off: the end keeps its outcome and its own log's tail, its report
+/// names the taken name, nothing of the other job's container is read or stored, and the retention leaves the name.
+#[tokio::test(start_paused = true)]
+async fn a_name_taken_during_the_collection_stores_nothing_of_the_other_job() {
+    let fake = FakeRuntime::new();
+    let racing = Arc::new(Racing { unavailable: AtomicUsize::new(1), ..Racing::default() });
+    let store = racing.store.clone();
+    let test = harness_on(Arc::new(fake.clone()), Some(racing), retained(DAY), Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, "ours");
+    write(&fake, "/work/out/a", "ours");
+    exit(&test, &fake).await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Collecting, "the store failed once");
+    let (reads, copies) = (log_reads(&fake), copy_outs(&fake));
+
+    fake.remove(NAME).await.unwrap();
+    fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+    fake.start(NAME).await.unwrap();
+    fake.set_logs(NAME, "ours\ntheirs\n");
+    write(&fake, "/work/out/b", "theirs");
+    test.advance_time_by(4 * SECOND).await;
+
+    let (ended, outputs) = the_end(&test).await;
+    assert_eq!((ended.end.outcome, ended.end.code, ended.end.logs.as_str()), (Outcome::Exited, Some(0), "ours\n"));
+    let error = "(no outputs: the container name app-j1 is taken: the container that has it does not carry the label \
+                 cicada.container.prefix=app-)";
+    assert_eq!(outputs, report(0, 0, &[], Some(error)));
+    assert_eq!((log_reads(&fake), copy_outs(&fake)), (reads, copies), "nothing of the other's is read");
+    assert_eq!(stored_log(&store, NAME).await, ["ours"], "what was stored before stays");
+    assert!(stored_files(&store, NAME).await.is_empty());
+
+    store.put_file(NAME, &CopyFile::new("/work/out/b", "theirs")).await.unwrap();
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(30 * DAY).await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Running, "not removed here");
+    assert_eq!(stored_files(&store, NAME).await, ["/work/out/b"]);
+}
+
+/// A collection goes on at an actor without a store after the name changed hands: the end goes out, and the other
+/// job's progress is not read.
+#[tokio::test(start_paused = true)]
+async fn a_collection_without_a_store_reads_no_progress_of_another_job() {
+    let fake = FakeRuntime::new();
+    let racing = Arc::new(Racing { unavailable: AtomicUsize::new(1), ..Racing::default() });
+    let test = harness_on(Arc::new(fake.clone()), Some(racing), settings(), Job::out()).await;
+    let job = Container::<Job>::named("j1");
+    test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+    test.send(&job, ContainerMsg::start_with_progress(&Watcher, "Ended", "Progress").unwrap()).await;
+    test.run_until_idle().await;
+    write(&fake, "/work/out/a", "ours");
+    exit(&test, &fake).await;
+    let mut state: State = test.state(&job).await;
+    assert_eq!(state.phase, Phase::Collecting);
+    (state.armed, state.due) = (None, None); // the poll stays behind
+
+    let fake = FakeRuntime::new();
+    fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+    fake.start(NAME).await.unwrap();
+    write(&fake, "/tmp/cicada-progress", "theirs 50%");
+    let test = harness_on(Arc::new(fake.clone()), None, settings(), Job::out()).await;
+    test.create(&job, &state).await;
+    test.send(&job, ContainerMsg::Check).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, Got>(&Watcher).await.order, ["end j1"]);
+    let (_, outputs) = the_end(&test).await;
+    assert_eq!(outputs, report(0, 0, &[], Some("(no outputs: the actor has no output store)")));
+    assert_eq!(copy_outs(&fake), 0);
+}
+
 /// The last progress goes in the turn that finishes the collection, before the end.
 #[tokio::test(start_paused = true)]
 async fn with_a_store_the_last_progress_is_read_when_the_collection_finishes() {
@@ -971,6 +1041,83 @@ async fn without_a_retention_or_a_store_nothing_is_deleted() {
     test.run_until_idle().await;
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.outputs_until, state.armed), (Phase::Removed, None, None));
+}
+
+/// A container of that name is another job's: the start or the first `Remove` ends `notStarted`, and what that job
+/// stored under the name outlives the retention, also when its container is gone before this one's removal.
+#[tokio::test(start_paused = true)]
+async fn a_taken_name_leaves_the_other_jobs_outputs_in_the_store() {
+    for (start_first, other_goes) in [(true, false), (true, true), (false, false)] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+        store.put_file(NAME, &CopyFile::new("/work/out/a", "theirs")).await.unwrap();
+        let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), retained(DAY), Job::out()).await;
+        let job = if start_first {
+            started(&test, "j1").await
+        } else {
+            let job = Container::<Job>::named("j1");
+            test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+            job
+        };
+        if other_goes {
+            fake.remove(NAME).await.unwrap();
+        }
+        test.send(&job, ContainerMsg::Remove).await;
+        test.advance_time_by(30 * DAY).await;
+        let state: State = test.state(&job).await;
+        assert_eq!((state.phase, state.outputs_until), (Phase::Removed, None));
+        assert_eq!(state.end.unwrap().kind, Some(FailureKind::NotStarted));
+        assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"]);
+        assert_eq!(fake.inspect(NAME).await.unwrap() == ContainerStatus::Missing, other_goes, "not removed here");
+    }
+}
+
+/// A started container is removed from outside and another job takes its name between two polls: it ends `missing`,
+/// the other's container is not started, read or removed, and what is stored under the name stays.
+#[tokio::test(start_paused = true)]
+async fn a_name_taken_while_it_ran_ends_missing_and_leaves_the_other_job_alone() {
+    let exited = ContainerStatus::Exited { code: 0 };
+    for status in [ContainerStatus::Created, ContainerStatus::Running, exited.clone()] {
+        for goal in [None, Some(ContainerMsg::Stop)] {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let store_of_job: Arc<dyn OutputStore> = Arc::new(store.clone());
+            let test = harness_on(Arc::new(fake.clone()), Some(store_of_job), retained(DAY), Job::out()).await;
+            let job = started(&test, "j1").await;
+            fake.remove(NAME).await.unwrap();
+            fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+            if status != ContainerStatus::Created {
+                fake.start(NAME).await.unwrap();
+            }
+            if status == exited {
+                fake.exit_with(NAME, exited.clone());
+            }
+            store.put_file(NAME, &CopyFile::new("/work/out/a", "theirs")).await.unwrap();
+            let stopped = goal.is_some();
+            if let Some(goal) = goal {
+                test.send(&job, goal).await;
+            }
+            test.advance_time_by(2 * SECOND).await;
+            assert_eq!(fake.inspect(NAME).await.unwrap(), status, "left as it is");
+            if status == ContainerStatus::Running && !stopped {
+                // A running one is watched, and found out at its end.
+                assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+                fake.exit_with(NAME, exited.clone());
+                test.advance_time_by(2 * SECOND).await;
+            }
+            let end = test.state::<_, State>(&job).await.end.unwrap();
+            assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::Missing)), "{status:?}");
+            let reason = "the container went missing: the container name app-j1 is taken: the container that has it does \
+                          not carry the label cicada.container.prefix=app-";
+            assert_eq!((end.reason.as_str(), end.logs.as_str()), (reason, ""));
+            assert_eq!((log_reads(&fake), copy_outs(&fake)), (0, 0));
+
+            test.send(&job, ContainerMsg::Remove).await;
+            test.advance_time_by(30 * DAY).await;
+            assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+            assert_ne!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing, "still there");
+            assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"]);
+        }
+    }
 }
 
 /// A retention of zero deletes in the poll right after the removal; one past the largest instant is capped there.

@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::paths::path_parts;
 use crate::{ContainerError, CopyFile, ErrorKind};
 
+/// What a folder costs of the read limit: its header in Docker's archive.
+const FOLDER_BYTES: u64 = 512;
+
 /// The limits of one [`copy_out`](crate::ContainerRuntime::copy_out): how many entries its result holds, kept and
 /// skipped files together, how many bytes of contents it keeps, and how many it reads. None may be zero.
 #[non_exhaustive]
@@ -18,8 +21,8 @@ pub struct CopyLimits {
     /// The most bytes of contents of all kept files together.
     pub max_bytes: u64,
     /// The most bytes of contents of regular files the copy reads, kept and skipped alike: a skipped file's data
-    /// passes through Docker's archive all the same. A file that would take the count past it stops the copy, as
-    /// the file limit does.
+    /// passes through Docker's archive all the same. Each folder below the path counts 512 bytes, its header there. A
+    /// file or folder that would take the count past it stops the copy, as the file limit does.
     pub max_read: u64,
 }
 
@@ -144,7 +147,8 @@ impl Collector {
 
     /// The entry `name` of `kind`: kept, skipped or passed over. A regular file of `size` bytes is kept when it fits
     /// the bytes left: `read` then fills a buffer of exactly that size. Every regular file, kept or skipped, counts
-    /// against the read limit. Returns `false` once the file limit or the read limit stops the copy: the caller reads
+    /// against the read limit, and so does the header of every folder but `path` itself, so that a flat folder is read
+    /// whatever the limit. Returns `false` once the file limit or the read limit stops the copy: the caller reads
     /// no more entries. An error of `read` is returned as it is.
     pub(crate) fn offer<E>(
         &mut self,
@@ -158,7 +162,8 @@ impl Collector {
             return Ok(false);
         }
         if kind == EntryKind::Folder {
-            return Ok(true);
+            let below = self.absolute(name).is_none_or(|path| path != self.root);
+            return Ok(!below || self.count_read(FOLDER_BYTES));
         }
         if self.out.files.len() + self.out.skipped.len() >= self.max_files as usize {
             let reason = format!("more than {} files; the rest was not read", self.max_files);
@@ -166,14 +171,8 @@ impl Collector {
             self.stopped = true;
             return Ok(false);
         }
-        if kind == EntryKind::File {
-            if size > self.read_left {
-                let reason = format!("the rest was not read: over the read limit of {} bytes", self.max_read);
-                self.out.skipped.push(SkippedFile::new(self.root.clone(), reason));
-                self.stopped = true;
-                return Ok(false);
-            }
-            self.read_left -= size;
+        if kind == EntryKind::File && !self.count_read(size) {
+            return Ok(false);
         }
         let Some(path) = self.absolute(name) else {
             self.out.skipped.push(SkippedFile::new(name, "outside the folder"));
@@ -199,6 +198,18 @@ impl Collector {
         };
         self.out.skipped.push(SkippedFile::new(path, reason));
         Ok(true)
+    }
+
+    /// Takes `bytes` off the read limit; past it, stops the copy with one entry for the rest and returns `false`.
+    fn count_read(&mut self, bytes: u64) -> bool {
+        if bytes > self.read_left {
+            let reason = format!("the rest was not read: over the read limit of {} bytes", self.max_read);
+            self.out.skipped.push(SkippedFile::new(self.root.clone(), reason));
+            self.stopped = true;
+            return false;
+        }
+        self.read_left -= bytes;
+        true
     }
 
     /// What was kept and skipped.
@@ -278,10 +289,10 @@ mod tests {
 
     #[test]
     fn the_file_limit_stops_at_the_next_countable_entry_with_one_last_entry() {
-        let mut c = collector("/out", 2, 100);
+        let mut c = collector("/out", 2, 1000);
         assert!(file(&mut c, "out/a", 1, b'a'));
         assert!(other(&mut c, "out/l", EntryKind::Symlink("a".into())));
-        assert!(other(&mut c, "out/sub/", EntryKind::Folder), "a folder is not counted");
+        assert!(other(&mut c, "out/sub/", EntryKind::Folder), "a folder is no entry of the result");
         assert!(!file(&mut c, "out/sub/b", 1, b'b'));
         assert!(!file(&mut c, "out/sub/c", 1, b'c'), "stopped");
         let out = c.finish();
@@ -291,7 +302,7 @@ mod tests {
 
     #[test]
     fn exactly_at_the_file_limit_there_is_no_last_entry() {
-        let mut c = collector("/out/", 2, 100);
+        let mut c = collector("/out/", 2, 1000);
         assert!(file(&mut c, "out/a", 1, b'a'));
         assert!(file(&mut c, "out/b", 1, b'b'));
         assert!(other(&mut c, "out/sub/", EntryKind::Folder), "a folder after the limit does not stop it");
@@ -323,6 +334,30 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn each_folder_below_the_path_counts_its_header_against_the_read_limit() {
+        let limits = CopyLimits::new(10, 20).with_max_read(3 * 512 + 10);
+        let mut c = Collector::new("c", "/data/out", limits).unwrap();
+        assert!(other(&mut c, "out/", EntryKind::Folder), "the folder asked for is not counted");
+        assert!(file(&mut c, "out/a", 10, b'a'));
+        for folder in ["out/1/", "out/1/2/", "out/3/"] {
+            assert!(other(&mut c, folder, EntryKind::Folder), "{folder}");
+        }
+        assert!(file(&mut c, "out/empty", 0, b'e'), "exactly at the read limit");
+        assert!(!other(&mut c, "out/4/", EntryKind::Folder), "past it");
+        assert!(!file(&mut c, "out/z", 0, b'z'), "stopped");
+        let reason = "the rest was not read: over the read limit of 1546 bytes";
+        assert_eq!(paths(&c.finish()), (vec!["/data/out/a", "/data/out/empty"], vec![("/data/out", reason)]));
+    }
+
+    #[test]
+    fn a_flat_folder_is_read_whatever_the_read_limit() {
+        let mut c = Collector::new("c", "/out", CopyLimits::new(10, 1)).unwrap();
+        assert!(other(&mut c, "out/", EntryKind::Folder));
+        assert!(file(&mut c, "out/a", 1, b'a'));
+        assert_eq!(paths(&c.finish()), (vec!["/out/a"], vec![]));
     }
 
     #[test]

@@ -45,9 +45,16 @@ moves: a correction is a new version.
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
 - `cicada-sandbox` — `cicada-sandbox door` says on stderr where it listens, so `--listen 127.0.0.1:0` can take a free
   port and you can read which one it got.
+- `cicada-containers` — `ContainerRuntime::has_label(name, &label)` says whether a container carries a label, or `None`
+  when it is missing. The default asks `list` and `inspect`.
 
 ### Changed
 
+- **BREAKING** `cicada-containers` — The container actor checks its prefix label before it adopts, starts, reads, stops
+  or removes a container, and leaves one without it alone. A `ContainerRuntime` of your own must keep a spec's labels,
+  and find containers by them in `list` or implement `has_label`. Containers made before 0.22.1 carry no label: remove
+  them by hand
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-actors` — A flow can handle the error of its own step. Once a step's attempts are used up, or at
   once for a permanent error, `step.run` returns the error, and a flow that handles it goes on. `?` fails the run as
   before. An `Err` now always means that the step failed; a step that has just run no longer returns one. Check code
@@ -120,6 +127,19 @@ moves: a correction is a new version.
   first sample of a new monitor, and the first after a gap of two minutes, reports nothing.
 - `cicada-actors` — A topic drops a subscriber that is gone also when it was created with it in its `TopicState`. Such
   a topic used to keep it and send to it at every publish, until the topic handled its first `Subscribe`.
+- `cicada-containers` — Two container jobs whose prefixes nest no longer take over each other's containers: `ci-` with
+  the key `build-7` and `ci-build-` with the key `7` name the same one. With another job's container there, the start
+  ends `failed` as `notStarted`, and the reason says that the name is taken. `ContainerRuntime::create` fails with
+  `Conflict` for such a container.
+- `cicada-containers` — A container removed by hand, whose name another job took, no longer gives its job the other
+  job's progress, log or files. The job ends `missing`, or keeps its end with the taken name in `outputs.error` when
+  only its outputs were still to be stored. A job without progress whose name went to a running container finds out when
+  that container ends, or at a `Stop`, a `Remove` or its deadline. When the end says that the name is taken, the
+  output retention deletes nothing.
+- `cicada-containers` — `copy_out` counts 512 bytes of `max_read` for each folder below the path, so a container with a
+  million empty folders no longer has them all read at the end and at every progress poll. With a `max_read` of a few
+  KiB and many folders, raise it. `FakeRuntime` counts them too. An agent run that asks for changes keeps its patch and
+  `end.json` with up to 10,000 folders in `/out`.
 - `cicada-sandbox` — An agent run checks out of, and gives its changes back against, a mounted repository that another
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild

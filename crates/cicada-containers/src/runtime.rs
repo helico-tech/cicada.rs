@@ -25,7 +25,9 @@ pub const OUT_OF_MEMORY: &str = "out of memory";
 pub trait ContainerRuntime: Send + Sync + 'static {
     /// Creates the container `spec.name`, pulling its image when the backend has to, as its
     /// [`pull`](ContainerSpec::pull) policy says. An existing container of that name is kept as it is, without
-    /// comparing it to `spec` and without a pull, and the call is `Ok`: the name is its identity. Fails with
+    /// comparing it to `spec` and without a pull, and the call is `Ok`: the name is its identity. One thing is compared:
+    /// a `spec` with the [`PREFIX_LABEL`](crate::PREFIX_LABEL), which the container actor sets, fails with `Conflict`
+    /// when that container carries another value of it or none, also one made while this call pulled. Fails with
     /// `InvalidSpec` first, before anything is looked up or made, for a sysctl that
     /// [`sysctls`](ContainerSpec::sysctls) does not allow or a ulimit that [`ulimits`](ContainerSpec::ulimits) does not
     /// allow.
@@ -109,6 +111,20 @@ pub trait ContainerRuntime: Send + Sync + 'static {
 
     /// The status of the container `name`; [`ContainerStatus::Missing`] when there is none, not an error.
     async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError>;
+
+    /// Whether the container `name` carries `label`; `None` when there is no container of that name. The container actor
+    /// asks this before it adopts, starts, reads, stops or removes a container, so that it leaves another job's alone;
+    /// once per poll of a running container whose job asked for progress.
+    ///
+    /// The default looks for the name in [`list`](Self::list) and, when it is not there, asks
+    /// [`inspect`](Self::inspect), so a runtime written before this method compiles unchanged; implement it where
+    /// listing is slow or can leave a container out. The Docker backend inspects the one container.
+    async fn has_label(&self, name: &str, label: &Label) -> Result<Option<bool>, ContainerError> {
+        if self.list(label).await?.iter().any(|container| container.name == name) {
+            return Ok(Some(true));
+        }
+        Ok((self.inspect(name).await? != ContainerStatus::Missing).then_some(false))
+    }
 
     /// The last `tail_lines` lines of the container's stdout and stderr together, as lossy UTF-8. Fails with
     /// `Conflict` for a missing container, and with `Unsupported` for one whose log the runtime can never read, such
@@ -202,10 +218,11 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// goes on. A file is whole or skipped, never cut. Once `files` and `skipped` together hold
     /// [`max_files`](CopyLimits::max_files) entries, the next entry that would go into either stops the copy, and one
     /// last skipped entry for `path` says the rest was not read; with exactly `max_files` entries there is no such
-    /// entry. The regular files read, kept and skipped alike, add up to at most [`max_read`](CopyLimits::max_read)
-    /// bytes: a file that would take them past it stops the copy the same way, with one last entry for `path` that
-    /// says so, so a huge file ends the copy where its data starts. So memory is at most `max_bytes`, plus
-    /// `max_files + 1` paths, and the copy reads at most `max_read` bytes, whatever the folder holds.
+    /// entry. The regular files read, kept and skipped alike, and 512 bytes for each folder below `path` add up to at
+    /// most [`max_read`](CopyLimits::max_read) bytes: a file or folder that would take them past it stops the copy the
+    /// same way, with one last entry for `path` that says so, so a huge file ends the copy where its data starts. So
+    /// memory is at most `max_bytes`, plus `max_files + 1` paths, and the copy reads at most `max_read` bytes, whatever
+    /// the folder holds.
     ///
     /// **Links.** Only regular files are copied, and no link is followed: a symbolic link, inside the folder or out
     /// of it, a hard link, a device, a pipe and a socket are skipped with a reason, and so is an entry whose name is

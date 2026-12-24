@@ -301,3 +301,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   failed, in 17 minutes on a machine without builders. It covers everything landed up to A22. Tasks start again.
 - 2026-12-24, T12. The TypeScript worker runs 16 turns side by side by default, and a stop gives the running ones 30
   seconds to end.
+- 2026-12-24, A08. Folders count in the limits of a copy out of a container, and a container job checks that a
+  container is its own before it adopts it, reads its progress, collects, stops or removes it.

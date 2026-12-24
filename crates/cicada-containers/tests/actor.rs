@@ -207,9 +207,22 @@ fn methods(fake: &FakeRuntime) -> Vec<&'static str> {
             Call::Remove(_) => "remove",
             Call::EnsureNetwork(_) => "ensure_network",
             Call::RemoveNetwork(_) => "remove_network",
+            Call::List(_) => "list",
             _ => "other",
         })
         .collect()
+}
+
+/// The spec of a container the actor made before a crash: with its prefix label.
+fn own(name: &str, image: &str) -> ContainerSpec {
+    labelled(name, image, "app-")
+}
+
+/// A spec with the prefix label `prefix`.
+fn labelled(name: &str, image: &str, prefix: &str) -> ContainerSpec {
+    let mut spec = ContainerSpec::new(name, image);
+    spec.labels.insert(PREFIX_LABEL.into(), prefix.into());
+    spec
 }
 
 /// Scenario: A job with its own labels.
@@ -327,7 +340,7 @@ async fn a_key_that_cannot_name_a_container_ends_failed_without_a_runtime_call()
 #[tokio::test(start_paused = true)]
 async fn a_repeated_step_finds_the_container_its_lost_commit_made() {
     let fake = FakeRuntime::new();
-    let mut before = ContainerSpec::new("app-j1", "alpine:3");
+    let mut before = own("app-j1", "alpine:3");
     before.labels.insert("made".into(), "before".into());
     fake.create(&before).await.unwrap();
     fake.start("app-j1").await.unwrap();
@@ -349,6 +362,127 @@ async fn a_repeated_step_finds_the_container_its_lost_commit_made() {
     assert_eq!((end.outcome, end.code, end.logs.as_str()), (Outcome::Exited, Some(0), "first run\n"));
 }
 
+/// The containers that are not the actor's: another job's with a longer prefix, and one without the label, each
+/// running, exited and created.
+fn others() -> Vec<(ContainerSpec, ContainerStatus)> {
+    let exited = ContainerStatus::Exited { code: 0 };
+    [labelled("app-build-7", "alpine:3", "app-build-"), ContainerSpec::new("app-build-7", "alpine:3")]
+        .into_iter()
+        .flat_map(|spec| {
+            [ContainerStatus::Running, exited.clone(), ContainerStatus::Created].map(|status| (spec.clone(), status))
+        })
+        .collect()
+}
+
+/// Makes the container of `spec` with `status`.
+async fn make(fake: &FakeRuntime, spec: &ContainerSpec, status: &ContainerStatus) {
+    fake.create(spec).await.unwrap();
+    if *status != ContainerStatus::Created {
+        fake.start(&spec.name).await.unwrap();
+    }
+    if matches!(status, ContainerStatus::Exited { .. }) {
+        fake.exit_with(&spec.name, status.clone());
+    }
+}
+
+/// Checks that `job` ended `notStarted` with a reason that names the container.
+async fn assert_name_taken(test: &TestActors, job: &Container<TestJob>) {
+    let end = test.state::<_, State>(job).await.end.unwrap();
+    assert_eq!((end.outcome, end.kind, end.logs.as_str()), (Outcome::Failed, Some(FailureKind::NotStarted), ""));
+    // Word for word: the removal knows a taken name by this text, also in an end saved by an earlier version.
+    let reason = "the container name app-build-7 is taken: the container that has it does not carry the label \
+                  cicada.container.prefix=app-";
+    assert_eq!(end.reason, reason);
+}
+
+/// A container of the actor's name that is not its own: the start fails, and a later removal leaves it as it is.
+#[tokio::test(start_paused = true)]
+async fn a_container_of_another_job_is_not_adopted_and_a_remove_leaves_it() {
+    for (spec, status) in others() {
+        let fake = FakeRuntime::new();
+        make(&fake, &spec, &status).await;
+        let made = methods(&fake).len();
+        let test = harness(&fake, settings()).await;
+        let job = container(&test, "build-7", "alpine:3").await;
+        test.send(&job, start()).await;
+        test.run_until_idle().await;
+        assert_name_taken(&test, &job).await;
+        assert_eq!(ends(&test).await.len(), 1);
+        test.send(&job, ContainerMsg::Remove).await;
+        test.run_until_idle().await;
+        assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+        assert_eq!(
+            methods(&fake)[made..],
+            ["inspect", "list", "inspect", "list", "inspect"],
+            "{status:?}: only looked at"
+        );
+        assert_eq!(fake.inspect("app-build-7").await.unwrap(), status, "still there");
+        assert!(test.failures().await.is_empty());
+    }
+}
+
+/// A `Stop` and a `Remove` before any `Start` leave another job's container of that name alone.
+#[tokio::test(start_paused = true)]
+async fn a_stop_or_remove_before_the_start_leaves_another_jobs_container() {
+    for (spec, status) in others() {
+        for message in [ContainerMsg::Stop, ContainerMsg::Remove] {
+            let fake = FakeRuntime::new();
+            make(&fake, &spec, &status).await;
+            let test = harness(&fake, settings()).await;
+            let job = container(&test, "build-7", "alpine:3").await;
+            test.send(&job, message).await;
+            test.run_until_idle().await;
+            assert_name_taken(&test, &job).await;
+            assert_eq!(fake.inspect("app-build-7").await.unwrap(), status, "still there");
+        }
+    }
+}
+
+/// The actor's own container is removed by a sweep between the look at it and the look at its label: the name is free,
+/// not taken, and the job starts.
+#[tokio::test(start_paused = true)]
+async fn an_own_container_swept_during_the_create_step_is_made_again() {
+    for status in [ContainerStatus::Created, ContainerStatus::Running] {
+        let fake = FakeRuntime::new();
+        make(&fake, &own("app-j1", "alpine:3"), &status).await;
+        let runtime = SweptAfterInspect { fake: fake.clone(), removed: AtomicBool::new(false) };
+        let test = harness_on(Arc::new(runtime), settings(), TestJob::plain()).await;
+        let job = container(&test, "j1", "alpine:3").await;
+        test.send(&job, start()).await;
+        test.run_until_idle().await;
+        let state: State = test.state(&job).await;
+        assert_eq!((state.phase, state.end), (Phase::Started, None), "{status:?}");
+        assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+    }
+}
+
+/// Another job makes a container of that name while this one's create runs, such as during its pull: the create
+/// conflicts, and the name is taken.
+#[tokio::test(start_paused = true)]
+async fn a_container_another_job_makes_during_the_create_is_not_adopted() {
+    let fake = FakeRuntime::new();
+    let test = harness_on(Arc::new(Overtaken { fake: fake.clone() }), settings(), TestJob::plain()).await;
+    let job = container(&test, "build-7", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_name_taken(&test, &job).await;
+    assert_eq!(fake.inspect("app-build-7").await.unwrap(), ContainerStatus::Created, "not started");
+}
+
+/// A conflict of the create without another job's container, such as one removed since, is counted and tried again.
+#[tokio::test(start_paused = true)]
+async fn another_conflict_of_the_create_is_tried_again() {
+    let fake = FakeRuntime::new();
+    fake.fail_next(Method::Create, ErrorKind::Conflict);
+    let test = harness(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.errors, 1);
+    test.advance_time_by(4 * SECOND).await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+}
+
 /// Scenario: Stop before start.
 #[tokio::test(start_paused = true)]
 async fn a_stop_before_the_start_makes_nothing_and_the_start_gets_the_end() {
@@ -361,12 +495,12 @@ async fn a_stop_before_the_start_makes_nothing_and_the_start_gets_the_end() {
     let end = state.end.clone().unwrap();
     assert_eq!((end.outcome, end.code, end.kind, end.logs.as_str()), (Outcome::Stopped, None, None, ""));
     assert_eq!((state.goal, state.errors), (Some(Goal::Stop), 0));
-    assert_eq!(methods(&fake), ["stop", "inspect"]);
+    assert_eq!(methods(&fake), ["list", "inspect"]);
     assert!(ends(&test).await.is_empty(), "no target yet");
 
     test.send(&job, start()).await;
     test.run_until_idle().await;
-    assert_eq!(methods(&fake), ["stop", "inspect"], "nothing is created");
+    assert_eq!(methods(&fake), ["list", "inspect"], "nothing is created");
     assert_eq!(ends(&test).await, [ContainerEnded { key: "j1".into(), end }]);
     let state: State = test.state(&job).await;
     assert_eq!((state.goal, state.target.unwrap().message_type.as_str()), (Some(Goal::Stop), "Ended"));
@@ -384,7 +518,7 @@ async fn a_remove_with_no_start_ends_stopped_and_removes_nothing() {
     let state: State = test.state(&job).await;
     assert_eq!(state.end.unwrap().outcome, Outcome::Stopped);
     assert_eq!((state.phase, state.errors, state.armed), (Phase::Removed, 0, None));
-    assert_eq!(methods(&fake), ["stop", "inspect", "remove"]);
+    assert_eq!(methods(&fake), ["list", "inspect", "list", "inspect"], "only looked at");
     assert!(test.failures().await.is_empty());
 }
 
@@ -438,7 +572,7 @@ async fn a_remove_after_the_exit_removes_without_a_second_end() {
     test.send(&job, ContainerMsg::Remove).await;
     test.run_until_idle().await;
 
-    assert_eq!(methods(&fake), ["inspect", "create", "start", "inspect", "logs", "remove"]);
+    assert_eq!(methods(&fake), ["inspect", "create", "start", "inspect", "list", "logs", "list", "remove"]);
     assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.end.unwrap().logs.as_str()), (Phase::Removed, "bye\n"));
@@ -463,7 +597,7 @@ async fn a_remove_while_it_runs_stops_records_and_removes() {
     fake.set_logs("app-j1", "working");
     test.send(&job, ContainerMsg::Remove).await;
     test.run_until_idle().await;
-    assert_eq!(methods(&fake), ["inspect", "create", "start", "stop", "inspect", "logs", "remove"]);
+    assert_eq!(methods(&fake), ["inspect", "create", "start", "list", "stop", "inspect", "logs", "list", "remove"]);
     let state: State = test.state(&job).await;
     let end = state.end.unwrap();
     assert_eq!((end.outcome, end.code, end.kind, end.logs.as_str()), (Outcome::Stopped, Some(143), None, "working\n"));
@@ -618,7 +752,7 @@ async fn remove_removes_the_network_after_the_container() {
     test.advance_time_by(2 * SECOND).await;
     test.send(&job, ContainerMsg::Remove).await;
     test.run_until_idle().await;
-    assert_eq!(methods(&fake)[6..], ["inspect", "remove", "remove_network"]);
+    assert_eq!(methods(&fake)[7..], ["list", "remove", "remove_network"]);
     assert!(!has_network(&fake).await);
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.errors, state.end.unwrap().outcome), (Phase::Removed, 0, Outcome::Exited));
@@ -722,7 +856,7 @@ async fn a_network_removal_that_keeps_failing_ends_removed_at_the_maximum() {
     assert!(test.failures().await.is_empty());
 }
 
-/// A job without networks removes as before: no inspect and no network call.
+/// A job without networks removes only its container: no network call.
 #[tokio::test(start_paused = true)]
 async fn a_job_without_networks_makes_and_removes_none() {
     let fake = FakeRuntime::new();
@@ -734,7 +868,7 @@ async fn a_job_without_networks_makes_and_removes_none() {
     test.advance_time_by(2 * SECOND).await;
     test.send(&job, ContainerMsg::Remove).await;
     test.run_until_idle().await;
-    assert_eq!(methods(&fake), ["inspect", "create", "start", "inspect", "logs", "remove"]);
+    assert_eq!(methods(&fake), ["inspect", "create", "start", "inspect", "list", "logs", "list", "remove"]);
 }
 
 /// A `Start` whose message type the state decoder would refuse, sent from code past the schema, is refused for good
@@ -805,7 +939,7 @@ async fn logs_the_runtime_cannot_read_end_at_once_without_logs() {
     assert_eq!((end.outcome, end.code), (Outcome::Exited, Some(0)));
     assert!(end.logs.starts_with("(no logs: unsupported"), "{}", end.logs);
     assert_eq!((state.errors, state.armed), (0, None));
-    assert_eq!(methods(&fake)[before..], ["inspect", "logs"], "one read, no retry");
+    assert_eq!(methods(&fake)[before..], ["inspect", "list", "logs"], "one read, no retry");
     assert_eq!(ends(&test).await.len(), 1);
 }
 
@@ -852,7 +986,7 @@ async fn an_unreadable_log_does_not_hold_up_a_removal() {
 #[tokio::test(start_paused = true)]
 async fn a_created_container_whose_start_always_fails_ends_failed_at_the_limit() {
     let fake = FakeRuntime::new();
-    fake.create(&ContainerSpec::new("app-j1", "alpine:3")).await.unwrap();
+    fake.create(&own("app-j1", "alpine:3")).await.unwrap();
     fake.fail_always(Method::Start, ErrorKind::Other);
     let mut settings = settings();
     settings.max_errors = 3;
@@ -940,7 +1074,7 @@ async fn a_nul_in_the_logs_is_stored_as_the_replacement_character_within_the_cap
 #[tokio::test(start_paused = true)]
 async fn a_lost_commit_after_the_start_adopts_the_running_container() {
     let fake = FakeRuntime::new();
-    fake.create(&ContainerSpec::new("app-j1", "alpine:3")).await.unwrap();
+    fake.create(&own("app-j1", "alpine:3")).await.unwrap();
     fake.start("app-j1").await.unwrap();
     let mut settings = settings();
     settings.timeout = Some(60 * SECOND);
@@ -952,7 +1086,7 @@ async fn a_lost_commit_after_the_start_adopts_the_running_container() {
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.end, state.errors), (Phase::Started, None, 0), "adopted, no notStarted end");
     assert_eq!(state.deadline, Some(time::add(test.now(), 60 * SECOND).unwrap()), "a fresh deadline");
-    assert_eq!(methods(&fake)[2..], ["inspect"], "no create, copies or start");
+    assert_eq!(methods(&fake)[2..], ["inspect", "list"], "no create, copies or start");
 
     fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
     test.advance_time_by(2 * SECOND).await;
@@ -985,7 +1119,7 @@ async fn a_refused_start_ends_not_started_at_once() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_start_of_a_created_container_being_followed_ends_not_started() {
     let fake = FakeRuntime::new();
-    fake.create(&ContainerSpec::new("app-j1", "alpine:3")).await.unwrap();
+    fake.create(&own("app-j1", "alpine:3")).await.unwrap();
     fake.fail_next(Method::Start, ErrorKind::InvalidSpec);
     let test = harness(&fake, settings()).await;
     let job = Container::<TestJob>::named("j1");
@@ -999,7 +1133,7 @@ async fn a_refused_start_of_a_created_container_being_followed_ends_not_started(
     let end = state.end.unwrap();
     assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
     assert_eq!((state.errors, state.armed), (0, None));
-    assert_eq!(methods(&fake)[1..], ["inspect", "start"]);
+    assert_eq!(methods(&fake)[1..], ["inspect", "list", "start"]);
 }
 
 /// Scenario: Kinds of failure, of a started container: `Failed` with `OUT_OF_MEMORY` is `outOfMemory`, with any other
@@ -1198,6 +1332,40 @@ wrapper!(Vanishing {
     }
 });
 
+/// The fake, where someone else removes the container once, right after the first inspect read it.
+struct SweptAfterInspect {
+    fake: FakeRuntime,
+    removed: AtomicBool,
+}
+
+wrapper!(SweptAfterInspect {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        let status = self.fake.inspect(name).await?;
+        if !self.removed.swap(true, Ordering::SeqCst) {
+            self.fake.remove(name).await?;
+        }
+        Ok(status)
+    }
+});
+
+/// The fake, where another job makes the container just before each create.
+struct Overtaken {
+    fake: FakeRuntime,
+}
+
+wrapper!(Overtaken {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.fake.create(&labelled(&spec.name, "alpine:3", "app-build-")).await?;
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.fake.inspect(name).await
+    }
+});
+
 /// The folder `/out` at `0o777` and the file `/in/config.json`, which holds the secret.
 fn out_and_config() -> Inputs {
     let mut inputs = Inputs::default();
@@ -1331,12 +1499,12 @@ async fn a_runtime_without_start_with_files_ends_failed_at_once() {
 #[tokio::test(start_paused = true)]
 async fn a_replayed_create_step_starts_a_created_container_with_its_secret_files() {
     let fake = FakeRuntime::new();
-    let mut made = ContainerSpec::new("app-j1", SECRETS_IMAGE);
+    let mut made = own("app-j1", SECRETS_IMAGE);
     made.secret_files = true;
     made.tmpfs.push(Tmpfs::new("/run/secrets"));
     fake.create(&made).await.unwrap();
     let (_test, _job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/run/secrets/key")).await;
-    assert_eq!(methods(&fake)[1..], ["inspect", "create", "start_with_files"]);
+    assert_eq!(methods(&fake)[1..], ["inspect", "list", "create", "start_with_files"]);
     assert_eq!(fake.secret_files("app-j1").len(), 1);
     assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
 }
@@ -1347,7 +1515,7 @@ async fn a_replayed_create_step_starts_a_created_container_with_its_secret_files
 async fn a_created_container_being_followed_is_started_with_its_secret_files() {
     for (inputs, refused) in [(secret_at("/run/secrets/key"), false), (secret_at("/etc/key"), true)] {
         let fake = FakeRuntime::new();
-        let mut made = ContainerSpec::new("app-j1", SECRETS_IMAGE);
+        let mut made = own("app-j1", SECRETS_IMAGE);
         made.secret_files = true;
         made.tmpfs.push(Tmpfs::new("/run/secrets"));
         fake.create(&made).await.unwrap();
@@ -1359,7 +1527,7 @@ async fn a_created_container_being_followed_is_started_with_its_secret_files() {
         test.create(&job, &state).await;
         test.send(&job, ContainerMsg::Check).await;
         test.run_until_idle().await;
-        assert_eq!(methods(&fake)[1..3], ["inspect", "start_with_files"]);
+        assert_eq!(methods(&fake)[1..4], ["inspect", "list", "start_with_files"]);
         let state: State = test.state(&job).await;
         if refused {
             let end = state.end.unwrap();
@@ -1386,10 +1554,10 @@ async fn a_job_without_inputs_only_creates_and_starts() {
 #[tokio::test(start_paused = true)]
 async fn a_replayed_step_after_the_start_puts_no_inputs_in() {
     let fake = FakeRuntime::new();
-    fake.create(&ContainerSpec::new("app-j1", "alpine:3")).await.unwrap();
+    fake.create(&own("app-j1", "alpine:3")).await.unwrap();
     fake.start("app-j1").await.unwrap();
     let (test, job) = started_with(Arc::new(fake.clone()), out_and_config()).await;
-    assert_eq!(methods(&fake)[2..], ["inspect"], "adopted: no create, make_dirs, copy_in or start");
+    assert_eq!(methods(&fake)[2..], ["inspect", "list"], "adopted: no create, make_dirs, copy_in or start");
     assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
     assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
 }
@@ -1500,7 +1668,7 @@ async fn another_error_from_make_dirs_backs_off_and_the_next_poll_starts_it() {
     assert_eq!((state.phase, state.errors, state.end), (Phase::New, 1, None));
     assert_eq!(methods(&fake), ["inspect", "create", "make_dirs"]);
     test.advance_time_by(4 * SECOND).await;
-    assert_eq!(methods(&fake)[3..], ["inspect", "create", "make_dirs", "copy_in", "start"]);
+    assert_eq!(methods(&fake)[3..], ["inspect", "list", "create", "make_dirs", "copy_in", "start"]);
     assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
 }
 
@@ -1529,7 +1697,7 @@ async fn an_unavailable_daemon_while_copying_backs_off_and_the_next_poll_starts_
     assert_eq!((state.phase, state.errors, state.end), (Phase::New, 1, None));
     assert_eq!(methods(&fake), ["inspect", "create", "make_dirs"]);
     test.advance_time_by(4 * SECOND).await;
-    assert_eq!(methods(&fake)[3..], ["inspect", "create", "make_dirs", "copy_in", "start"]);
+    assert_eq!(methods(&fake)[3..], ["inspect", "list", "create", "make_dirs", "copy_in", "start"]);
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.errors), (Phase::Started, 0));
     assert!(test.failures().await.is_empty(), "no turn fails");
@@ -1590,6 +1758,50 @@ async fn three_changes_over_polls_are_sent_with_seq_one_two_three() {
     assert_eq!((path.as_str(), limits.max_files, limits.max_bytes), (PROGRESS_FILE, 1, 64 * 1024));
     assert_state_sample::<State>(&test.state_json(&job).await.unwrap());
     assert!(test.failures().await.is_empty());
+}
+
+/// The container of a job that asked for progress is removed by hand and another job's running one takes its name: the
+/// next poll ends the job `missing`, and the other's progress is neither read nor sent.
+#[tokio::test(start_paused = true)]
+async fn another_jobs_progress_is_not_read_after_it_took_the_name() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    let job = container(&test, "build-7", "alpine:3").await;
+    test.send(&job, start_progress()).await;
+    test.run_until_idle().await;
+    fake.put_file("app-build-7", CopyFile::new(PROGRESS_FILE, "ours"));
+    test.advance_time_by(2 * SECOND).await;
+    let reads = copy_outs(&fake);
+
+    fake.remove("app-build-7").await.unwrap();
+    make(&fake, &labelled("app-build-7", "alpine:3", "app-build-"), &ContainerStatus::Running).await;
+    fake.put_file("app-build-7", CopyFile::new(PROGRESS_FILE, "theirs 50%"));
+    test.advance_time_by(2 * SECOND).await;
+
+    assert_eq!(progress(&test).await, [(1, "ours".into())]);
+    assert_eq!(copy_outs(&fake), reads, "the other's file is not read");
+    let ended = ends(&test).await.remove(0).end;
+    assert_eq!((ended.outcome, ended.kind), (Outcome::Failed, Some(FailureKind::Missing)));
+    assert!(
+        ended.reason.starts_with("the container went missing: the container name app-build-7 is taken"),
+        "{ended:?}"
+    );
+    assert_eq!(fake.inspect("app-build-7").await.unwrap(), ContainerStatus::Running, "left as it is");
+}
+
+/// Only a job that asked for progress pays for a label check at each poll of its running container.
+#[tokio::test(start_paused = true)]
+async fn a_running_container_is_checked_at_a_poll_only_for_its_progress() {
+    for (message, expected) in [(start(), &["inspect"][..]), (start_progress(), &["inspect", "list", "other"])] {
+        let fake = FakeRuntime::new();
+        let test = harness(&fake, settings()).await;
+        let job = container(&test, "j1", "alpine:3").await;
+        test.send(&job, message).await;
+        test.run_until_idle().await;
+        let before = methods(&fake).len();
+        test.advance_time_by(2 * SECOND).await;
+        assert_eq!(methods(&fake)[before..], *expected);
+    }
 }
 
 /// Scenario: The last progress before the end.

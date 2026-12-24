@@ -121,6 +121,19 @@ impl ContainerSpec {
         }
     }
 
+    /// Fails with `Conflict` when this spec carries the [`PREFIX_LABEL`](crate::PREFIX_LABEL) and `found`, the value of
+    /// that label on the container that has the spec's name, is another one or none.
+    #[cfg(any(feature = "docker", feature = "testing"))]
+    pub(crate) fn check_owner(&self, found: Option<&String>) -> Result<(), crate::ContainerError> {
+        match self.labels.get(crate::PREFIX_LABEL) {
+            Some(prefix) if found != Some(prefix) => Err(crate::ContainerError::new(
+                crate::ErrorKind::Conflict,
+                crate::actor::name_taken(&self.name, prefix),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Fails with `InvalidSpec` for the first sysctl outside the namespaced set or with a bad name or value
     /// ([`sysctls`](Self::sysctls)).
     #[cfg(any(feature = "docker", feature = "testing"))]

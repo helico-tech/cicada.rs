@@ -29,7 +29,7 @@ pub use wire::{
 use crate::dirs::MAKE;
 use crate::paths::path_parts;
 use crate::{
-    ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, ErrorKind,
+    ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, ErrorKind, Label,
     LogCursor, NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
 };
 
@@ -56,8 +56,20 @@ const FIRST_SKIPPED: usize = 10;
 
 /// The label the container actor puts on every container it creates, with its settings' prefix as the value, after
 /// the job's [`spec`](ContainerJob::spec), which cannot drop or change it. The [`LogArchiver`](crate::LogArchiver)
-/// finds a job's containers by it. A container made before 0.22.1 does not carry it.
+/// finds a job's containers by it, and the actor checks it before it adopts, starts, reads, stops or removes a
+/// container of its name. A container made before 0.22.1 does not carry it.
 pub const PREFIX_LABEL: &str = "cicada.container.prefix";
+
+/// Why a started container that is gone ended.
+const WENT_MISSING: &str = "the container went missing";
+
+/// Why the actor of `prefix` leaves the container `name` alone. The removal finds a taken name by this text in the
+/// saved end: with another text, the ends saved before the change would lose another job's outputs.
+pub(crate) fn name_taken(name: &str, prefix: &str) -> String {
+    format!(
+        "the container name {name} is taken: the container that has it does not carry the label {PREFIX_LABEL}={prefix}"
+    )
+}
 
 /// The version of Cicada's part of every container job's contract (ADR 0100): its messages, [`ContainerMsg`], and its
 /// state, [`ContainerState`], besides the host's request. It is the base version of each container job type, next to
@@ -492,7 +504,9 @@ impl<J: ContainerJob> ActorRef for Container<J> {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerSettings {
-    /// The start of every container's name, before the key: a letter or digit first, then only `A-Za-z0-9_.-`.
+    /// The start of every container's name, before the key: a letter or digit first, then only `A-Za-z0-9_.-`. Give
+    /// each job its own, and none that starts another's names: `ci-` with the key `build-7` and `ci-build-` with the
+    /// key `7` name one container, and the job that comes second ends `failed` as `notStarted`.
     pub prefix: String,
     /// The time between polls of a running container, and the base of the backoff after an error; 2 s. Keep it
     /// positive.
@@ -518,7 +532,9 @@ pub struct ContainerSettings {
     /// deletes them. With a store ([`ContainerActor::with_store`]), the step that removes the container saves the time
     /// of the deletion, now plus this, capped at the largest instant, and the actor deletes them then with
     /// [`OutputStore::remove`]. The saved time decides: changing or unsetting this later does not move it. Zero
-    /// deletes them in the poll after the removal.
+    /// deletes them in the poll after the removal. When another job's container took the name, before the start,
+    /// while the container ran or before its outputs were collected, the removal saves no time: what the store holds
+    /// under that name can be the other job's.
     pub output_retention: Option<Duration>,
 }
 
@@ -584,14 +600,16 @@ fn retry_policy() -> RetryPolicy {
 ///
 /// Each poll takes one step for its goal and phase: for run, a new container is inspected and adopted when an earlier
 /// step started it, else built by the job's spec, its job's [`networks`](ContainerJob::networks) ensured, created,
-/// given the job's inputs and started; a started one is inspected until it ends (started again while created, stopped
-/// at its deadline); for stop or remove before the end, it is stopped and inspected, and ends `stopped`, or `timedOut`
-/// past its deadline; for remove after the end, it is removed, and then its job's networks. `ImageNotFound` and
-/// `InvalidSpec` from `create`, `InvalidSpec` from `start`, `InvalidSpec` or `Unsupported` from `start_with_files`
-/// (secret files, [`Inputs::secret_files`]), and `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network`
-/// end it `failed` at once, with the kind `notStarted`. Any other runtime error counts in a row and delays the next
-/// poll by the interval doubled per error, up to the maximum; at the maximum errors in a row a container without an end
-/// ends `failed` with the kind `runtimeErrors`.
+/// given the job's inputs and started, while a container of that name without the actor's [`PREFIX_LABEL`] is
+/// another's, never adopted, stopped or removed, and ends this one `failed` with the kind `notStarted`; a started one
+/// is inspected until it ends (started again while created, stopped at its deadline); for stop or remove before the
+/// end, it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end, it
+/// is removed, and then its job's networks. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from
+/// `start`, `InvalidSpec` or `Unsupported` from `start_with_files` (secret files, [`Inputs::secret_files`]), and
+/// `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network` end it `failed` at once, with the kind
+/// `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval doubled per error, up
+/// to the maximum; at the maximum errors in a row a container without an end ends `failed` with the kind
+/// `runtimeErrors`.
 ///
 /// Limit: a start refused with another error kind, such as `Other`, counts as an error, and the end comes from a later
 /// inspect, as `runtimeEnded` when the runtime reports the container `Failed`: a status bears no mark of a refused
@@ -883,14 +901,27 @@ impl<J: ContainerJob> ContainerActor<J> {
         }
     }
 
+    /// Whether the container `name` is this actor's own, by its prefix label; `None` when there is none.
+    async fn owns(&self, name: &str) -> Result<Option<bool>, ContainerError> {
+        self.runtime.has_label(name, &Label::new(PREFIX_LABEL, &self.settings.prefix)).await
+    }
+
     /// Adopts a container an earlier step started; else builds the spec and the inputs, creates the container, puts
     /// the inputs in, starts it and sets the deadline.
     async fn create(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
-        match self.runtime.inspect(name).await {
-            Ok(ContainerStatus::Missing | ContainerStatus::Created) => {}
-            // Started by an earlier run of this step, whose commit was lost: its spec and inputs are not built again.
-            Ok(_) => return self.started(turn),
+        let status = match self.runtime.inspect(name).await {
+            Ok(status) => status,
             Err(e) => return self.error(turn, e).await,
+        };
+        if status != ContainerStatus::Missing {
+            match self.owns(name).await {
+                // Started by an earlier run of this step, whose commit was lost: its spec and inputs are not built again.
+                Ok(Some(true)) if status != ContainerStatus::Created => return self.started(turn),
+                // Still to be started, or removed since the inspect.
+                Ok(Some(true) | None) => {}
+                Ok(Some(false)) => return self.taken(turn, name).await,
+                Err(e) => return self.error(turn, e).await,
+            }
         }
         let request = &turn.state().request;
         let progress = progress_type(turn.state()).is_some();
@@ -934,10 +965,15 @@ impl<J: ContainerJob> ContainerActor<J> {
             }
         }
         if let Err(e) = self.runtime.create(&spec).await {
-            if matches!(e.kind, ErrorKind::ImageNotFound | ErrorKind::InvalidSpec) {
-                return self.refuse(turn, e.to_string()).await;
-            }
-            return self.error(turn, e).await;
+            return match e.kind {
+                ErrorKind::ImageNotFound | ErrorKind::InvalidSpec => self.refuse(turn, e.to_string()).await,
+                // Another job made a container of this name since the inspect; any other conflict is tried again.
+                ErrorKind::Conflict => match self.owns(name).await {
+                    Ok(Some(false)) => self.taken(turn, name).await,
+                    _ => self.error(turn, e).await,
+                },
+                _ => self.error(turn, e).await,
+            };
         }
         // A container removed since the inspect makes the copies fail with `Conflict`, which `refused` inspects.
         if !inputs.dirs.is_empty()
@@ -1021,11 +1057,23 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.error(turn, error).await
     }
 
-    /// Inspects a started container: follows it while it runs, stops it at its deadline, and records its end.
+    /// Inspects a started container: follows it while it runs, stops it at its deadline, and records its end. The
+    /// container is checked to be the actor's own before it is started or read. A running one is read only for its
+    /// progress: without a progress type it is not checked, as that is a call more in every poll.
     async fn follow(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let status = match self.runtime.inspect(name).await {
             Ok(status) => status,
             Err(e) => return self.error(turn, e).await,
+        };
+        let status = match status {
+            ContainerStatus::Missing => status,
+            ContainerStatus::Running if progress_type(turn.state()).is_none() => status,
+            _ => match self.owns(name).await {
+                Ok(Some(true)) => status,
+                Ok(Some(false)) => return self.taken(turn, name).await,
+                Ok(None) => ContainerStatus::Missing,
+                Err(e) => return self.error(turn, e).await,
+            },
         };
         match status {
             ContainerStatus::Running | ContainerStatus::Created => {
@@ -1068,20 +1116,26 @@ impl<J: ContainerJob> ContainerActor<J> {
                 self.fail(turn, kind, code, reason, logs).await
             }
             ContainerStatus::Missing => {
-                let reason = "the container went missing".to_owned();
-                self.fail(turn, FailureKind::Missing, None, reason, String::new()).await
+                self.fail(turn, FailureKind::Missing, None, WENT_MISSING.to_owned(), String::new()).await
             }
         }
     }
 
     /// Stops the container and records its end: `stopped`, or `timedOut` past its deadline; `stopped` without logs when
-    /// it is missing, as nothing was made or it is gone.
+    /// it is missing, as nothing was made or it is gone. Another's container of that name is left alone (`taken`).
     async fn stop(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
-        if let Err(e) = self.runtime.stop(name, self.settings.stop_grace).await {
-            return self.error(turn, e).await;
-        }
-        let status = match self.runtime.inspect(name).await {
-            Ok(status) => status,
+        let status = match self.owns(name).await {
+            Ok(Some(true)) => {
+                if let Err(e) = self.runtime.stop(name, self.settings.stop_grace).await {
+                    return self.error(turn, e).await;
+                }
+                match self.runtime.inspect(name).await {
+                    Ok(status) => status,
+                    Err(e) => return self.error(turn, e).await,
+                }
+            }
+            Ok(Some(false)) => return self.taken(turn, name).await,
+            Ok(None) => ContainerStatus::Missing,
             Err(e) => return self.error(turn, e).await,
         };
         if status == ContainerStatus::Missing {
@@ -1100,21 +1154,15 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.end(turn, outcome, None, exit_code(&status), reason, logs, true).await
     }
 
-    /// Removes an ended container, then its job's networks; with a store and an output retention, saves when its stored
-    /// outputs are deleted and arms a poll then. The container is gone from the runtime first, so no log archiver
-    /// stores it again.
+    /// Removes an ended container if it is the actor's own, then its job's networks; with a store and an output
+    /// retention, saves when its stored outputs are deleted and arms a poll then. The container is gone from the
+    /// runtime first, so no log archiver stores it again.
     async fn remove(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let networks = self.job.networks(&turn.state().request);
-        if networks.is_empty() {
-            if let Err(e) = self.runtime.remove(name).await {
-                return self.error(turn, e).await;
-            }
-            return self.removed(turn);
-        }
         // A container gone already was removed by an earlier step whose network removal failed: its errors count on.
-        match self.runtime.inspect(name).await {
-            Ok(ContainerStatus::Missing) => {}
-            Ok(_) => {
+        match self.owns(name).await {
+            Ok(Some(false) | None) => {}
+            Ok(Some(true)) => {
                 if let Err(e) = self.runtime.remove(name).await {
                     return self.error(turn, e).await;
                 }
@@ -1136,15 +1184,22 @@ impl<J: ContainerJob> ContainerActor<J> {
             let message = "the network was not removed; it is left to the operator";
             tracing::warn!(container = name, network = network.name, errors, error = %e, "{message}");
         }
-        self.removed(turn)
+        self.removed(turn, name)
     }
 
     /// Saves the container as removed; with a store and an output retention, saves when its stored outputs are deleted
-    /// and arms a poll then.
-    fn removed(&self, turn: &mut ContainerTurn<J>) -> HandlerResult {
+    /// and arms a poll then, but not when the end or its report says that another job has the name: what is stored
+    /// under it can be that job's. Any other end does, `notStarted` too, as a host may have stored something under the
+    /// name before the start.
+    fn removed(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let state = turn.state_mut();
         state.phase = Phase::Removed;
         state.errors = 0;
+        let taken = name_taken(name, &self.settings.prefix);
+        let uncollected = |end: &ContainerEnd| end.outputs.as_ref()?.error.as_ref().map(|error| error.contains(&taken));
+        if state.end.as_ref().is_some_and(|end| end.reason.ends_with(&taken) || uncollected(end) == Some(true)) {
+            return Ok(());
+        }
         let (Some(_), Some(retention)) = (&self.store, self.settings.output_retention) else { return Ok(()) };
         let now = turn.current_time();
         let until = time::add(now, retention).ok().filter(|until| *until <= MAX_INSTANT).unwrap_or(MAX_INSTANT);
@@ -1299,6 +1354,16 @@ impl<J: ContainerJob> ContainerActor<J> {
         arm_after(turn, self.settings.backoff(errors))
     }
 
+    /// Ends the container because another job's container has the name, which is left alone: as `notStarted` before the
+    /// start, and after it as `missing`, as its own was removed from outside.
+    async fn taken(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
+        let reason = name_taken(name, &self.settings.prefix);
+        if turn.state().phase == Phase::New {
+            return self.refuse(turn, reason).await;
+        }
+        self.fail(turn, FailureKind::Missing, None, format!("{WENT_MISSING}: {reason}"), String::new()).await
+    }
+
     /// Ends the container `failed` as `notStarted` for `reason`, without code or logs: it never ran.
     async fn refuse(&self, turn: &mut ContainerTurn<J>, reason: String) -> HandlerResult {
         self.fail(turn, FailureKind::NotStarted, None, reason, String::new()).await
@@ -1364,7 +1429,9 @@ impl<J: ContainerJob> ContainerActor<J> {
 
     /// One collecting step: stores up to 20 pages of the rest of the log, and arms the next poll at once while more
     /// is left; once the log is drained, copies the outputs into the store and finishes. An error a retry can cure
-    /// counts and backs off; any other finishes with it in the report.
+    /// counts and backs off; any other finishes with it in the report. Each step first checks that the container is
+    /// still the actor's own, as its name can change hands between two of them: of another job's container nothing is
+    /// read, and the pending end goes out with the taken name in its report.
     async fn collect(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let Some(store) = self.store.clone() else {
             // Saved by an actor with a store, now read by one without: the end goes out with nothing collected.
@@ -1373,7 +1440,16 @@ impl<J: ContainerJob> ContainerActor<J> {
         if turn.message().failures >= COLLECT_TRIES {
             return self.give_up(turn, &*store, name).await;
         }
-        let collected = match self.drain(&*store, name).await {
+        let drained = match self.owns(name).await {
+            Ok(Some(false)) => {
+                let error = name_taken(name, &self.settings.prefix);
+                return self.record_pending(turn, OutputsReport::failed(&error)).await;
+            }
+            // Gone: the reads below say so.
+            Ok(Some(true) | None) => self.drain(&*store, name).await,
+            Err(e) => Err(Halt::runtime(e)),
+        };
+        let collected = match drained {
             Ok(true) => self.copy(turn, &*store, name).await,
             Ok(false) => {
                 turn.state_mut().errors = 0;
@@ -1479,9 +1555,12 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.record_pending(turn, report).await
     }
 
-    /// Reads the last progress, then records the pending end with `outputs` and sends it.
+    /// Reads the last progress, then records the pending end with `outputs` and sends it. The container is checked to
+    /// be the actor's own right before the read, as a copy can take long and an actor without a store made no check.
     async fn finish(&self, turn: &mut ContainerTurn<J>, name: &str, outputs: OutputsReport) -> HandlerResult {
-        self.progress(turn, name).await?;
+        if progress_type(turn.state()).is_some() && matches!(self.owns(name).await, Ok(Some(true))) {
+            self.progress(turn, name).await?;
+        }
         self.record_pending(turn, outputs).await
     }
 

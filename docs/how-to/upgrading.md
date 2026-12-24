@@ -362,6 +362,17 @@ nodes of 0.40.2 then claim no more turns of the type; you raise no `VERSION`. Ru
 also those between two attempts of a step. Record the contract snapshots of your flows again with
 `CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed` and `tries`.
 
+**The container actor checks its prefix label**, `cicada.container.prefix`, before it adopts, starts, reads, stops or
+removes a container, and leaves one without it alone ([rules for hosts](../guide/containers.md#rules-for-hosts)). It has
+labelled every container it makes since 0.22.1, so most hosts have nothing to do. Two cases need work:
+
+- A `ContainerRuntime` of your own must keep the labels of a spec, and find containers by them in `list` or implement
+  `has_label`. With one that drops them, a job ends `missing` with "the container name … is taken": at the first poll
+  when it asked for progress, else when its container ends, at a `Stop` or `Remove`, or at its deadline. The container is
+  left as it is. A create step that runs again ends `notStarted`. Fix the runtime before you upgrade the nodes.
+- A container made before 0.22.1 carries no label, so its job ends in the same way, and no message removes the
+  container. Send its actor `Remove` before you upgrade, or remove it by hand afterwards with `docker rm -f NAME`.
+
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
 request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,
 `localhost`, the names of Compose services and names under `.internal` pass. If clients, workers or the door of an

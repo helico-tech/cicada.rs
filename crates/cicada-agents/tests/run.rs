@@ -179,6 +179,8 @@ struct Host {
     /// A store of its own, in place of `secrets`.
     vault: Option<Arc<Vault>>,
     stop_grace: Duration,
+    /// The containers' output retention.
+    retention: Option<Duration>,
 }
 
 impl Host {
@@ -190,12 +192,14 @@ impl Host {
             secrets: Some(Keys::Holds),
             vault: None,
             stop_grace: secs(10),
+            retention: None,
         }
     }
 
     fn runs(&self, fake: &FakeRuntime) -> AgentRuns<TestRuns> {
         let mut settings = ContainerSettings::new(PREFIX).unwrap();
         settings.stop_grace = self.stop_grace;
+        settings.output_retention = self.retention;
         let mut runs =
             AgentRuns::new(Arc::clone(&self.policy), Arc::new(fake.clone()), settings, Arc::clone(&self.store));
         if let Some(vault) = &self.vault {
@@ -503,6 +507,22 @@ async fn a_container_the_runtime_does_not_create_names_its_outputs() {
     assert!(record(&store, &name).await.is_some(), "the record stays");
 }
 
+/// With an output retention, the record of a run whose container the runtime does not create is deleted when it passed.
+#[tokio::test(start_paused = true)]
+async fn the_retention_deletes_the_record_of_a_run_whose_container_was_not_made() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+    let test = Host { retention: Some(secs(3600)), ..Host::new(&store) }.build(&fake).await;
+    start(&test, "r1", spec(json!({}))).await;
+    let end = output(&test, "r1").await;
+    assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
+    let name = name(&test, "r1").await;
+    test.advance_time_by(secs(3500)).await;
+    assert!(record(&store, &name).await.is_some(), "not before its time");
+    test.advance_time_by(secs(100)).await;
+    assert!(record(&store, &name).await.is_none(), "deleted at its time");
+}
+
 /// Scenario: An image under runsc. A missing `end.json` then says that the runtime may keep the container's writes.
 #[tokio::test(start_paused = true)]
 async fn an_image_under_runsc_runs_its_container_under_runsc() {
@@ -619,6 +639,7 @@ async fn the_copy_has_room_for_the_patch_and_the_end() {
     finish(&test, &fake, &key, 0, &[end_with_changes("written"), patch, result]).await;
     let limits = copy_limits(&fake);
     assert_eq!((limits.max_files, limits.max_bytes), (1002, 4000 + 1000 + 64 * 1024));
+    assert_eq!(limits.max_read, 4 * limits.max_bytes + 10_000 * 512, "room for 10,000 folders");
     assert!(store.read_file(&key, "/out/changes/changes.patch").await.unwrap().is_some());
     assert!(store.read_file(&key, "/out/end.json").await.unwrap().is_some());
     assert_eq!(output(&test, "r1").await.changes.unwrap().patch, PatchState::Written);

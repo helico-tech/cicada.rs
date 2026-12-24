@@ -759,8 +759,8 @@ from `end.json` loses its NUL characters and is cut at 1 KiB.
 - A caller may retry a `notStarted` run: nothing of it ran.
 - A large `/out` can lose `end.json`: the copy keeps Docker's archive order and stops at its limits. The run then
   answers `noEndFile`. For a run that asks for changes the copy keeps 1,002 entries and `outputBytes` plus the patch's
-  `maxBytes` plus 64 KiB, so the patch and `end.json` fit whenever the agent's own files keep within `outputBytes` and
-  1,000 entries.
+  `maxBytes` plus 64 KiB, and has room for 10,000 folders, so the patch and `end.json` fit whenever the agent's own
+  files keep within `outputBytes` and 1,000 entries, and it makes at most 10,000 folders.
 
 ### The changes in the answer
 

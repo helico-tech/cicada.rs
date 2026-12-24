@@ -40,6 +40,12 @@ const OUTPUT_FILES: u32 = 1000;
 /// The room past `outputBytes` for `end.json` in the copy of a run that asks for changes, besides the patch's.
 const END_ROOM_BYTES: u64 = 64 * 1024;
 
+/// The folders the agent may make in `/out` before its copy, of a run that asks for changes, can lose the patch.
+const OUTPUT_FOLDERS: u64 = 10_000;
+
+/// What a folder counts of a copy's read limit ([`CopyLimits::max_read`]).
+const FOLDER_READ_BYTES: u64 = 512;
+
 /// The most bytes of a run's patch of its changes: a quarter of its `outputBytes`.
 pub(crate) fn changes_max_bytes(resolved: &Resolved) -> u64 {
     resolved.limits.output_bytes / 4
@@ -275,9 +281,10 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
         let mut outputs = Outputs::new("/out");
         let bytes = request.resolved.limits.output_bytes;
         outputs.limits = if request.spec.changes {
-            // The patch, its folder and `end.json` fit whenever the agent's own files keep within the limits.
+            // The patch, its folder and `end.json` fit whenever the agent's own files and folders keep within the limits.
             let room = changes_max_bytes(&request.resolved).saturating_add(END_ROOM_BYTES);
-            CopyLimits::new(OUTPUT_FILES + 2, bytes.saturating_add(room))
+            let limits = CopyLimits::new(OUTPUT_FILES + 2, bytes.saturating_add(room));
+            limits.with_max_read(limits.max_read.saturating_add(OUTPUT_FOLDERS * FOLDER_READ_BYTES))
         } else {
             CopyLimits::new(OUTPUT_FILES, bytes)
         };

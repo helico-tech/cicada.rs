@@ -132,11 +132,12 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 
 | Call | What it does |
 | --- | --- |
-| `create(&spec)` | Creates the container `spec.name`, pulling the image as its pull policy says; keeps an existing container of that name without comparing it or pulling |
+| `create(&spec)` | Creates the container `spec.name`, pulling the image as its pull policy says; keeps an existing container of that name without comparing it or pulling, but fails with `Conflict` when the spec carries the [prefix label](#rules-for-hosts) and that container does not carry the same one |
 | `copy_in(name, files)` | Writes files into a created container; see [Copy files in](#copy-files-in) |
 | `make_dirs(name, dirs)` | Makes missing folders in a created container; see [Make folders](#make-folders) |
 | `start(name)` | Starts a created container; a running or ended one is left as it is, so a container runs at most once |
 | `inspect(name)` | `Missing`, `Created`, `Running`, `Exited { code }` or `Failed { code, reason }` |
+| `has_label(name, &label)` | Whether that container carries the label; `None` when it is missing |
 | `logs(name, tail_lines)` | The last lines as one string, for a short report |
 | `logs_since(name, cursor, max_lines)` | One page of timed lines; see [Follow a log](#follow-a-log) |
 | `follow_logs(name, cursor)` | A stream of timed lines as they are written; see [Stream a log](#stream-a-log) |
@@ -231,7 +232,7 @@ A `ContainerError` has a `kind` and a message (`<action> <name>: <Docker's messa
 | `ErrorKind` | Meaning |
 | --- | --- |
 | `DaemonUnavailable` | No connection or a timeout |
-| `Conflict` | The container is in the wrong state or missing for this call, or a path holds a file where a folder is asked |
+| `Conflict` | The container is in the wrong state or missing for this call, its name is another job's, or a path holds a file where a folder is asked |
 | `ImageNotFound` | The registry has no such image; Docker Hub and `registry:2` say so for a refused login too |
 | `InvalidSpec` | The request is refused before anything is done, such as a bad path or limit |
 | `Unsupported` | The runtime does not implement this call, or cannot do it for this container, such as the logs of a container whose log driver keeps none. A retry cannot help |
@@ -469,13 +470,14 @@ its absolute path, contents and mode, ready for `copy_in` of another container.
 `CopyLimits::new(max_files, max_bytes)` bounds memory whatever the folder holds. A file larger than the bytes left goes
 into `skipped` with its size, and the copy goes on, though its bytes still count as read; a file is never cut.
 `max_files` bounds `files` and `skipped` together: the next entry past it stops the copy with one last `SkippedFile` for
-`path` ("the rest was not read"). `max_read` bounds what a copy reads: by default four times `max_bytes`,
-it counts the content bytes of every regular file, kept or skipped, as Docker sends a skipped file's data all the same.
-A file that would take the count past it stops the copy before its data, with one last `SkippedFile` for `path` ("the
-rest was not read: over the read limit of N bytes"); the files before it are kept. Change it with
-`CopyLimits::new(1000, 64 << 20).with_max_read(1 << 30)`. So a huge file early in a folder ends the copy there, and the
-smaller files after it are not kept; the order of entries is Docker's. Links are never followed: symbolic and hard
-links, devices, pipes and entries outside `path` are skipped with a reason.
+`path` ("the rest was not read"). `max_read` bounds what a copy reads: by default four times `max_bytes`, it counts the
+content bytes of every regular file, kept or skipped, as Docker sends a skipped file's data all the same, and 512 bytes
+for each folder below `path`, so a tree of empty folders ends too. A file or folder that would take the count past it
+stops the copy before its data, with one last `SkippedFile` for `path` ("the rest was not read: over the read limit of N
+bytes"); the files before it are kept. Change it with `CopyLimits::new(1000, 64 << 20).with_max_read(1 << 30)`. So a
+huge file early in a folder ends the copy there, and the smaller files after it are not kept; the order of entries is
+Docker's. Links are never followed: symbolic and hard links, devices, pipes and entries outside `path` are skipped with
+a reason.
 
 A relative path, a `..` part, `/` or a zero limit, `max_read` included, is `InvalidSpec`; a missing container is `Conflict`; a missing path
 gives an empty result. An error during Docker's stream fails the whole call. Mind these limits:
@@ -496,8 +498,9 @@ first is in no list, so two racing sweeps never both name it.
 
 The container actor reconciles a container toward a goal ([ADR 0057](../adr/0057-a-reconciled-container-actor.md)): a
 message only records the goal, and one armed poll at a time asks the runtime what is true and takes one step. The
-container's name is the settings' prefix plus the actor's key, so a step that runs again finds what it made. The
-[design guide](design.md#reconcile-an-outside-resource) explains the pattern.
+container's name is the settings' prefix plus the actor's key, so a step that runs again finds what it made, and knows
+it by its [prefix label](#rules-for-hosts). The [design guide](design.md#reconcile-an-outside-resource) explains the
+pattern.
 
 ### Define a job
 
@@ -659,7 +662,7 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `prefix` | (given) | Starts with a letter or digit; only `A-Za-z0-9_.-` |
+| `prefix` | (given) | Starts with a letter or digit; only `A-Za-z0-9_.-`; [one of its own per job](#rules-for-hosts) |
 | `poll_interval` | 2 s | Time between polls of a running container |
 | `max_backoff` | 60 s | Longest wait after runtime errors |
 | `max_errors` | 10 | Runtime errors in a row before the container ends `failed` |
@@ -690,10 +693,10 @@ first reply.
 
 | `FailureKind` | When |
 | --- | --- |
-| `notStarted` | The key cannot name a container; `spec` or `inputs` gave an `Err`; an input path is bad, or a file is at or above a folder; the runtime refused the spec, image, start or inputs; the runtime has no `make_dirs` |
+| `notStarted` | The key cannot name a container; `spec` or `inputs` gave an `Err`; an input path is bad, or a file is at or above a folder; the runtime refused the spec, image, start or inputs; the runtime has no `make_dirs`; another job's container has the name |
 | `outOfMemory` | The runtime reported `Failed` with the reason `OUT_OF_MEMORY` |
 | `runtimeEnded` | The runtime reported another failure of a started container, such as a dead one |
-| `missing` | A started container was gone |
+| `missing` | A started container was gone, or another job's container has its name now |
 | `runtimeErrors` | `max_errors` runtime errors in a row |
 
 Match `FailureKind` with a wildcard arm, as it is `non_exhaustive`. An old saved `failed` end may have no kind.
@@ -712,7 +715,8 @@ start refused with `InvalidSpec` ends the container as `notStarted` at once; ano
 recorded at once with the logs `(no logs: …)` and the runtime's message. A container that ended after its create
 stays until `Remove`.
 
-A replayed create step first inspects the container. One past `Created`, started by a step whose commit was lost, is
+A replayed create step first inspects the container. One without the actor's prefix label is [another
+job's](#rules-for-hosts) and ends this one `notStarted`. One past `Created`, started by a step whose commit was lost, is
 adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still `Created`
 gets its inputs again, which is safe.
 
@@ -760,7 +764,8 @@ let start = ContainerMsg::start_with_progress(&owner, "TestEnded", "TestProgress
   tmpfs on `/tmp`, set `PROGRESS_FILE` to a path on a volume.
 - **When it is read.** At each poll of the running container, and once in the turn that records an end for which the
   container ran (`exited`, `stopped`, `timedOut`, and `failed` with `runtimeEnded` or `outOfMemory`). Each running
-  container with progress costs one `copy_out` per poll.
+  container with progress costs one `has_label` and one `copy_out` per poll. A failed `has_label` counts as a runtime
+  error.
 - **What is sent.** When the text changed since the last progress sent, the owner gets a `ContainerProgress
   { key, seq, text }`, with `seq` counting from 1. At most 64 KiB is read, as UTF-8 with each invalid sequence and NUL
   replaced by U+FFFD. An empty file is sent only after a progress that was not empty. The state keeps only `seq` and
@@ -822,8 +827,9 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
   `error: "(no outputs: the collection failed 3 times; last: …)"` and the counts of what the store already holds; so a
   copy that always takes too long still ends, after about three turn limits. A relative
-  outputs path, a runtime without `copy_out` and a container removed by someone else end the collection at once with
-  the error; a runtime without `logs_since` skips the log. What was stored before an error stays stored.
+  outputs path, a runtime without `copy_out`, and a container that someone else removed or whose name
+  [another job took](#rules-for-hosts) end the collection at once with the error; a runtime without `logs_since` skips
+  the log. What was stored before an error stays stored.
 - **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` stops nothing
   more. A `Remove` removes the container after the end is sent.
 - **Next to a `LogArchiver`.** Give both the same store: the guarded append stores each line once, and the actor
@@ -886,7 +892,9 @@ Mind these limits:
   or its outputs stay as a deleted actor's do. The actor does not list outputs whose actor is gone;
   `FolderOutputStore` and `ObjectOutputStore` expire them, as below, and a store of your own lists them
   itself.
-- A container removed by an actor without a store or a retention gets no due time.
+- A container removed by an actor without a store or a retention gets no due time. Neither does one whose end or
+  `outputs.error` says that [another job took its name](#rules-for-hosts): what the store holds under that name can be
+  the other job's.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
 
 **Outputs whose actor is gone.** Give a `FolderOutputStore` a retention in days and call `expire()` from
@@ -936,7 +944,23 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
 
 - **Keep the prefix label.** The actor adds the label `cicada.container.prefix` with its prefix to every spec, after
   `spec`; a job's own labels stay, and a job that sets this label is overruled. The log archiver finds containers by
-  it.
+  it, and the actor leaves a container of its name alone that does not carry it. A `ContainerRuntime` of your own must
+  keep labels, and find containers by them in `list` or implement `has_label`.
+- **Give each job a prefix that does not start another job's names.** `ci-` with the key `build-7` and `ci-build-` with
+  the key `7` both name `ci-build-7`: the job that comes second ends `failed` as `notStarted`, with a reason that says
+  the name is taken. The actor checks the prefix label in each poll before it adopts, starts, reads, stops or removes a
+  container, and leaves another job's alone. It knows its own by that label only, so two jobs with the same prefix
+  and the same key still take each other's.
+- **Do not remove a job's container by hand.** Another job can then take its name, and what the first job gets depends
+  on when its actor finds out:
+  - While the container ran: `failed` as `missing`, with a reason that says the name is taken. A job that asked for
+    [progress](#progress) ends so at the next poll. Any other job ends so at the next poll too, unless the other
+    container is running: a check would cost each poll one more call, so the actor waits until that container ends, a
+    `Stop` or `Remove` comes or the deadline passes. It reads nothing of it.
+  - While its [log and outputs are stored](#outputs-at-the-end): the end keeps its outcome, code and `logs`, and
+    `outputs.error` says that the name is taken. Nothing of the other container is stored.
+
+  The check and the calls after it are separate: a name that changes hands between them, within one poll, is not seen.
 - **Never reuse a key**, also after a delete: a new actor under an old key adopts the old container and reports its
   old end. This holds for a flow run's key too: once a run [removed itself](actors.md#removing-ended-runs), its key
   starts a new run, whose child keys repeat the old ones.
@@ -1302,7 +1326,7 @@ assert_eq!(store.read_logs("ci-1", 0, 10).await?[1].line.text, "world");
 `ArchiveSettings::new()` gives the defaults, with public fields to change; `LogArchiver::new` refuses a `page_lines`
 outside 1 to `LOG_PAGE_MAX`, a zero `interval` and a zero `max_parallel` with `InvalidArchive`. Mind these limits:
 
-- A container without the prefix label is not archived, also when the actor adopts it.
+- A container without the prefix label is not archived.
 - Lines a container writes after the last read are lost when the container is removed before the next round.
 - Do not `remove` a container's outputs while the container exists: its cursor would be `None` again, and the archiver
   would store the log from the start once more.
