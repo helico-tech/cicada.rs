@@ -1,7 +1,7 @@
 # Release Cicada
 
-Documentation-only updates from the dedicated docs session merge after checks without a library release,
-version bump or tag (owner decision, 2026-11-14). Implementation changes use the procedure below.
+A change to the documentation alone lands on `main` after its checks, without a version bump, a release or a tag
+(owner decision, 2026-11-14). Implementation changes use the procedure below.
 
 A release is a tag `vX.Y.Z` on `main` (ADR 0016). All crates share the version in `[workspace.package]`.
 
@@ -10,30 +10,28 @@ as `node` on PATH, `jq`, and `gh` signed in with release rights. The full gate's
 client's JavaScript tests with Node's built-in test runner; no npm packages are needed. Missing or older Node fails
 the check. With nvm, select Node 26+ in the shell running the gate and pre-push hook; the gate preserves PATH.
 `CICADA_GATE_PG_URL` defaults to the compose database on port 55432. Only the
-owner-approved change loop installs the shared hook or publishes; builder tests use temporary repositories and fake
-publication tools. Automatic push, PR and tag Actions are disabled (ADR 0046).
+work loop installs the shared hook or publishes, each on the owner's word; the tests of the gate use temporary
+repositories and fake publication tools. Automatic push, PR and tag Actions are disabled (ADR 0046).
 
 ## Land a change
 
-Landing merges and archives a change on `main`; it does not release it
-([ADR 0055](../adr/0055-one-change-loop-a-fast-lane-and-batched-releases.md)). Up to two builders may run at once on
-changes that share no crate ([ADR 0073](../adr/0073-two-builders-in-the-change-loop.md)). Sibling changes in the same
-crate and area may go to one builder, with one design and one review, past the five-task limit.
+Landing puts a built task on `main` as one commit; it does not release it
+([ADR 0109](../adr/0109-work-is-a-task-list-in-the-repository.md)). The work loop (`/work`) has up to three builders
+at once on tasks that touch different things, each in its own worktree, and a fresh reviewer for each built task.
 
 Gates run once per batch ([ADR 0083](../adr/0083-one-gate-per-batch.md)):
 
-- **Builders run no gate.** A builder's last task runs `cargo fmt --all --check`, and `cargo clippy` and `cargo test`
-  for the crates it touches, plus the tests its tasks name, an E2E class among them when the tasks ask for one.
-- **The change loop lands the batch.** It lands each reviewed change one at a time, in the order they pass review:
-  it rebases the change on `main`, checks its ADR number, merges it and commits the archive.
-- **One gate, one push.** The landed tip also carries the docs session's ready prose; the docs session sends its tip
-  to the change loop instead of gating it. The change loop runs `python3 scripts/gate.py run --e2e` on that tip once,
-  then pushes main normally. When the batch is to be released, the release preparation is committed before this gate
-  (see [Release a batch](#release-a-batch)).
+- **Builders run no gate.** A builder runs `cargo fmt --all --check`, and `cargo clippy` and `cargo test` for the
+  crates it touches, plus the checks its brief names, an E2E class among them when the brief asks for one.
+- **The work loop lands the batch.** It lands each reviewed task one at a time, in the order they pass review, as
+  one squashed commit that also marks the task done in `backlog/tasks.json`.
+- **One gate per batch.** After every five landed tasks, and when nothing is in work, the loop runs
+  `python3 scripts/gate.py run --e2e` on the tip. It pushes `main` only on the owner's word. When the batch is to be
+  released, the release preparation is committed before this gate (see [Release a batch](#release-a-batch)).
 
 Landed implementation changes collect under one `## X.Y.Z — unreleased` heading in `CHANGELOG.md`:
 
-- The first change after a release sets the next patch version, or the next minor for a breaking change while the
+- The first task that touches a crate after a release sets the next patch version, or the next minor for a breaking change while the
   version is 0.x; [installation](install.md#upgrade) says what counts as breaking. Later changes add entries under
   that heading. A breaking change raises an unreleased patch version to the next minor, renames the heading and
   rewrites the summary for the whole batch.
@@ -41,23 +39,19 @@ Landed implementation changes collect under one `## X.Y.Z — unreleased` headin
   `docs/openapi.json`, and keeps `metadata.cicada-version` in both `skills/cicada/SKILL.md` and
   `skills/actor-design/SKILL.md`, and `version` in `.claude-plugin/plugin.json`, equal to the workspace version.
   README tag lines and installation pins wait for the release.
-- A process or documentation change that touches no crate gets `Version: none` and leaves versions and the changelog
-  alone. Documentation-only maintenance retains the exemption above.
+- A process or documentation change that touches no crate leaves versions and the changelog alone.
 
 ## Release a batch
 
-Run `python3 scripts/status.py`. Its `release:` line says `release now` when an unreleased batch holds a change
-outside the fast lane and no change is ready or in build, or when a landed proposal has `Release: now` in its
-`## Lane` section. The owner can also request a release. A batch of fast-lane changes alone waits for a behaviour
-change or the owner's request.
+The owner asks for a release. The work loop proposes one when a phase of the backlog is done and the gate is green,
+or when a landed fix must reach users at once: a security fix, or a bug a user hits.
 
 One release per batch: a few landed changes do not get a release of their own.
 
 1. Fetch origin and confirm the local `main` contains `origin/main`. The batch's versions are already set. Before the
    batch gate, replace `unreleased` in that version's heading in `CHANGELOG.md` with today's date, as `YYYY-MM-DD`,
-   and update the README's `tag = "vX.Y.Z"` lines. Commit these two files on `main`; the changes were archived at
-   landing. The batch gate then runs on this tip, so the release reuses its evidence for the identical tree.
-2. On the owner's approval in the change loop, run:
+   and update the README's `tag = "vX.Y.Z"` lines. Commit these two files on `main`. The batch gate then runs on this tip, so the release reuses its evidence for the identical tree.
+2. On the owner's approval, run:
 
    ```sh
    python3 scripts/gate.py release vX.Y.Z
@@ -71,16 +65,17 @@ One release per batch: a few landed changes do not get a release of their own.
 3. Confirm the published Release has `cicada-skill-vX.Y.Z.tar.gz` and `cicada-fixtures-vX.Y.Z.tar.gz`.
    The skill archive contains the sibling folders `cicada/` and `actor-design/`, each with an identical `SOURCE.json`;
    the release driver checks provenance and every packaged file against the pinned commit.
-   The docs session then updates installation pins from the published release's version, which may differ from earlier
-   handoffs in the batch. The fixture archive starts at 0.18.12; older releases are not backfilled.
+   Then update the pins of [installation](install.md) to the published version; that change needs no release. The
+   fixture archive starts at 0.18.12; older releases are not backfilled.
 
-An E2E failure at release stops further landing. Find the cause in the batch's commits; put a fix first in the line
-as its own change with `Release: now`, or revert the change that broke it. Nothing else lands until the release passes.
+An E2E failure at release stops further landing. Find the cause in the batch's commits; land a fix before
+anything else, or revert the commit that broke it. Nothing else lands until the release passes.
 
 The skill test and release checker enforce matching versions; the release checker also requires
 `scripts/skill-archive-format` to contain `2` followed by a newline.
 
-Code review also records the Claude CLI version, commands and warnings from these checks of the manifests and layout:
+The review of a change to the plugin's manifests also records the Claude CLI version, commands and warnings from
+these checks of the manifests and layout:
 
 ```sh
 claude plugin validate .claude-plugin/marketplace.json
@@ -147,8 +142,8 @@ cargo install cargo-deny --locked --version 0.20.2
 
 The check fetches the RustSec advisory database each full run, so it needs network access; a missing tool or failed
 fetch fails the check and produces no passing evidence. The gate passes no proxy environment variables, so this
-check cannot run through an HTTPS proxy. Handle a new advisory as its own change: update the lockfile (`Release: now`
-for a vulnerability), or accept the advisory in `deny.toml` with a reason. The current exception is the unmaintained
+check cannot run through an HTTPS proxy. Handle a new advisory as its own task: update the lockfile, and release at
+once for a vulnerability, or accept the advisory in `deny.toml` with a reason. The current exception is the unmaintained
 `chrono`, which has no fixed version and is used by the public API and `sqlx`.
 
 A documentation-only push can reuse an eligible full pass. A batch release can reuse the full pass from landing:
@@ -157,16 +152,17 @@ an advisory published afterward is caught by the next full run, not necessarily 
 For an identical tree, passing evidence can be reused. Otherwise the nearest eligible direct full pass within
 100 first-parent ancestors can support fresh docs checks: Python tests plus examples doctests, links/guarantees and
 skill tests. Only regular non-executable files qualify: README.md, CHANGELOG.md and AGENTS.md, Markdown in the
-folders below, and any file under openspec/ (ADR 0070):
+folders below, and any file under backlog/ (ADR 0070, ADR 0109):
 
 | Eligible paths | Full checks required |
 | --- | --- |
 | README.md, CHANGELOG.md, AGENTS.md | Crate READMEs and unknown paths |
-| Markdown under docs/, skills/cicada/, .claude/skills/ | docs/reference/, non-Markdown files, symlinks and mode changes |
-| Any file under openspec/ | Symlinks, executable files and mode changes |
+| Markdown under docs/, skills/cicada/, .claude/skills/, .claude/agents/ | docs/reference/, non-Markdown files, symlinks and mode changes |
+| Any file under backlog/ | Symlinks, executable files and mode changes |
 
-So the commit that archives a change, which moves its `.openspec.yaml` and review markers, reuses the merged change's
-full pass. A test or build step that reads non-Markdown files under openspec/ must move them out of this rule.
+So a commit that only changes a task's status or the notes of the loop reuses the full pass of the code it follows.
+`scripts/test_backlog.py` reads `backlog/tasks.json`; it is one of the Python tests, which the docs checks run again.
+Any other test or build step that reads files under backlog/ must move them out of this rule.
 
 The cumulative diff is checked, including both sides of renames. A changed policy/runner or missing eligible full
 base needs full checks; derived docs records never form a chain. E2E can reuse that same eligible full base's direct
@@ -178,8 +174,8 @@ evidence describes the recorded environment, not every toolchain. Use `--force` 
 
 ### Hook and environment
 
-The change loop installs `python3 scripts/gate.py install-hook` once with the owner's approval. It respects
-`core.hooksPath`, preserves docs hooks and refuses a foreign pre-push hook with chaining instructions. The hook
+The work loop installs `python3 scripts/gate.py install-hook` once with the owner's approval. It respects
+`core.hooksPath`, leaves the other hooks in place and refuses a foreign pre-push hook with chaining instructions. The hook
 requires checks for the pushed main tip and refuses deletion/non-fast-forward updates. New version tags need checks,
 E2E and ancestry of the named remote's previously accepted main: fetch first and push main before the tag. Existing
 remote version tags cannot change or disappear. Other refs pass.
@@ -193,10 +189,10 @@ ancestor toolchain files are refused. A check that changes its source checkout f
 ### Interrupted or busy runs
 
 All sessions share one lock and owned checkout. A busy gate refuses another run; wait for its owner to finish.
-Only the change loop runs the gate: builders and the docs session run none (ADR 0083). It retries `busy` in short
+Only the work loop runs the gate: builders run none (ADR 0083). It retries `busy` in short
 tries for at most 50 minutes; each try runs as a background command with a 2-hour limit, since the try that gets the
 lock is the run. Never stop a run once it started.
-After interruption, inspect `status`, then run the following. The change loop runs it itself when no gate process
+After interruption, inspect `status`, then run the following. The work loop runs it itself when no gate process
 runs:
 
 ```sh

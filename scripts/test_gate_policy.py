@@ -64,10 +64,10 @@ class PolicyTests(unittest.TestCase):
     def test_the_real_policy_parses(self):
         gate.parse_policy((SCRIPTS / "gate-policy.json").read_bytes())
 
-    def test_any_file_under_openspec_and_only_markdown_elsewhere_may_reuse_a_full_pass(self):
+    def test_any_file_under_backlog_and_only_markdown_elsewhere_may_reuse_a_full_pass(self):
         allow = gate.parse_policy((SCRIPTS / "gate-policy.json").read_bytes())["docs_allowlist"]
-        self.assertEqual(allow["any_under"], ["openspec/"])
-        self.assertNotIn("openspec/", allow["markdown_under"])
+        self.assertEqual(allow["any_under"], ["backlog/"])
+        self.assertNotIn("backlog/", allow["markdown_under"])
 
     def test_unsupported_or_malformed_policies_are_refused(self):
         cases = {
@@ -78,7 +78,7 @@ class PolicyTests(unittest.TestCase):
             "allowlist": {**policy(), "docs_allowlist": {"files": []}},
             "any_under": {**policy(), "docs_allowlist": {
                 k: v for k, v in policy()["docs_allowlist"].items() if k != "any_under"}},
-            "any_under paths": {**policy(), "docs_allowlist": {**policy()["docs_allowlist"], "any_under": "openspec/"}},
+            "any_under paths": {**policy(), "docs_allowlist": {**policy()["docs_allowlist"], "any_under": "backlog/"}},
             "pg": {k: v for k, v in policy().items() if k != "pg_url_variable"},
         }
         for name, value in cases.items():

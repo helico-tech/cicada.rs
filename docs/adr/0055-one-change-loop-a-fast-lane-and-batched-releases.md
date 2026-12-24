@@ -4,6 +4,8 @@ Date: 2026-11-22
 
 ## Status
 
+Superseded by [ADR 0109](0109-work-is-a-task-list-in-the-repository.md) (2026-12-24). Before that:
+
 Accepted for lighter-loops. Supersedes three parts of [ADR 0030](0030-three-loops.md): design, build and review in
 three sessions of their own; every landed change a release; and the full loop for every change. Its lighter-work
 rules stand: small changes, targeted checks, reviews that read, and one design review.

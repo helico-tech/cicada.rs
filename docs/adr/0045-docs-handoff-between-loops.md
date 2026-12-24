@@ -4,6 +4,8 @@ Date: 2026-11-14
 
 ## Status
 
+Superseded by [ADR 0109](0109-work-is-a-task-list-in-the-repository.md) (2026-12-24). Before that:
+
 Accepted. Adds documentation coordination to ADR 0030. Preserves the owner's documentation ownership rules and
 land/release approval, and changes no library guarantee, API, wire format or schema.
 

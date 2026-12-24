@@ -48,21 +48,13 @@ const ROUTE_STARTS: [&str; 9] = [
     "examples/",
     "crates/",
     "sample-service/",
-    "openspec/",
+    "backlog/",
     ".claude/",
 ];
 
-/// What a consumer is never routed to: proposals, the change loops and their files.
-const CONTRIBUTOR_ONLY: [&str; 8] = [
-    "openspec/",
-    ".claude/",
-    ".reviews",
-    "AGENTS.md",
-    "scripts/review.py",
-    "scripts/status.py",
-    "docs/maintaining/",
-    "docs/how-to/releasing.md",
-];
+/// What a consumer is never routed to: the task list, the work loop and their files.
+const CONTRIBUTOR_ONLY: [&str; 6] =
+    ["backlog/", ".claude/", "AGENTS.md", "scripts/backlog.py", "docs/maintaining/", "docs/how-to/releasing.md"];
 
 /// Keys of a frontmatter with their values, in order.
 type Pairs = Vec<(String, String)>;
@@ -666,8 +658,8 @@ fn a_stale_route_or_a_missing_entry_is_named() {
     );
     let required = ["docs/guide/core.md".to_owned(), "examples/src/new.rs".to_owned()];
     assert_eq!(missing_coverage(text, &required), ["SKILL.md routes nothing to examples/src/new.rs"]);
-    let text = format!("Use `openspec/changes/x/design.md`.\n\n{SELF_SECTION}\n\nRead `AGENTS.md`.\n");
-    assert_eq!(contributor_routes(&text), ["SKILL.md:1: a consumer is routed to openspec/changes/x/design.md"]);
+    let text = format!("Use `backlog/briefs/x.md`.\n\n{SELF_SECTION}\n\nRead `AGENTS.md`.\n");
+    assert_eq!(contributor_routes(&text), ["SKILL.md:1: a consumer is routed to backlog/briefs/x.md"]);
 }
 
 /// The ids of the evaluation cases the design names.
@@ -894,8 +886,8 @@ fn a_missing_design_route_step_or_section_is_named() {
         method_problems("Steps: 2. Two, then 1. One.", &steps),
         ["SKILL.md does not name the step 2. Two in the guide's order"]
     );
-    let text = "Read `docs/maintaining/maintenance.md`.\n";
-    assert_eq!(contributor_routes(text), ["SKILL.md:1: a consumer is routed to docs/maintaining/maintenance.md"]);
+    let text = "Read `docs/maintaining/writing.md`.\n";
+    assert_eq!(contributor_routes(text), ["SKILL.md:1: a consumer is routed to docs/maintaining/writing.md"]);
 }
 
 /// The ids of the staged cases of `actor-design` that the design names.

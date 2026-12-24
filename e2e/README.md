@@ -101,14 +101,25 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
 
 ## Run the suite
 
-Needs a running Docker (OrbStack, Docker Desktop, …) with the `docker compose` plugin, and free ports 9081–9084, 9090,
-9091, 9095 and 25432. Port 9092 is avoided because Kafka commonly uses it.
+Needs a running Docker (OrbStack, Docker Desktop, Colima, …) with the `docker compose` plugin, and free ports
+9081–9084, 9090, 9091, 9095 and 25432. Port 9092 is avoided because Kafka commonly uses it.
 
 ```sh
 CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 ```
 
 Without `CICADA_E2E=1` the suite's one test returns at once, so `cargo test --workspace` needs no Docker.
+
+On Colima, containers see only the folders the profile mounts: by default the home folder, and not the temp folder
+of macOS. The agent run class mounts temp folders into containers, so point `TMPDIR` at a folder under a mounted
+path for the run:
+
+```sh
+mkdir -p ~/.cache/cicada-tmp
+TMPDIR=~/.cache/cicada-tmp CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
+```
+
+Colima gives containers the name `host.docker.internal`, as Docker Desktop and OrbStack do.
 
 The test builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
 (the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose

@@ -4,6 +4,8 @@ Date: 2026-11-26
 
 ## Status
 
+Amended by [ADR 0109](0109-work-is-a-task-list-in-the-repository.md) (2026-12-24): the rule now names `backlog/` in place of `openspec/`. Before that:
+
 Accepted for gate-openspec-reuse. Partly supersedes ADR 0046: the files that may reuse a full pass.
 
 ## Context

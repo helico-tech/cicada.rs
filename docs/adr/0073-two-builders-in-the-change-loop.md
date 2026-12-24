@@ -4,6 +4,8 @@ Date: 2026-11-26
 
 ## Status
 
+Superseded by [ADR 0109](0109-work-is-a-task-list-in-the-repository.md) (2026-12-24). Before that:
+
 Accepted for change-loop-two-builders. Supersedes the "one builder at a time" rule of ADR 0055; the rest of ADR 0055
 stands.
 

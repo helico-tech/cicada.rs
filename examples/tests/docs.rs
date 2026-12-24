@@ -199,8 +199,8 @@ fn a_function_is_found_by_its_whole_name() {
 // The links.
 
 /// The Markdown files of the repository under `root`: not those under `target`, `.git` or `node_modules`, nor the
-/// archive of changes (`openspec/changes/archive`), the worktrees of agents (`.claude/worktrees`) and the review
-/// requests between the loops (`.reviews`, ADR 0030), which are no part of it.
+/// task list (`backlog`, whose briefs are working notes that name code as it was) and the worktrees of agents
+/// (`.claude/worktrees`), which are no part of it.
 fn markdown_files(root: &Path) -> Vec<PathBuf> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else { return };
@@ -210,9 +210,8 @@ fn markdown_files(root: &Path) -> Vec<PathBuf> {
             if path.is_dir() {
                 let name = entry.file_name();
                 let skipped = ["target", ".git", "node_modules"].iter().any(|n| name == *n)
-                    || relative == Path::new("openspec/changes/archive")
-                    || relative == Path::new(".claude/worktrees")
-                    || relative == Path::new(".reviews");
+                    || relative == Path::new("backlog")
+                    || relative == Path::new(".claude/worktrees");
                 if !skipped {
                     walk(root, &path, out);
                 }
@@ -388,7 +387,7 @@ fn code_comments_and_archived_changes_are_not_read_for_links() {
     let text =
         "`[a](nowhere.md)`\n\n```rust\nlet x = [b](c);\n```\n\n<!-- doctest\n[d](e.md)\n-->\n\n[f]: missing.md\n";
     write(root, "README.md", text);
-    write(root, "openspec/changes/archive/old/proposal.md", "[gone](../../../../nowhere.md)\n");
+    write(root, "backlog/briefs/old.md", "[gone](../../nowhere.md)\n");
     write(root, "target/doc/x.md", "[gone](nowhere.md)\n");
     assert_eq!(check_all(root), ["README.md:11: the link missing.md points to a file that does not exist"]);
 }

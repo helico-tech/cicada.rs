@@ -29,8 +29,8 @@
   },
   "docs_allowlist": {
     "files": ["README.md", "CHANGELOG.md", "AGENTS.md"],
-    "markdown_under": ["docs/", "skills/cicada/", ".claude/skills/"],
-    "any_under": ["openspec/"],
+    "markdown_under": ["docs/", "skills/cicada/", ".claude/skills/", ".claude/agents/"],
+    "any_under": ["backlog/"],
     "except_under": ["docs/reference/"]
   }
 }

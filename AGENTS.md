@@ -13,7 +13,8 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 
 ```sh
 python3 scripts/gate.py run            # committed HEAD: record checks (PostgreSQL required)
-python3 scripts/gate.py run --e2e      # with Docker E2E: the change loop's one gate per batch (ADR 0083)
+python3 scripts/gate.py run --e2e      # with Docker E2E: the work loop's one gate per batch (ADR 0083)
+python3 scripts/backlog.py             # the task list: what is done, in work and next (ADR 0109)
 python3 scripts/gate.py status         # evidence for HEAD and what a push needs
 python3 -m unittest discover -s scripts -p 'test_*.py'   # script tests, including the gate
 cargo build --workspace
@@ -43,8 +44,7 @@ PostgreSQL for tests: `docker compose up -d postgres` (port 55432). Tests that n
 
 Full gate checks require PostgreSQL: `CICADA_GATE_PG_URL` defaults to the compose URL above. The gate checks the exact committed
 tree in its owned worktree. Once installed, the pre-push hook requires evidence for every pushed main tip, including
-docs. Builders run no gate, only the checks of the crates they touch; the change loop gates each batch once, with the
-docs session's ready tip in it (ADR 0083). See
+docs. Builders run no gate, only the checks of what they touch; the work loop gates each batch once (ADR 0083). See
 [local checks](docs/how-to/releasing.md#local-checks-and-the-pre-push-gate); automatic Actions are disabled.
 Full checks also require Node 26 or later as `node` on PATH for `client-tests`; no npm packages are needed.
 The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the release guide for installation.
@@ -69,23 +69,19 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 | `fixtures/` | Portable test data for other implementations (ADR 0047): canonical JSON, contract hashes, lease bodies, status classification, and the worker rules with the conformance app; fixed, reviewed and checked by `crates/cicada/tests/fixtures.rs` |
 | `e2e/` | End-to-end and fault tests against sample nodes in Docker |
 | `docs/` | `architecture.md`; `guarantees.md`, the tests behind each guarantee; `guide/`, the layer and actor-design guides; `operations.md`; `reference/`, the generated help of the command line (`cli.md`) and the contracts of the ready-made actors (`contracts/`); `openapi.json`; `adr/` and its index `adr/README.md` |
-| `openspec/` | Specs, changes in progress and finished changes |
+| `backlog/` | The task list (ADR 0109): `tasks.json`, the tasks in order with their status; `briefs/`, one brief per task: the problem, the change, when it is done and how to check it; `progress.md`, the owner's direction and the notes of the work loop |
 | `skills/cicada/` | The consumer implementation skill (ADR 0041): `SKILL.md`, which routes a consumer's agent into the resolved source, and its read-only resolver `scripts/cicada_source.py`; checked by `examples/tests/skill.rs` with the Python tests in `examples/tests/skill/` |
 | `skills/actor-design/` | The consumer design/review skill (ADR 0051): a step-by-step design interview and a review of existing systems using the resolved guide; `assets/design-template.md` for saved designs and a review-report skeleton in `SKILL.md`; uses the sibling `cicada` resolver and is checked by the skill tests |
-| `scripts/` | `gate.py`, local check evidence, pre-push and release (ADR 0046); `gate-policy.json` and `ci/`, its checks; `release-check.sh`; `package-skill.py` and `package-fixtures.py`, the release archives, with shared helpers in `release_archive.py`; `status.py`, the order and state of the changes; `review.py`, the change loop's review requests |
-| `.claude/skills/` | The change loop (ADR 0055): `change-loop` with the builder's brief and docs handoff template, and `review-loop` with the briefs of a design and a code review, for reviews in another harness |
+| `scripts/` | `gate.py`, local check evidence, pre-push and release (ADR 0046); `gate-policy.json` and `ci/`, its checks; `release-check.sh`; `package-skill.py` and `package-fixtures.py`, the release archives, with shared helpers in `release_archive.py`; `backlog.py`, the state of the task list and what may start next |
+| `.claude/` | The work loop (ADR 0109): `skills/work`, the loop itself; `agents/builder.md` and `agents/reviewer.md`, the two subagents it starts |
 
 ## Rules
 
-- **Documentation ownership.** The dedicated `docs` session owns README, AGENTS.md and handwritten documentation.
-  Other sessions report source/test changes to it instead of editing the prose. ADRs, generated CLI/OpenAPI/contract
-  references and README release pins stay with their producing change. Follow
-  [the documentation maintenance procedure](docs/maintaining/maintenance.md); local hooks enforce commit ownership
-  when installed. This does not provide filesystem or remote access isolation. The owner exempts documentation-only
-  maintenance from library releases: merge checked docs without a version bump or tag. Builders write user guidance
-  into `openspec/changes/<change>/docs-handoff.md` (template in
-  [.claude/skills/change-loop/builder.md](.claude/skills/change-loop/builder.md)). A doctest, link, guarantee row or skill
-  route needing new prose blocks landing until this session prepares the fix ([ADR 0045](docs/adr/0045-docs-handoff-between-loops.md)).
+- **Docs go with the change.** Whoever changes behaviour updates its guide, the README and this file in the same
+  commit, and the reviewer checks that prose against the code
+  ([ADR 0109](docs/adr/0109-work-is-a-task-list-in-the-repository.md)). Write by the
+  [writing standard](docs/maintaining/writing.md). A change to the documentation alone lands after its checks,
+  without a version bump, a release or a tag.
 - [docs/architecture.md](docs/architecture.md) is the reference for behaviour. This repo has no contract with the
   Kotlin implementation (ADR 0008). A change to a guarantee or a wire format needs an ADR; a schema change is an
   appended migration.
@@ -93,7 +89,7 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 - Store backends must pass the conformance suite (`crates/cicada/src/tests/conformance`). The backend trait is
   private to `cicada` (ADR 0018): a test that calls it lives in `crates/cicada/src/tests`, one that needs only the
   public API in a `tests/` folder.
-- Releases are tags on `main`, published by the change loop with `python3 scripts/gate.py release vX.Y.Z` on the
+- Releases are tags on `main`, published by the work loop with `python3 scripts/gate.py release vX.Y.Z` on the
   owner's yes; [the release procedure](docs/how-to/releasing.md) has the steps. The change must be implemented,
   checked and committed on `main`. Never move or delete a remote version tag, whether a GitHub Release exists or not.
 - Public items have doc comments (`missing_docs` is an error). Keep comments as dense as the surrounding code.
@@ -101,55 +97,42 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
   `docs/operations.md` and of `docs/how-to/upgrading.md` are doctests of `cicada-examples` (`ReadmeDoctests`,
   `CoreGuideDoctests`, `HttpGuideDoctests`, `AppGuideDoctests`, `ActorsGuideDoctests`, `DesignGuideDoctests`,
   `ContainersGuideDoctests`, `AgentsGuideDoctests`, `OperationsDoctests` and `UpgradeGuideDoctests` in
-  `examples/src/lib.rs`): a public API change keeps them compiling
-  through fixes prepared by the docs session (ADR 0045). Use `no_run` for blocks that start a server or need a database.
-  A worked example names its file in `examples/`. User-facing behaviour goes in its layer guide, written by the docs
-  session from the change's handoff.
+  `examples/src/lib.rs`): a public API change fixes them in the same
+  commit. Use `no_run` for blocks that start a server or need a database.
+  A worked example names its file in `examples/`. User-facing behaviour goes in its layer guide, in the same commit.
 - Generated references are checked for drift by a test and rewritten by a variable: a change to the command line
   regenerates `docs/reference/cli.md` (`CICADA_UPDATE_CLI=true`), one to a contract of a ready-made actor its file
   in `docs/reference/contracts/` (`CICADA_UPDATE_CONTRACTS=true`), one to the HTTP API `docs/openapi.json`
   (`CICADA_UPDATE_OPENAPI=true`). Commit what they write.
 - `docs/guarantees.md` names the tests behind each of G1–G6 and S1–S10, and `examples/tests/docs.rs` fails when a
-  named test is gone or a guarantee has no row: a change that adds a guarantee, or a test that proves one, names
-  the row in its handoff for the docs session to update. The same file checks relative links and anchors of every
-  Markdown file outside `target` and `openspec/changes/archive`.
+  named test is gone or a guarantee has no row: a change that adds a guarantee, or a test that proves one, updates
+  its row. The same file checks relative links and anchors of every Markdown file outside `target` and `backlog`.
 - A new ADR gets its row in [docs/adr/README.md](docs/adr/README.md).
 - The consumer skills route; the guides own the knowledge. `skills/cicada/SKILL.md` covers implementation;
   `skills/actor-design/SKILL.md` holds design and review methods and uses the sibling's resolver. Both skills'
   `metadata.cicada-version` equals the workspace version. Their routes, design template, methods and report structure
   are checked by `examples/tests/skill.rs`; new or renamed headings, guides and examples keep them resolving. Missing
-  consumer advice goes into its guide through the docs handoff.
+  consumer advice goes into its guide.
 
-## Specs and changes: OpenSpec
+## Work: the backlog
 
-Specs, changes, designs and tasks live in `openspec/` ([OpenSpec](https://github.com/Fission-AI/OpenSpec), ADR 0010).
-Work on them goes through one change loop (ADR 0055; two builders by ADR 0073).
+Work is a list of tasks in `backlog/` ([ADR 0109](docs/adr/0109-work-is-a-task-list-in-the-repository.md)), built by
+one work loop.
 
-- `openspec/specs/`: what the system does, one folder per capability. It grows as changes are archived;
-  `docs/architecture.md` stays the reference for behaviour.
-- `openspec/changes/<name>/`: a change: `proposal.md`, `design.md`, `tasks.md` and spec deltas. A change with only a
-  `proposal.md` is not started. `tasks.md` is written last: a change that has one is agreed and ready to build.
-  Fast-lane changes omit the design and spec deltas, as below.
-- Every proposal has an `Order` section that names the change before it, so the open changes form one line.
-- Every proposal's `## Impact` starts with `Crates: <names>`, or `Crates: none` for process and docs changes.
-  `status.py` names up to two changes to build, whose crates meet nowhere; a change without the line is built only alone.
-  `python3 scripts/status.py` prints the line and the state of each change.
-- `openspec/changes/archive/`: finished changes, and the old epics and issues (`2026-11-09-work-tracker-history/`).
-- Flow: one session, `/change-loop`, describes the next change with the owner, has up to two builders build changes
-  that share no crate, each in its own worktree (a Claude subagent, and GPT through Codex), has a fresh reviewer of the
-  other model review each change, lands the changes on `main` one at a time and in any order, gates the batch once
-  with E2E and pushes it, and releases the batch when it is time (ADR 0083). Reviews go through `scripts/review.py`,
-  which keeps requests in `.reviews/`, records who built a change and refuses a reviewer of the same model family;
-  another harness can take one with `/review-loop` (`.claude/skills/review-loop/SKILL.md`). Each built change hands
-  user prose to the docs session in `docs-handoff.md` (ADR 0045). A change is small (one behaviour, at most 5 tasks)
-  and built through the change loop unless the owner says otherwise; sibling changes in the same crate and area may be
-  grouped for one builder past that limit (ADR 0083). The rules for the artifacts are in `openspec/config.yaml`.
-- The fast lane is for rustdoc and comments, tests only, and internal refactors. Its proposal has `Lane: fast` in a
-  `## Lane` section, and `.openspec.yaml` has `skip_specs: true`. It has no design, spec deltas or design review;
-  code review stays. Changes to the public API, wire formats, schema, guarantees, command line, actor contracts or
-  docs ownership rules never use this lane.
-- A landed implementation change waits under the `unreleased` heading of `CHANGELOG.md`; the change loop releases
-  a batch when `python3 scripts/status.py` says `release now` in its `release:` line, or when the owner asks.
-  See [releasing](docs/how-to/releasing.md) for the conditions. Documentation-only maintenance is exempt.
-- Out-of-scope findings become a change with only a `proposal.md` and an `Order` section.
-- Use the CLI (`openspec list`, `openspec show`, `openspec validate`) to read and check them.
+- `backlog/tasks.json`: the tasks in order, one per line: id, status (`todo`, `doing`, `blocked`, `done`, `dropped`),
+  phase, what it touches, what it comes after, and its brief. `python3 scripts/backlog.py` prints the state and what
+  may start next; `python3 scripts/backlog.py check` checks the file, and the script tests run it.
+- `backlog/briefs/`: one brief per task: the problem, the change, `Done when` with a check for each line, and what is
+  out of scope. A task marked `"design": true` gets a `## Design` section from its builder before any code.
+- `backlog/progress.md`: the owner's direction and standing decisions, then what the loop decided, landed and found,
+  and what waits for the owner.
+- Flow: one session, `/work` (`.claude/skills/work/SKILL.md`), takes the tasks that may start, has up to three
+  `builder` subagents build them at once, each in its own worktree on the branch `task/<id>`, has a fresh `reviewer`
+  subagent check each built task, lands each as one commit on `main` and gates each batch with E2E (ADR 0083). Tasks
+  that touch the same crate or area are never built at once. The loop decides what a brief leaves open and writes it
+  down; pushing, releasing and removing a feature wait for the owner.
+- The only edits to `backlog/tasks.json` are a status, through `scripts/backlog.py set`, and a new task. A task is
+  never deleted or rewritten to fit what was built; one that turned out wrong is `dropped` with a note.
+- A new idea, or a finding outside the task at hand, becomes a new task with a brief.
+- A landed change waits under the `— unreleased` heading of `CHANGELOG.md` until the owner asks for a release; see
+  [releasing](docs/how-to/releasing.md). A change to the documentation alone needs no release.

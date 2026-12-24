@@ -188,9 +188,9 @@ class ClassifierTests(unittest.TestCase):
     def setUp(self):
         self.sandbox = Sandbox(self, files={
             "docs/guide.md": "g\n", "docs/reference/cli.md": "c\n", "crates/x/README.md": "r\n",
-            "openspec/config.yaml": "a: 1\n", "openspec/changes/x/proposal.md": "p\n", "src/lib.rs": "\n",
-            "openspec/changes/x/.openspec.yaml": "schema: spec-driven\n",
-            "skills/cicada/SKILL.md": "s\n", ".claude/skills/change-loop/SKILL.md": "b\n", "CHANGELOG.md": "c\n",
+            "backlog/config.yaml": "a: 1\n", "backlog/changes/x/proposal.md": "p\n", "src/lib.rs": "\n",
+            "backlog/changes/x/.backlog.yaml": "schema: spec-driven\n",
+            "skills/cicada/SKILL.md": "s\n", ".claude/skills/work/SKILL.md": "b\n", "CHANGELOG.md": "c\n",
         })
         self.repo = gate.Repo(self.sandbox.root)
         self.base = self.sandbox.git("rev-parse", "HEAD")
@@ -204,24 +204,24 @@ class ClassifierTests(unittest.TestCase):
 
     def test_allowed_markdown_qualifies(self):
         for path in ("README.md", "CHANGELOG.md", "AGENTS.md", "docs/guide.md", "docs/new/deep.md",
-                     "skills/cicada/SKILL.md", ".claude/skills/change-loop/SKILL.md", "openspec/changes/x/proposal.md",
-                     "openspec/specs/y/spec.md"):
+                     "skills/cicada/SKILL.md", ".claude/skills/work/SKILL.md", "backlog/changes/x/proposal.md",
+                     "backlog/specs/y/spec.md"):
             with self.subTest(path):
                 self.assertEqual(self.refused({path: "changed\n"}), [])
         self.assertEqual(self.refused(prepare=lambda: self.sandbox.git("rm", "-q", "docs/guide.md")), [])
 
-    def test_regular_files_under_openspec_qualify(self):
-        for path in ("openspec/config.yaml", "openspec/changes/x/.openspec.yaml", "openspec/changes/y/notes.txt"):
+    def test_regular_files_under_backlog_qualify(self):
+        for path in ("backlog/config.yaml", "backlog/changes/x/.backlog.yaml", "backlog/changes/y/notes.txt"):
             with self.subTest(path):
                 self.assertEqual(self.refused({path: "changed\n"}), [])
 
         def archive():
-            (self.sandbox.root / "openspec/changes/archive").mkdir()
-            self.sandbox.git("mv", "openspec/changes/x", "openspec/changes/archive/2026-11-26-x")
-            reviews = "openspec/changes/archive/2026-11-26-x/reviews"
+            (self.sandbox.root / "backlog/changes/archive").mkdir()
+            self.sandbox.git("mv", "backlog/changes/x", "backlog/changes/archive/2026-11-26-x")
+            reviews = "backlog/changes/archive/2026-11-26-x/reviews"
             self.sandbox.write(f"{reviews}/x.code.1.md", "request\n")
             self.sandbox.write(f"{reviews}/x.code.1.taken", "by: reviewer\n", 0o644)
-            self.sandbox.write("openspec/specs/x/spec.md", "spec\n")
+            self.sandbox.write("backlog/specs/x/spec.md", "spec\n")
             return self.sandbox.commit("archive")
 
         self.assertEqual(self.refused(prepare=archive), [])
@@ -248,14 +248,14 @@ class ClassifierTests(unittest.TestCase):
         def rename_in():
             self.sandbox.git("mv", "src/lib.rs", "docs/lib.md")
 
-        def openspec_executable():
-            self.sandbox.write("openspec/changes/x/0001.taken", "x\n", 0o755)
+        def backlog_executable():
+            self.sandbox.write("backlog/changes/x/0001.taken", "x\n", 0o755)
 
-        def openspec_mode_change():
-            (self.sandbox.root / "openspec/config.yaml").chmod(0o755)
+        def backlog_mode_change():
+            (self.sandbox.root / "backlog/config.yaml").chmod(0o755)
 
-        def openspec_symlink():
-            (self.sandbox.root / "openspec/link.yaml").symlink_to("config.yaml")
+        def backlog_symlink():
+            (self.sandbox.root / "backlog/link.yaml").symlink_to("config.yaml")
 
         def submodule():
             self.sandbox.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},docs/sub.md")
@@ -264,8 +264,8 @@ class ClassifierTests(unittest.TestCase):
 
         for name, prepare in (("executable", executable), ("mode", mode_change), ("symlink", symlink),
                               ("rename out", rename_out), ("rename in", rename_in), ("submodule", submodule),
-                              ("openspec executable", openspec_executable),
-                              ("openspec mode", openspec_mode_change), ("openspec symlink", openspec_symlink)):
+                              ("backlog executable", backlog_executable),
+                              ("backlog mode", backlog_mode_change), ("backlog symlink", backlog_symlink)):
             with self.subTest(name):
                 self.assertNotEqual(self.refused(prepare=prepare), [])
 

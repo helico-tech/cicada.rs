@@ -152,5 +152,5 @@ with the project's own older source, and say so.
 ## Working on Cicada itself
 
 Only when the helper reports `self`: this is the Cicada repository, not a consumer. Follow its own instructions in
-`AGENTS.md` (build, test, rules, and the change loops under `openspec/` and `.claude/skills/`). They do not apply to
+`AGENTS.md` (build, test, rules, and the work loop under `backlog/` and `.claude/`). They do not apply to
 projects that merely use Cicada.
