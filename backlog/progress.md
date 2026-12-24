@@ -77,6 +77,11 @@ Questions, blocked tasks, and what waits for a yes.
   at work. The branch is `task/A07` at `31f0b858`, its worktree is kept, and the reviewer's test is in it as
   `target/review-3-race.rs`. The question: a fourth round for that fix (recommended), or land it as it is, with the
   race as a task of its own? A07 holds the ADR number 0110.
+- To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
+  `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
+  there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
+  sample service. The builder of T02 had run such a node on that port 20 minutes earlier, with a throwaway store; that
+  it was still up is likely, not proven. If you had a sample node of your own on that port, it now has that actor.
 
 ## Machine
 
@@ -174,6 +179,8 @@ Problems seen outside the task at hand that did not become a task.
   merges the two default fallbacks. The API's routes are not affected.
 - 2026-12-24, A16. A hand-written `Withdraw` with a wrong message id in its reply route can cancel another run's
   pending request in the pool; the helpers and `Step::reply_to` cannot.
+- 2026-12-24, D03. When another program holds port 8080, the command line without a server says `404 Not Found` and
+  not which address it asked (A19).
 
 ## Log
 

@@ -39,6 +39,10 @@ The design decides: the option's name on the builder and how the start reports a
 without a command prints the help with `dev` first or runs `dev`; what `dev` does for a host that calls
 `App::tokens`; whether `worker` needs a dev form.
 
+From D03: without a server and with nothing on `127.0.0.1:8080`, the command line says "start a node with `<bin> dev`"
+(`crates/cicada-app/src/operator.rs`, `run_or_at`). The plain binary `cicada` hosts no actor types. Decide what `dev`
+does there, and make that hint true for it.
+
 ## Done when
 
 - [ ] A test: `dev` in an empty folder starts, creates `./.cicada/dev.db` and answers `GET /health` on

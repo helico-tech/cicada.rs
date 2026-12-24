@@ -54,6 +54,8 @@ Small code:
     machine; 2,900 still catches a missing limit.
 24. `docs/guide/typescript.md` and the doc comment of `sendAndWait`: `signal` does not end a send under way, and an abort
     after it throws without the message id. The settings table gives the bounds of `timeoutMs`.
+25. The command line without a server, when another program holds port 8080: a bare `404 Not Found`. Name the address
+    that was asked and say that no server was named.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
