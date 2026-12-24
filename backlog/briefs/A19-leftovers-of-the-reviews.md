@@ -62,6 +62,11 @@ Small code:
     `workspace.package.repository` (`Cargo.toml:26`) is used by no crate.
 28. `.claude/agents/builder.md` and `reviewer.md`: all agents of a session share one scratch folder. Each uses a folder
     of its own in it, named after its task, and for a node by hand a free port, checking that its own node has started.
+29. `typescript/src/gen.ts:37`: `as` belongs in `RESERVED_TYPES`; a definition of that name does not compile.
+30. `typescript/src/schema.ts:158`: a map of a documented union prints its closing `}` on the last variant's line.
+31. `docs/guide/typescript.md`, large integers: a float that is a whole number beyond 2^53 can come back as a `bigint`
+    too, although its type says `number`.
+32. `skills/cicada/SKILL.md:112`: route to the TypeScript guide's `#typed-actors`.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
