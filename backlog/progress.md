@@ -117,6 +117,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   touches `cicada-actors`, which the task's line does not name: it is built after A26 landed, and no other task starts
   in that crate before C02 landed. That `containers.run`
   deletes its actor needs a delete in `ActorCalls`: C04.
+- D04 design: go. `GET /types` says `replacesContracts` on a `dev` node, and a worker, in Rust or TypeScript, then
+  registers its changed contract without a raise of the version. A type that the node hosts itself keeps the version rule,
+  as its old decoder would still check the messages.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
