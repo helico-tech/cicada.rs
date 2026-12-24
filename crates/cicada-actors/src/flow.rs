@@ -10,8 +10,9 @@
 //! its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns, cancelled, or failed
 //! (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its `Continue`, stops the main
 //! code as a `Cancel` does, and the cleanup that follows ends the run failed with the reason. The final error of a step
-//! is saved and given to the flow, which handles it or ends with it (ADR 0113). A run started with `Start` and a reply
-//! route sends its caller one [`FlowOutcome`] after it ends, in a turn of its own (ADR 0081).
+//! is saved and given to the flow, which handles it or ends with it (ADR 0113). A `Signal` brings a named value from
+//! outside: the run keeps it, and the next wait for that name takes it into its entry (ADR 0113). A run started with
+//! `Start` and a reply route sends its caller one [`FlowOutcome`] after it ends, in a turn of its own (ADR 0081).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -62,14 +63,21 @@ const MAX_RESULT_DEPTH: usize = 61;
 const MAX_OUTPUT_DEPTH: usize = MAX_RESULT_DEPTH - 1;
 /// The longest failure reason, in characters.
 const MAX_REASON: usize = 1_000;
+/// The most signals a run keeps until a wait takes them.
+const MAX_SIGNALS: usize = 100;
+/// The largest value of a signal, in bytes of its JSON.
+const MAX_SIGNAL_BYTES: usize = 64 * 1024;
+/// The most bytes of JSON the values of all kept signals have together: every turn writes them with the state.
+const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 
 /// The version of Cicada's part of every flow's contract (ADR 0100): its messages, and its state besides the host's
 /// input and output, such as the journal. It is the base version of each flow type, next to the host's
 /// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
-/// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`] and
-/// [`FlowState::tries`] (ADR 0113). Each raise reads every flow state saved since 0.17.
+/// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`],
+/// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`] and [`JournalEntry::Signal`] (ADR 0113). Each
+/// raise reads every flow state saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
@@ -180,10 +188,10 @@ pub trait Flow: Send + Sync + 'static {
     /// The flow's code. It calls [`Step::run`] for each external step, [`Step::all`] or [`Step::both`] for calls that
     /// run side by side, [`Step::sleep`] for each durable sleep, [`Step::send`] for each message to an actor,
     /// [`Step::request`] for each message that a reply answers, and [`Step::wait`] or [`Step::wait_timeout`] for that
-    /// reply, or a join such as [`Step::wait_all`] or [`Step::wait_first`] for several, and passes their errors on with
-    /// `?`; it returns the output once every step is done. The output is saved with the run, which is then done; one
-    /// that does not encode, holds a NUL or is more than 60 levels deep fails the turn for good and leaves the run
-    /// running.
+    /// reply, or a join such as [`Step::wait_all`] or [`Step::wait_first`] for several, and [`Step::signal`] for a
+    /// value that somebody outside sends, and passes their errors on with `?`; it returns the output once every step is
+    /// done. The output is saved with the run, which is then done; one that does not encode, holds a NUL or is more
+    /// than 60 levels deep fails the turn for good and leaves the run running.
     ///
     /// An error this code returns fails the turn while the `Continue`'s retry policy allows another attempt. When it is
     /// permanent, or on the last attempt (`failures + 1` reaching the policy's attempts, or at once for a `Continue`
@@ -569,6 +577,21 @@ pub enum FlowMsg {
         /// Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type.
         reply: ReplyRoute<FlowOutcome<Value>>,
     },
+    /// Tells a running or cancelling run something from outside, under a name (ADR 0113); build it with
+    /// [`FlowMsg::signal`], or send it with [`FlowHandle::signal`]. It runs no flow code: the run keeps the value in
+    /// [`FlowState::signals`], also before its first `Continue`, and the next [`Step::signal`] of that name takes it. A
+    /// run that waits for the name now gets a `Continue` due now, in place of a deadline's.
+    ///
+    /// It fails for good, and changes nothing of the run, when the run has ended, when the name is no valid step id,
+    /// when the value holds a NUL, is more than 61 levels deep or more than 64 KiB of JSON, and when the run would keep
+    /// more than 100 signals or 1 MiB of JSON in all of them. Its outcome has the reason.
+    Signal {
+        /// The name a wait of the flow asks for: 1 through 100 characters of `A-Za-z0-9._~-:`.
+        #[schemars(length(min = 1, max = 100), regex(pattern = r"^[A-Za-z0-9._~:-]+$"))]
+        name: String,
+        /// The signal's JSON, `null` included; required, so a missing value is not `null`.
+        value: Value,
+    },
     /// Removes the ended run (ADR 0101): the run sends it to itself at [`FlowState::removes_at`], once its caller has
     /// its outcome, when its flow has a [`Flow::keep`]. When `removes_at` is set and the turn's time is at or after it,
     /// it stops the run ([`Turn::stop`]) with its descendants and their mailboxes, without their cleanup, and their
@@ -593,6 +616,29 @@ impl FlowMsg {
     /// ```
     pub fn start<O>(route: impl Into<ReplyRoute<FlowOutcome<O>>>) -> Self {
         Self::Start { reply: route.into().retype() }
+    }
+
+    /// A `Signal` of `value` under `name`, for a run that takes it with [`Step::signal`]: to send from an actor's turn,
+    /// or with a message id of the caller's own, so that a call that is tried again counts once.
+    /// [`FlowHandle::signal`] is the short way. A `value` that does not encode, holds a NUL, is more than 61 levels
+    /// deep or more than 64 KiB of JSON, and a `name` that is no valid step id, are [`TurnError::Invalid`].
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::FlowMsg;
+    ///
+    /// let signal = FlowMsg::signal("approval", &serde_json::json!({"ok": true}))?;
+    /// assert_eq!(serde_json::to_value(&signal)?, serde_json::json!({
+    ///     "type": "Signal", "name": "approval", "value": {"ok": true}}));
+    /// assert!(FlowMsg::signal("the approval", &true).is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn signal<T: Serialize + ?Sized>(name: impl Into<String>, value: &T) -> Result<Self, TurnError> {
+        let name = name.into();
+        let value = serde_json::to_value(value)
+            .map_err(|e| TurnError::Invalid(format!("the signal `{name}` does not encode: {e}")))?;
+        check_signal(&name, &value).map_err(TurnError::Invalid)?;
+        Ok(Self::Signal { name, value })
     }
 }
 
@@ -723,6 +769,17 @@ pub struct FlowReply {
     pub value: Value,
 }
 
+/// A signal a run keeps until a wait for its name takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowSignal {
+    /// The name a wait asks for.
+    #[schemars(length(min = 1, max = 100), regex(pattern = r"^[A-Za-z0-9._~:-]+$"))]
+    pub name: String,
+    /// The signal's JSON, `null` included; required, so a missing value is not `null`.
+    pub value: Value,
+}
+
 /// One saved entry of a journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -815,17 +872,42 @@ pub enum JournalEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Timestamp>,
     },
+    /// A wait of [`Step::signal`] or [`Step::signal_timeout`] for a signal from outside (ADR 0113). It holds the value
+    /// it took, which replay returns.
+    Signal {
+        /// The name of the signal, from the same namespace as the step ids; other signal entries may have it too.
+        #[schemars(length(min = 1, max = 100), regex(pattern = r"^[A-Za-z0-9._~:-]+$"))]
+        id: String,
+        /// Its deadline; absent or null: none. At most `MAX_INSTANT`.
+        #[serde(default)]
+        until: Option<Timestamp>,
+        /// How it ended; absent or null: it is open.
+        #[serde(default)]
+        outcome: Option<WaitOutcome>,
+        /// The JSON of the signal it took; absent: null, and always while it is open or when it timed out.
+        #[serde(default, skip_serializing_if = "Value::is_null")]
+        value: Value,
+        /// Why the last signal of this name was dropped, as its value did not decode as the type the flow asks for,
+        /// without NUL and cut at 1000 characters; absent: none was, or the wait took a later one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(max = 1000))]
+        dropped: Option<String>,
+        /// The store time at the claim of the turn that saved this entry, or that closed it (ADR 0093); absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+    },
 }
 
 impl JournalEntry {
-    /// The id of the entry.
+    /// The id of the entry: for a signal its name, which several entries may have.
     pub fn id(&self) -> &str {
         match self {
             JournalEntry::Step { id, .. }
             | JournalEntry::StepFailed { id, .. }
             | JournalEntry::Sleep { id, .. }
             | JournalEntry::Send { id, .. }
-            | JournalEntry::Wait { id, .. } => id,
+            | JournalEntry::Wait { id, .. }
+            | JournalEntry::Signal { id, .. } => id,
         }
     }
 
@@ -837,7 +919,8 @@ impl JournalEntry {
             | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
-            | JournalEntry::Wait { at, .. } => *at,
+            | JournalEntry::Wait { at, .. }
+            | JournalEntry::Signal { at, .. } => *at,
         }
     }
 
@@ -848,7 +931,8 @@ impl JournalEntry {
             | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
-            | JournalEntry::Wait { at, .. } => *at = Some(time),
+            | JournalEntry::Wait { at, .. }
+            | JournalEntry::Signal { at, .. } => *at = Some(time),
         }
     }
 
@@ -860,6 +944,7 @@ impl JournalEntry {
             JournalEntry::Send { reply: false, .. } => "send",
             JournalEntry::Send { reply: true, .. } => "request",
             JournalEntry::Wait { .. } => "wait",
+            JournalEntry::Signal { .. } => "signal",
         }
     }
 }
@@ -875,19 +960,21 @@ impl JournalEntry {
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
 /// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false; `tries` is
-/// written only when not zero (ADR 0113). `removesAt`, when an ended run removes itself, is written only when set (ADR
-/// 0101), and so is `endedAt`, when the run ended (ADR 0106). Each entry of both journals holds `at`, the store time of
-/// the turn that saved it, or that closed it for a wait, such as
+/// written only when not zero, and `signals`, the signals no wait has taken yet, only when there are some (ADR 0113).
+/// An ended run keeps those it did not take. `removesAt`, when an ended run removes itself, is written only when set
+/// (ADR 0101), and so is `endedAt`, when the run ended (ADR 0106). Each entry of both journals holds `at`, the store
+/// time of the turn that saved it, or that closed it for a wait, such as
 /// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
 /// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
-/// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
-/// deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name
-/// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
-/// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
-/// with a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only
-/// an ended run has a removal time or an end time. The schema describes field types, presence, lengths, patterns and
-/// names; the checks across fields are typed checks, not part of it. A journal given at the create is trusted as
-/// progress: replay checks its order and result types against the flow's code, not whether its effects happened.
+/// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with valid ids, unique but for signals
+/// of one name, at most 100 kept signals with valid names, sleeps and deadlines end at most at `MAX_INSTANT`, send
+/// message ids are unique across both journals, waits and replies name earlier requests consistently, at most 2000
+/// replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run has an output, only a failed
+/// run, which always has one, or a cancelling run has a reason, only a run with a route has replied, an ended run has
+/// an armed `Continue` only while its route waits for the outcome, and only an ended run has a removal time or an end
+/// time. The schema describes field types, presence, lengths, patterns and names; the checks across fields are typed
+/// checks, not part of it. A journal given at the create is trusted as progress: replay checks its order and result
+/// types against the flow's code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
@@ -935,6 +1022,10 @@ pub struct FlowState<I, O = ()> {
     /// Any value is valid.
     #[serde(skip_serializing_if = "is_zero")]
     pub tries: u32,
+    /// The signals the run keeps until a wait for their name takes them, oldest first (ADR 0113): at most 100, and 1
+    /// MiB of JSON in all. Those nobody took stay with the ended run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<FlowSignal>,
     /// When the ended run removes itself (ADR 0101): the time of the turn that armed its [`FlowMsg::Remove`] plus
     /// [`Flow::keep`], saved once, so a later change of the keep does not move it. `None` on a running or cancelling
     /// run, on a run whose flow has no keep or whose caller is a flow, and on a run that ended before 0.35.0.
@@ -953,7 +1044,8 @@ pub struct FlowState<I, O = ()> {
 struct RawState<I, O> {
     /// The input of the run.
     input: I,
-    /// The saved entries, in the order the flow reached them; at most 1000, with unique ids; absent: none.
+    /// The saved entries, in the order the flow reached them; at most 1000, with ids unique but for signals
+    /// of one name; absent: none.
     #[serde(default)]
     #[schemars(length(max = 1000))]
     journal: Vec<JournalEntry>,
@@ -968,7 +1060,7 @@ struct RawState<I, O> {
     #[serde(default)]
     #[schemars(length(max = 2000))]
     replies: Vec<FlowReply>,
-    /// The cleanup's entries, with ids of their own; at most 1000; absent: none.
+    /// The cleanup's entries, with ids of their own, unique but for signals of one name; at most 1000; absent: none.
     #[serde(default)]
     #[schemars(length(max = 1000))]
     cleanup: Vec<JournalEntry>,
@@ -992,6 +1084,10 @@ struct RawState<I, O> {
     /// How often the calls of an unfinished parallel step were tried in turns that saved some of them; absent: 0.
     #[serde(default)]
     tries: u32,
+    /// The signals no wait has taken yet, oldest first; at most 100; absent: none.
+    #[serde(default)]
+    #[schemars(length(max = 100))]
+    signals: Vec<FlowSignal>,
     /// When the ended run removes itself; absent or null: never, and always on a running or cancelling run.
     #[serde(default)]
     removes_at: Option<Timestamp>,
@@ -1027,6 +1123,7 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             replied: raw.replied,
             rerun: raw.rerun,
             tries: raw.tries,
+            signals: raw.signals,
             removes_at: raw.removes_at,
             ended_at: raw.ended_at,
         };
@@ -1061,6 +1158,7 @@ impl<I, O> FlowState<I, O> {
             replied: false,
             rerun: false,
             tries: 0,
+            signals: Vec::new(),
             removes_at: None,
             ended_at: None,
         }
@@ -1089,8 +1187,8 @@ impl<I, O> FlowState<I, O> {
 
     /// The time of the entry `id` of the main journal, of any kind (ADR 0093): the store time of the turn that saved
     /// it, or that closed it for a wait. `None` when the main journal holds no entry `id`, or when that entry was saved
-    /// before 0.32.0; [`FlowState::journal`] tells the two apart. A host reads a run's progress from it without a step
-    /// that records the clock.
+    /// before 0.32.0; [`FlowState::journal`] tells the two apart. The first one, when a flow waited for the signal `id`
+    /// more than once. A host reads a run's progress from it without a step that records the clock.
     ///
     /// ```
     /// use cicada_actors::FlowState;
@@ -1143,9 +1241,9 @@ impl<I, O> FlowState<I, O> {
     }
 
     /// The wait the run is parked in or waits out: the last entry of the main journal while the run is running, or of
-    /// the cleanup journal while it is cancelling, when it is a wait without an outcome, with or without a deadline.
-    /// `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its [`JournalEntry::id`] and
-    /// [`JournalEntry::at`] say which wait and since when.
+    /// the cleanup journal while it is cancelling, when it is a wait or a signal without an outcome, with or without a
+    /// deadline. `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its
+    /// [`JournalEntry::id`] and [`JournalEntry::at`] say which wait and since when.
     ///
     /// ```
     /// use cicada_actors::FlowState;
@@ -1165,7 +1263,9 @@ impl<I, O> FlowState<I, O> {
             FlowStatus::Cancelling => &self.cleanup,
             FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => return None,
         };
-        journal.last().filter(|entry| matches!(entry, JournalEntry::Wait { outcome: None, .. }))
+        journal.last().filter(|entry| {
+            matches!(entry, JournalEntry::Wait { outcome: None, .. } | JournalEntry::Signal { outcome: None, .. })
+        })
     }
 
     /// The outcome of the ended run at `run`, as the run's reply route gets it (see [`FlowMsg::Start`]): done with
@@ -1193,6 +1293,10 @@ impl<I, O> FlowState<I, O> {
         if self.replies.len() > MAX_REPLIES {
             return Err(format!("a run keeps at most {MAX_REPLIES} replies, had {}", self.replies.len()));
         }
+        if self.signals.len() > MAX_SIGNALS {
+            return Err(format!("a run keeps at most {MAX_SIGNALS} signals, had {}", self.signals.len()));
+        }
+        self.signals.iter().try_for_each(|signal| check_id(&signal.name))?;
         let mut messages = HashSet::new();
         let mut sends = HashMap::new();
         for (phase, journal) in [(Phase::Main, &self.journal), (Phase::Cleanup, &self.cleanup)] {
@@ -1291,15 +1395,18 @@ fn check_entries<'s>(
         return Err(format!("{phase} holds at most {MAX_ENTRIES} entries, had {}", journal.len()));
     }
     let late = |what: &str, id: &str| format!("{what} `{id}` must not end after {}", time::format_instant(MAX_INSTANT));
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     for (index, entry) in journal.iter().enumerate() {
         check_id(entry.id())?;
-        if !ids.insert(entry.id()) {
+        if repeats(ids.insert(entry.id(), entry.kind()), entry.kind()) {
             return Err(format!("{phase} holds the id `{}` twice", entry.id()));
         }
         match entry {
             JournalEntry::Sleep { id, until, .. } if *until > MAX_INSTANT => return Err(late("sleep", id)),
             JournalEntry::Wait { id, until: Some(until), .. } if *until > MAX_INSTANT => return Err(late("wait", id)),
+            JournalEntry::Signal { id, until: Some(until), .. } if *until > MAX_INSTANT => {
+                return Err(late("signal", id));
+            }
             JournalEntry::Send { id, message, reply, .. } => {
                 if !messages.insert(message) {
                     return Err(format!("send `{id}` repeats the message id {message} of another send"));
@@ -1330,6 +1437,18 @@ fn check_waits<'s>(
                 entry.kind(),
                 entry.id()
             ));
+        }
+        if let JournalEntry::Signal { id, until, outcome, value, .. } = entry {
+            match outcome {
+                Some(WaitOutcome::Received) => {}
+                _ if !value.is_null() => return Err(format!("signal `{id}` of {phase} has a value it did not take")),
+                Some(WaitOutcome::TimedOut) if until.is_none() => {
+                    return Err(format!("signal `{id}` of {phase} timed out with no deadline"));
+                }
+                Some(WaitOutcome::TimedOut) => {}
+                None => waits.open = Some(id),
+            }
+            continue;
         }
         let JournalEntry::Wait { id, requests, mode, until, outcome, received, .. } = entry else {
             continue;
@@ -1398,6 +1517,32 @@ fn check_waits<'s>(
         }
     }
     Ok(waits)
+}
+
+/// Whether an entry of `kind` may not have its id because an entry of the kind `before` has it: an id names one entry,
+/// but a flow may wait for a signal of one name many times.
+fn repeats(before: Option<&str>, kind: &str) -> bool {
+    before.is_some_and(|before| (before, kind) != ("signal", "signal"))
+}
+
+/// Checks a signal before it is sent or kept: its name, and its value like a result, at most [`MAX_SIGNAL_BYTES`] long.
+/// Returns the bytes of its JSON.
+fn check_signal(name: &str, value: &Value) -> Result<usize, String> {
+    check_id(name).map_err(|e| format!("the name of a signal is like a step id, and {e}"))?;
+    check_result(value).map_err(|problem| format!("the signal `{name}` cannot be kept: {problem}"))?;
+    let bytes = json_bytes(value);
+    if bytes > MAX_SIGNAL_BYTES {
+        return Err(format!(
+            "the signal `{name}` is {bytes} bytes of JSON, and a run takes at most {MAX_SIGNAL_BYTES}: send where the \
+             data is, not the data"
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The length of the JSON of `value`.
+fn json_bytes(value: &Value) -> usize {
+    value.to_string().len()
 }
 
 /// Checks a step id: 1 through 100 characters of `A-Za-z0-9._~-:`.
@@ -1734,6 +1879,9 @@ enum Latch {
     /// keeps enough replies, timed out with the kept ones when its deadline has passed without them. Close it and arm
     /// now.
     Close(usize, WaitOutcome, Vec<MessageId>),
+    /// The saved open signal wait at this index of the journal, as it goes on or ended: closed, arm now; open, wait for
+    /// its deadline or park, as for a new one, with why it dropped a signal, if it did.
+    Signal(usize, JournalEntry),
     /// A saved open wait without a deadline whose replies have not come: no continuation is armed, and nothing is saved.
     Parked,
     /// The error of the closure of the step with this id, with its retryability.
@@ -1826,14 +1974,17 @@ where
     (id, result)
 }
 
-/// The steps of one execution of a flow: it replays saved results, elapsed sleeps, saved sends and requests and closed
-/// waits in journal order and executes at most one new step, sleep, send, request or wait. A flow sees it only through
-/// [`Flow::run`], or through the [`Cleanup`] of [`Flow::on_cancel`], which replays the cleanup journal; it gives no
-/// access to the turn: a send's effects are buffered by the runner.
+/// The steps of one execution of a flow: it replays saved results, elapsed sleeps, saved sends and requests, closed
+/// waits and taken signals in journal order and executes at most one new step, sleep, send, request, wait or signal. A
+/// flow sees it only through [`Flow::run`], or through the [`Cleanup`] of [`Flow::on_cancel`], which replays the
+/// cleanup journal; it gives no access to the turn: a send's effects are buffered by the runner.
 pub struct Step {
     journal: Vec<JournalEntry>,
     cursor: usize,
-    seen: HashSet<String>,
+    /// The ids the code called so far, with the kind of the last call.
+    seen: HashMap<String, &'static str>,
+    /// The signals the run keeps, oldest first; a wait takes them out, and the turn saves what is left.
+    signals: Vec<FlowSignal>,
     /// The replies the run keeps, by request, in the order they were accepted.
     replies: Vec<(MessageId, Value)>,
     /// The run's address: where replies go, and what a send may not target.
@@ -1866,7 +2017,8 @@ impl Step {
         Self {
             journal,
             cursor: 0,
-            seen: HashSet::new(),
+            seen: HashMap::new(),
+            signals: Vec::new(),
             replies: Vec::new(),
             address: address.clone(),
             prefix: address.as_str().to_owned(),
@@ -2270,7 +2422,7 @@ impl Step {
             return Err(format!("step `{id}` has {count} calls, at most {MAX_CALLS} run at once"));
         }
         let ids: Vec<String> = (0..count).map(|index| call_id(id, index)).collect();
-        if let Some(twice) = ids.iter().find(|id| !self.seen.insert((*id).clone())) {
+        if let Some(twice) = ids.iter().find(|id| self.seen.insert((*id).clone(), "step").is_some()) {
             return Err(format!("the flow calls the id `{twice}` twice"));
         }
         let mut saved: Vec<Option<JournalEntry>> = vec![None; count];
@@ -2980,6 +3132,173 @@ impl Step {
         })
     }
 
+    /// Waits for the signal `name` from outside, such as a person's approval, and returns its value as a `T`
+    /// (ADR 0113). Somebody sends it with [`FlowHandle::signal`], or as [`FlowMsg::signal`]. A run that
+    /// waits is parked: nothing polls and no handler stays open.
+    ///
+    /// The run keeps a signal that comes before the wait, and the wait returns it at once. Several signals of one name
+    /// are taken in the order they came, one for each wait. The same `name` may be waited for again, also in a loop; it
+    /// may not be the id of a step, sleep, send, request or other wait of the flow. The wait saves the value it took,
+    /// so every replay returns the same one.
+    ///
+    /// **A signal that does not decode as a `T` is dropped**, and the wait goes on: a typing error of the sender does
+    /// not end the run, and the right signal may still come. The reason is logged as a warning and kept in the open
+    /// entry ([`JournalEntry::Signal`], `dropped`) until the wait takes a value.
+    ///
+    /// The wait has no timeout; [`Step::signal_timeout`] gives up at a deadline. A cleanup may wait for a signal too,
+    /// and takes one that the main code did not. A saved value that does not decode, after a change of `T`, and every
+    /// misuse, such as an invalid name or a saved entry at its place that is not this wait, fail the turn for good, and
+    /// the flow never sees them.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// #[derive(Serialize, Deserialize)]
+    /// struct Approval {
+    ///     ok: bool,
+    /// }
+    ///
+    /// struct Purchase;
+    ///
+    /// impl Flow for Purchase {
+    ///     const TYPE: &'static str = "purchase";
+    ///     type Input = String;
+    ///     type Output = bool;
+    ///
+    ///     async fn run(&self, step: &mut Step, _item: String) -> Result<bool, HandlerError> {
+    ///         let approval: Approval = step.signal("approval").await?;
+    ///         Ok(approval.ok)
+    ///     }
+    /// }
+    ///
+    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let test = cicada_test::TestActors::builder().with(|node| node.host(FlowActor::new(Purchase))).build().await?;
+    /// # let system = test.system();
+    /// let run = FlowRun::<Purchase>::named("p1").start(system, "a chair".to_owned()).await?;
+    /// run.signal("approval", &Approval { ok: true }).await?;
+    /// # test.run_until_idle().await;
+    /// let outcome = run.result(Duration::from_secs(30)).await?;
+    /// assert!(matches!(outcome, FlowOutcome::FlowDone { output: true, .. }));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn signal<T: DeserializeOwned + Send>(&mut self, name: &str) -> Result<T, HandlerError> {
+        match self.take_signal(name, None).await? {
+            Waited::Received(value) => Ok(value),
+            Waited::TimedOut => {
+                let reason = format!("signal `{name}` is saved timed out without a deadline");
+                self.decided(Latch::Permanent(reason)).await
+            }
+        }
+    }
+
+    /// Waits for the signal `name` as [`Step::signal`] does, until a deadline: returns [`Waited::Received`] with the
+    /// value, or [`Waited::TimedOut`], which is data to branch on and no error.
+    ///
+    /// The deadline is the store time of the turn that reaches the wait plus `timeout`, saved once: replay ignores
+    /// `timeout`, also when the code changed it. A signal the run keeps wins over a deadline that has passed. One that
+    /// comes after the timeout was decided stays for the next wait of its name. The limits of a `timeout` are those of
+    /// [`Step::wait_timeout`]. A saved wait without a deadline does not replay here, nor one with a deadline in
+    /// [`Step::signal`].
+    pub async fn signal_timeout<T: DeserializeOwned + Send>(
+        &mut self,
+        name: &str,
+        timeout: Duration,
+    ) -> Result<Waited<T>, HandlerError> {
+        self.take_signal(name, Some(timeout)).await
+    }
+
+    /// Replays the saved signal wait `id`, or takes the oldest kept signal of that name that decodes as a `T`, or
+    /// waits.
+    async fn take_signal<T: DeserializeOwned>(
+        &mut self,
+        id: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Waited<T>, HandlerError> {
+        if self.latch.is_some() {
+            return self.suspend().await;
+        }
+        let saved = match self.replay(id, "signal") {
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
+            Ok(saved) => saved,
+        };
+        let new = saved.is_none();
+        let (until, before) = match saved {
+            Some(JournalEntry::Signal { until, .. }) if until.is_some() != timeout.is_some() => {
+                let (saved, code) = if until.is_some() { ("with", "without") } else { ("without", "with") };
+                let reason = format!(
+                    "signal `{id}` is saved {saved} a deadline, but the code waits {code} a timeout there: changed flow \
+                     code cannot replay this run"
+                );
+                return self.decided(Latch::Permanent(reason)).await;
+            }
+            Some(JournalEntry::Signal { outcome: Some(WaitOutcome::TimedOut), .. }) => return Ok(Waited::TimedOut),
+            Some(JournalEntry::Signal { outcome: Some(WaitOutcome::Received), value, .. }) => {
+                self.latch = Some(Latch::InProgress("signal", id.to_owned()));
+                return match T::deserialize(&value) {
+                    Ok(value) => {
+                        self.latch = None;
+                        Ok(Waited::Received(value))
+                    }
+                    Err(e) => {
+                        let reason = format!(
+                            "the saved value of signal `{id}` does not decode as the type asked for: {e}; it stays \
+                             saved: fix the code and send a public Continue"
+                        );
+                        self.decided(Latch::Permanent(reason)).await
+                    }
+                };
+            }
+            Some(JournalEntry::Signal { until, dropped, at, .. }) => (until, Some((dropped, at))),
+            Some(_) => unreachable!("replay matches the kind"),
+            None => {
+                let until = self
+                    .room(id, "signal")
+                    .and_then(|()| timeout.map(|timeout| wake_time("signal", id, self.now, timeout)).transpose());
+                match until {
+                    Ok(until) => (until, None),
+                    Err(reason) => return self.decided(Latch::Permanent(reason)).await,
+                }
+            }
+        };
+        let (mut dropped, at) = before.unwrap_or_default();
+        self.latch = Some(Latch::InProgress("signal", id.to_owned()));
+        let mut taken = None;
+        while let Some(index) = self.signals.iter().position(|signal| signal.name == id) {
+            let FlowSignal { value, .. } = self.signals.remove(index);
+            match T::deserialize(&value) {
+                Ok(_) => {
+                    taken = Some(value);
+                    break;
+                }
+                Err(e) => {
+                    let why = format!("the signal does not decode as the type the flow asks for: {e}");
+                    tracing::warn!("Signal `{id}` of {} is dropped: {why}", self.address);
+                    dropped = Some(reason(&why));
+                }
+            }
+        }
+        let outcome = match &taken {
+            Some(_) => Some(WaitOutcome::Received),
+            // As for a wait, a new one never times out in its own turn.
+            None if !new && until.is_some_and(|until| self.now >= until) => Some(WaitOutcome::TimedOut),
+            None => None,
+        };
+        let entry = JournalEntry::Signal {
+            id: id.to_owned(),
+            until,
+            outcome,
+            dropped: dropped.filter(|_| taken.is_none()),
+            value: taken.unwrap_or_default(),
+            at,
+        };
+        self.decided(if new { Latch::New(entry, None) } else { Latch::Signal(self.cursor - 1, entry) }).await
+    }
+
     /// The wait engine of every wait helper (ADR 0044): replays the saved wait `id` of `mode` for the requests `asked`,
     /// with a deadline when it has a `timeout`, or latches its new entry, its decision, its re-armed deadline or its
     /// parking. Returns only a committed decision; `helper` names the caller in diagnostics.
@@ -3238,9 +3557,9 @@ impl Step {
     }
 
     /// Matches a call of `id` of `kind` against the next saved entry: that entry, or none at the end of the journal.
-    fn replay(&mut self, id: &str, kind: &str) -> Result<Option<JournalEntry>, String> {
+    fn replay(&mut self, id: &str, kind: &'static str) -> Result<Option<JournalEntry>, String> {
         check_id(id)?;
-        if !self.seen.insert(id.to_owned()) {
+        if repeats(self.seen.insert(id.to_owned(), kind), kind) {
             return Err(format!("the flow calls the id `{id}` twice"));
         }
         let Some(entry) = self.journal.get(self.cursor) else {
@@ -3854,6 +4173,14 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// `cancelled` before, is answered with a `Release` of that grant, which the pool would otherwise keep for a run that
 /// never uses it.
 ///
+/// A `Signal` runs no flow code. A running or cancelling run keeps it in [`FlowState::signals`], whatever it does now,
+/// or refuses it as [`FlowMsg::Signal`] says. When the open wait at the end of the journal is for its name, the same
+/// commit arms a fresh `Continue` due now with the signal's correlation id in place of the armed one, if any (a
+/// deadline's). The execution of that `Continue` takes the oldest kept signal of the name that decodes as the flow's
+/// type, also after the deadline: it moves the value into the wait's entry and arms the next `Continue`, whose
+/// execution returns it. One that does not decode is dropped, with the reason in the open entry and in the log, and the
+/// wait goes on. A done, cancelled or failed run refuses every signal and keeps those it did not take.
+///
 /// A `Cancel` runs no flow code either. To a running run it cancels the armed continuation, unless that is the `Cancel`
 /// itself, marks the run cancelling and arms a cleanup `Continue` due now with `F::retry()` and its own correlation id,
 /// in one commit; the input, both journals, the replies and an open wait stay as they were, and it sends nothing else.
@@ -3917,6 +4244,11 @@ impl<F: Flow> Actor for FlowActor<F> {
             FlowStatus::Cancelling => Phase::Cleanup,
             FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed => {
                 return match message {
+                    FlowMsg::Signal { .. } => Err(HandlerError::permanent(format!(
+                        "the run {} is {} and takes no more signals",
+                        turn.self_address(),
+                        turn.state().status.name()
+                    ))),
                     FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Remove => remove(turn),
@@ -3930,6 +4262,7 @@ impl<F: Flow> Actor for FlowActor<F> {
         match message {
             FlowMsg::Continue | FlowMsg::Start { .. } => {}
             FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value).await,
+            FlowMsg::Signal { name, value } => return keep_signal::<F>(turn, phase, name, value),
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
             FlowMsg::Cancel | FlowMsg::Remove => return Ok(()),
         }
@@ -3949,6 +4282,7 @@ impl<F: Flow> Actor for FlowActor<F> {
             Phase::Main => {
                 let mut step = Step::new(state.journal.clone(), turn.self_address(), turn.now());
                 step.replies = replies;
+                step.signals = state.signals.clone();
                 step.may_have_run = may_have_run;
                 let returned =
                     drive(step.decided.clone(), self.flow.run(&mut step, state.input.clone())).await.map(Some);
@@ -3957,7 +4291,8 @@ impl<F: Flow> Actor for FlowActor<F> {
             Phase::Cleanup => {
                 let step = Step::cleanup(state.cleanup.clone(), state.journal.clone(), turn.self_address(), turn.now());
                 let failure = state.failure.clone();
-                let mut cleanup = Cleanup { step: Step { replies, may_have_run, ..step }, failure };
+                let mut cleanup =
+                    Cleanup { step: Step { replies, signals: state.signals.clone(), may_have_run, ..step }, failure };
                 let decided = cleanup.step.decided.clone();
                 let returned =
                     drive(decided, self.flow.on_cancel(&mut cleanup, state.input.clone())).await.map(|()| None);
@@ -4011,6 +4346,9 @@ async fn settle<F: Flow>(
             "wait `{id}` panicked while its saved reply was decoded, and the flow caught the panic; the outcome \
              stays saved"
         ))),
+        Some(Latch::InProgress("signal", id)) => Err(HandlerError::permanent(format!(
+            "signal `{id}` panicked while its value was decoded, and the flow caught the panic; the signal stays saved"
+        ))),
         Some(Latch::InProgress("lookup", id)) => Err(HandlerError::permanent(format!(
             "the lookup of main entry `{id}` panicked while its saved value was decoded, and the cleanup caught the \
              panic; the value stays saved"
@@ -4036,13 +4374,16 @@ async fn settle<F: Flow>(
             entry.stamp(turn.now());
             let (wake, park) = match &entry {
                 JournalEntry::Sleep { until, .. } => (Some(*until), false),
-                JournalEntry::Wait { outcome: None, until, .. } => (*until, until.is_none()),
+                JournalEntry::Wait { outcome: None, until, .. } | JournalEntry::Signal { outcome: None, until, .. } => {
+                    (*until, until.is_none())
+                }
                 _ => (None, false),
             };
             if let Some(outbox) = outbox {
                 apply(turn, &entry, *outbox).await?;
             }
             let state = turn.state_mut();
+            state.signals = step.signals;
             active(state, phase).push(entry);
             progressed(state);
             if park {
@@ -4062,6 +4403,33 @@ async fn settle<F: Flow>(
             close(&mut active(state, phase)[index], outcome, selected, now);
             progressed(state);
             arm(turn, None)
+        }
+        Some(Latch::Signal(index, mut entry)) => {
+            let wake = match &entry {
+                JournalEntry::Signal { outcome: None, until, .. } => Some(*until),
+                _ => None,
+            };
+            if wake.is_none() {
+                entry.stamp(turn.now());
+            }
+            let state = turn.state_mut();
+            state.signals = step.signals;
+            active(state, phase)[index] = entry;
+            match wake {
+                None => {
+                    progressed(state);
+                    arm(turn, None)
+                }
+                Some(None) => {
+                    progressed(state);
+                    state.armed = None;
+                    Ok(())
+                }
+                Some(until) => {
+                    state.rerun = step.may_have_run;
+                    arm(turn, until)
+                }
+            }
         }
         Some(Latch::Parked) => {
             let state = turn.state_mut();
@@ -4380,6 +4748,42 @@ async fn accept<F: Flow>(
     };
     close(active(state, phase).last_mut().expect("the open wait"), WaitOutcome::Received, selected, now);
     progressed(state);
+    if let Some(old) = state.armed.clone().filter(|old| *old != current) {
+        turn.cancel(&old)?;
+    }
+    arm(turn, None)
+}
+
+/// Handles a `Signal` to a running or cancelling run, without flow code (ADR 0113): keeps it after the ones kept before
+/// it, and when the journal of `phase` ends with an open wait for its name, arms a `Continue` due now, which takes it,
+/// in place of the armed one. A signal the run cannot keep fails for good and changes nothing.
+fn keep_signal<F: Flow>(turn: &mut Turn<FlowActor<F>>, phase: Phase, name: String, value: Value) -> HandlerResult {
+    let bytes = check_signal(&name, &value).map_err(HandlerError::permanent)?;
+    let kept = &turn.state().signals;
+    let full = |most: String| {
+        HandlerError::permanent(format!(
+            "the run {} keeps {} signals that no wait has taken, and {most}; `{name}` is refused",
+            turn.self_address(),
+            kept.len()
+        ))
+    };
+    if kept.len() >= MAX_SIGNALS {
+        return Err(full("that is the most".to_owned()));
+    }
+    let all = bytes + kept.iter().map(|signal| json_bytes(&signal.value)).sum::<usize>();
+    if all > MAX_SIGNALS_BYTES {
+        return Err(full(format!(
+            "with this one they would be {all} bytes of JSON, more than the {MAX_SIGNALS_BYTES} of all together"
+        )));
+    }
+    let current = turn.message().id.clone();
+    let state = turn.state_mut();
+    let waiting = matches!(active(state, phase).last(),
+        Some(JournalEntry::Signal { id, outcome: None, .. }) if *id == name);
+    state.signals.push(FlowSignal { name, value });
+    if !waiting {
+        return Ok(());
+    }
     if let Some(old) = state.armed.clone().filter(|old| *old != current) {
         turn.cancel(&old)?;
     }
@@ -5315,6 +5719,7 @@ mod send_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5798,6 +6203,7 @@ mod sleep_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6011,6 +6417,7 @@ mod wait_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6331,6 +6738,7 @@ mod wait_timeout_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6719,6 +7127,7 @@ mod join_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -7306,6 +7715,7 @@ mod cleanup_tests {
             Some(Latch::Waiting(_)) => "waiting".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Signal(index, _)) => format!("signal {index}"),
         }
     }
 

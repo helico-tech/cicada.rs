@@ -1219,7 +1219,8 @@ fn timed(mut entry: JournalEntry, time: Timestamp) -> JournalEntry {
         | JournalEntry::StepFailed { at, .. }
         | JournalEntry::Sleep { at, .. }
         | JournalEntry::Send { at, .. }
-        | JournalEntry::Wait { at, .. } => *at = Some(time),
+        | JournalEntry::Wait { at, .. }
+        | JournalEntry::Signal { at, .. } => *at = Some(time),
     }
     entry
 }

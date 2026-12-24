@@ -1324,12 +1324,12 @@ create](#find-or-create-in-another-system).
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
 | Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step under the same rule; fail after a few rounds. Never branch flow code on `may_have_run` itself |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
-| Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
+| Ids and size | Unique ids shared by steps, sleeps, sends, requests, waits and signals; only signals may repeat a name; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for, or withdrew its request for, goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
+| Completion | Done, cancelled and failed runs refuse a `Signal` and ignore all other flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for, or withdrew its request for, goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
-| Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
-| Available | Steps, [parallel calls](#calls-side-by-side) of up to 100, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
+| Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes. [Signals](#signals-waiting-for-a-person) for a value from outside |
+| Available | Steps, [parallel calls](#calls-side-by-side) of up to 100, sleeps, sends, requests, waits, joins, signals, cancellation and its cleanup |
 
 Only the armed Continue executes the flow; a public poke first replaces/arms it. Default retry is 7 attempts with
 waits doubling from 1 s. A replay mismatch is permanently refused. A journal supplied at creation is trusted progress.
@@ -1391,6 +1391,7 @@ match run.result(Duration::from_secs(30)).await {
 | --- | --- |
 | `run.result(timeout).await` | How the run ended, at once when it has ended already. A failed run is an `Ok` |
 | `run.status().await` | The `FlowStatus` now |
+| `run.signal(name, &value).await` | The message's id, once the [signal](#signals-waiting-for-a-person) is queued |
 | `run.cancel().await` | Nothing, once the `Cancel` is queued; `result` then waits for the [cleanup](#cleaning-up-after-a-cancel) |
 | `run.created()` | Whether this `start` made the run, or found it and kept its first input |
 | `run.run()` | The `FlowRun`, for other calls such as `client.state(run.run())` |
@@ -1402,8 +1403,8 @@ match run.result(Duration::from_secs(30)).await {
 - **A run that is gone.** A run that was never started, was deleted or [removed itself](#removing-ended-runs) is
   `NoSuchInstance`, at once.
 - **Tokens.** Over HTTP `status` and `result` read the actor, which needs an [`operator`
-  token](app.md#authentication). With a `worker` token they are `Fatal` with the server's `403`; `start` and `cancel`
-  work.
+  token](app.md#authentication). With a `worker` token they are `Fatal` with the server's `403`; `start`,
+  `signal` and `cancel` work.
 
 **Test a flow.** In a `#[tokio::test(start_paused = true)]`, drive the turns before you ask for the result, as
 [`TestActors`](core.md#testing-with-testactors) runs none by itself:
@@ -1860,6 +1861,129 @@ as that target. This checks actor addresses, not human identity; control who can
 
 Keep each running wait's helper stable: switching between `wait` and `wait_timeout` permanently fails replay.
 
+### Signals: waiting for a person
+
+A flow can wait for something that nobody was asked for in a message: an approval in a web form, a webhook, a command
+of an operator. `step.signal(name)` waits for the signal of that name, and `step.signal_timeout` gives up at a deadline.
+This purchase waits for an approval, for at most a week:
+
+<!-- doctest
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_test::TestActors;
+# async fn place_order(item: String, _key: String) -> Result<String, HandlerError> { Ok(format!("ordered {item}")) }
+@@24
+#
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let test = TestActors::builder().with(|node| node.host(cicada_actors::FlowActor::new(Purchase))).build().await?;
+# let run = cicada_actors::FlowRun::<Purchase>::named("p1").start(test.system(), "a chair".into()).await?;
+# test.run_until_idle().await;
+# run.signal("approval", &Approval { ok: true, by: "ann".into() }).await?;
+# test.run_until_idle().await;
+# let outcome = run.result(Duration::from_secs(1)).await?;
+# assert!(matches!(outcome, cicada_actors::FlowOutcome::FlowDone { output, .. } if output == "ordered a chair"));
+# Ok(()) }
+-->
+```rust
+use cicada_actors::{Flow, Step, Waited};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Approval {
+    ok: bool,
+    by: String,
+}
+
+struct Purchase;
+
+impl Flow for Purchase {
+    const TYPE: &'static str = "purchase";
+    type Input = String;
+    type Output = String;
+
+    async fn run(&self, step: &mut Step, item: String) -> Result<String, HandlerError> {
+        match step.signal_timeout::<Approval>("approval", Duration::from_secs(7 * 86_400)).await? {
+            Waited::Received(approval) if approval.ok => step.run("order", |key| place_order(item, key)).await,
+            Waited::Received(approval) => Ok(format!("rejected by {}", approval.by)),
+            Waited::TimedOut => Ok("expired".to_owned()),
+        }
+    }
+}
+```
+
+Whoever knows the run's key answers it, with a node or an `ActorClient`:
+
+<!-- doctest
+# use cicada_actors::{Flow, FlowRun, Step};
+# use cicada_client::ActorClient;
+# struct Purchase;
+# impl Flow for Purchase {
+#     const TYPE: &'static str = "purchase";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, _step: &mut Step, item: String) -> Result<String, cicada::HandlerError> { Ok(item) }
+# }
+# #[derive(serde::Serialize)]
+# struct Approval { ok: bool, by: String }
+# async fn approve(client: &ActorClient) -> Result<(), cicada::ActorApiError> {
+@@2
+# let _ = message;
+# Ok(()) }
+-->
+```rust,no_run
+let run = FlowRun::<Purchase>::named("p1").handle(client);
+let message = run.signal("approval", &Approval { ok: true, by: "ann".into() }).await?;
+```
+
+or from the command line:
+
+```sh
+cicada send purchase/p1 --type Signal --payload '{"name":"approval","value":{"ok":true,"by":"ann"}}' --wait
+```
+
+An actor sends one from its turn with `turn.send(&run, FlowMsg::signal("approval", &approval)?)?`.
+
+- **A signal may come early.** The run must exist, but it need not wait yet. It keeps the signal, and the wait for that
+  name then returns at once.
+- **One signal per wait.** Two signals of one name go to two waits, in the order they came. Wait for the same name as
+  often as you like, in a loop too. The name may not be the id of a step.
+- **The value is saved** with the wait, so a replay on any node gives the same one.
+- **A deadline.** The run takes a signal that it keeps, also when the deadline has passed. One that comes after the
+  wait gave up stays for the next wait of that name.
+- **Try again safely.** Each call of `run.signal` is a new signal. A webhook that may be delivered twice sends
+  `FlowMsg::signal(…)` with an id of its own: `api.send_with(run.run(), signal, SendOptions::new().id(id))`. The store
+  takes one message per id, [as for any message](core.md#message-persistence).
+
+**The run waits on although you sent the signal?** Look at the open wait, the last entry of the `journal` in
+`cicada get actor purchase/p1 -o json`. A value that does not fit the type in the flow is dropped, so that a typing
+error does not end the run, and `dropped` says why. Send the right one:
+
+```json
+{"kind": "signal", "id": "approval", "until": null, "outcome": null,
+ "dropped": "the signal does not decode as the type the flow asks for: missing field `by`",
+ "at": "2026-12-24T10:00:00Z"}
+```
+
+`FlowState::open_wait()` gives the same entry in Rust. A signal under another name than the flow waits for is in
+`signals` of the same state. The node that ran the flow also logs a warning for each signal it drops.
+
+`run.signal` returns once the message is queued. The message fails, with the reason in its
+[outcome](core.md#message-persistence), when the run cannot keep the signal. The run itself does not change:
+
+| Refused | Limit |
+| --- | --- |
+| The run has ended | A done, cancelled or failed run takes no signals |
+| Too many signals that no wait has taken | 100, and 1 MiB of JSON together |
+| The value is too large or too deep | 64 KiB of JSON and 61 levels; `run.signal` says so before it sends |
+
+Signals that nobody took stay in the state of the ended run and go with it. A [cleanup](#cleaning-up-after-a-cancel)
+may wait for signals too, and takes those that the main code left. The list of runs shows the name of the signal that a
+run waits for in [`waiting`](#list-the-runs), which makes it a list of what waits for a person.
+
+To ask an actor and wait for its answer, use a [request](#requests-and-reply-waits): the run then takes the answer of
+that actor only, while anyone who may send to a run can signal it.
+
 ### Joins: waiting for several replies
 
 Start independent jobs with `step.request`, then join their replies with one wait entry. Choose the result you need:
@@ -2191,7 +2315,7 @@ if let Some(wait) = state.open_wait() {
 | --- | --- |
 | `state.at(id)` | The time of the main entry `id`, of any kind. `None` for no such entry, or an old one saved without a time; `state.journal` tells the two apart |
 | `state.selected_reply::<T>(id)` | The kept reply to the main request `id`, once a closed wait of either journal selected it (a cleanup wait on a main request counts). `Some(Err(..))` when it does not decode as a `T`. `None` for an id that is no main request, and while no closed wait selected it: no wait yet, an open wait, a reply kept before its wait, a first wait's loser, a reply a timed-out wait did not get |
-| `state.open_wait()` | The wait the run is parked in or waits out: the last main entry while running, or the last cleanup entry while cancelling, when it is a wait without an outcome. `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its `id()` and `at()` say which wait and since when |
+| `state.open_wait()` | The wait the run is parked in or waits out: the last main entry while running, or the last cleanup entry while cancelling, when it is a wait or a signal without an outcome. `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its `id()` and `at()` say which wait and since when |
 
 - **Which time.** The store time at the claim of the turn, the same `turn.now()` that sleeps and deadlines count
   from. A step's time is when its turn was claimed, before its closure ran, so a long step ends later than its `at`.
@@ -2276,7 +2400,7 @@ and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. 
 | `failure` | The state's failure, at most 1000 characters; also on a cancelling run whose main code failed |
 | `startedAt` | The run's creation time |
 | `endedAt` | `FlowState::ended_at`; null while running or cancelling, and for a run that ended before flows recorded it |
-| `waiting` | The id of `FlowState::open_wait()`; null in a sleep, also one that ended while the next step retries |
+| `waiting` | The id of `FlowState::open_wait()`, for a signal its name; null in a sleep, also one that ended while the next step retries |
 | `parent` | The run's parent, for a child run |
 | `labels` | The run's labels |
 
@@ -2360,6 +2484,7 @@ status, even when using hints to refresh it.
 | Delete | Removes the run, descendants and mailbox; a queued Cancel never runs |
 | `FlowMsg::Start { reply }` | Starts like Continue and saves the caller's route; the outcome goes there when the run ends |
 | `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs, except sending an outcome not sent yet |
+| `FlowMsg::Signal { name, value }` | Keeps the signal for a [wait of its name](#signals-waiting-for-a-person); an ended run refuses it |
 | `FlowMsg::Remove` | Removes an ended run with its descendants once its saved `removes_at` passed; does nothing otherwise ([removing ended runs](#removing-ended-runs)) |
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.

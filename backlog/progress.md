@@ -349,3 +349,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   connect again, a wrong password still fails at once.
 - 2026-12-24, C01. `DockerRuntime::new()` never fails, so a node starts without Docker; an ended container goes by
   itself once its log and outputs are safe; a long pull no longer hangs the job.
+- 2026-12-24, F04. A flow waits for a named signal from outside, with or without a time limit, so a human approval
+  needs no actor of its own.

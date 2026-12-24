@@ -48,6 +48,11 @@ moves: a correction is a new version.
   their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
   attempts. A node that stops while one runs makes all of them again
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
+- `cicada-actors` — A flow waits for a value from outside, such as a person's approval: `step.signal("approval")`, or
+  `step.signal_timeout` with a deadline. `run.signal("approval", &value)` on the handle sends it, from a node or over
+  HTTP; `FlowMsg::signal` makes the message for an actor's turn. A signal may come before the wait. One that does not
+  fit the flow's type is dropped, and the open wait in the run's state says why
+  ([signals](docs/guide/actors.md#signals-waiting-for-a-person)).
 - `cicada-actors` — `FlowRun::start(&api, input)` gives a `FlowHandle`: `run.result(timeout)` awaits the run's end and
   gives its output, `run.cancel()` stops it and `run.status()` reads it. `FlowRun::handle(&api)` gives one for a run
   that somebody else started. It works with an `ActorSystem` and with an `ActorClient` alone
@@ -95,10 +100,11 @@ moves: a correction is a new version.
   that ignores a step's error, such as `let _ = step.run(…)`, `.ok()` or `unwrap_or`: the run failed there before and
   goes on now ([when a step fails](docs/guide/actors.md#when-a-step-fails),
   [ADR 0113](docs/adr/0113-flows-caught-errors-signals-parallel-steps-step-retry-and-run-retry.md)).
-- **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has a new entry, `stepFailed`, and
-  `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no turns of flows; saved runs replay. Record your
-  contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add an arm for `JournalEntry::StepFailed` to an
-  exhaustive `match`. A struct literal of `FlowState` needs the new field `tries`, 0 for a new run. See
+- **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has the new entries `stepFailed`
+  and `signal`, there is a message `Signal`, and `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no
+  turns of flows; saved runs replay. Record your contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add
+  arms for `JournalEntry::StepFailed`, `JournalEntry::Signal` and `FlowMsg::Signal` to an exhaustive `match`. A struct
+  literal of `FlowState` needs the new fields `tries`, 0 for a new run, and `signals`, empty for one. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-actors` — `FlowRun::start` returns a `FlowHandle` instead of a `bool`. Where you used the `bool`,
   add `.created()`.

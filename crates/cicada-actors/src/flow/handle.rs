@@ -4,7 +4,9 @@ use std::fmt;
 use std::time::Duration;
 
 use cicada::runtime::{ActorApiError, ActorCalls};
+use cicada::store::MessageId;
 use cicada::{ActorAddress, ActorRef};
+use serde::Serialize;
 
 use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
 
@@ -14,8 +16,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// A run of the flow `F` in reach of `api`: [`FlowRun::start`] gives one, and [`FlowRun::handle`] makes one for a run
-/// that somebody else started. It awaits the run's result, reads its status and cancels it, the same with an
-/// `ActorSystem` and with an `ActorClient` of `cicada-client`.
+/// that somebody else started. It awaits the run's result, reads its status, sends it signals and cancels it, the same
+/// with an `ActorSystem` and with an `ActorClient` of `cicada-client`.
 ///
 /// It borrows `api` and keeps nothing else: drop it, or make another one, at any time. A task that outlives the borrow
 /// owns the system or the client, both cheap to clone, and calls [`FlowRun::handle`] itself.
@@ -125,6 +127,23 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     pub async fn cancel(&self) -> Result<(), ActorApiError> {
         self.api.send(&self.run, FlowMsg::Cancel).await?;
         Ok(())
+    }
+
+    /// Sends the run the signal `name` with `value`, which the flow takes with [`Step::signal`](super::Step::signal),
+    /// and returns the id of its message once that is queued. The run keeps the signal until it waits for one of that
+    /// name, so it may come early; it must exist, or this is [`ActorApiError::NoSuchInstance`].
+    ///
+    /// The outcome of the message says whether the run kept it: it fails, with the reason, on a run that has ended and
+    /// on one that keeps too many already ([`FlowMsg::Signal`]). A value that does not fit the type the flow asks for
+    /// is dropped, and the run waits on: its open wait says why
+    /// ([`JournalEntry::Signal`](super::JournalEntry::Signal)). A name or a value that no run takes is
+    /// [`ActorApiError::Invalid`], and nothing is sent.
+    ///
+    /// Each call is a new signal. To try again without sending two, send [`FlowMsg::signal`] with an id of your own
+    /// ([`SendOptions::id`](cicada::SendOptions::id)): the store takes one message per id.
+    pub async fn signal<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> Result<MessageId, ActorApiError> {
+        let signal = FlowMsg::signal(name, value).map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        Ok(self.api.send(&self.run, signal).await?.id)
     }
 
     fn address(&self) -> Result<ActorAddress, ActorApiError> {

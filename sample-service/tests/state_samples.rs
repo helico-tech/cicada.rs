@@ -10,8 +10,8 @@ use cicada::store::MessageId;
 use cicada::time::Timestamp;
 use cicada_actors::{
     BatcherState, CreateKind, DeadLetter, DeadLettersState, DebouncedMessage, DebouncerState, EventState, FlowReply,
-    FlowState, FlowStatus, JournalEntry, LetterPayload, RateLimiterState, Schedule, SchedulerState, StoredMessage,
-    WaitMode, WaitOutcome,
+    FlowSignal, FlowState, FlowStatus, JournalEntry, LetterPayload, RateLimiterState, Schedule, SchedulerState,
+    StoredMessage, WaitMode, WaitOutcome,
 };
 use cicada_examples::cron::CronState;
 use cicada_examples::flow_onboarding::OnboardingInput;
@@ -197,7 +197,8 @@ fn flow_onboarding() {
             | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
-            | JournalEntry::Wait { at, .. } => *at = Some(time),
+            | JournalEntry::Wait { at, .. }
+            | JournalEntry::Signal { at, .. } => *at = Some(time),
         }
     }
     record_state_sample(&dir, "timed", &timed);
@@ -215,6 +216,31 @@ fn flow_onboarding() {
         JournalEntry::Step { id: "notify-support".into(), result: json!(null), at },
     ]);
     record_state_sample(&dir, "step-failed", &caught);
+    // The signals of 0.41.0 (ADR 0113): one taken, one that timed out, an open wait that dropped one, and one kept.
+    let mut signalled = state.clone();
+    let signal = |id: &str, outcome, value| JournalEntry::Signal {
+        id: id.into(),
+        until: Some("2026-12-24T11:00:00Z".parse().unwrap()),
+        outcome,
+        value,
+        dropped: None,
+        at,
+    };
+    signalled.journal.extend([
+        signal("approval", Some(WaitOutcome::Received), json!({"ok": true})),
+        signal("approval", Some(WaitOutcome::TimedOut), json!(null)),
+        JournalEntry::Signal {
+            id: "plan".into(),
+            until: None,
+            outcome: None,
+            value: json!(null),
+            dropped: Some("the signal does not decode as the type the flow asks for: missing field `seats`".into()),
+            at,
+        },
+    ]);
+    signalled.armed = None;
+    signalled.signals.push(FlowSignal { name: "address".into(), value: json!({"city": "Utrecht"}) });
+    record_state_sample(&dir, "waiting-for-a-signal", &signalled);
     assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
 }
 

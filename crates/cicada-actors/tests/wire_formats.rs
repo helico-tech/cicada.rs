@@ -2025,9 +2025,10 @@ fn a_flow_has_its_version_and_cicadas_base_version() {
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
-/// The hash of the test flow's contract since 0.41.0: the failed step of the journal, the field `tries` of the
-/// state and the base version 3 (ADR 0113) changed it from [`FLOW_HASH_OF_0_37_0`].
-const FLOW_HASH_OF_0_41_0: &str = "sha256:f4db977400a253093ec16976f9c9c526d7fde497c4a3a433a84e5d6a92f36630";
+/// The hash of the test flow's contract since 0.41.0: the failed step and the signal of the journal, the fields `tries`
+/// and `signals` of the state, the message `Signal` and the base version 3 (ADR 0113) changed it from
+/// [`FLOW_HASH_OF_0_37_0`].
+const FLOW_HASH_OF_0_41_0: &str = "sha256:2cef37f1ed73646beb36142f90ab4d052881049cb56482d7559bce0b9938bdb9";
 
 /// The hash of the test flow's contract from 0.37.0 through 0.40: the field `endedAt` of the state and the base version
 /// 2 (ADR 0106) changed it from the hash of 0.35.0, `sha256:420fb5ec…`, which the message `Remove`, the field
@@ -2077,6 +2078,8 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
         "endedAt",
         "stepFailed",
         "permanent",
+        "signal",
+        "dropped",
     ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
@@ -2085,11 +2088,14 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
     assert_eq!(required(&json["messages"]["Reply"]), [json!("request"), json!("value")]);
     assert!(json["messages"]["Cancel"]["properties"].as_object().unwrap().is_empty());
     assert_eq!(required(&json["messages"]["Start"]), [json!("reply")]);
+    assert_eq!(required(&json["messages"]["Signal"]), [json!("name"), json!("value")]);
+    assert_eq!(json["messages"]["Signal"]["properties"]["name"]["maxLength"], 100);
     assert!(json["messages"]["Remove"]["properties"].as_object().unwrap().is_empty());
     let defs = &json["state"]["$defs"];
     assert_eq!(required(&defs["FlowReply"]), [json!("request"), json!("value")]);
+    assert_eq!(required(&defs["FlowSignal"]), [json!("name"), json!("value")]);
     let fields = &json["state"]["properties"];
-    for (field, most) in [("journal", 1000), ("cleanup", 1000), ("replies", 2000)] {
+    for (field, most) in [("journal", 1000), ("cleanup", 1000), ("replies", 2000), ("signals", 100)] {
         assert_eq!(fields[field]["maxItems"], most, "{field}");
     }
     let entries = defs["JournalEntry"]["oneOf"].as_array().unwrap();
@@ -2159,6 +2165,22 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
     assert_eq!(json_of(&handled)["journal"][0], declined, "the failed step round-trips");
     assert!(handled.result::<Value>("charge").is_none(), "a failed step has no result");
     assert_eq!(handled.at("charge"), Some("2026-12-24T10:00:00Z".parse().unwrap()));
+    // Three signal entries of one name, and a kept signal.
+    let took = json!({"kind": "signal", "id": "approval", "until": null, "outcome": "received", "value": {"ok": true},
+        "at": "2026-12-24T10:00:00Z"});
+    let late = json!({"kind": "signal", "id": "approval", "until": "2026-12-24T11:00:00Z", "outcome": "timedOut"});
+    let waits = json!({"kind": "signal", "id": "approval", "until": null, "outcome": null,
+        "dropped": "missing field `ok`"});
+    let signals = json!([{"name": "plan", "value": null}]);
+    let signalled = json!({"input": input, "journal": [took, late, waits], "signals": signals});
+    assert_state_sample::<State>(&signalled);
+    let decoded: State = serde_json::from_value(signalled.clone()).unwrap();
+    assert_eq!(json_of(&decoded)["journal"], signalled["journal"], "signals round-trip");
+    assert_eq!(json_of(&decoded)["signals"], signals);
+    assert_eq!(decoded.open_wait().map(|entry| entry.id()), Some("approval"));
+    let bare = json!({"input": input, "journal": [{"kind": "signal", "id": "approval"}], "status": "running"});
+    assert_state_sample::<State>(&bare);
+    assert!(serde_json::from_value::<State>(bare).unwrap().open_wait().is_some(), "absent: open, without a deadline");
     let sent = json!({"kind": "send", "id": "start", "to": "jobs/j1", "message": "m1", "create": "child"});
     let asked = json!({"kind": "send", "id": "ask", "to": "jobs/j1", "message": "m2", "create": null, "reply": true});
     let waited = json!({"kind": "wait", "id": "answer", "requests": ["m2"], "mode": "all", "until": null,
@@ -2186,6 +2208,17 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
         entry(json!({"kind": "stepFailed", "id": "a", "permanent": true})),
         json!({"input": input, "journal": [account, {"kind": "stepFailed", "id": "account", "error": "e", "permanent": false}]}),
         entry(json!({"kind": "wait", "id": "a"})),
+        entry(json!({"kind": "signal", "id": "a b"})),
+        entry(json!({"kind": "signal", "id": "a", "value": 1})),
+        entry(json!({"kind": "signal", "id": "a", "outcome": "timedOut"})),
+        entry(json!({"kind": "signal", "id": "a", "until": "+10000-01-01T00:00:00Z"})),
+        json!({"input": input, "journal": [waits, notify]}),
+        json!({"input": input, "journal": [account, {"kind": "signal", "id": "account"}]}),
+        json!({"input": input, "journal": [took, {"kind": "step", "id": "approval", "result": 1}]}),
+        json!({"input": input, "journal": [waits], "status": "done"}),
+        json!({"input": input, "signals": [{"name": "a"}]}),
+        json!({"input": input, "signals": [{"name": "a b", "value": 1}]}),
+        json!({"input": input, "signals": vec![json!({"name": "a", "value": 1}); 101]}),
         entry(json!({"kind": "sleep", "id": "a", "until": "soon"})),
         entry(json!({"kind": "sleep", "id": "a", "until": "+10000-01-01T00:00:00Z"})),
         json!({"input": input, "journal": many}),
@@ -2207,6 +2240,9 @@ fn a_flow_message_and_saved_results_read_back() {
     assert_message_sample::<FlowMsg>(&json!({"type": "Reply", "request": "m1", "value": null}));
     assert_message_sample::<FlowMsg>(&json!({"type": "Reply", "request": "m1", "value": {"ok": [1]}}));
     assert_message_sample::<FlowMsg>(&json!({"type": "Cancel"}));
+    assert_message_sample::<FlowMsg>(&json!({"type": "Signal", "name": "approval", "value": {"ok": true}}));
+    assert_message_sample::<FlowMsg>(&json!({"type": "Signal", "name": "approval", "value": null}));
+    assert!(cicada::message::decode::<FlowMsg>("Signal", &json!({"name": "a"})).is_err(), "a missing value");
     assert_eq!(json_of(FlowMsg::Remove), json!({"type": "Remove"}));
     assert_message_sample::<FlowMsg>(&json!({"type": "Remove"}));
     assert!(cicada::message::decode::<FlowMsg>("Reply", &json!({"request": "m1"})).is_err(), "a missing value");

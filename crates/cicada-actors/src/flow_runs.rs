@@ -159,8 +159,8 @@ pub struct FlowRunRow {
     /// When the run ended, [`FlowState::ended_at`]: null while it runs or cleans up, and for a run that ended before
     /// 0.37.0.
     pub ended_at: Option<Timestamp>,
-    /// The id of the wait the run is parked in or waits out, [`FlowState::open_wait`]; null otherwise, a sleep
-    /// included.
+    /// The id of the wait the run is parked in or waits out, or the name of the signal it waits for,
+    /// [`FlowState::open_wait`]; null otherwise, a sleep included.
     pub waiting: Option<String>,
     /// The actor whose turn created the run as a child; null for an independent run.
     pub parent: Option<ActorAddress>,

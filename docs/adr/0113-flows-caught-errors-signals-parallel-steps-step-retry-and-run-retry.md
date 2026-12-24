@@ -4,7 +4,7 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted (0.41.0) for the parts below, F03 and F05. The tasks F04, F06 and F07 each add a part here. Changes
+Accepted (0.41.0) for the parts below, F03, F04 and F05. The tasks F06 and F07 each add a part here. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
 by itself. No guarantee changes.
 
@@ -101,3 +101,61 @@ replies of other actors, not calls of the flow's own code.
 - Trying the other calls again after one failed for good: minutes of retries for a step that has failed.
 - A tuple of calls: Rust does not infer the type of the key in a closure that borrows it, and the errors are hard to
   read.
+
+## Signals
+
+### Context
+
+A run could wait only for the reply to a request of its own. A person's approval or a webhook needed a helper actor that
+took the request, kept its route and answered it later.
+
+### Decision
+
+- `FlowMsg::Signal` tells a run something from outside, under a name. Its wire is
+  `{"type": "Signal", "name": "approval", "value": {"ok": true}}`. Anyone who may send to the run may send it.
+- The turn of a signal runs no flow code. It adds the signal to the kept ones,
+  `"signals": [{"name": "approval", "value": {"ok": true}}]` in the state, written only when there are some. When the
+  journal of the run's phase ends with an open wait for that name, it also arms a `Continue` due now in place of the
+  armed one, a deadline's.
+- `Step::signal(name)` and `Step::signal_timeout(name, timeout)` take the oldest kept signal of their name out of the
+  state, in the turn of a `Continue`, and save its value in the wait's entry. The next turn, and every replay, returns
+  it. A kept signal wins over a deadline that has passed. A new wait never times out in its own turn.
+- The entry of a wait that took a value, and that of an open one:
+
+  ```json
+  {"kind": "signal", "id": "approval", "until": null, "outcome": "received", "value": {"ok": true}, "at": "2026-12-24T10:00:00Z"}
+  {"kind": "signal", "id": "approval", "until": null, "outcome": null, "dropped": "…: missing field `ok`", "at": "2026-12-24T10:00:00Z"}
+  ```
+
+  `outcome` is `received`, `timedOut`, or null while it is open. `value` is left out when it is `null`, and only a
+  received one has it. `until` is the deadline, saved once. `at` is the time of the turn that saved the entry, then of
+  the one that closed it.
+- The id of the entry is the name. Several signal entries of a journal may have one id; no entry of another kind may
+  share it.
+- A signal that does not decode as the type the flow asks for is dropped, and the wait goes on. The node logs a warning.
+  The open entry keeps the reason of the last one in `dropped`, without NUL and cut at 1,000 characters, until the wait
+  takes a value; one that timed out keeps it.
+- A run refuses a signal for good, and does not change, when it has ended, when it would keep more than 100, when one is
+  larger than 64 KiB of JSON or all kept ones together than 1 MiB, when the value holds a NUL or is more than 61 levels
+  deep, and when the name is no valid step id. The cause is `refused`, for which a supervisor restarts nothing.
+- Kept signals belong to the run, not to a phase: the cleanup may take what the main code left. An ended run keeps those
+  that nobody took.
+- One message id counts once, by the store's dedup window. The run keeps no ids of its own.
+- `FLOW_VERSION` stays 3, which no release has had.
+
+### Consequences
+
+- A signal costs one turn more than a reply: keep, take, go on.
+- The sender learns at once that a run has ended or is full, from the message's outcome. It learns of a wrong shape
+  only from the state or the log.
+- `FlowRuns` shows the name in `waiting`.
+
+### Rejected
+
+- Closing the wait in the signal's own turn, as a reply does: the type is not known there, so a typing error of a person
+  would be saved and stop the run for good.
+- A wrong shape as an error of `Step::signal`: with `?` a typing error would end the run.
+- Running the flow in the signal's turn to check the shape: it works only for a run that waits already, and adds a
+  second way to run flow code.
+- An id for the wait besides the name: two names where nearly every flow needs one.
+- Ignoring a signal to an ended run, as for a reply: an approval that nobody reads must not look accepted.

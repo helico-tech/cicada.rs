@@ -1,0 +1,54 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc-1"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null
+    },
+    {
+      "kind": "signal",
+      "id": "approval",
+      "until": "2026-12-24T11:00:00Z",
+      "outcome": "received",
+      "value": {
+        "ok": true
+      },
+      "at": "2026-12-24T10:00:00Z"
+    },
+    {
+      "kind": "signal",
+      "id": "approval",
+      "until": "2026-12-24T11:00:00Z",
+      "outcome": "timedOut",
+      "at": "2026-12-24T10:00:00Z"
+    },
+    {
+      "kind": "signal",
+      "id": "plan",
+      "until": null,
+      "outcome": null,
+      "dropped": "the signal does not decode as the type the flow asks for: missing field `seats`",
+      "at": "2026-12-24T10:00:00Z"
+    }
+  ],
+  "status": "running",
+  "armed": null,
+  "replies": [],
+  "cleanup": [],
+  "signals": [
+    {
+      "name": "address",
+      "value": {
+        "city": "Utrecht"
+      }
+    }
+  ]
+}

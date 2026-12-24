@@ -1,7 +1,8 @@
 //! The ready-made list of flow runs, `FlowRuns` (`flow-runs-projection`), on virtual time with `TestActors`: a failed
-//! run with its failure and times, a run parked in a wait, a run in a sleep, the filters `type` and `status`, the order
-//! newest first, a run that ended before its end was recorded, a child's parent and labels, a state that is not a flow
-//! run's, flows named without a Rust type, and the refusal of a second list and of a bad name at start.
+//! run with its failure and times, a run parked in a wait for a reply or for a signal, a run in a sleep, the filters
+//! `type` and `status`, the order newest first, a run that ended before its end was recorded, a child's parent and
+//! labels, a state that is not a flow run's, flows named without a Rust type, and the refusal of a second list and of a
+//! bad name at start.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,12 +29,13 @@ use serde_json::{Value, json};
 const DAY: Duration = Duration::from_secs(86_400);
 
 /// What a run of `review` does: requests the child run `ask` of `chore` with the label `team=core` and waits for it as
-/// `approval`, when given; sleeps `sleep` seconds as `nap`, when not zero; runs its step `work`, which fails once when
-/// `flaky`; then fails for good when `fail`.
+/// `approval`, when given; waits for the signal `signal`, when given; sleeps `sleep` seconds as `nap`, when not zero;
+/// runs its step `work`, which fails once when `flaky`; then fails for good when `fail`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 struct Job {
     ask: Option<String>,
+    signal: Option<String>,
     sleep: u64,
     flaky: bool,
     fail: bool,
@@ -56,6 +58,9 @@ impl Flow for Review {
             let target = Target::child(&run, &initial).label("team", "core");
             let request = step.request_flow::<Chore>("ask", target).await?;
             let _: FlowOutcome<()> = step.wait("approval", &request).await?;
+        }
+        if let Some(name) = &job.signal {
+            let _: Value = step.signal(name).await?;
         }
         if job.sleep > 0 {
             step.sleep("nap", Duration::from_secs(job.sleep)).await?;
@@ -201,6 +206,22 @@ async fn a_run_parked_in_a_wait_names_the_wait_and_its_child_names_its_parent_an
     );
     assert_eq!(child.parent.as_ref().map(ActorAddress::as_str), Some("review/r1"));
     assert_eq!(child.labels.get("team").map(String::as_str), Some("core"));
+}
+
+/// Scenario: A run waiting for a signal, before and after somebody sends it.
+#[tokio::test(start_paused = true)]
+async fn a_run_waiting_for_a_signal_names_the_signal_until_it_takes_it() {
+    let test = node().await;
+    start(&test, "r1", Job { signal: Some("sign-off".into()), ..Job::default() }).await;
+    let parked = row(&test, "review/r1").await;
+    assert_eq!((parked.status, parked.waiting.as_deref()), (FlowRunStatus::Running, Some("sign-off")));
+    assert_eq!((parked.failure.as_deref(), parked.ended_at), (None, None));
+
+    let api: &dyn ActorApi = test.system();
+    review("r1").handle(api).signal("sign-off", &json!({"ok": true})).await.unwrap();
+    test.run_until_idle().await;
+    let done = row(&test, "review/r1").await;
+    assert_eq!((done.status, done.waiting.as_deref()), (FlowRunStatus::Done, None));
 }
 
 /// Scenario: A run in a sleep, running and ended while the next step retries.
