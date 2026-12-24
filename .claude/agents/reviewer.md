@@ -36,6 +36,12 @@ All agents of the session share one scratch folder and the ports. Work in a fold
 task (`<id>-review/`). Start a node by hand on a free port, and check that your own node has started before you send it
 anything: on a port that was taken you reach the node of another.
 
+Docker is one small VM, shared with other projects. Never touch their containers. The PostgreSQL on 55432 gets tests,
+not loads: at most some ten thousand rows. Measure with more in a container of your own with `--memory`, and remove it
+after. Start one, or an image build, only when `docker stats` and `python3 scripts/docker_memory.py` show room for its
+limit, and never while a gate runs its Docker tests: `python3 scripts/gate.py status` in the main checkout names a
+running gate.
+
 ## What blocks
 
 Only these start a fix round: wrong behaviour, a `Done when` line that is not met or has no test, a weakened test, a

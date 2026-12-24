@@ -25,6 +25,7 @@
       {"name": "skill-tests", "argv": ["cargo", "test", "-p", "cicada-examples", "--test", "skill"]}
     ],
     "e2e": [
+      {"name": "docker-memory", "argv": ["python3", "-B", "scripts/docker_memory.py"]},
       {"name": "e2e", "argv": ["cargo", "test", "-p", "cicada-e2e", "--", "--nocapture"], "env": {"CICADA_E2E": "1"}}
     ]
   },

@@ -106,7 +106,8 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("cargo test -p cicada-examples --test docs", docs)
         self.assertIn("cargo test -p cicada-examples --test skill", docs)
         self.assertTrue(docs[0].startswith("python3 -B -m unittest discover -s scripts"))
-        (e2e,) = REAL_POLICY["kinds"]["e2e"]
+        memory, e2e = REAL_POLICY["kinds"]["e2e"]
+        self.assertEqual(memory["argv"], ["python3", "-B", "scripts/docker_memory.py"], "before the Docker tests")
         self.assertEqual(e2e["argv"], ["cargo", "test", "-p", "cicada-e2e", "--", "--nocapture"])
         self.assertEqual(e2e["env"], {"CICADA_E2E": "1"}, "no filter")
 

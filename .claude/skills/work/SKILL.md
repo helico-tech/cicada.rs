@@ -109,6 +109,10 @@ E2E class of the agent runs mounts temp folders into containers, so give the gat
 folder: `mkdir -p ~/.cache/cicada-tmp && TMPDIR=~/.cache/cicada-tmp python3 scripts/gate.py run --e2e`. The gate
 passes `TMPDIR` and `DOCKER_HOST` on to its checks.
 
+Before the Docker tests the gate waits up to 15 minutes for free memory in the Docker VM, which other projects share.
+A gate that failed with `docker-memory:` is not a red gate: wait for room, stop no container of another project, and
+run it again. Checks that passed are reused.
+
 A red gate stops landing until it is green. Find the commit that broke it by running the failing check on the
 batch's commits in a detached worktree under `.claude/worktrees/`. Then start a builder for that task again, with the
 failing check and its output added to the prompt, and land its fix as `<id>: fix <what>`. A check that fails the same

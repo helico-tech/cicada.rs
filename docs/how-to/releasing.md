@@ -197,6 +197,14 @@ Records under `<git common dir>/cicada-gate/records/<kind>-<tree>.json` name com
 results, timestamps, tool versions and PostgreSQL host/port/database without credentials. They do not expire:
 evidence describes the recorded environment, not every toolchain. Use `--force` to refresh it.
 
+### Memory of Docker
+
+Docker is often one virtual machine that several projects share, and when it runs out of memory its kernel kills
+containers of any of them. So before the Docker suite the gate reads how much memory is available there, with
+`scripts/docker_memory.py`. With too little it waits up to 15 minutes, then fails and says how much it needs. Make room
+and run the gate again: the checks that passed are not repeated. It looks once, before the suite: do not start another
+large build in the same machine while the suite runs.
+
 ### Hook and environment
 
 The work loop installs `python3 scripts/gate.py install-hook` once with the owner's approval. It respects

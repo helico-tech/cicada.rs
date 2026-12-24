@@ -55,6 +55,11 @@ with a go or with changes. Then build what was agreed.
 - **PostgreSQL** tests need the database on port 55432
   (`CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada`). If nothing answers there, run
   `docker compose -f <main checkout>/docker-compose.yml up -d postgres`. Without Docker, go on and say so.
+- **Docker is one small VM, shared with other projects.** Never touch their containers. The PostgreSQL on 55432 gets
+  tests, not loads: at most some ten thousand rows. Measure with more in a container of your own with `--memory`, and
+  remove it after. Start one, or an image build, only when `docker stats` and `python3 scripts/docker_memory.py` show
+  room for its limit, and never while a gate runs its Docker tests: `python3 scripts/gate.py status` in the main
+  checkout names a running gate.
 
 ## Finish
 

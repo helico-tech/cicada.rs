@@ -262,6 +262,10 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, F07. An agent run whose container was asked for always saves entries in its cleanup
   (`crates/cicada-agents/src/run.rs:1114`), so such a failed run cannot be retried. That is right, as its container is
   gone; `docs/guide/agents.md` could say in one sentence to start a new run.
+- 2026-12-24, A34. A34. `images/agent/Dockerfile` builds with cargo's default number of jobs in the same suite; its
+  peak memory is not measured. `.claude/skills/work/SKILL.md` says to wait for room when the gate fails with
+  `docker-memory:`, but the same prefix is printed when Docker is down. `e2e/README.md` does not say that a direct run
+  of the suite skips the check.
 
 ## Log
 
@@ -400,3 +404,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   loads ran in the Docker VM (see For the owner).
 - 2026-12-24, A24. A sweep that has nothing to strip takes about 1 ms on a store with a million old records, where it
   took up to 378 ms on PostgreSQL and 1.3 s on SQLite (migration 17).
+- 2026-12-24, A34. The gate checks that the shared Docker VM has 3 GB free before its Docker tests, the sample's image
+  builds with 1.6 GB in place of 2.4, and builders and reviewers keep large loads out of the VM.

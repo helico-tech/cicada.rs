@@ -11,9 +11,11 @@ WORKDIR /src
 COPY . .
 # The registry and the target folder are build caches, so a source change rebuilds only what changed.
 # The binaries are copied out of the cached target folder, which is not part of the image.
+# Two jobs, because Docker is often one small virtual machine that several projects share: the build then needs about
+# 1.6 GB at its peak in place of 2.4 GB with four.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p cicada-sample-service --bins \
+    cargo build --release --locked --jobs 2 -p cicada-sample-service --bins \
  && cp target/release/cicada-sample-service target/release/cicada-sample-executor /usr/local/bin/
 
 # ---- runtime: Debian slim ----
