@@ -34,6 +34,8 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 51. After F08. `crates/cicada/src/projection/mod.rs`: a name in `external_sources` that is not in `sources` has no effect,
     but the node logs that its rows come once a worker registers it. Refuse it with the other faults of a projection. A
     test: a node without types logs nothing about sources that are not registered.
+53. After F01. `fixtures/status.json` has no success row for `read_state` under `actorApi`. A test for the documented 403
+    of `FlowHandle::status` with a `worker` token, unless F02 changed that by then.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 

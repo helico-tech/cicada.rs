@@ -20,6 +20,10 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 38. A test: a panic in one call of `step.all` fails the turn and saves nothing. `docs/guide/actors.md:1429`: after a
     panic the next try makes every call again *that is not saved yet*. ADR 0113 names ADR 0092 under Status too, since
     it changes when `rerun` is set.
+52. After F01. `crates/cicada-actors/src/flow/handle.rs`, `result`: a run that ends between the last read and the
+    deadline is reported as still running; with reads at 750 and 1,550 ms, `result(1500ms)` misses an end at 800 ms. Read
+    once more at the deadline, with a test. `backlog/briefs/F01-flow-run-handle.md`, "Not taken", still lists `ensure` on
+    `&dyn ActorCalls`, which was built.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 

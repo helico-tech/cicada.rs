@@ -24,6 +24,10 @@ let total = system.wait_state(&counter, Duration::from_secs(5), |s: CounterState
 - Polling with a short backoff is enough. They must work on virtual time in tests.
 - `ActorClient::wait_state` takes the deadline in place of the bare interval: mark it **BREAKING**.
 
+F01 built the same kind of wait: `FlowHandle::result` (`crates/cicada-actors/src/flow/handle.rs`), with
+`ActorApiError::TimedOut` and reads after 50 ms, doubled up to 1 s. Use the same error and the same steps, share the code
+if that is simple, and read once more at the deadline: an end just before it must not be reported as a timeout.
+
 ## Done when
 
 - [ ] Tests with `TestActors` on virtual time: an outcome that is done, one that failed with its reason, and a
