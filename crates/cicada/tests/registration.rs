@@ -17,7 +17,9 @@ use cicada::{ActorChange, SendResult, StartProblem, Store, TypeName};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::Connection;
+
+#[path = "../src/tests/postgres/connect.rs"]
+mod pg;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Counter {
@@ -409,14 +411,14 @@ async fn schemas_of_120_levels_survive_a_postgres_reopen() {
         return;
     };
     let schema = format!("registration_{}_{}", std::process::id(), &MessageId::random().as_str()[..8]);
-    let store = Store::postgres(&url, PostgresOptions::for_schema(&schema)).await.unwrap();
+    let store = pg::retrying(|| Store::postgres(&url, PostgresOptions::for_schema(&schema))).await.unwrap();
     check_depth_bound(&ActorSystem::builder(store.clone()).build()).await;
     store.close().await;
 
-    let reopened = Store::postgres(&url, PostgresOptions::for_schema(&schema)).await.unwrap();
+    let reopened = pg::retrying(|| Store::postgres(&url, PostgresOptions::for_schema(&schema))).await.unwrap();
     check_reopened(&ActorSystem::builder(reopened.clone()).build()).await;
     reopened.close().await;
-    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut c = pg::connect(&url).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).execute(&mut c).await.unwrap();
 }
 

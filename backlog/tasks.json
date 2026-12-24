@@ -10,7 +10,7 @@
     {"id": "A22", "status": "done", "phase": 1, "touches": ["cicada-sandbox", "cicada-app", "cicada-client"], "after": [], "title": "A test's program gets its port, or the test says why not", "brief": "A22-test-programs-on-a-port-of-their-own.md"},
     {"id": "A23", "status": "done", "phase": 1, "touches": ["cicada"], "after": [], "title": "The conformance suite in real time holds on a busy machine", "brief": "A23-real-time-tests-on-a-busy-machine.md"},
     {"id": "A24", "status": "todo", "phase": 1, "touches": ["cicada"], "after": ["A18"], "title": "A sweep does not read what it stripped before", "brief": "A24-sweep-skips-what-it-stripped.md"},
-    {"id": "A30", "status": "doing", "phase": 1, "touches": ["cicada"], "after": [], "title": "One broken answer when a test connects to PostgreSQL does not fail the run", "brief": "A30-a-broken-answer-at-connect.md"},
+    {"id": "A30", "status": "done", "phase": 1, "touches": ["cicada"], "after": [], "title": "One broken answer when a test connects to PostgreSQL does not fail the run", "brief": "A30-a-broken-answer-at-connect.md"},
     {"id": "A17", "status": "done", "phase": 1, "touches": ["scripts"], "after": [], "title": "The gate's script tests hold on a busy machine", "brief": "A17-script-tests-on-a-busy-machine.md"},
     {"id": "A20", "status": "done", "phase": 1, "touches": ["e2e"], "after": [], "title": "Two E2E runs at once do not break each other", "brief": "A20-one-e2e-run-at-a-time.md"},
     {"id": "A02", "status": "done", "phase": 1, "touches": ["cicada", "cicada-test"], "after": [], "title": "Core: sweep at start, lease helpers end with their turn, long test runs", "brief": "A02-core-sweep-lease-helpers-long-tests.md"},

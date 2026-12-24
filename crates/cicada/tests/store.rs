@@ -10,6 +10,9 @@ use cicada::{SendResult, Store};
 use serde::{Deserialize, Serialize};
 use sqlx::Connection;
 
+#[path = "../src/tests/postgres/connect.rs"]
+mod pg;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Counter {
     id: String,
@@ -94,14 +97,14 @@ async fn a_node_on_postgres_handles_a_message() {
         return;
     };
     let schema = format!("store_{}_{}", std::process::id(), &MessageId::random().as_str()[..8]);
-    let store = Store::postgres(&url, PostgresOptions::for_schema(&schema)).await.unwrap();
+    let store = pg::retrying(|| Store::postgres(&url, PostgresOptions::for_schema(&schema))).await.unwrap();
     let system = ActorSystem::builder(store.clone()).host(CounterActor).build();
 
     assert_eq!(add(&system, 4).await, 4);
 
     system.stop().await;
     store.close().await;
-    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut c = pg::connect(&url).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).execute(&mut c).await.unwrap();
 }
 

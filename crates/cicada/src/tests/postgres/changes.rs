@@ -346,7 +346,7 @@ async fn closing_the_store_ends_its_streams_and_a_later_subscription_and_never_r
     let mut changes = subscribe(&store, "").await;
     let channel = db.config().effective_channel();
     // The probe's connection: the sender of a probe notification, seen by an observer outside the store's pools.
-    let mut observer = PgListener::connect(&db.url).await.unwrap();
+    let mut observer = super::connect::retrying(|| PgListener::connect(&db.url)).await.unwrap();
     observer.listen(&channel).await.unwrap();
     let probe = timeout(Duration::from_secs(15), async {
         loop {
@@ -531,7 +531,7 @@ fn a_cancelled_close_leaves_its_resources_to_the_final_drop_or_the_runtime_teard
         let runtime = runtime();
         let (store, mut changes, borrowed) = runtime.block_on(async {
             // Not through `db.open`, which keeps a handle for its cleanup.
-            let store = Arc::new(PostgresStore::connect(&db.url, db.config()).await.expect("store opens"));
+            let store = Arc::new(super::common::open_store(&db.url, db.config()).await.expect("store opens"));
             let changes = subscribe(&store, "").await;
             let borrowed = store.pool().acquire().await.unwrap();
             (store, changes, borrowed)

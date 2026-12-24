@@ -2,6 +2,7 @@
 //! it is unset.
 
 pub(crate) mod common;
+pub(crate) mod connect;
 
 mod changes;
 mod robustness;

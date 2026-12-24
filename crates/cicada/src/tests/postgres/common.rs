@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, PgConnection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::store::Backend;
+use super::connect::{connect, retrying};
+use crate::store::{Backend, StoreError};
 use sqlx::postgres::PgConnectOptions;
 
 use crate::store::postgres::{PostgresOptions, PostgresStore};
@@ -99,15 +100,14 @@ impl TestDb {
 
     /// Opens a store on this schema with `config`.
     pub async fn open_with(&self, config: PostgresOptions) -> Arc<PostgresStore> {
-        let store = Arc::new(PostgresStore::connect(&self.url, config).await.expect("store opens"));
+        let store = Arc::new(open_store(&self.url, config).await.expect("store opens"));
         self.stores.lock().unwrap().push(store.clone());
         store
     }
 
     /// A plain connection (auto-commit) for set-up and inspection.
     pub async fn connect(&self) -> PgConnection {
-        let options = PgConnectOptions::from_str(&self.url).expect("a PostgreSQL URL");
-        PgConnection::connect_with(&options).await.expect("test database reachable")
+        connect(&self.url).await.expect("test database reachable")
     }
 
     /// Runs `statement` on a plain connection.
@@ -136,12 +136,20 @@ impl TestDb {
     }
 }
 
+/// Opens a store that must open: one broken connection does not fail the test.
+pub async fn open_store(url: &str, config: PostgresOptions) -> Result<PostgresStore, StoreError> {
+    retrying(|| PostgresStore::connect(url, config.clone())).await
+}
+
 /// A relay in front of the test database that counts the round trips through it: how often a client sends after it was
-/// answered. The count is the same on a slow and a fast way to the server. It relays until the test's runtime ends.
+/// answered. The count is the same on a slow and a fast way to the server. It relays until the test's runtime ends. It
+/// can also break connections as a faulty port forwarder does ([`Self::break_next`]).
 pub struct RoundTrips {
     /// The test database's URL through the relay.
     pub url: String,
     count: Arc<AtomicUsize>,
+    connections: Arc<AtomicUsize>,
+    broken: Arc<AtomicUsize>,
 }
 
 impl RoundTrips {
@@ -152,21 +160,40 @@ impl RoundTrips {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
         let port = listener.local_addr().expect("bound").port();
         let count = Arc::new(AtomicUsize::new(0));
-        let counter = count.clone();
+        let (connections, broken) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counter, accepted, to_break) = (count.clone(), connections.clone(), broken.clone());
         tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
+            while let Ok((mut client, _)) = listener.accept().await {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let n = to_break.load(Ordering::SeqCst);
+                if n > 0 && to_break.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    // Read first: closing with unread bytes would reset the connection and lose the answer.
+                    let _ = client.read(&mut [0; 1024]).await;
+                    let _ = client.write_all(&[0]).await;
+                    continue;
+                }
                 let server = TcpStream::connect((server.0.as_str(), server.1)).await.expect("test database reachable");
                 tokio::spawn(relay(client, server, counter.clone()));
             }
         });
         let (login, rest) = url.rsplit_once('@').expect("a URL with a user");
         let path = rest.find('/').map_or("", |at| &rest[at..]);
-        Self { url: format!("{login}@127.0.0.1:{port}{path}"), count }
+        Self { url: format!("{login}@127.0.0.1:{port}{path}"), count, connections, broken }
     }
 
     /// The round trips so far.
     pub fn count(&self) -> usize {
         self.count.load(Ordering::SeqCst)
+    }
+
+    /// The connections accepted so far, broken ones too.
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Answers the next `n` connections with one byte `0x00` and closes them; relays the ones after them.
+    pub fn break_next(&self, n: usize) {
+        self.broken.store(n, Ordering::SeqCst);
     }
 }
 
@@ -216,8 +243,7 @@ impl Drop for TestDb {
         let _ = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async {
-                let options = PgConnectOptions::from_str(&url).expect("a PostgreSQL URL");
-                if let Ok(mut c) = PgConnection::connect_with(&options).await {
+                if let Ok(mut c) = connect(&url).await {
                     drop_schema(&mut c, &schema).await;
                 }
             });

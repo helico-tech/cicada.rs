@@ -27,6 +27,9 @@ use serde_json::json;
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
+#[path = "../src/tests/postgres/connect.rs"]
+mod pg;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Counter {
     id: String,
@@ -712,8 +715,10 @@ async fn a_worker_runs_its_turns_on_postgres() {
         return;
     };
     let schema = format!("worker_{}_{}", std::process::id(), &MessageId::random().as_str()[..8]);
-    works_on(Store::postgres(&url, cicada::store::PostgresOptions::for_schema(&schema)).await.unwrap()).await;
-    use sqlx::Connection;
-    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    works_on(
+        pg::retrying(|| Store::postgres(&url, cicada::store::PostgresOptions::for_schema(&schema))).await.unwrap(),
+    )
+    .await;
+    let mut c = pg::connect(&url).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).execute(&mut c).await.unwrap();
 }

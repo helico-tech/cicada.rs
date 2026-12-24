@@ -345,3 +345,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   or language hosts.
 - 2026-12-24, F01. Starting a flow gives a handle with `status`, `result(timeout)` and `cancel`, the same on a node
   and with only the HTTP client.
+- 2026-12-24, A30. One broken answer when a test connects to PostgreSQL no longer fails the run: the tests of the core
+  connect again, a wrong password still fails at once.

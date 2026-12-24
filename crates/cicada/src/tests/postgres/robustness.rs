@@ -1,6 +1,7 @@
-//! Data errors, fault injection inside a commit (S2), privileges.
+//! Data errors, fault injection inside a commit (S2), privileges, broken connections.
 
-use super::common::test_db;
+use super::common::{RoundTrips, open_store, test_db, url_as};
+use super::connect::connect;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -132,8 +133,8 @@ async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is
     db.sql(&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
     db.sql(&format!("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
     let result = async {
-        let url = super::common::url_as(&db.url, &role, "dml");
-        let store = PostgresStore::connect(&url, db.config()).await?;
+        let url = url_as(&db.url, &role, "dml");
+        let store = open_store(&url, db.config()).await?;
         store.register(crate::tests::conformance::type_def(a().type_name(), "test")).await.unwrap();
         store.create(&a(), serde_json::json!({}), None).await?;
         let enqueued = store.enqueue(OutgoingMessage::new(a(), "T", json!(1))).await?;
@@ -206,5 +207,73 @@ async fn a_transaction_past_the_socket_timeout_fails_as_unavailable_and_the_stor
     sqlx::raw_sql("ROLLBACK").execute(&mut blocker).await.unwrap();
     assert!(matches!(store.enqueue(OutgoingMessage::new(a(), "T", json!(2))).await, Ok(EnqueueResult::Enqueued(_))));
     assert_eq!(store.pending(&a(), None, 100).await.unwrap().items.len(), 1, "the timed-out enqueue applied nothing");
+    db.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_connects_again_after_a_broken_answer_and_not_after_a_wrong_password() {
+    let db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+
+    trips.break_next(1);
+    let mut c = connect(&trips.url).await.expect("the second try connects");
+    let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut c).await.unwrap();
+    assert_eq!(one, 1);
+
+    let before = trips.connections();
+    let error = connect(&url_as(&trips.url, "cicada", "wrong")).await.expect_err("the password is wrong");
+    assert_eq!(error.as_database_error().and_then(|e| e.code()).as_deref(), Some("28P01"), "{error}");
+    assert_eq!(trips.connections() - before, 1, "one try");
+    db.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_opens_its_store_after_a_broken_answer() {
+    let mut db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+    db.url = trips.url.clone();
+    // Two, because the pool fills itself next to the store's first connection: one of them could take a single one.
+    trips.break_next(2);
+    let store = db.open().await;
+    assert!(store.get(&a()).await.expect("the store answers").is_none());
+    db.cleanup().await;
+}
+
+/// A broken answer to a new connection is an unavailable store, which a host at its start, a node and a client try again:
+/// both while the store opens and when its pool needs another connection later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_answer_to_a_connection_is_an_unavailable_store_that_works_when_tried_again() {
+    let broken = |e: &StoreError| match e {
+        StoreError::Unavailable(source) => {
+            matches!(source.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Protocol(_)))
+        }
+        _ => false,
+    };
+    let db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+
+    trips.break_next(usize::MAX);
+    let error = PostgresStore::connect(&trips.url, db.config()).await.expect_err("no connection works");
+    assert!(broken(&error), "{error:?}");
+    trips.break_next(0);
+    let store = PostgresStore::connect(&trips.url, db.config()).await.expect("the store opens");
+
+    trips.break_next(usize::MAX);
+    // Holds every connection the pool has, so that the read needs a new one.
+    let mut held = Vec::new();
+    let error = loop {
+        while let Some(c) = store.pool().try_acquire() {
+            held.push(c);
+        }
+        if let Err(e) = store.get(&a()).await {
+            break e;
+        }
+    };
+    assert!(broken(&error), "{error:?}");
+    trips.break_next(0);
+    assert!(store.get(&a()).await.expect("the store answers again").is_none());
+
+    drop(held);
+    store.close().await;
     db.cleanup().await;
 }

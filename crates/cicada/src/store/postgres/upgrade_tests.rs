@@ -6,7 +6,6 @@ use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::AssertUnwindSafe;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -25,8 +24,6 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::store::postgres::schema::{self, quote};
 use crate::store::postgres::store::outcome_page_sql;
-use sqlx::postgres::PgConnectOptions;
-
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 
 static SCHEMAS: AtomicU32 = AtomicU32::new(0);
@@ -86,7 +83,7 @@ struct Old {
 
 impl Old {
     async fn connect(url: &str) -> PgConnection {
-        PgConnection::connect_with(&PgConnectOptions::from_str(url).unwrap()).await.expect("test database reachable")
+        crate::tests::postgres::connect::connect(url).await.expect("test database reachable")
     }
 
     /// Runs `test` on a fresh schema of `version` and drops the schema afterwards, also when `test` fails.
@@ -138,13 +135,14 @@ impl Old {
         version
     }
 
+    /// Opens the store once, for a test that expects a refusal; the others use [`Self::open`].
     async fn try_open(&self) -> Result<PostgresStore, crate::store::StoreError> {
         let config = PostgresOptions { schema: self.name.clone(), max_pool_size: 2, ..Default::default() };
         PostgresStore::connect(&self.url, config).await
     }
 
     async fn open(&self) -> PostgresStore {
-        self.try_open().await.expect("the store opens")
+        crate::tests::postgres::connect::retrying(|| self.try_open()).await.expect("the store opens")
     }
 }
 

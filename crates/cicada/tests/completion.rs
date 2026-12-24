@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::advance;
 
+#[path = "../src/tests/postgres/connect.rs"]
+mod pg;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Counter {
     id: String,
@@ -752,9 +755,8 @@ async fn reports_complete_on_postgres() {
         return;
     };
     let schema = format!("completion_{}_{}", std::process::id(), &cicada::store::MessageId::random().as_str()[..8]);
-    completes_on(Store::postgres(&url, PostgresOptions::for_schema(&schema)).await.unwrap()).await;
-    use sqlx::Connection;
-    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    completes_on(pg::retrying(|| Store::postgres(&url, PostgresOptions::for_schema(&schema))).await.unwrap()).await;
+    let mut c = pg::connect(&url).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).execute(&mut c).await.unwrap();
 }
 

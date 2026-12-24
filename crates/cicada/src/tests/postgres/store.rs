@@ -117,7 +117,7 @@ async fn invalid_settings_are_refused_before_connecting() {
 async fn connect_keeps_the_application_name_of_the_url() {
     let db = test_db!("w");
     let url = format!("{}{}application_name=custom-app", db.url, if db.url.contains('?') { '&' } else { '?' });
-    let store = PostgresStore::connect(&url, db.config()).await.unwrap();
+    let store = super::common::open_store(&url, db.config()).await.unwrap();
     store.now().await.unwrap();
     let mut c = db.connect().await;
     let names: Vec<String> =
@@ -500,7 +500,7 @@ async fn removing_a_tree_takes_few_round_trips_and_purges_the_pending_messages_o
     const MOST: usize = 100;
     let db = test_db!("trips");
     let trips = RoundTrips::to(&db.url).await;
-    let store = PostgresStore::connect(&trips.url, db.config()).await.unwrap();
+    let store = super::common::open_store(&trips.url, db.config()).await.unwrap();
     store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
     for stops in [false, true] {
         let root = addr("pg/root");

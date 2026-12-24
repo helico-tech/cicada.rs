@@ -25,10 +25,10 @@ the broken answer most likely comes from the forwarder; that is not proven. It m
 
 ## Done when
 
-- [ ] A test with a small listener that answers one byte `0x00` to the first connection and passes the next ones on: the
+- [x] A test with a small listener that answers one byte `0x00` to the first connection and passes the next ones on: the
       harness connects.
-- [ ] A test: the store's error for that answer is the one that callers try again.
-- [ ] A wrong password still fails at once.
+- [x] A test: the store's error for that answer is the one that callers try again.
+- [x] A wrong password still fails at once.
 
 ## Check
 
