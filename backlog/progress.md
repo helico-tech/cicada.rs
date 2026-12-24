@@ -115,7 +115,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   anything but exit 0 an error. The flow's runner stops the container of a cancelled run by itself, with a message saved
   beside the request (`Target::on_cancel`, ADR 0115), as a helper that the user must call would be forgotten. That part
   touches `cicada-actors`, which the task's line does not name: it is built after A26 landed, and no other task starts
-  in that crate before C02 landed. `containers.run` deletes its actor after it read the end.
+  in that crate before C02 landed. That `containers.run`
+  deletes its actor needs a delete in `ActorCalls`: C04.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
