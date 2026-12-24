@@ -66,6 +66,11 @@ moves: a correction is a new version.
   15 adds the column `outcomes.retried_by`; it is additive, but a 0.40.2 node cannot open the migrated database, and
   on PostgreSQL it locks the table `outcomes` while it runs, which running nodes wait for. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+- `cicada` — On PostgreSQL an actor with tens of thousands of descendants can be deleted, or stop, also when the
+  database is not close by. The store removed the actors one by one, two round trips each, so a tree of 40,000 failed
+  at the transaction's limit of 30 seconds with a round trip of 0.4 ms. It now removes them in parts of 1,000,
+  and a parent that watches all its children no longer makes it slow. Many pending messages in the tree still cost a few
+  round trips each.
 
 ## 0.40.2 — 2026-12-14
 

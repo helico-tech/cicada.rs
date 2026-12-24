@@ -149,6 +149,13 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A16. From reading, not tested: an operator's retry copy of a message has no `from`
   (`crates/cicada/src/runtime/system.rs:1861`), so a flow run ignores a retried `Reply` of a pool, and a grant in it is
   not given back.
+- 2026-12-24, A15. What still costs round trips one by one in `crates/cicada/src/store/postgres/store.rs`: `finish`,
+  two per purged message; `lock_tree`, one per level, so a deep chain costs one per actor; an actor that a turn
+  deletes by name; a watcher that no longer exists. No task yet: the first needs one `DELETE … = ANY` and one `INSERT
+  … SELECT FROM unnest` per part.
+- 2026-12-24, A15. `s6_pending_lists_the_mailbox_in_delivery_order_across_pages` on PostgreSQL failed once in three
+  runs beside a build and passed alone: it needs its sends to land within 400 ms. A gate can fail on it when the
+  machine is busy.
 
 ## Log
 
@@ -179,3 +186,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `docs/openapi.json`; the gate checks it.
 - 2026-12-24, A06. The node-down monitor reports a node only after a second clear look, so a store outage no longer
   reports every node; a topic created with subscribers drops the deleted ones.
+- 2026-12-24, A15. A delete of a tree of 40,000 actors takes about half a second on PostgreSQL and no longer one round
+  trip or more per actor.

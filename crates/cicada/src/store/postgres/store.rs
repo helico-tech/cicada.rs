@@ -1048,15 +1048,23 @@ async fn lock_tree(tx: &mut Tx, root: &str) -> Result<Vec<String>, TxError> {
     Ok(locked)
 }
 
+/// How many actors one statement of [`remove_tree`] covers: it bounds the pending messages held in memory at once,
+/// while a large tree still takes few round trips.
+const TREE_PART: usize = 1_000;
+
 /// Removes every instance of `tree`, whose rows the caller has locked, purges their mailboxes, removes the watches they
-/// hold as watchers and their projection data; returns how many messages were purged.
+/// hold as watchers and their projection data; returns how many messages were purged. It takes a few statements per
+/// [`TREE_PART`] actors and per pending message, never one per actor: a transaction has a time limit, and the way to
+/// the server may be slow.
 async fn remove_tree(tx: &mut Tx, tree: &[String]) -> Result<usize, TxError> {
     tx.remove_projection_data(tree).await?;
     let mut purged = 0;
-    for addr in tree {
-        tx.changed(addr);
-        purged += purge_mailbox(tx, addr).await?;
-        sqlx::query("DELETE FROM actors WHERE address = $1").bind(addr).execute(&mut *tx.c).await?;
+    for part in tree.chunks(TREE_PART) {
+        for addr in part {
+            tx.changed(addr);
+        }
+        purged += purge_mailboxes(tx, part).await?;
+        sqlx::query("DELETE FROM actors WHERE address = ANY ($1)").bind(part).execute(&mut *tx.c).await?;
     }
     sqlx::query("DELETE FROM watches WHERE watcher = ANY ($1)").bind(tree).execute(&mut *tx.c).await?;
     Ok(purged)
@@ -1145,18 +1153,23 @@ async fn notices(
             watches.iter().filter(|(t, _)| targets.contains(t)).map(|(_, w)| w.as_str()).collect();
         candidates.extend(watchers.into_iter().map(|w| (message.to.clone(), w, true)));
     }
-    if let Some((_, tree)) = removed {
-        for actor in tree {
+    // Looked up by address: a large tree may have as many watches as actors.
+    let tree: HashSet<&str> = removed.iter().flat_map(|(_, tree)| tree.iter().map(String::as_str)).collect();
+    if let Some((_, removed)) = removed {
+        let mut watchers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (target, watcher) in watches {
+            watchers.entry(target).or_default().push(watcher);
+        }
+        for actor in removed {
             let about = address(actor.clone())?;
-            candidates
-                .extend(watches.iter().filter(|(t, _)| t == actor).map(|(_, w)| (about.clone(), w.as_str(), false)));
+            let of_actor = watchers.get(actor.as_str()).into_iter().flatten();
+            candidates.extend(of_actor.map(|w| (about.clone(), *w, false)));
         }
     }
-    let tree = removed.map_or(&[][..], |(_, tree)| tree);
     let mut lost = Vec::new();
     let mut out = Vec::with_capacity(candidates.len());
     for (about, watcher, is_failure) in candidates {
-        if tree.iter().any(|a| a == watcher) {
+        if tree.contains(watcher) {
             continue;
         }
         if gone.contains(watcher) {
@@ -1358,13 +1371,15 @@ async fn finish(
     })
 }
 
-async fn purge_mailbox(tx: &mut Tx, addr: &str) -> Result<usize, TxError> {
+/// Gives `purged` to every pending message of the instances at `addresses`, whose rows the caller has locked, actor by
+/// actor in the order of its mailbox; returns how many there were.
+async fn purge_mailboxes(tx: &mut Tx, addresses: &[String]) -> Result<usize, TxError> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         message_columns!(),
-        " FROM messages WHERE actor_address = $1 ORDER BY deliver_at, seq"
+        " FROM messages WHERE actor_address = ANY ($1) ORDER BY actor_address, deliver_at, seq"
     ))
-    .bind(addr)
+    .bind(addresses)
     .fetch_all(&mut *tx.c)
     .await?;
     let pending = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
@@ -2983,8 +2998,9 @@ impl Backend for PostgresStore {
             for create in again {
                 let at = create.address.as_str();
                 tx.changes.add(&create.address);
-                tx.remove_projection_data(&[at.to_owned()]).await?;
-                purge_mailbox(tx, at).await?;
+                let row = [at.to_owned()];
+                tx.remove_projection_data(&row).await?;
+                purge_mailboxes(tx, &row).await?;
                 sqlx::query("DELETE FROM watches WHERE watcher = $1").bind(at).execute(&mut *tx.c).await?;
                 let now = tx.now().await?;
                 sqlx::query(

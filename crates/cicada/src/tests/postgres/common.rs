@@ -6,11 +6,13 @@ use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::store::Backend;
@@ -131,6 +133,70 @@ impl TestDb {
         let mut c = self.connect().await;
         drop_schema(&mut c, &self.schema).await;
         self.cleaned.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A relay in front of the test database that counts the round trips through it: how often a client sends after it was
+/// answered. The count is the same on a slow and a fast way to the server. It relays until the test's runtime ends.
+pub struct RoundTrips {
+    /// The test database's URL through the relay.
+    pub url: String,
+    count: Arc<AtomicUsize>,
+}
+
+impl RoundTrips {
+    /// A relay to the database of `url`.
+    pub async fn to(url: &str) -> Self {
+        let options = PgConnectOptions::from_str(url).expect("a PostgreSQL URL");
+        let server = (options.get_host().to_owned(), options.get_port());
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let port = listener.local_addr().expect("bound").port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = count.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = TcpStream::connect((server.0.as_str(), server.1)).await.expect("test database reachable");
+                tokio::spawn(relay(client, server, counter.clone()));
+            }
+        });
+        let (login, rest) = url.rsplit_once('@').expect("a URL with a user");
+        let path = rest.find('/').map_or("", |at| &rest[at..]);
+        Self { url: format!("{login}@127.0.0.1:{port}{path}"), count }
+    }
+
+    /// The round trips so far.
+    pub fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+/// Copies between `client` and `server` until one of them closes, and counts the round trips.
+async fn relay(mut client: TcpStream, mut server: TcpStream, count: Arc<AtomicUsize>) {
+    let (mut sent, mut answered) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    let mut waiting = false;
+    loop {
+        let copied = tokio::select! {
+            n = client.read(&mut sent) => match n {
+                Ok(n) if n > 0 => {
+                    if !waiting {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    waiting = true;
+                    server.write_all(&sent[..n]).await
+                }
+                _ => return,
+            },
+            n = server.read(&mut answered) => match n {
+                Ok(n) if n > 0 => {
+                    waiting = false;
+                    client.write_all(&answered[..n]).await
+                }
+                _ => return,
+            },
+        };
+        if copied.is_err() {
+            return;
+        }
     }
 }
 

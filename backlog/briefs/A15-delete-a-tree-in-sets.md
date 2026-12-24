@@ -38,13 +38,13 @@ each try holds the locks of the whole tree for 30 seconds before it fails.
 
 ## Done when
 
-- [ ] The test passes with the gate and other builders at work, well inside the 30 seconds. Give its time before and
+- [x] The test passes with the gate and other builders at work, well inside the 30 seconds. Give its time before and
       after in the report.
-- [ ] A test holds the number of statements, or the round trips, of a delete to a bound that does not grow with every
+- [x] A test holds the number of statements, or the round trips, of a delete to a bound that does not grow with every
       actor, and does not depend on the speed of the machine. The index scans that `pg_stat_xact_user_tables` counts for
       `actors` and `messages` are one way to see it.
-- [ ] A tree whose actors have pending messages still gives each message its `purged` outcome and returns their number.
-- [ ] The conformance suite passes on PostgreSQL unchanged.
+- [x] A tree whose actors have pending messages still gives each message its `purged` outcome and returns their number.
+- [x] The conformance suite passes on PostgreSQL unchanged.
 
 ## Check
 

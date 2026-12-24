@@ -487,6 +487,82 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     db.cleanup().await;
 }
 
+/// Removing a tree, by a delete and by a turn that stops its root, takes a number of round trips to PostgreSQL that does
+/// not grow with every actor, also when the root watches them all, so a large tree goes over a slow way to the server
+/// too. Each pending message in the tree still ends `purged`, in whichever part of the tree its actor is, and a delete returns their number.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_tree_takes_few_round_trips_and_purges_the_pending_messages_of_all_its_actors() {
+    use super::common::RoundTrips;
+    use crate::store::{DeleteResult, MessageId, OutcomeStatus, StateChange};
+    use crate::tests::conformance::outcome_record;
+
+    const CHILDREN: usize = 5_000;
+    const MOST: usize = 100;
+    let db = test_db!("trips");
+    let trips = RoundTrips::to(&db.url).await;
+    let store = PostgresStore::connect(&trips.url, db.config()).await.unwrap();
+    store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
+    for stops in [false, true] {
+        let root = addr("pg/root");
+        store.create(&root, json!({}), None).await.unwrap();
+        db.sql(&format!(
+            "INSERT INTO \"{}\".actors (address, type, state, created_at, parent)
+             SELECT 'pg/c' || g, 'pg', '{{}}', now(), 'pg/root' FROM generate_series(1, {CHILDREN}) AS g",
+            db.schema
+        ))
+        .await;
+        db.sql(&format!(
+            "INSERT INTO \"{}\".watches (target, watcher)
+             SELECT 'pg/c' || g, 'pg/root' FROM generate_series(1, {CHILDREN}) AS g",
+            db.schema
+        ))
+        .await;
+        let turn = OutgoingMessage::new(root.clone(), "T", json!(0));
+        let handled = turn.id.clone();
+        store.enqueue(turn).await.unwrap();
+        // The first and the last child in address order, one in between, and two messages for one of them.
+        let mut pending = Vec::new();
+        for to in ["pg/c1", "pg/c3000", "pg/c3000", "pg/c999"] {
+            let mut message = OutgoingMessage::new(addr(to), "T", json!(1));
+            message.delivery = Delivery::After(Duration::from_secs(3600));
+            pending.push((message.id.clone(), addr(to)));
+            assert!(matches!(store.enqueue(message).await.unwrap(), EnqueueResult::Enqueued(_)));
+        }
+        let node = NodeId::new("n").unwrap();
+        let claim = store.claim_due(&types(type_name()), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+        assert_eq!(claim.message.id, handled);
+
+        let before = trips.count();
+        if stops {
+            let mut stop = CommitRequest::new(root.clone(), claim.epoch, handled.clone(), TurnOutcome::Done);
+            stop.state = StateChange::Stop;
+            assert!(matches!(store.commit(stop).await.unwrap(), CommitResult::Committed { .. }));
+        } else {
+            let deleted = store.delete(&root, &MessageId::random()).await.unwrap();
+            assert_eq!(deleted, DeleteResult::Deleted { purged: pending.len() + 1 }, "with the root's own message");
+        }
+        let took = trips.count() - before;
+        assert!((1..=MOST).contains(&took), "{took} round trips for {CHILDREN} children (stops: {stops})");
+
+        for (id, to) in &pending {
+            let outcome = outcome_record(&store, id).await.expect("an outcome");
+            assert_eq!((outcome.status, &outcome.actor), (OutcomeStatus::Purged, to));
+        }
+        let mut c = db.connect().await;
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT (SELECT count(*) FROM \"{0}\".actors) + (SELECT count(*) FROM \"{0}\".messages)
+                 + (SELECT count(*) FROM \"{0}\".watches)",
+            db.schema
+        )))
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "the actors, their messages and their watches are gone (stops: {stops})");
+    }
+    store.close().await;
+    db.cleanup().await;
+}
+
 /// The backends that `pid` blocks now, read by `probe`: `pg_stat_activity` keeps one snapshot per transaction, so the
 /// snapshot is cleared first.
 async fn blocked_by(probe: &mut sqlx::PgConnection, pid: i32) -> Vec<i32> {
