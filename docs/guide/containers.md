@@ -1,17 +1,195 @@
 # Run containers
 
-`cicada-containers` is an optional crate for applications that run containers. It has two levels:
+Run a container from a flow or from host code with one call, and get its exit code and the end of its log:
+
+```rust,no_run
+use cicada::prelude::*;
+use cicada_actors::{Flow, FlowActor, Step};
+use cicada_app::App;
+use cicada_containers::{ContainerActor, ContainerSettings, ContainerSteps, DockerRuntime, Run};
+
+struct Hello;
+
+impl Flow for Hello {
+    const TYPE: &'static str = "hello";
+    type Input = String;
+    type Output = String;
+
+    async fn run(&self, step: &mut Step, name: String) -> Result<String, HandlerError> {
+        let end = step.container("echo", Run::image("alpine:3").cmd(["echo", &name])).await?;
+        Ok(end.into_success()?.logs)
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let settings = ContainerSettings::new("job-").expect("a valid prefix");
+    App::new()
+        .host(ContainerActor::generic(DockerRuntime::new(), settings))
+        .host(FlowActor::new(Hello))
+        .run()
+}
+```
+
+Add `cicada-containers` from the same tag as the other crates, with `features = ["docker"]`
+([install](../how-to/install.md#choose-the-crates)).
+
+## Run a container in one call
+
+Host `ContainerActor::generic(runtime, settings)` once. It is the ready-made container actor, of the type
+`cicada.container`. The settings give the start of every container's name, here `job-`; the other
+[settings](#host-and-start) have defaults.
+
+**Describe the container** with `Run`:
+
+| Call | What it sets |
+| --- | --- |
+| `Run::image("rust:1")` | The image; a missing one is pulled |
+| `.cmd(["cargo", "test"])`, `.entrypoint([..])` | The program and its arguments; for a shell, `["sh", "-c", "…"]` |
+| `.env("NAME", "value")`, `.workdir("/work")`, `.user("1000:1000")` | As `docker run` has them |
+| `.cpus(1.5)`, `.memory_mib(512)` | Limits; none by default |
+| `.timeout(Duration::from_secs(600))` | Stops the container after that time. It wins over the settings' `timeout` |
+
+A `Run` is saved in the store and shown by the API, so **put no secret in it**. For secrets, mounts, networks, input
+files, an output folder or progress, [define a job](#define-a-job) of your own.
+
+### In a flow
+
+Import the trait `ContainerSteps`, and `step.container(id, run)` runs the container as a step of the
+[flow](actors.md#flows). The run waits without holding a turn. When the node stops meanwhile, the next one goes
+on: the container is started once, and the flow gets its end. The container is [removed at its
+end](#removal-at-the-end).
+
+**A run that is cancelled, or fails, stops its containers.** It ends once each container that still ran is stopped, and
+the container is then removed. Your flow's `on_cancel` has nothing to do for it. Two things can make the run stay
+`cancelling` for a while:
+
+- **Docker does not answer.** The container's actor gives up after 10 errors by default: about 6 minutes when the
+  connection is refused, and longer when Docker hangs, as each try then first waits up to 2 minutes for its answer. The
+  run then ends, but **its container may still run**. The actor keeps trying to remove it, and does so once Docker is
+  back.
+- **The image is still being pulled.** The cancel waits until that turn is done, which may take up to an hour.
+
+A run that you **delete** cleans up nothing: its container runs on, and the [orphan
+watch](#find-containers-without-their-actor) finds it. So cancel a run before you delete it.
+
+The step returns a [`ContainerEnd`](#the-end) for **every** end: also when the program fails, the image does not exist
+or the time runs out. Do one of two things with it, and the compiler warns when you do neither:
+
+- `end.into_success()?` ends the flow at once unless the program exited with 0. The error has the reason and the last
+  lines of the log.
+- `end.success()` says whether it did, so that you can go on:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# async fn lint(step: &mut Step) -> Result<Option<String>, HandlerError> {
+@@7
+# }
+-->
+```rust
+use cicada_containers::{ContainerSteps, Run};
+
+let end = step.container("lint", Run::image("rust:1").cmd(["cargo", "clippy"])).await?;
+if !end.success() {
+    return Ok(Some(format!("{}: {}", end.reason, end.logs))); // such as "exited with code 101: …"
+}
+Ok(None)
+```
+
+`end.code` is the exit code and `end.logs` the end of the output, 200 lines or 16 KiB by default. `id` has at most 93
+characters. The container's name is the prefix, the run's key, the step's id and a random part, such as
+`job-r1-lint-3f9a0c1d`, so you find it in `docker ps`.
+
+### In host code
+
+`Containers` does the same without a flow, on a node (`&system`), with an HTTP client (`&client`) or in a hook of an
+`App` (`&*api`):
+
+<!-- doctest
+# use cicada_containers::{ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerStatus};
+# use cicada_containers::{FakeRuntime, Label, PREFIX_LABEL};
+# use cicada_test::TestActors;
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let fake = FakeRuntime::new();
+# let actor = ContainerActor::generic(fake.clone(), ContainerSettings::new("job-")?);
+# let test = TestActors::builder().with(|node| node.host(actor)).build().await?;
+# let system = test.system().clone();
+# let host = async {
+@@6
+# Ok::<_, Box<dyn std::error::Error>>(end)
+# };
+# let node = async {
+#     for _ in 0..2 {
+#         tokio::task::yield_now().await;
+#         test.run_until_idle().await;
+#         let running = fake.list(&Label::new(PREFIX_LABEL, "job-")).await.unwrap();
+#         fake.exit_with(&running[0].name, ContainerStatus::Exited { code: 0 });
+#         test.advance_time_by(std::time::Duration::from_secs(3)).await;
+#     }
+# };
+# let (end, ()) = tokio::join!(host, node);
+# assert!(end?.success());
+# Ok(())
+# }
+-->
+```rust
+use cicada_containers::{Containers, Run};
+
+let containers = Containers::new(&system);
+let end: ContainerEnd = containers.run(Run::image("alpine:3").cmd(["echo", "hello"])).await?;
+println!("{:?}: {}", end.code, end.logs);
+let end = containers.run_as("report-2026-12-24", Run::image("report:1")).await?;
+```
+
+- `run` runs a new container at each call. When your code stops or drops the call, the container goes on to its end:
+  give it a `timeout` when it may hang.
+- `run_as(key, run)` runs the container of that key once. Call it again with the same key, such as after a crash of
+  your code, and it waits for the same container or returns its saved end; the `Run` of a later call is ignored. The
+  key has only `A-Za-z0-9_.-`.
+
+The actor `cicada.container/<key>` stays in the store with its end. That makes `run_as` safe to repeat. Delete it when
+you no longer need that, such as with `system.delete_actor(&address)`: the key then runs a new container.
+
+### Choose what may run
+
+**The ready-made actor runs every image it is asked for.** Whoever may create actors on the node, such as through its
+[HTTP API](http.md), runs any program on the machine of your Docker, with a network. That is fine on your own machine.
+On a node that others can reach, name the images:
+
+<!-- doctest
+# use cicada_containers::{ContainerActor, ContainerSettings, FakeRuntime};
+# let docker = FakeRuntime::new();
+# let settings = ContainerSettings::new("job-")?;
+@@1
+# Ok::<(), Box<dyn std::error::Error>>(())
+-->
+```rust
+let actor = ContainerActor::generic(docker, settings).images(["alpine:3", "rust:*", "ghcr.io/acme/*"])?;
+```
+
+An entry is a whole name, a name with any tag (`rust:*`) or everything below a path (`ghcr.io/acme/*`). It is compared
+with the text of the request: `alpine:3` does not allow `alpine`. Another image ends the container `failed` with the
+kind `notStarted` and the reason ``the image `evil:1` is not one this node runs; it allows …``.
+
+The [wire contract](../reference/contracts/cicada.container.json) has the exact request.
+[`tests/run.rs`](../../crates/cicada-containers/tests/run.rs) tests both forms on the
+[fake runtime](#test-with-the-fake).
+
+## The levels below
+
+Under the one call are two levels, for what it does not cover:
 
 - **The runtime**, `ContainerRuntime`: calls on containers, networks and volumes, found by names you choose. Call it
   from host code or a task of its own, for work such as following logs or collecting files.
-- **The container actor**, `ContainerActor`: one durable actor per container, which creates, starts, watches, stops
-  and removes it, and reports its end once to a target you name.
+- **[The container actor](#the-container-actor)**, `ContainerActor`: one durable actor per container, which creates,
+  starts, watches, stops and removes it, and reports its end once to a target you name. You write the job: what
+  container a request makes.
 
-No other Cicada crate depends on it ([ADR 0056](../adr/0056-shared-external-resource-crates.md)) but
-`cicada-agents`, whose [agent run](agents.md) is a container job. Add it from the same tag as the other crates
-([install](../how-to/install.md#choose-the-crates)): `features = ["docker"]` for `DockerRuntime`,
-`features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (`objects-aws` or
-`objects-azure` for S3 or Azure Blob), and `features = ["testing"]` in dev-dependencies for `FakeRuntime`.
+No other Cicada crate depends on `cicada-containers` ([ADR 0056](../adr/0056-shared-external-resource-crates.md)) but
+`cicada-agents`, whose [agent run](agents.md) is a container job. Its features: `docker` for `DockerRuntime`,
+`objects` for [`ObjectOutputStore`](#share-outputs-between-nodes) (`objects-aws` or `objects-azure` for S3 or Azure
+Blob), and `testing`, in dev-dependencies, for `FakeRuntime`.
 
 The crate's rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
 and [`tests/actor.rs`](../../crates/cicada-containers/tests/actor.rs) tests the container actor end to end.
@@ -502,6 +680,9 @@ first is in no list, so two racing sweeps never both name it.
 
 ## The container actor
 
+To run an image with a command, use the [one call](#run-a-container-in-one-call). Write a job, an actor type of
+your own, when a container needs secrets, input files, networks, mounts, an output folder or progress.
+
 The container actor reconciles a container toward a goal ([ADR 0057](../adr/0057-a-reconciled-container-actor.md)): a
 message only records the goal, and one armed poll at a time asks the runtime what is true and takes one step. The
 container's name is the settings' prefix plus the actor's key, so a step that runs again finds what it made, and knows
@@ -684,7 +865,10 @@ runtime error inside a poll shows in the actor's state (`errors`) and in the end
 
 ### The end
 
-A container ends once: `exited`, `failed`, `timedOut` or `stopped`. The `ContainerEnd` holds the `outcome`, the exit
+A container ends once: `exited`, `failed`, `timedOut` or `stopped`. `end.success()` is true for `exited` with code 0
+only, and `end.into_success()?` passes everything else on as a permanent error.
+
+The `ContainerEnd` holds the `outcome`, the exit
 `code`, a `reason`, the tail of the `logs` and, for `failed`, a `kind`. It is saved and sent to the first `Start`'s
 target in the commit that records it, before any removal. An end the target's type refuses (not registered, or not
 taking the message) is saved as `undelivered`, and the actor goes on.
@@ -1068,8 +1252,10 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   route and a `Start` fail for good and change nothing; a `StartWithReply` after a target `Start` fails the same way.
   Their error says "one caller".
 - **Keep the flow run until its container is removed.** A reply to a deleted run rejects every commit that records the
-  end, so the container's end is blocked for good. Create the container with `Target::child`, so the run outlives it,
-  and send `ContainerMsg::Remove` where the flow stops waiting for the end, such as in its `on_cancel`. A run deleted
+  end, so the container's end is blocked for good. Create the container with
+  `Target::child(&job, &initial).on_cancel(ContainerMsg::Remove)`: the run outlives it, and
+  [stops it when it is cancelled or fails](actors.md#stopping-the-work-of-a-request). Send `ContainerMsg::Remove`
+  yourself where the flow stops waiting for the end and goes on. `step.container` does the first for you. A run deleted
   before the container is removed, or one that [removes itself](actors.md#removing-ended-runs) before then, deletes the
   child actor with it and leaves the Docker container behind: give a flow a keep of some minutes, not zero. The [orphan
   watch](#find-containers-without-their-actor) finds such containers.

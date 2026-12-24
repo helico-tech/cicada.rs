@@ -11,6 +11,19 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada-containers` — Run a container in one call. Host `ContainerActor::generic(DockerRuntime::new(), settings)`,
+  then write `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"])).await?` in a flow, or
+  `Containers::new(&system).run(run).await?` in host code. Both wait for the end and return it, and the container is
+  removed. A run that is cancelled, or fails, stops its container before it ends. The ready-made job, of the type
+  `cicada.container`, runs any image until you list them with `images` ([run a container in one
+  call](docs/guide/containers.md#run-a-container-in-one-call)).
+- `cicada-actors` — `Target::on_cancel(message)` says with a request which message stops its work:
+  `Target::child(&job, &initial).on_cancel(JobMsg::Stop)`. A run that is cancelled, or fails, sends it once to each such
+  request without a reply, waits for the replies and then runs your `on_cancel`
+  ([stopping the work of a request](docs/guide/actors.md#stopping-the-work-of-a-request),
+  [ADR 0116](docs/adr/0116-a-container-in-one-call-and-a-request-that-is-stopped-with-its-run.md)).
+- `cicada-containers` — `ContainerEnd::success()` is true when the program exited with 0, and `into_success()?` passes
+  any other end on as a permanent error with the last lines of the log.
 - `typescript/` — The npm package `@helico-tech/cicada`, a client of the HTTP API for Node 26 without dependencies:
   create, send, `sendAndWait`, read, list, wait for an outcome or a state, and follow changes. A send is safe to repeat,
   errors have classes, and integers beyond a `number` are `bigint`. A `NaN`, an infinity or half a surrogate pair in
@@ -107,6 +120,10 @@ moves: a correction is a new version.
   `outcomes(&OutcomesQuery::new().prefix("order/").status(OutcomeStatus::Failed))` for
   `outcomes(Some(OutcomeStatus::Failed), "order/", None, None, None)`
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
+- `cicada-containers` — The compiler warns when a `ContainerEnd` is not used (`#[must_use]`), as a failed container is an
+  end too: ask `success()` or call `into_success()?`.
+- **BREAKING** `cicada-actors` — `JournalEntry::Send` has a new field `on_cancel`. Add it, or `..`, to a `match` or a
+  literal that names every field.
 - **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
   container never started or its log and outputs are safe in the end and the store. It used to stay until `Remove`. To
   keep every ended container, add `settings.remove_on_end = false;`. After an end that may lose something, such as

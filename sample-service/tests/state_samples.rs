@@ -154,6 +154,7 @@ fn flow_onboarding() {
             message: MessageId::new("7e2d3c9f-2a1b-4f7c-8b8d-3c4e5f6a7b8c").unwrap(),
             create: Some(CreateKind::Child),
             reply: false,
+            on_cancel: None,
             at: None,
         },
         JournalEntry::Send {
@@ -162,6 +163,7 @@ fn flow_onboarding() {
             message: request.clone(),
             create: None,
             reply: true,
+            on_cancel: None,
             at: None,
         },
         JournalEntry::Wait {

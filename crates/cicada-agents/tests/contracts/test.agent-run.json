@@ -607,6 +607,17 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "onCancel": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StoredMessage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The message of [`Target::on_cancel`], which the run's cleanup sends to `to` when the request has no reply\nby then (ADR 0116); absent: none, as on every plain send."
+              },
               "reply": {
                 "default": false,
                 "description": "Whether the message is a request of [`Step::request`] that a reply answers; absent: false.",
@@ -1407,6 +1418,23 @@
         "required": [
           "outputs",
           "path"
+        ],
+        "type": "object"
+      },
+      "StoredMessage": {
+        "description": "A message an actor keeps to send later (ADR 0028): its type name and its JSON payload, as a store holds a message.\nThe actor that keeps it knows where it goes, so it holds no address. Build one with `StoredMessage::for_ref`.",
+        "properties": {
+          "payload": {
+            "description": "The payload: the fields of the variant, without the type tag."
+          },
+          "type": {
+            "description": "The type name: the variant of the family.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "payload"
         ],
         "type": "object"
       },

@@ -664,7 +664,7 @@ fn retry_policy() -> RetryPolicy {
 /// `Check`, `Start` or `StartWithReply`. A caller that needs the starter's id on the end gives its later messages to
 /// the job the same correlation id.
 pub struct ContainerActor<J> {
-    job: J,
+    pub(crate) job: J,
     runtime: Arc<dyn ContainerRuntime>,
     settings: ContainerSettings,
     store: Option<Arc<dyn OutputStore>>,

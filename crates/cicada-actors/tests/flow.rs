@@ -2997,6 +2997,7 @@ fn saved_request(id: &str, to: &str, message: &str) -> JournalEntry {
         message: MessageId::new(message).unwrap(),
         create: None,
         reply: true,
+        on_cancel: None,
         at: None,
     }
 }

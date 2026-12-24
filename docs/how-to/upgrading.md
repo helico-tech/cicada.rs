@@ -374,11 +374,12 @@ A permanent failure with causes now says them: the reason of `HandlerError::perm
 message of `e` and those of its causes, joined by `: `. Look at code that compares such a reason with a fixed text.
 
 **Every flow's contract changes once, in a rolling upgrade.** `cicada_actors::flow::FLOW_VERSION` goes from 2 to 3, as
-the journal gains the failed step and the signal, the state `tries` and `signals`, and the flow a message `Signal`. The
-first new node replaces each flow type's registration, and nodes of 0.40.2 then claim no more turns of the type; you
-raise no `VERSION`. Runs saved since 0.17 replay as they are, also those between two attempts of a step. Record the
-contract snapshots of your flows again with
-`CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed`, `tries` and `Signal`.
+the journal gains the failed step, the signal and the `onCancel` of a request, the state `tries` and `signals`, and the
+flow a message `Signal`. The first new node replaces each flow type's registration, and nodes of 0.40.2 then claim no
+more turns of the type; you raise no `VERSION`. Runs saved since 0.17 replay as they are, also those between two
+attempts of a step. Record the contract snapshots of your flows again with
+`CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed`, `onCancel`, `tries` and `Signal`. A `match`
+or a literal of `JournalEntry::Send` that names every field needs `on_cancel`.
 
 **`FlowRun::start` returns a handle, and the actor API is two traits.** Three edits in Rust:
 

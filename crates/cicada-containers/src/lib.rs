@@ -1,3 +1,7 @@
+//! Run containers from Cicada. The short way is one call: [`ContainerSteps::container`] in a flow and
+//! [`Containers::run`] in host code run a [`Run`], on a node that hosts [`ContainerActor::generic`]. What it is built
+//! on follows.
+//!
 //! A container runtime for applications on Cicada: the [`ContainerRuntime`] trait, its types and one error type,
 //! [`ContainerError`], with a fake, `FakeRuntime`, behind the feature `testing`, and a Docker backend, `DockerRuntime`,
 //! behind the feature `docker`. On top of the trait, the container actor, [`ContainerActor`] (ADR 0057): one actor per
@@ -39,6 +43,7 @@
 
 mod actor;
 mod archive;
+mod calls;
 // The collector of every runtime; without one of them, nothing calls it yet.
 #[cfg_attr(not(any(test, feature = "testing", feature = "docker")), allow(dead_code))]
 mod copy;
@@ -58,6 +63,7 @@ mod outputs;
 // The rule of `copy_in`, `copy_out` and `make_dirs` for every runtime; without one of them, nothing calls it yet.
 #[cfg_attr(not(any(test, feature = "testing", feature = "docker")), allow(dead_code))]
 mod paths;
+mod run;
 mod runtime;
 mod spec;
 
@@ -67,6 +73,7 @@ pub use actor::{
     Outcome, Outputs, OutputsReport, PREFIX_LABEL, Phase, StoredCopy,
 };
 pub use archive::{ArchiveSettings, InvalidArchive, LogArchiver};
+pub use calls::{ContainerSteps, Containers};
 pub use copy::{CopyLimits, CopyOut, SkippedFile};
 #[cfg(feature = "docker")]
 pub use docker::DockerRuntime;
@@ -87,6 +94,7 @@ pub use outputs::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};
+pub use run::{GenericJob, Run};
 pub use runtime::{
     ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, NetworkRemoval, OUT_OF_MEMORY, Resource,
     RuntimeInfo, Skipped, Swept,

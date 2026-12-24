@@ -475,6 +475,13 @@ fn skip_or_end(swept: &mut Swept, resource: Resource, name: &str, error: &Docker
     Ok(())
 }
 
+/// So that a host gives it as it is, such as to [`ContainerActor::generic`](crate::ContainerActor::generic).
+impl From<DockerRuntime> for std::sync::Arc<dyn ContainerRuntime> {
+    fn from(runtime: DockerRuntime) -> Self {
+        std::sync::Arc::new(runtime)
+    }
+}
+
 #[async_trait]
 impl ContainerRuntime for DockerRuntime {
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {

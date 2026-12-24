@@ -7,7 +7,8 @@
 //! request or joins up to 100, for all their replies or the first. A `Cancel` stops a running run's main code in one
 //! turn of its own: it cancels the armed `Continue`, marks the run cancelling and arms a cleanup `Continue`, keeping
 //! its progress; the cleanup, [`Flow::on_cancel`], then runs over a journal of its own with the same helpers, and only
-//! its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns, cancelled, or failed
+//! its success marks the run cancelled. Before it, the runner stops the work of the requests that name a message for
+//! that ([`Target::on_cancel`], ADR 0116). A run ends done with the output [`Flow::run`] returns, cancelled, or failed
 //! (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its `Continue`, stops the main
 //! code as a `Cancel` does, and the cleanup that follows ends the run failed with the reason. The final error of a step
 //! is saved and given to the flow, which handles it or ends with it (ADR 0113). A `Signal` brings a named value from
@@ -26,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
+use cicada::message::EncodedMessage;
 use cicada::prelude::*;
 use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::NodeId;
@@ -36,9 +38,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ReplyRoute;
 use crate::reply::send_encoded_reply;
 use crate::supervisor::retry_policy;
+use crate::{EncodeError, ReplyRoute, StoredMessage};
 
 mod handle;
 mod pools;
@@ -61,6 +63,10 @@ const MAX_CALLS_ID_LENGTH: usize = MAX_ID_LENGTH - ":99".len();
 const MAX_RESULT_DEPTH: usize = 61;
 /// The deepest output: one level less than a result, for the outcome that wraps it in a reply.
 const MAX_OUTPUT_DEPTH: usize = MAX_RESULT_DEPTH - 1;
+/// The longest id of a request whose cleanup saves an entry with the suffix `:cancel`.
+const MAX_CANCEL_ID_LENGTH: usize = MAX_ID_LENGTH - ":cancel".len();
+/// The deepest payload of an `on_cancel` message: one level less than a result, for the message that holds it.
+const MAX_ON_CANCEL_DEPTH: usize = MAX_RESULT_DEPTH - 1;
 /// The longest failure reason, in characters.
 const MAX_REASON: usize = 1_000;
 /// The most signals a run keeps until a wait takes them.
@@ -76,8 +82,9 @@ const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
 /// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`],
-/// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`] and [`JournalEntry::Signal`] (ADR 0113). Each
-/// raise reads every flow state saved since 0.17.
+/// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`] and [`JournalEntry::Signal`] (ADR 0113), and the
+/// message of [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state saved
+/// since 0.17.
 pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
@@ -216,6 +223,9 @@ pub trait Flow: Send + Sync + 'static {
     /// `Continue` without calling this; that `Continue`, with [`Flow::retry`], calls it with a clone of the saved
     /// input, and only a return of `Ok` after it replayed every saved cleanup entry, with no new entry, marks the run
     /// cancelled, or failed when its main code failed. Main code never runs again.
+    ///
+    /// Before it, the cleanup stops the work of each main request that has a message of [`Target::on_cancel`] and waits
+    /// for its reply; those entries come first in the cleanup journal, and this code does nothing for them.
     ///
     /// It is replayed like `run`, over a journal of its own: `cleanup` dereferences to a [`Step`] whose ids are a
     /// namespace of their own and whose step keys are `<run address>/cancel/<id>`, and the same rules hold (one new
@@ -840,6 +850,10 @@ pub enum JournalEntry {
         /// Whether the message is a request of [`Step::request`] that a reply answers; absent: false.
         #[serde(default)]
         reply: bool,
+        /// The message of [`Target::on_cancel`], which the run's cleanup sends to `to` when the request has no reply
+        /// by then (ADR 0116); absent: none, as on every plain send.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_cancel: Option<StoredMessage>,
         /// The store time at the claim of the turn that saved this entry, or that closed it for a wait (ADR 0093);
         /// absent: none, as on an entry saved before 0.32.0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1408,6 +1422,9 @@ fn check_entries<'s>(
             JournalEntry::Signal { id, until: Some(until), .. } if *until > MAX_INSTANT => {
                 return Err(late("signal", id));
             }
+            JournalEntry::Send { id, reply: false, on_cancel: Some(_), .. } => {
+                return Err(format!("send `{id}` has an `onCancel` message, which only a request takes"));
+            }
             JournalEntry::Send { id, message, reply, .. } => {
                 if !messages.insert(message) {
                     return Err(format!("send `{id}` repeats the message id {message} of another send"));
@@ -1561,17 +1578,19 @@ fn check_id(id: &str) -> Result<(), String> {
 ///
 /// A plain `&ref` converts into a target that exists already; [`Target::create`] and [`Target::child`] create it in the
 /// same commit, before the message, by the rules of [`Turn::create_raw`] and [`Turn::create_child_raw`], pinned to a
-/// node with [`Target::pinned_to`] and labelled with [`Target::label`].
+/// node with [`Target::pinned_to`] and labelled with [`Target::label`]. For a request, [`Target::on_cancel`] names the
+/// message that stops the target's work when the run is cancelled.
 pub struct Target<'a, R, S: ?Sized = ()> {
     actor: &'a R,
     create: Option<(&'a S, CreateKind)>,
     options: CreateOptions,
+    on_cancel: Option<Result<StoredMessage, EncodeError>>,
 }
 
 impl<'a, R> Target<'a, R> {
     /// The actor `actor`, which must exist when the send commits; the same as `&actor`.
     pub fn existing(actor: &'a R) -> Self {
-        Self { actor, create: None, options: CreateOptions::new() }
+        Self { actor, create: None, options: CreateOptions::new(), on_cancel: None }
     }
 }
 
@@ -1579,14 +1598,83 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// The actor `actor`, created as an independent actor with `state` in the same commit; an actor that exists already
     /// keeps its state. The state is still checked for `null`, a NUL character and its depth.
     pub fn create(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Independent)), options: CreateOptions::new() }
+        Self::created(actor, state, CreateKind::Independent)
     }
 
     /// The actor `actor`, created as a child of the run with `state` in the same commit: deleting the run removes it. A
     /// child of the run that exists already keeps its state; an actor that exists with another parent, or with none,
     /// rejects the commit.
     pub fn child(actor: &'a R, state: &'a S) -> Self {
-        Self { actor, create: Some((state, CreateKind::Child)), options: CreateOptions::new() }
+        Self::created(actor, state, CreateKind::Child)
+    }
+
+    fn created(actor: &'a R, state: &'a S, kind: CreateKind) -> Self {
+        Self { actor, create: Some((state, kind)), options: CreateOptions::new(), on_cancel: None }
+    }
+
+    /// This target, with the message that stops its work when the run does not go on (ADR 0116). It is for a request:
+    /// the message is saved with it, and the run sends it by itself, so no [`Flow::on_cancel`] has to.
+    ///
+    /// When the run is cancelled, or its main code fails for good, the cleanup sends the message to each such request
+    /// that has no reply by then, under the id `{id}:cancel`. Then it waits for the reply of each, under `{id}:wait`,
+    /// and only then runs [`Flow::on_cancel`]. Each entry is saved in the cleanup journal, so the message goes out
+    /// once, also when a node stops in between.
+    ///
+    /// - The target must answer **the first request** when it ends because of this message. The wait has no deadline: a
+    ///   target that never answers leaves the run `cancelling`.
+    /// - A request with a reply gets no message, whether the main code used the reply or not. One whose main wait
+    ///   timed out, or that lost a [`Step::wait_first`], gets the message, but the run does not wait for its end.
+    /// - A run that ends `done` sends nothing, and neither does a run that is deleted.
+    /// - The cleanup's own code cannot wait for the request again, or use the ids above, as [`Cleanup::cancel_flow`]
+    ///   of the same request would.
+    /// - A target that is gone rejects the send, as any send to a missing actor: the run stays `cancelling`.
+    ///
+    /// The message has no reply route, and it is encoded here, on every replay too. A plain [`Step::send`] with one, a
+    /// request id over 93 characters, and a message that does not encode or cannot be saved fail the turn for good,
+    /// with nothing sent.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, ReplyTo, Step, Target};
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// #[derive(Clone, Serialize, Deserialize)]
+    /// struct Job(String);
+    ///
+    /// impl ActorRef for Job {
+    ///     const TYPE: &'static str = "jobs";
+    ///     type Message = JobMsg;
+    /// }
+    ///
+    /// #[derive(Serialize, Deserialize, JsonSchema)]
+    /// #[serde(tag = "type")]
+    /// enum JobMsg {
+    ///     /// Answers through `reply` when the job ends, however it ends.
+    ///     Start { reply: ReplyTo<String> },
+    ///     Stop,
+    /// }
+    ///
+    /// struct Build;
+    ///
+    /// impl Flow for Build {
+    ///     const TYPE: &'static str = "build";
+    ///     type Input = String;
+    ///     type Output = String;
+    ///
+    ///     async fn run(&self, step: &mut Step, name: String) -> Result<String, HandlerError> {
+    ///         let job = Job(name);
+    ///         let target = Target::child(&job, &NoState {}).on_cancel(JobMsg::Stop);
+    ///         let build = step.request("build", target, |reply| JobMsg::Start { reply }).await?;
+    ///         step.wait("built", &build).await
+    ///     }
+    /// }
+    /// ```
+    pub fn on_cancel(mut self, message: impl Into<R::Message>) -> Self
+    where
+        R: ActorRef,
+    {
+        self.on_cancel = Some(StoredMessage::for_ref(self.actor, message));
+        self
     }
 
     /// This target, created pinned to the claim owner `node` (ADR 0052): chain it after [`Target::create`] or
@@ -1672,6 +1760,7 @@ impl<R, S: ?Sized> fmt::Debug for Target<'_, R, S> {
         f.debug_struct("Target")
             .field("create", &self.create.map(|(_, kind)| kind))
             .field("options", &self.options)
+            .field("on_cancel", &self.on_cancel)
             .finish_non_exhaustive()
     }
 }
@@ -3749,6 +3838,7 @@ impl Step {
                 return Err(format!("{kind} `{id}` labels a target it does not create"));
             }
         }
+        let on_cancel = target.on_cancel.map(|stop| check_on_cancel(id, kind, stop)).transpose()?;
         let message = MessageId::random();
         let encoded = cicada::message::encode(&make(&message))
             .map_err(|e| format!("the message of {kind} `{id}` does not encode: {e}"))?;
@@ -3765,6 +3855,7 @@ impl Step {
             message,
             create: target.create.map(|(_, kind)| kind),
             reply: kind == "request",
+            on_cancel,
             at: None,
         };
         let options = target.options;
@@ -3882,6 +3973,7 @@ impl Step {
             message: MessageId::random(),
             create: None,
             reply: false,
+            on_cancel: None,
             at: None,
         };
         let outbox = Outbox {
@@ -4152,7 +4244,8 @@ impl Cleanup {
     /// `Cancel`'s commit fail, as any send to a missing actor. The cleanup ids it saves are stored in saved journals
     /// and never change.
     ///
-    /// A parent's own `Cancel` stops no child; deleting the parent deletes a child at once, which then runs no cleanup.
+    /// A parent's own `Cancel` stops no child whose request has no [`Target::on_cancel`]; deleting the parent deletes a
+    /// child at once, which then runs no cleanup.
     ///
     /// ```
     /// use std::time::Duration;
@@ -4202,7 +4295,7 @@ impl Cleanup {
         id: &str,
         timeout: Duration,
     ) -> Result<Option<Waited<FlowOutcome<O>>>, HandlerError> {
-        self.step.check_helper_id("cancel_flow", id, MAX_ID_LENGTH - ":cancel".len()).await?;
+        self.step.check_helper_id("cancel_flow", id, MAX_CANCEL_ID_LENGTH).await?;
         let entry = self.main_entry(id, "cancel_flow");
         let Some(entry) = self.step.looked_up(entry).await else {
             return Ok(None);
@@ -4240,6 +4333,34 @@ impl Cleanup {
                 Ok(Some(Waited::TimedOut))
             }
         }
+    }
+
+    /// Stops the work of the main requests with a [`Target::on_cancel`] message (ADR 0116), before the flow's own
+    /// cleanup: sends each its message under `{id}:cancel`, then waits for the reply of each that no closed main wait
+    /// names, under `{id}:wait`. A request that has a reply when its turn comes gets nothing; one whose message is
+    /// saved already goes on, so a reply that comes later changes no replay.
+    async fn stop_requests(&mut self) -> HandlerResult {
+        let mut stopped = Vec::new();
+        for entry in self.main_journal().to_vec() {
+            let JournalEntry::Send { id, to, message, on_cancel: Some(stop), .. } = entry else {
+                continue;
+            };
+            let cancel = format!("{id}:cancel");
+            let sent = self.step.journal.iter().any(|entry| entry.id() == cancel);
+            if !sent && self.step.reply(&message).is_some() {
+                continue;
+            }
+            let stop = EncodedMessage { message_type: stop.message_type, payload: stop.payload };
+            self.step.send_to(&cancel, &to, None, || Ok(stop)).await?;
+            stopped.push((id, Request::<Value>::new(message)));
+        }
+        for (id, request) in stopped {
+            let reply = self.main_reply(&request);
+            if let MainReply::Open = self.step.looked_up(reply).await {
+                self.step.wait(&format!("{id}:wait"), &request).await?;
+            }
+        }
+        Ok(())
     }
 
     /// The main journal's saved entries, as they were when the run was cancelled: raw data, step values and send
@@ -4280,6 +4401,24 @@ fn wake_time(kind: &str, id: &str, now: Timestamp, duration: Duration) -> Result
         ));
     }
     Ok(until)
+}
+
+/// The message `stop` of [`Target::on_cancel`], checked before the entry `id` that holds it is saved.
+fn check_on_cancel(id: &str, kind: &str, stop: Result<StoredMessage, EncodeError>) -> Result<StoredMessage, String> {
+    if kind != "request" {
+        return Err(format!("{kind} `{id}` has an `on_cancel` message, which only a request takes"));
+    }
+    if id.len() > MAX_CANCEL_ID_LENGTH {
+        return Err(format!(
+            "a cancel saves the entry `{id}:cancel`, so the id of a request with an `on_cancel` message is at most \
+             {MAX_CANCEL_ID_LENGTH} characters, was {}",
+            id.len()
+        ));
+    }
+    let stop = stop.map_err(|e| format!("the `on_cancel` message of {kind} `{id}` does not encode: {e}"))?;
+    check_depth(&stop.payload, 0, MAX_ON_CANCEL_DEPTH)
+        .map_err(|problem| format!("the `on_cancel` message of {kind} `{id}` cannot be saved: {problem}"))?;
+    Ok(stop)
 }
 
 /// Encodes a new result and checks it the way the core checks a state, with the three levels the state adds.
@@ -4419,8 +4558,9 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// ignores it, writing nothing.
 ///
 /// A cancelling run executes its cleanup, [`Flow::on_cancel`], in place of the flow: the phase comes from the saved
-/// status, never from where a `Continue` came from, so no `Continue` runs main code once the `Cancel` committed. A
-/// public `Continue` normalizes as above, and the armed one replays the cleanup journal and saves its first new entry
+/// status, never from where a `Continue` came from, so no `Continue` runs main code once the `Cancel` committed. The
+/// cleanup first sends the messages of [`Target::on_cancel`] and waits for their replies, each as an entry of its own.
+/// A public `Continue` normalizes as above, and the armed one replays the cleanup journal and saves its first new entry
 /// there, by the rules above; a cleanup that returns `Ok` after replaying every cleanup entry marks the run cancelled,
 /// or failed when its main code failed, and clears `armed`, in a turn of its own. A cleanup error that is permanent or
 /// on the last attempt marks the run failed at once. A `Reply` to a cancelling run passes the same checks, closed waits
@@ -4525,8 +4665,11 @@ impl<F: Flow> Actor for FlowActor<F> {
                 let mut cleanup =
                     Cleanup { step: Step { replies, signals: state.signals.clone(), may_have_run, ..step }, failure };
                 let decided = cleanup.step.decided.clone();
-                let returned =
-                    drive(decided, self.flow.on_cancel(&mut cleanup, state.input.clone())).await.map(|()| None);
+                let whole = async {
+                    cleanup.stop_requests().await?;
+                    self.flow.on_cancel(&mut cleanup, state.input.clone()).await
+                };
+                let returned = drive(decided, whole).await.map(|()| None);
                 (cleanup.step, returned)
             }
         };
@@ -5408,6 +5551,7 @@ mod state_tests {
                 message: MessageId::new("m1").unwrap(),
                 create: None,
                 reply: false,
+                on_cancel: None,
                 at: None,
             }
         );
@@ -5924,6 +6068,7 @@ mod send_tests {
             message: MessageId::new("m-saved").unwrap(),
             create: None,
             reply,
+            on_cancel: None,
             at: None,
         }
     }
@@ -5958,8 +6103,10 @@ mod send_tests {
         let mut step = execution(vec![]);
         assert!(send(&mut step, "start", &counters), "a new send suspends");
         assert_eq!(counters.hits(), POINTS, "each conversion once, in order");
-        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply, at: None }, Some(outbox))) =
-            &step.latch
+        let Some(Latch::New(
+            JournalEntry::Send { id, to, message, create, reply, on_cancel: None, at: None },
+            Some(outbox),
+        )) = &step.latch
         else {
             panic!("{}", latched(&step));
         };
@@ -6176,8 +6323,10 @@ mod send_tests {
         let mut step = execution(vec![]);
         assert!(request(&mut step, "ask", &counters).is_none(), "a new request suspends");
         assert_eq!(counters.hits(), REQUEST_POINTS, "each conversion once, in order");
-        let Some(Latch::New(JournalEntry::Send { id, to, message, create, reply, at: None }, Some(outbox))) =
-            &step.latch
+        let Some(Latch::New(
+            JournalEntry::Send { id, to, message, create, reply, on_cancel: None, at: None },
+            Some(outbox),
+        )) = &step.latch
         else {
             panic!("{}", latched(&step));
         };
@@ -6618,6 +6767,7 @@ mod wait_tests {
             message: id(message),
             create: None,
             reply: true,
+            on_cancel: None,
             at: None,
         }
     }
@@ -6930,6 +7080,7 @@ mod wait_timeout_tests {
             message: id(message),
             create: None,
             reply: true,
+            on_cancel: None,
             at: None,
         }
     }
@@ -7303,6 +7454,7 @@ mod join_tests {
             message: id(&format!("m{n}")),
             create: None,
             reply: true,
+            on_cancel: None,
             at: None,
         }
     }
@@ -7868,7 +8020,7 @@ mod cleanup_tests {
 
     fn send(name: &str, message: &str, reply: bool) -> JournalEntry {
         let to = ActorAddress::parse("jobs/j1").unwrap();
-        JournalEntry::Send { id: name.into(), to, message: id(message), create: None, reply, at: None }
+        JournalEntry::Send { id: name.into(), to, message: id(message), create: None, reply, on_cancel: None, at: None }
     }
 
     fn wait(

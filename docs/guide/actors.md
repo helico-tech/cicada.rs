@@ -2553,8 +2553,9 @@ answer, reread status or resend Cancel; cancelling and cancelled runs ignore it.
 
 **Cancellation waits its turn.** Mailbox order `(deliverAt, seq)` applies; an execution already running may still
 commit effects first. Earlier effects and reply/timeout decisions stay saved, but main code never resumes after
-Cancel commits. Cancel itself stops no target or child: release resources in `Flow::on_cancel` below, and cancel a
-child run with [`cleanup.cancel_flow`](#cleaning-up-after-a-cancel).
+Cancel commits. Cancel itself stops no target or child. Give a request
+[the message that stops its work](#stopping-the-work-of-a-request), and release other resources in
+[`Flow::on_cancel`](#cleaning-up-after-a-cancel).
 
 A cancelled run is terminal and readable until deletion or its [keep](#removing-ended-runs); use a new key for a new
 job. Done and failed runs ignore Cancel. Any sender allowed to message the run can cancel it. Success is an ordinary
@@ -2575,6 +2576,51 @@ status, even when using hints to refresh it.
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.
 
+### Stopping the work of a request
+
+An actor that works for a run goes on when the run is cancelled. Say with the request which message stops it, and the
+run sends that message by itself ([ADR
+0116](../adr/0116-a-container-in-one-call-and-a-request-that-is-stopped-with-its-run.md)):
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{ReplyTo, Step, Target};
+# use serde::{Deserialize, Serialize};
+# #[derive(Clone, Serialize, Deserialize)]
+# struct Job(String);
+# impl ActorRef for Job { const TYPE: &'static str = "jobs"; type Message = JobMsg; }
+# #[derive(Serialize, Deserialize, JsonSchema)]
+# #[serde(tag = "type")]
+# enum JobMsg { Start { reply: ReplyTo<String> }, Stop }
+# async fn build(step: &mut Step, name: String) -> Result<String, HandlerError> {
+@@4
+# }
+-->
+```rust
+let job = Job(name);
+let target = Target::child(&job, &NoState {}).on_cancel(JobMsg::Stop);
+let build = step.request("build", target, |reply| JobMsg::Start { reply }).await?;
+step.wait("built", &build).await
+```
+
+When the run is cancelled, or its main code fails, it first sends `Stop` to every request that has no reply yet. Then it
+waits for the replies, and then it runs your `on_cancel`. So a run that is `cancelled` has none of this work still
+running. The message goes out once, also when the node stops in between.
+
+- **The actor must answer the request when it stops**, through the `reply` of its `Start`. The run waits for that
+  without a deadline and stays `cancelling` until it comes. Give work that can hang a timeout of its own.
+- For a child run, write `.on_cancel(FlowMsg::Cancel)` with `step.request_flow`: a cancel then goes down the whole tree.
+  To wait for a limited time only, use [`cleanup.cancel_flow`](#cleaning-up-after-a-cancel) in its place.
+- A request whose main wait timed out, or that lost a first join, gets the message too, but the run does not wait for
+  it.
+- A run that ends `done` sends nothing, and neither does one that you delete.
+- Your `on_cancel` must not wait for the same request again. The cleanup journal holds the ids `{id}:cancel` and
+  `{id}:wait` for it, so the request's id has at most 93 characters.
+- Keep at most 500 of these requests open at a time, and fewer when your own `on_cancel` saves entries too. Each takes
+  two of the 1,000 entries of the cleanup journal, and a run with more can never finish its cancel.
+- Only a request takes `on_cancel`. On a plain `step.send` it fails the turn for good.
+- An actor that is gone refuses the message, and the run stays `cancelling`, as for any send to a missing actor.
+
 ### Cleaning up after a cancel
 
 Implement `Flow::on_cancel(&self, cleanup: &mut Cleanup, input)` to release resources after cancellation.
@@ -2589,7 +2635,8 @@ with no new entry, commits `cancelled` in a separate turn.
 same answer in every turn of the cleanup. An error that the main code [handled](#when-a-step-fails) is not a reason. An
 error of the cleanup itself ends the run at once and is never seen through it.
 
-**Cancel a child run.** A parent's `Cancel` stops no child run, and deleting the parent deletes a `Target::child` run
+**Cancel a child run.** A parent's `Cancel` stops no child run by itself, unless its request
+[says so](#stopping-the-work-of-a-request), and deleting the parent deletes a `Target::child` run
 at once, which then runs no cleanup. `cleanup.cancel_flow::<O>(id, timeout)` cancels the child that the
 main request `id` of `step.request_flow` started, and waits up to `timeout` for its end, deciding by the main journal
 alone:

@@ -232,6 +232,7 @@ pub enum FailureKind {
 /// [`ContainerEnded`] alike.
 ///
 /// Built as a literal, it names every field: `outputs: None` for an end without a store.
+#[must_use = "a container that failed is an end too: ask `success()`, or pass a failure on with `into_success()?`"]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ContainerEnd {
     /// How it ended.
@@ -301,6 +302,40 @@ impl<'de> Deserialize<'de> for ContainerEnd {
             return Err(D::Error::custom("an end has a kind only when it is failed"));
         }
         Ok(Self { outcome, code, kind, reason, logs, outputs })
+    }
+}
+
+/// The lines of a log that a failure quotes.
+const QUOTED_LINES: u32 = 10;
+/// The bytes of a log that a failure quotes: a flow keeps 1000 characters of a reason.
+const QUOTED_BYTES: usize = 600;
+
+impl ContainerEnd {
+    /// Whether the program ran and exited with 0.
+    pub fn success(&self) -> bool {
+        self.outcome == Outcome::Exited && self.code == Some(0)
+    }
+
+    /// This end when it is a [`success`](Self::success); else a permanent error with the reason and the last lines of
+    /// the log. In a flow, `?` then ends the run at once.
+    ///
+    /// ```
+    /// use cicada_containers::ContainerEnd;
+    ///
+    /// let end: ContainerEnd = serde_json::from_value(serde_json::json!({"outcome": "exited", "code": 2,
+    ///     "reason": "exited with code 2", "logs": "no such file\n"}))?;
+    /// let error = end.into_success().unwrap_err();
+    /// assert_eq!(error.reason(), "the container failed: exited with code 2; its log ends with: no such file");
+    /// assert!(error.is_permanent());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn into_success(self) -> Result<Self, HandlerError> {
+        if self.success() {
+            return Ok(self);
+        }
+        let log = super::text::logs(self.logs.trim_end(), QUOTED_LINES, QUOTED_BYTES);
+        let quote = if log.is_empty() { String::new() } else { format!("; its log ends with: {log}") };
+        Err(HandlerError::permanent(format!("the container failed: {}{quote}", self.reason)))
     }
 }
 

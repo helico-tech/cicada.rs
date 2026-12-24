@@ -432,3 +432,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   (ADR 0115).
 - 2026-12-24, A35. The outcomes of exactly one actor: `GET /outcomes?address=`, `get outcomes --address`, and in Rust
   one `OutcomesQuery` in place of five arguments; the terminal UI reads one page for them (ADR 0117).
+- 2026-12-24, C02. A container in one call: `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"]))` in
+  a flow and `containers.run(..)` in host code, over the ready-made job `cicada.container`; a cancelled run stops its
+  containers by itself (`Target::on_cancel`, ADR 0116).

@@ -505,6 +505,13 @@ fn attached(spec: &ContainerSpec, network: &str) -> bool {
     matches!(&spec.network, Networking::Attach(attached) if attached.iter().any(|a| a.name == network))
 }
 
+/// So that a host gives it as it is, such as to [`ContainerActor::generic`](crate::ContainerActor::generic).
+impl From<FakeRuntime> for std::sync::Arc<dyn ContainerRuntime> {
+    fn from(runtime: FakeRuntime) -> Self {
+        std::sync::Arc::new(runtime)
+    }
+}
+
 #[async_trait]
 impl ContainerRuntime for FakeRuntime {
     async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {

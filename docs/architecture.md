@@ -844,6 +844,9 @@ calls side by side in one turn, waits for all of them and commits once.
 
 - A `Cancel` to a running run runs no flow code and, in one commit, cancels the armed `Continue`, marks the run
   cancelling and arms a cleanup `Continue`. Mailbox order applies and no turn is preempted.
+- The cleanup starts with the main requests that have a message of `Target::on_cancel` (ADR 0116). It sends that message
+  under `{id}:cancel` to each whose reply the run lacks, then waits for the reply under `{id}:wait`, without a deadline,
+  unless a closed main wait names the request. Each is a cleanup entry with a turn of its own, before `Flow::on_cancel`.
 - Saved status selects `Flow::on_cancel` while cancelling, over its own journal with keys `<run address>/cancel/<id>`,
   reading the unchanged main journal through stable lookups and waiting also on main requests no closed main wait names.
   Replies then close only cleanup waits.
@@ -928,6 +931,19 @@ write per page, with its input rules.
 page in the output store once and in order.
 
 `OrphanWatch` reports once a labelled container whose actor is missing in two rounds and removes nothing.
+
+#### A container in one call
+
+`ContainerActor::generic` hosts the ready-made job `cicada.container` (ADR 0116). Its request is a `Run`: an image, a
+command, plain environment, folder, user, limits and a timeout. It runs any image unless `images` lists the allowed
+ones, checked at the create.
+
+- `ContainerSteps::container(id, run)` on a flow's `Step` saves the request `{id}`, which creates the actor as the run's
+  child under a key with a random part, and the wait `{id}:wait`. The request has `Remove` as its `Target::on_cancel`: a
+  run that is cancelled or fails stops its containers before it ends. When Docker does not answer until the container's
+  actor gives up, the run ends while its container may still run, and the actor keeps trying to remove it.
+- `Containers::run` and `run_as`, over any `ActorCalls`, create an independent actor whose state has the goal `run`,
+  arm it with `Check` and read its state until it holds the end.
 
 #### Container actor
 
