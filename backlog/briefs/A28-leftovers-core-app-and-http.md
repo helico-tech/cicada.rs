@@ -52,6 +52,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     a replaced hash claims nothing. `sample-service/src/main.rs:1` and `src/app.rs:49` list only `serve` and `worker` as
     the commands of a node. `CHANGELOG.md`: a blank line splits the list under Added before the entry on `myapp dev`. The
     text of the warning for a lower version (`log_replace_over`, `crates/cicada/src/runtime/system.rs`) has no test.
+62. After A24. `crates/cicada/src/store/postgres/upgrade_tests.rs`, the test of the plan: a comment on why it sets
+    `enable_sort = off` (it rules out a bitmap scan with a sort, which uses the new index as well). `CHANGELOG.md`: the
+    entry on migration 17 says only "additive"; its neighbours also say that a 0.40.2 node cannot open the database after.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
