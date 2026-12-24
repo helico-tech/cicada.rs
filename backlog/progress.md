@@ -232,3 +232,8 @@ One line per landed task and per gate run: the date, the id, what users get.
   paused: the cleanup sends the new `Withdraw`, which is always answered. Both pool contracts are version 2.
 - 2026-12-24, T02. The TypeScript client `Cicada`: actors, messages, outcomes, listings with `for await`, typed
   errors, `sendAndWait`, `waitState` and the change stream, with 64-bit integers kept whole.
+- 2026-12-24, gate with E2E on `84c3bbbb` (the same seven tasks as the run before): red by a collision, not by the code.
+  The script tests, the format check, clippy, the workspace tests, the feature builds and the other full checks pass, for
+  the first time on this machine. E2E: 106 passed, 3 failed (a node killed, a store outage, a cluster restart): the E2E
+  run of L03's builder ended in the middle and removed the shared stack `cicada-rs-e2e` (A20). Nothing in the batch is
+  broken, so landing goes on. Until A20 lands, builders and reviewers run no E2E while the gate runs.
