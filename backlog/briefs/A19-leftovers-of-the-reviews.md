@@ -101,6 +101,11 @@ Small code:
     end was recorded, the output retention can still delete the other job's stored outputs; one sentence in "Rules for
     hosts" of `docs/guide/containers.md` says so. `give_up` checks no label, so its report can count the other job's
     files; the doc comment of `output_retention` ("before its outputs were collected") is too broad there.
+45. Found by T05. `crates/cicada-axum/src/schema_check.rs:70`: an integer up to 1,024 below -2^63 is accepted and
+    rounded to -2^63; refuse it, and take the sentence on it out of `docs/guide/typescript.md`.
+    `crates/cicada/src/runtime/system.rs:1205` (`complete_turn`): a leased turn may set a watch for a type that has no
+    `Failed` and `Stopped`, which `Turn::watch` refuses in Rust, and the actor fails at its first notice. Refuse it with
+    a cause that tells the worker why, unless a stored actor of an older contract would then no longer end its turns.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
