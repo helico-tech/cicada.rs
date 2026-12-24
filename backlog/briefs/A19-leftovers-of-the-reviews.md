@@ -86,6 +86,11 @@ Small code:
     it must name the address. The header of `typescript/conformance/main.ts` gives the referee's command without `exec`,
     unlike the script and `docs/how-to/test-a-worker.md`. `typescript/test/worker.test.ts`: a blank line is missing
     before `test("an uncertain completion ...")`.
+42. Ports in tests, after A22: `sample-service/tests/sample_service.rs:523` picks a free port and hopes to get it; use
+    port 0 as the door's tests do. `crates/cicada-client/tests/actor_api.rs:167` wants a closed port: `127.0.0.1:1`, as
+    elsewhere in the file. `crates/cicada-app/tests/app.rs:270` and the same check in `a_failing_on_start_...` ask
+    whether a port still answers after the node ended, and another test may have it by then. `ChildDoor::all_ready` in
+    `crates/cicada-sandbox/tests/door.rs`: a door that dies between "listening on" and ready shows no exit code.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
