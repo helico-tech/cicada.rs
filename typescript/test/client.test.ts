@@ -1,0 +1,516 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { inspect } from "node:util";
+import {
+  ApiError,
+  Cicada,
+  CicadaError,
+  ConflictError,
+  ConnectionError,
+  InvalidError,
+  NotFoundError,
+  ResponseError,
+  UnauthorizedError,
+  UnavailableError,
+  WaitTimeoutError,
+} from "../src/index.ts";
+import { empty, fake, hang, json, problem, refused, type Reply, type Seen, settle } from "./fake.ts";
+
+const counter = { type: "counter", key: "a" };
+const envelope = { id: "m1", to: "counter/a", type: "Add", payload: {}, deliverAt: "t", headers: {}, seq: 1, attempt: 1 };
+const status = (status: string, more: object = {}) => json({ id: "m1", status, message: envelope, ...more });
+const view = { address: "counter/a", type: "counter", state: { total: 5 }, version: 1, createdAt: "t" };
+const read = async <T>(items: AsyncIterable<T>): Promise<T[]> => Array.fromAsync(items);
+
+/** Every call: what it sends, and what it makes of the answer. */
+const calls: {
+  name: string;
+  call: (cicada: Cicada) => Promise<unknown>;
+  request: string;
+  body?: unknown;
+  reply: Response;
+  gives: unknown;
+}[] = [
+  {
+    name: "create",
+    call: c => c.create(counter, { total: 0 }, { labels: { repo: "mono" }, pinnedTo: "host-a" }),
+    request: "PUT /actors/counter/a",
+    body: { state: { total: 0 }, labels: { repo: "mono" }, pinnedTo: "host-a" },
+    reply: json({ address: "counter/a", created: true }, 201),
+    gives: { address: "counter/a", created: true },
+  },
+  {
+    name: "create of an actor that exists",
+    call: c => c.create(counter, { total: 0 }),
+    request: "PUT /actors/counter/a",
+    body: { state: { total: 0 } },
+    reply: json({ address: "counter/a", created: false }),
+    gives: { address: "counter/a", created: false },
+  },
+  { name: "get", call: c => c.get(counter), request: "GET /actors/counter/a", reply: json(view), gives: view },
+  { name: "state", call: c => c.state(counter), request: "GET /actors/counter/a", reply: json(view), gives: { total: 5 } },
+  { name: "delete", call: c => c.delete(counter), request: "DELETE /actors/counter/a", reply: empty(), gives: true },
+  { name: "pause", call: c => c.pause(counter), request: "POST /actors/counter/a/mailbox/pause", reply: empty(), gives: true },
+  { name: "resume", call: c => c.resume(counter), request: "POST /actors/counter/a/mailbox/resume", reply: empty(), gives: true },
+  {
+    name: "list",
+    call: c => c.list({ prefix: "counter/", labels: { repo: "mono", expr: "a=b" }, limit: 5 }).page("c1"),
+    request: "GET /actors?prefix=counter%2F&label=repo%3Dmono&label=expr%3Da%3Db&limit=5&cursor=c1",
+    reply: json({ items: ["counter/a"], next: "c2" }, 200, { "cicada-label-filter": "applied" }),
+    gives: { items: ["counter/a"], next: "c2" },
+  },
+  {
+    name: "listWithState",
+    call: c => read(c.listWithState()),
+    request: "GET /actors/states",
+    reply: json({ items: [view] }),
+    gives: [view],
+  },
+  {
+    name: "children",
+    call: c => read(c.children(counter, { limit: 2 })),
+    request: "GET /actors/counter/a/children?limit=2",
+    reply: json({ items: ["counter/b"], next: null }),
+    gives: ["counter/b"],
+  },
+  {
+    name: "mailbox",
+    call: c => read(c.mailbox(counter)),
+    request: "GET /actors/counter/a/mailbox",
+    reply: json({ items: [{ ...envelope, state: "pending" }] }),
+    gives: [{ ...envelope, state: "pending" }],
+  },
+  {
+    name: "send with every option",
+    call: c =>
+      c.send(counter, "Add", { amount: 5 }, {
+        id: "m1",
+        delay: "1.5h",
+        correlationId: "c",
+        headers: { h: "1" },
+        retry: { maxAttempts: 4, backoff: { kind: "exponential", initial: "500ms", max: "1m" } },
+        retention: { done: { kind: "remove" }, failed: { kind: "for", age: "7d" } },
+      }),
+    request: "POST /actors/counter/a/messages",
+    body: {
+      id: "m1",
+      type: "Add",
+      payload: { amount: 5 },
+      delay: "PT5400S",
+      correlationId: "c",
+      headers: { h: "1" },
+      retry: { maxAttempts: 4, backoff: { kind: "exponential", initial: "PT0.5S", max: "PT60S" } },
+      retention: { done: { kind: "remove" }, failed: { kind: "for", age: "PT604800S" } },
+    },
+    reply: json({ id: "m1", deliverAt: "t" }, 202),
+    gives: { id: "m1", deliverAt: "t", duplicate: false },
+  },
+  {
+    name: "send at a time, of an id the node has",
+    call: c =>
+      c.send(counter, "Reset", undefined, {
+        id: "m1",
+        deliverAt: new Date(0),
+        retry: { maxAttempts: 2, backoff: { kind: "fixed", delay: "PT1S" } },
+        retention: { failed: { kind: "last", count: 3 } },
+      }),
+    request: "POST /actors/counter/a/messages",
+    body: {
+      id: "m1",
+      type: "Reset",
+      deliverAt: "1970-01-01T00:00:00.000Z",
+      retry: { maxAttempts: 2, backoff: { kind: "fixed", delay: "PT1S" } },
+      retention: { failed: { kind: "last", count: 3 } },
+    },
+    reply: json({ id: "m1" }),
+    gives: { id: "m1", deliverAt: null, duplicate: true },
+  },
+  {
+    name: "message",
+    call: async c => (await c.message("m1"))?.status,
+    request: "GET /messages/m1",
+    reply: status("running"),
+    gives: "running",
+  },
+  { name: "cancel", call: c => c.cancel("m/1"), request: "POST /messages/m%2F1/cancel", reply: empty(), gives: "cancelled" },
+  {
+    name: "retry",
+    call: c => c.retry("m1"),
+    request: "POST /messages/m1/retry",
+    reply: json({ id: "m2", deliverAt: "t" }, 202),
+    gives: { id: "m2", deliverAt: "t", duplicate: false },
+  },
+  {
+    name: "deliverNow",
+    call: c => c.deliverNow("m1"),
+    request: "POST /messages/m1/deliver-now",
+    reply: json(envelope),
+    gives: envelope,
+  },
+  {
+    name: "messages",
+    call: c => read(c.messages({ prefix: "counter/" })),
+    request: "GET /messages?prefix=counter%2F",
+    reply: json({ items: [envelope] }),
+    gives: [envelope],
+  },
+  {
+    name: "outcomes",
+    call: c => read(c.outcomes({ status: "failed", since: new Date(0), limit: 9 })),
+    request: "GET /outcomes?status=failed&since=1970-01-01T00%3A00%3A00.000Z&limit=9",
+    reply: json({ items: [] }),
+    gives: [],
+  },
+  { name: "types", call: c => c.types(), request: "GET /types", reply: json({ items: [{ name: "counter" }] }), gives: [{ name: "counter" }] },
+  { name: "type", call: c => c.type("counter"), request: "GET /types/counter", reply: json({ name: "counter" }), gives: { name: "counter" } },
+  {
+    name: "rows",
+    call: c => c.rows("code-findings", { filter: { repo: "mono", state: "new" }, order: "desc", limit: 50 }).page(),
+    request: "GET /projections/code-findings?filter=repo%3Dmono&filter=state%3Dnew&order=desc&limit=50",
+    reply: json({ version: 1, complete: true, items: [{ source: "a/b", key: "k", ord: 3, row: {} }] }),
+    gives: { version: 1, complete: true, items: [{ source: "a/b", key: "k", ord: 3, row: {} }], next: null },
+  },
+  { name: "health", call: c => c.health(), request: "GET /health", reply: json({ status: "up" }), gives: true },
+];
+
+for (const { name, call, request, body, reply, gives } of calls) {
+  test(`${name}: the request and the answer`, async () => {
+    const { cicada, seen } = fake(reply, { token: "secret" });
+    assert.deepEqual(await call(cicada), gives);
+    assert.equal(seen.length, 1);
+    const [sent] = seen as [Seen];
+    assert.equal(`${sent.method} ${sent.path}`, request);
+    assert.deepEqual(sent.body && JSON.parse(sent.body), body ?? null);
+    assert.equal(sent.headers["content-type"], body ? "application/json" : undefined);
+    assert.equal(sent.headers["authorization"], "Bearer secret");
+    assert.equal(sent.init.redirect, "manual");
+    assert.ok(sent.init.signal instanceof AbortSignal, "a time limit");
+  });
+}
+
+test("one thing that is not there is a value, a listing of it an error, and any other 404 an error", async () => {
+  const cases: [string, unknown, (c: Cicada) => Promise<unknown>][] = [
+    ["no-such-instance", null, c => c.get(counter)],
+    ["no-such-instance", null, c => c.state(counter)],
+    ["no-such-instance", false, c => c.delete(counter)],
+    ["no-such-instance", false, c => c.pause(counter)],
+    ["no-such-instance", false, c => c.resume(counter)],
+    ["no-such-message", null, c => c.message("m1")],
+    ["no-such-message", "notFound", c => c.cancel("m1")],
+    ["no-such-message", null, c => c.retry("m1")],
+    ["no-such-message", null, c => c.deliverNow("m1")],
+    ["no-such-type", null, c => c.type("counter")],
+    ["no-such-message", null, c => c.waitOutcome("m1")],
+    ["no-such-instance", null, c => c.waitState(counter, () => true)],
+  ];
+  for (const [slug, value, call] of cases) {
+    assert.equal(await call(fake(problem(404, slug)).cicada), value, `${call}`);
+    await assert.rejects(call(fake(problem(404, "not-found")).cicada), NotFoundError, `${call}`);
+  }
+  await assert.rejects(read(fake(problem(404, "no-such-instance")).cicada.children(counter)), NotFoundError);
+  await assert.rejects(read(fake(problem(404, "no-such-instance")).cicada.mailbox(counter)), NotFoundError);
+  await assert.rejects(read(fake(problem(404, "no-such-projection")).cicada.rows("x")), NotFoundError);
+  await assert.rejects(fake(problem(404, "no-such-instance")).cicada.send(counter, "Add"), NotFoundError);
+});
+
+test("a cancel says why it did nothing", async () => {
+  assert.equal(await fake(problem(409, "message-running")).cicada.cancel("m1"), "running");
+  assert.equal(await fake(problem(409, "message-finished")).cicada.cancel("m1"), "finished");
+  await assert.rejects(fake(problem(409, "other")).cicada.cancel("m1"), ConflictError);
+});
+
+test("health is false on the 503 only", async () => {
+  assert.equal(await fake(problem(503, "unhealthy")).cicada.health(), false);
+  await assert.rejects(fake(json("", 502)).cicada.health(), UnavailableError);
+  await assert.rejects(fake(refused()).cicada.health(), ConnectionError);
+});
+
+test("each status has its class, with the problem document", async () => {
+  const classes = [
+    [404, NotFoundError],
+    [409, ConflictError],
+    [400, InvalidError],
+    [413, InvalidError],
+    [422, InvalidError],
+    [401, UnauthorizedError],
+    [403, UnauthorizedError],
+    [408, UnavailableError],
+    [429, UnavailableError],
+    [502, UnavailableError],
+    [503, UnavailableError],
+    [504, UnavailableError],
+    [500, ApiError],
+    [405, ApiError],
+  ] as const;
+  for (const [code, kind] of classes) {
+    const error = await fake(problem(code, "some-kind", "the reason")).cicada.types().catch((e: unknown) => e);
+    assert.ok(error instanceof ApiError && error instanceof CicadaError);
+    assert.equal(error.constructor, kind);
+    assert.equal(error.name, kind.name);
+    assert.equal(error.status, code);
+    assert.equal(error.problem.type, "urn:cicada:problem:some-kind");
+    assert.equal(error.message, `${code} some-kind: the reason`);
+  }
+});
+
+test("an error without a problem document gets one, and a redirect is not followed", async () => {
+  const proxy = new Response("no upstream", { status: 502, statusText: "Bad Gateway" });
+  const error = await fake(proxy).cicada.types().catch((e: unknown) => e);
+  assert.ok(error instanceof UnavailableError);
+  assert.deepEqual(error.problem, { type: "about:blank", title: "Bad Gateway", status: 502, detail: "no upstream" });
+
+  const moved = new Response(null, { status: 302, headers: { location: "http://elsewhere/" } });
+  const { cicada, seen } = fake(moved);
+  await assert.rejects(cicada.types(), (e: unknown) => e instanceof ApiError && e.status === 302);
+  assert.equal(seen.length, 1);
+});
+
+test("a success that is not the API's is a ResponseError", async () => {
+  await assert.rejects(fake(json("<html>")).cicada.get(counter), ResponseError);
+  await assert.rejects(fake(json("null")).cicada.get(counter), ResponseError);
+  await assert.rejects(fake(json("{}")).cicada.list().page(), ResponseError);
+  await assert.rejects(fake(json("<html>")).cicada.delete(counter), ResponseError);
+  // An old node ignores the filter and would list every actor.
+  await assert.rejects(fake(json({ items: ["counter/a"] })).cicada.list({ labels: { a: "b" } }).page(), ResponseError);
+});
+
+test("a send is repeated with one id on a transport error and a 503, up to the limit", async () => {
+  const cutOff: Reply = () =>
+    new Response(new ReadableStream({ start: stream => stream.error(new Error("other side closed")) }), { status: 202 });
+  const { cicada, seen } = fake([cutOff, problem(503, "store-unavailable"), json({ id: "x", deliverAt: "t" })]);
+  assert.equal((await cicada.send(counter, "Add", { amount: 1 })).duplicate, true);
+  assert.equal(seen.length, 3);
+  const ids = seen.map(({ body }) => (JSON.parse(body ?? "") as { id: string }).id);
+  assert.match(ids[0] ?? "", /^[0-9a-f-]{36}$/);
+  assert.deepEqual(new Set(ids).size, 1);
+
+  const down = fake(refused());
+  await assert.rejects(down.cicada.send(counter, "Add"), /POST \/actors\/counter\/a\/messages .*ECONNREFUSED/);
+  assert.equal(down.seen.length, 3);
+  const once = fake(problem(503, "store-unavailable"), { sendAttempts: 1 });
+  await assert.rejects(once.cicada.send(counter, "Add"), UnavailableError);
+  assert.equal(once.seen.length, 1);
+  for (const answer of [problem(500, "internal-error"), problem(422, "invalid-payload"), json("", 502)]) {
+    const { cicada, seen } = fake(answer);
+    await assert.rejects(cicada.send(counter, "Add"), ApiError);
+    assert.equal(seen.length, 1);
+  }
+  const create = fake(refused());
+  await assert.rejects(create.cicada.create(counter, {}), ConnectionError);
+  assert.equal(create.seen.length, 1, "only a send is repeated");
+});
+
+test("the pause between the tries of a send doubles", async () => {
+  const { cicada } = fake(refused(), { sendAttempts: 4, retryDelayMs: 20 });
+  const start = performance.now();
+  await assert.rejects(cicada.send(counter, "Add"), ConnectionError);
+  assert.ok(performance.now() - start >= 20 + 40 + 80 - 5);
+});
+
+test("a call ends at its time limit", async () => {
+  const { cicada } = fake(hang, { timeoutMs: 20 });
+  const error = await cicada.get(counter).catch((e: unknown) => e);
+  assert.ok(error instanceof ConnectionError);
+  assert.equal((error.cause as Error).name, "TimeoutError");
+});
+
+test("addresses are encoded part by part, and a wrong one is refused before a request", async () => {
+  const { cicada, seen } = fake(json(view));
+  const paths: [{ type: string; key: string } | string, string][] = [
+    [{ type: "files", key: "a/b c:d" }, "files/a%2Fb%20c:d"],
+    [{ type: "users", key: "jan@x.nl" }, "users/jan%40x.nl"],
+    [{ type: "users", key: "50%é!'()*~" }, "users/50%25%C3%A9%21%27%28%29%2A~"],
+    [{ type: "cleanup", key: "_" }, "cleanup/_"],
+    ["users/jan%40x.nl", "users/jan%40x.nl"],
+    ["users/x%3a7", "users/x:7"],
+  ];
+  for (const [actor, path] of paths) {
+    await cicada.get(actor);
+    assert.equal(seen.pop()?.path, `/actors/${path}`);
+  }
+  const bad = [
+    { type: "users", key: "" },
+    { type: "users", key: ".." },
+    { type: "users", key: "\ud800" },
+    { type: "users", key: undefined as unknown as string },
+    { type: "Users", key: "a" },
+    { type: "../users", key: "a" },
+    "users",
+    "users/a/b",
+    "users/jan@x.nl",
+    "users/%2E%2e",
+    "users/%C3",
+    "users/%zz",
+  ];
+  for (const actor of bad) await assert.rejects(cicada.get(actor), TypeError, inspect(actor));
+  await assert.rejects(cicada.message(".."), TypeError);
+  assert.throws(() => cicada.rows(""), TypeError);
+  assert.equal(seen.length, 0);
+});
+
+test("a wrong URL, token or duration is refused, and the token is not shown", async () => {
+  for (const url of ["node:8080", "ftp://node", "http://user:pw@node", "http://node?x=1", "nonsense"]) {
+    assert.throws(() => new Cicada(url), TypeError, url);
+  }
+  assert.throws(
+    () => new Cicada("http://node", { token: "se\ncret" }),
+    (e: unknown) => e instanceof TypeError && !e.message.includes("se\ncret"),
+  );
+  assert.doesNotMatch(inspect(new Cicada("http://node", { token: "secret" }), { depth: 9, showHidden: true }), /secret/);
+  const { cicada, seen } = fake(json({ items: [] }), { token: "" });
+  await cicada.types();
+  assert.equal(seen.pop()?.headers["authorization"], undefined, "an empty token is none");
+  for (const delay of [-1, NaN, Infinity, "5 s", "-5s", "soon"]) {
+    await assert.rejects(cicada.send(counter, "Add", {}, { delay: delay as number }), TypeError, `${delay}`);
+  }
+  await assert.rejects(cicada.send(counter, "Add", {}, { deliverAt: new Date("x") }), TypeError);
+  assert.throws(() => cicada.outcomes({ since: new Date("x") }), TypeError);
+  assert.equal(seen.length, 0);
+  for (const timeoutMs of [0, -1, NaN, Infinity, 2 ** 31]) {
+    assert.throws(() => new Cicada("http://node", { timeoutMs }), TypeError, `${timeoutMs}`);
+  }
+  assert.deepEqual(await fake(json({ items: [] }), { timeoutMs: 1500.5 }).cicada.types(), []);
+});
+
+test("a listing reads every page, each when the loop gets there", async () => {
+  const { cicada, seen } = fake([json({ items: ["a/1", "a/2"], next: "c 1" }), json({ items: ["a/3"], next: null })]);
+  const found: string[] = [];
+  for await (const address of cicada.list({ prefix: "a/" })) {
+    found.push(`${address} after ${seen.length}`);
+  }
+  assert.deepEqual(found, ["a/1 after 1", "a/2 after 1", "a/3 after 2"]);
+  assert.deepEqual(seen.map(s => s.path), ["/actors?prefix=a%2F", "/actors?prefix=a%2F&cursor=c+1"]);
+});
+
+test("integers beyond a number are read as bigint and written back as they were", async () => {
+  const state = '{"max":9223372036854775807,"min":-9223372036854775808,"safe":9007199254740991,"text":"9223372036854775807","real":0.1234567890123456,"exp":1e30}';
+  const { cicada, seen } = fake([
+    json(`{"address":"counter/a","type":"counter","version":1,"createdAt":"t","state":${state}}`),
+    json({ address: "counter/b", created: true }, 201),
+  ]);
+  const read = await cicada.state<Record<string, unknown>>(counter);
+  assert.deepEqual(read, {
+    max: 2n ** 63n - 1n,
+    min: -(2n ** 63n),
+    safe: Number.MAX_SAFE_INTEGER,
+    text: "9223372036854775807",
+    real: 0.1234567890123456,
+    exp: 1e30,
+  });
+  // A common way to make JSON.stringify take a bigint, which would write it as text.
+  const prototype = BigInt.prototype as { toJSON?: () => string };
+  prototype.toJSON = () => "text";
+  try {
+    await cicada.create({ type: "counter", key: "b" }, read);
+  } finally {
+    delete prototype.toJSON;
+  }
+  assert.equal(seen[1]?.body, `{"state":${state.replace("1e30", "1e+30")}}`);
+});
+
+test("waitOutcome reads until the message ended, over an outage, and gives a failure as an answer", async () => {
+  const { cicada, seen } = fake([
+    status("pending"),
+    refused(),
+    problem(503, "store-unavailable"),
+    status("failed", { error: "boom", finishedAt: "t" }),
+  ]);
+  const outcome = await cicada.waitOutcome("m1", { timeoutMs: 5_000 });
+  assert.equal(outcome?.status, "failed");
+  assert.equal(outcome.error, "boom");
+  assert.equal(seen.length, 4);
+  await assert.rejects(fake(problem(401, "unauthorized")).cicada.waitOutcome("m1"), UnauthorizedError);
+});
+
+test("a wait has a deadline, with an error of its own that says how far it came", async () => {
+  const pending = await fake(status("pending")).cicada.waitOutcome("m1", { timeoutMs: 120 }).catch((e: unknown) => e);
+  assert.ok(pending instanceof WaitTimeoutError);
+  assert.equal(pending.message, "Message m1 did not end within 120 ms");
+  assert.equal((pending.last as { status: string }).status, "pending");
+  assert.equal(pending.cause, undefined);
+
+  const start = performance.now();
+  const hung = await fake(hang).cicada.waitState(counter, () => true, { timeoutMs: 60 }).catch((e: unknown) => e);
+  assert.ok(performance.now() - start < 2_500, "a request that hangs holds the wait up by 2 seconds at most");
+  assert.ok(hung instanceof WaitTimeoutError);
+  assert.equal(hung.last, undefined);
+  assert.ok(hung.cause instanceof ConnectionError);
+});
+
+test("a wait reads one last time at its deadline, and gives that read time to answer", async () => {
+  const start = performance.now();
+  const endsLate = fake(() => (performance.now() - start < 200 ? status("pending") : status("done", { finishedAt: "t" })));
+  // The reads are at 0, 50 and 150 ms, and the next would be at 350.
+  assert.equal((await endsLate.cicada.waitOutcome("m1", { timeoutMs: 300 }))?.status, "done");
+
+  const slow = fake(({ init }) =>
+    new Promise((resolve, reject) => {
+      setTimeout(() => resolve(status("done", { finishedAt: "t" })), 50);
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    }),
+  );
+  assert.equal((await slow.cicada.waitOutcome("m1", { timeoutMs: 0 }))?.status, "done");
+  const never = fake(status("pending"));
+  await assert.rejects(never.cicada.waitOutcome("m1", { timeoutMs: 0 }), WaitTimeoutError);
+  assert.equal(never.seen.length, 1);
+});
+
+test("the pause between the reads of a wait doubles, up to a second", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { cicada, seen } = fake(status("pending"));
+  const stop = new AbortController();
+  const wait = assert.rejects(cicada.waitOutcome("m1", { timeoutMs: Infinity, signal: stop.signal }));
+  for (const [reads, pause] of [50, 100, 200, 400, 800, 1_000, 1_000].entries()) {
+    await settle();
+    t.mock.timers.tick(pause - 1);
+    await settle();
+    assert.equal(seen.length, reads + 1, `not before ${pause} ms`);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(seen.length, reads + 2, `after ${pause} ms`);
+  }
+  stop.abort();
+  await wait;
+});
+
+test("a signal ends a wait with its reason, in a request and in a pause", async () => {
+  for (const reply of [hang, status("pending")]) {
+    const stop = new AbortController();
+    const reason = new Error("enough");
+    setTimeout(() => stop.abort(reason), 20);
+    const error = await fake(reply).cicada.waitOutcome("m1", { signal: stop.signal }).catch((e: unknown) => e);
+    assert.equal(error, reason);
+  }
+});
+
+test("waitState gives the state that fits", async () => {
+  const at = (total: number) => json({ ...view, state: { total } });
+  const { cicada, seen } = fake([at(0), at(3), at(7)]);
+  const state = await cicada.waitState<{ total: number }>(counter, s => s.total >= 5, { timeoutMs: 5_000 });
+  assert.deepEqual(state, { total: 7 });
+  assert.equal(seen.length, 3);
+  await assert.rejects(
+    fake(at(0)).cicada.waitState(counter, () => {
+      throw new RangeError("mine");
+    }),
+    RangeError,
+  );
+});
+
+test("sendAndWait sends, and then waits for that message", async () => {
+  const { cicada, seen } = fake([json({ id: "m1", deliverAt: "t" }, 202), status("running"), status("done", { finishedAt: "t" })]);
+  const outcome = await cicada.sendAndWait(counter, "Add", { amount: 5 }, { id: "m1", delay: 0, timeoutMs: 5_000 });
+  assert.equal(outcome?.status, "done");
+  assert.deepEqual(seen.map(s => `${s.method} ${s.path}`), [
+    "POST /actors/counter/a/messages",
+    "GET /messages/m1",
+    "GET /messages/m1",
+  ]);
+  assert.deepEqual(JSON.parse(seen[0]?.body ?? ""), { id: "m1", type: "Add", payload: { amount: 5 }, delay: "PT0S" });
+
+  const slow = fake([json({ id: "m1" }, 202), status("pending")]).cicada;
+  await assert.rejects(slow.sendAndWait(counter, "Add", {}, { timeoutMs: 60 }), WaitTimeoutError);
+  const stopped = fake(json({ id: "m1" }, 202));
+  await assert.rejects(stopped.cicada.sendAndWait(counter, "Add", {}, { signal: AbortSignal.abort() }));
+  assert.equal(stopped.seen.length, 0, "a signal that aborted already sends nothing");
+});

@@ -218,3 +218,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   another node takes the actor; a test may advance the time by days with a ticking actor.
 - 2026-12-24, A16. A cancelled flow run ends even when its pool has not handled its request yet, with the pool full or
   paused: the cleanup sends the new `Withdraw`, which is always answered. Both pool contracts are version 2.
+- 2026-12-24, T02. The TypeScript client `Cicada`: actors, messages, outcomes, listings with `for await`, typed
+  errors, `sendAndWait`, `waitState` and the change stream, with 64-bit integers kept whole.

@@ -12,32 +12,7 @@ HTTP. The node keeps the store; a TypeScript program never opens it.
 The package has no dependencies. It is not for browsers: a node sends no CORS headers, and its tokens are for
 operators and workers.
 
-## What exists so far
-
-| Import | What it holds |
-| --- | --- |
-| `wire` | The types of every request and answer of the HTTP API, generated from [openapi.json](../openapi.json) |
-| `version` | The version of the package, which is the version of the Cicada release it belongs to |
-
-There is no client yet. Until there is one, use the types with `fetch`:
-
-```ts
-import type { wire } from "@helico-tech/cicada";
-
-const answer = await fetch("http://127.0.0.1:8080/actors/counter/a", {
-  headers: { authorization: `Bearer ${process.env.CICADA_TOKEN}` },
-});
-if (!answer.ok) {
-  const problem = (await answer.json()) as wire.Problem;
-  throw new Error(problem.title);
-}
-const actor = (await answer.json()) as wire.ActorView;
-console.log(actor.version, actor.state);
-```
-
-`wire.ActorView` is one schema of the API. `wire.paths` and `wire.operations` hold every route with its parameters,
-bodies and answers. A property is optional in the type when the API's schema does not require it. The types are not
-checked at run time.
+## Install
 
 The package is not attached to a release yet, so there is nothing to install. To try it, build it from a checkout of
 this repository and install the file in your project:
@@ -48,4 +23,203 @@ npm ci
 npm pack        # writes helico-tech-cicada-<version>.tgz
 ```
 
-[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for the client, the worker, flows and tests.
+## Send a message and read the state
+
+This creates a counter, sends it a message, waits for the message to end and reads the state. The node must host the
+type `counter`, here with the message `Add`:
+
+```ts
+import { Cicada } from "@helico-tech/cicada";
+
+const cicada = new Cicada("http://127.0.0.1:8080", { token: process.env.CICADA_TOKEN });
+const counter = { type: "counter", key: "a" };
+
+await cicada.create(counter, { total: 0 });
+const sent = await cicada.send(counter, "Add", { amount: 5 });
+const outcome = await cicada.waitOutcome(sent.id, { timeoutMs: 5_000 });
+const state = await cicada.state<{ total: number }>(counter);
+console.log(outcome?.status, state?.total); // done 5
+```
+
+An actor is `{ type, key }`. The key is the plain text, such as `jan@example.com`: the client encodes it. The key of a
+singleton is `_`. Where answers and hints give an address, such as `counter/a`, pass that text as it is.
+
+The type you give to `state` is not checked at run time. A payload is checked by the node: one that does not fit the
+type's schema is an `InvalidError`.
+
+| Setting of `new Cicada(url, …)` | Default | What it does |
+| --- | --- | --- |
+| `token` | none | Sent as `Authorization: Bearer <token>` |
+| `timeoutMs` | 10,000 | The time one request may take, its answer included |
+| `sendAttempts` | 3 | How often a send is tried in all |
+| `retryDelayMs` | 200 | The pause before the second try of a send, doubled for each further one |
+| `fetch` | the global one | Your own `fetch`, for example to add a header or to use a proxy |
+
+## The calls
+
+| Call | What it gives |
+| --- | --- |
+| `create(actor, state, { labels, pinnedTo })` | `{ address, created }`; an actor that exists stays as it is |
+| `get(actor)`, `state(actor)` | The actor with its version, labels and more; or only its state. `null` when absent |
+| `delete(actor)`, `pause(actor)`, `resume(actor)` | `false` when absent. A delete also removes the actors below it |
+| `send(actor, name, payload, options)` | `{ id, deliverAt, duplicate }` |
+| `sendAndWait(actor, name, payload, options)` | A send and then `waitOutcome`: how the message ended |
+| `message(id)` | The message and its status, `null` when there is no record |
+| `cancel(id)` | `"cancelled"`, `"running"`, `"finished"` or `"notFound"` |
+| `retry(id)` | Sends a failed or cancelled message again, with a new id |
+| `deliverNow(id)` | Makes a waiting message due now |
+| `waitOutcome(id, …)`, `waitState(actor, until, …)` | See [Wait](#wait) |
+| `types()`, `type(name)` | The registered types with their JSON Schemas |
+| `changes({ prefix, signal })` | See [Follow changes](#follow-changes) |
+| `health()` | `true` when the node runs and reaches its store |
+
+These calls list many things: `list` (addresses), `listWithState`, `children`, `mailbox`, `messages` (those that wait),
+`outcomes` (those that ended) and `rows` (of a [projection](http.md#read-projections-over-http)). Loop over a listing
+to get the items of every page, or read one page yourself:
+
+```ts
+for await (const address of cicada.list({ prefix: "counter/", labels: { repo: "mono" } })) {
+  console.log(address);
+}
+
+const findings = cicada.rows<{ repo: string }>("code-findings", { filter: { repo: "mono" }, limit: 50 });
+const first = await findings.page();
+const second = first.next && (await findings.page(first.next));
+```
+
+`limit` is the size of a page, not the number of items a loop sees. The pages are not one snapshot: a message that is
+rescheduled in between can show up twice.
+
+For a route without a call, use `fetch` with the types in `wire`, which are generated from
+[openapi.json](../openapi.json): `wire.StatsView` is the answer of `GET /stats`, `wire.paths` has every route.
+
+## Send
+
+A send is safe to repeat. The client makes the message's id before the first try and keeps it on each try, so the node
+takes the message once, even when an answer was lost. It tries again when the node cannot be reached or answers 503.
+To try again later yourself, pass the same `id`. No other call is repeated.
+
+```ts
+await cicada.send(counter, "Add", { amount: 5 }, {
+  delay: "30s",
+  retry: { maxAttempts: 4, backoff: { kind: "exponential", initial: "1s", max: "1m" } },
+  retention: { done: { kind: "remove" }, failed: { kind: "for", age: "7d" } },
+});
+```
+
+The other options are `id`, `deliverAt` (a `Date` or ISO-8601 text), `correlationId` and `headers`. A duration is
+milliseconds, a number with `ms`, `s`, `m`, `h` or `d`, or ISO-8601 such as `"PT30S"`. `retry` is about the actor's
+[handler](core.md#retry), not about the request.
+
+A send does not create its actor: a message to an absent one is a `NotFoundError`.
+
+## Wait
+
+`waitOutcome` waits until a message ended. A message that failed is an answer, not an error that is thrown, so look at
+its `status`. `sendAndWait` does the send too, with the options of both; its
+`timeoutMs` covers the wait after the send.
+
+```ts
+const added = await cicada.sendAndWait(counter, "Add", { amount: 5 }, { timeoutMs: 5_000 });
+if (added?.status === "failed") console.error(added.error);
+```
+
+`null` means that there is no record of the message: the id is unknown, or its `retention` removed the record when it
+ended.
+
+`waitState` waits until the state fits, and gives that state. It gives `null` when the actor does not exist; it does
+not wait for one to appear.
+
+```ts
+type Counter = { total: number };
+const full = await cicada.waitState<Counter>(counter, s => s.total >= 10, { timeoutMs: 60_000 });
+```
+
+- The time limit is 30 seconds when you set none. When it is over, the wait reads one last time, so `timeoutMs: 0` reads
+  once. Then it throws a `WaitTimeoutError`. Its `last` is what the last read gave, and its `cause` why the last read
+  failed, if it did. The message or the actor is unchanged. A node that does not answer the last read holds the error up
+  by 2 seconds at most.
+- A wait goes on while the node restarts or cannot be reached. A wrong host looks the same, so `cause` tells you.
+- `signal`, an `AbortSignal`, ends a wait early. The wait then throws the signal's reason.
+- A wait asks again after 50 ms, then less and less often, up to once a second.
+
+## Errors
+
+One thing that is not there is a value: `null` or `false`. A listing of something that is not there, and everything
+else that goes wrong, throws. Every error is a `CicadaError`:
+
+| Error | When |
+| --- | --- |
+| `NotFoundError` | 404, for example a send to an absent actor or a wrong URL |
+| `ConflictError` | 409, for example an id that another message has |
+| `InvalidError` | 400, 413 or 422: the node refused the request |
+| `UnauthorizedError` | 401 or 403: the token is absent, unknown or lacks the scope |
+| `UnavailableError` | 408, 429, 502, 503 or 504: the node cannot answer now |
+| `ApiError` | Any other status. The five above are kinds of it |
+| `ConnectionError` | No whole answer came, or not in time. What you asked for may have happened |
+| `ResponseError` | A success that is not what the API sends, for example from another server |
+| `WaitTimeoutError` | The time of a wait ran out |
+
+An `ApiError` has `status` and `problem`, the node's [problem document](http.md#errors-and-limits). Its `problem.type`
+says exactly what is wrong. The client does not follow redirects: one is an `ApiError`.
+
+```ts
+import { InvalidError, NotFoundError } from "@helico-tech/cicada";
+
+try {
+  await cicada.send({ type: "counter", key: "nobody" }, "Add", { amount: 5 });
+} catch (error) {
+  if (error instanceof NotFoundError) console.error("create it first");
+  else if (error instanceof InvalidError) console.error(error.problem.detail);
+  else throw error;
+}
+```
+
+A wrong argument, such as an empty key or a malformed URL, is a `TypeError` before any request.
+
+## Follow changes
+
+`changes` tells you which actors to read again. It never says what changed:
+
+```ts
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+
+for await (const change of cicada.changes({ prefix: "counter/", signal: stop.signal })) {
+  if (change.type === "resync") {
+    for await (const actor of cicada.listWithState<Counter>({ prefix: "counter/" })) {
+      console.log(actor.address, actor.state.total);
+    }
+  } else {
+    console.log(change.address, (await cicada.state<Counter>(change.address))?.total ?? "gone");
+  }
+}
+```
+
+- `resync` asks you to read everything again. It is the first hint of every connection.
+- The client connects again by itself when the node restarts or the connection is lost, after 1 second and then less
+  often, up to every 30 seconds. The node keeps no history and gives its events no ids, so nothing is replayed: the
+  `resync` of the new connection covers what you missed.
+- The first connection throws when it fails, so a wrong URL shows at once. A refusal later, such as a 401, throws too.
+- An abort of `signal` ends the loop without an error. So does a `break`.
+
+[Follow changes over HTTP](http.md#follow-changes-over-http) says what the hints cover.
+
+## Large integers
+
+A Rust actor can hold integers that a `number` cannot, such as 9223372036854775807. The client reads an integer outside
+the safe range of `number` as a `bigint`, in states, payloads and rows, and writes a `bigint` as the same integer.
+Smaller ones stay a `number`, so the type of such a field is `number | bigint`:
+
+```ts
+const ledger = await cicada.state<{ balance: number | bigint }>({ type: "ledger", key: "a" });
+const cents = BigInt(ledger?.balance ?? 0) * 100n;
+```
+
+The answers have a few such integers of their own: `seq` of a message, `version` of an actor and `ord` of a row. Only
+`ord` has the type `number | bigint`. The others have the type `number`, but are a `bigint` too beyond 2^53, a count no
+store is expected to reach.
+
+`JSON.stringify` of your own refuses a `bigint`; the client's calls do not.
+
+[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for the worker, flows and tests.

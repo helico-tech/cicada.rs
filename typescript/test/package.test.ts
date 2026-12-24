@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,12 +16,19 @@ test("the packed package holds what a user needs, and a project can use it", t =
   const packed = execFileSync("npm", ["pack", "--json", "--pack-destination", project], { cwd: root, encoding: "utf8" });
   const [archive] = JSON.parse(packed) as [{ filename: string; files: { path: string }[] }];
   assert.deepEqual(archive.files.map(file => file.path).sort(), [
-    "dist/index.d.ts",
-    "dist/index.js",
-    "dist/version.d.ts",
-    "dist/version.js",
-    "dist/wire.gen.d.ts",
-    "dist/wire.gen.js",
+    ...[
+      "address",
+      "client",
+      "duration",
+      "errors",
+      "events",
+      "http",
+      "index",
+      "json",
+      "pause",
+      "version",
+      "wire.gen",
+    ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
     "package.json",
   ]);
 
@@ -31,15 +38,28 @@ test("the packed package holds what a user needs, and a project can use it", t =
   writeFileSync(join(project, "package.json"), '{ "type": "module" }');
   writeFileSync(
     join(project, "use.ts"),
-    `import { version, type wire } from "@helico-tech/cicada";
+    `import { Cicada, version, type wire } from "@helico-tech/cicada";
 const send: wire.SendRequest["type"] = "Add";
 // @ts-expect-error: the types arrive, and are not \`any\`
 const wrong: wire.SendRequest["type"] = 1;
+// @ts-expect-error: the client's too
+new Cicada("http://127.0.0.1:8080").send({ type: "counter", key: 1 }, "Add").catch(() => {});
 console.log(version);
 `,
   );
   const tsc = join(root, "node_modules/typescript/bin/tsc");
   execFileSync(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", "--lib", "esnext,dom", "use.ts"], {
+    cwd: project,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+
+  // The blocks of the guide, in order as one program.
+  const guide = readFileSync(join(root, "../docs/guide/typescript.md"), "utf8");
+  const blocks = Array.from(guide.matchAll(/^```ts\n(.*?)^```$/gms), ([, block]) => block);
+  assert.ok(blocks.length > 5);
+  writeFileSync(join(project, "guide.ts"), blocks.join("\n"));
+  const node = ["--typeRoots", join(root, "node_modules/@types"), "--types", "node", "--lib", "esnext"];
+  execFileSync(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", ...node, "guide.ts"], {
     cwd: project,
     stdio: ["ignore", "inherit", "inherit"],
   });

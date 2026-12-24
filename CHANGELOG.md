@@ -11,8 +11,10 @@ moves: a correction is a new version.
 
 ### Added
 
-- `typescript/` — The npm package `@helico-tech/cicada`, with the types of the HTTP API's requests and answers. It has
-  no client yet and is not attached to a release; [the guide](docs/guide/typescript.md) says how to try it.
+- `typescript/` — The npm package `@helico-tech/cicada`, a client of the HTTP API for Node 26 without dependencies:
+  create, send, `sendAndWait`, read, list, wait for an outcome or a state, and follow changes. A send is safe to repeat,
+  errors have classes, and integers beyond a `number` are `bigint`. It is not attached to a release yet;
+  [the guide](docs/guide/typescript.md) says how to try it.
 - `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
   stored log because its file was too large. Over HTTP a `notice` event says it.
 - `cicada-actors` — `PermitsMsg::Withdraw` and `PlacementMsg::Withdraw` end the request of a flow run wherever it is,
