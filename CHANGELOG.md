@@ -7,6 +7,14 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
+## 0.41.0 — unreleased
+
+### Added
+
+### Changed
+
+### Fixed
+
 ## 0.40.2 — 2026-12-14
 
 Nodes and workers finish shutting down even when the caller times out. Transcript readers stop after six

@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.40.2"
+version = "0.41.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
@@ -50,7 +50,6 @@ futures = "0.3.34"
 futures-core = "0.3.34"
 # The Shared Key signature of the one request that creates Azurite's blob container in the E2E suite.
 hmac = "0.13.0"
-http = "1"
 http-body = "1.1.0"
 # The body limit of cicada-sandbox's door, whose error tells a body over the limit from a broken one.
 http-body-util = "0.1.5"
@@ -87,7 +86,6 @@ tokio = { version = "1.53.2", features = ["full"] }
 tokio-tungstenite = "0.29.0"
 tokio-util = { version = "0.7.19", features = ["rt"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = "0.7.1"
 tracing = "0.1.44"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }

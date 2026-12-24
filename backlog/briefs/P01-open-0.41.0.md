@@ -31,10 +31,10 @@ Leave the `tag = "v…"` lines of the README alone: they change at the release.
 
 ## Done when
 
-- [ ] Every version place holds 0.41.0: `cargo test -p cicada-examples --test skill` passes.
-- [ ] `cargo test -p cicada-axum --test openapi` passes without the update variable.
-- [ ] `cargo check --workspace --all-targets` passes without the two dependencies.
-- [ ] `CHANGELOG.md` has the unreleased section with its three headings.
+- [x] Every version place holds 0.41.0: `cargo test -p cicada-examples --test skill` passes.
+- [x] `cargo test -p cicada-axum --test openapi` passes without the update variable.
+- [x] `cargo check --workspace --all-targets` passes without the two dependencies.
+- [x] `CHANGELOG.md` has the unreleased section with its three headings.
 
 ## Check
 

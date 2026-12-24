@@ -79,6 +79,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24. In the main checkout `cargo test -p cicada-examples --test docs` fails on 16 links from the owner's
   local, ignored `reports/` folder into the removed `openspec/`. Worktrees and the gate do not have that folder. Ways
   out: the owner edits or moves those notes, or the link check skips what git ignores.
+- 2026-12-24, P01. `cargo check` warns that `cicada-e2e` uses its dependency `cicada-agents` only in dev builds
+  (`e2e/Cargo.toml:22`), and that `workspace.package.repository` is unused (`Cargo.toml`). Neither fails a check.
 
 ## Log
 
@@ -87,3 +89,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24. The backlog was written: 51 tasks in 8 phases. Nothing is built yet.
 - 2026-12-24. On the owner's yes: the two hooks of the retired docs session were removed, the pre-push hook was
   installed again at the repository's new path, and the stale worktree entries were pruned.
+- 2026-12-24, P01. Version 0.41.0 is open; the unused workspace dependencies `http` and `tower-http` are gone.
