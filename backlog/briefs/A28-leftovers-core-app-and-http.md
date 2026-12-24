@@ -44,6 +44,8 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 55. Found by C01 and F04. `CICADA_UPDATE_CONTRACTS=true` leaves a contract snapshot alone whose hash is equal, so a changed
     description stays old in the file until somebody deletes it, and both builders did. Write the file whenever its text
     differs, and let the check name a text that differs, if that is not a nuisance for hosts: the builder judges.
+56. Found by D01. `crates/cicada/src/runtime/executor.rs:209`: a message at the claim limit gives two warnings, this one and
+    the turn log's. One is enough.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 

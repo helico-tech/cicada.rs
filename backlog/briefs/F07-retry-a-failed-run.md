@@ -27,6 +27,10 @@ Pick the one that serves the case above with the least to learn, and say in the 
 Found by F01: `FlowHandle::result` right after `retry()` can still read the old `failed` state, as the message is only
 queued. A caller must not get the old failure for a run that was just retried.
 
+Found by D01: a run that ends `failed` commits a turn that went well (`fn fail` in `crates/cicada-actors/src/flow.rs`), so
+the turn log, which D01 turns on by default, says nothing. Log one warning there with the run, the step and the reason:
+the developer who broke a flow looks at the terminal first. D01's sentence on this in the guide changes with it.
+
 ## Done when
 
 - [ ] A test on virtual time: a flow of three steps fails in the third; after a retry the third runs again and the
