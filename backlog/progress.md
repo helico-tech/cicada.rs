@@ -271,3 +271,8 @@ One line per landed task and per gate run: the date, the id, what users get.
   it is permanent, and a replay takes the same branch. The contract of every flow changes.
 - 2026-12-24, A17. The gate no longer leaves a running command behind when a signal comes just as it starts one; that
   fault, not the load, was what made its script tests red. Users see no change.
+- 2026-12-24, gate with E2E on `9162c329` (A10, A12, A02, A16, T02, L03, T03, D03, A20, A03, F03, A17 since `84c3bbbb`):
+  red on one test of the door, `a_door_that_is_killed_leaves_the_start_value_of_a_request_under_way`, "the door never
+  became ready". The script tests, the format check, clippy and the tests of the crates before `cicada-sandbox` pass;
+  what comes after it did not run. The likely cause is a race for a free port in a test helper older than the batch
+  (A22). Nothing lands until a gate is green or that is proven.
