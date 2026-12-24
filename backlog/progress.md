@@ -439,3 +439,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   same version on a `dev` node; against `serve` it is refused as before (ADR 0114).
 - 2026-12-24, C04. `containers.run` deletes its actor once the container is gone, and `ActorCalls` can delete an
   actor, in a node, a client and a worker.
+- 2026-12-24, gate with E2E on `5922f2d0`: green in 21 minutes, beside two builders: all full checks, and E2E 110
+  passed, 0 failed. It covers A26, A21, A35, C02 and D04.
