@@ -123,6 +123,23 @@ struct State {
     projection_rows: BTreeMap<(String, u32, String, String), ProjectionRow>,
 }
 
+impl State {
+    /// Registers `def`; `rule` decides when its name is registered already.
+    fn register(&mut self, def: TypeDef, rule: fn(TypeDef, &TypeDef) -> RegisterResult) -> RegisterResult {
+        let result = match self.types.get(def.name.as_str()) {
+            Some(existing) => rule(existing.clone(), &def),
+            None => {
+                self.types.insert(def.name.as_str().to_owned(), def.clone());
+                RegisterResult::Registered(def)
+            }
+        };
+        if let RegisterResult::Replaced { registered, .. } = &result {
+            self.types.insert(registered.name.as_str().to_owned(), registered.clone());
+        }
+        result
+    }
+}
+
 /// A complete [`Backend`] held in memory, for tests and single-process experiments. Passes the S1–S10 conformance suite
 /// except S1 (durability across process restarts), which an in-memory store cannot offer.
 ///
@@ -561,17 +578,11 @@ impl Backend for InMemoryStore {
     }
 
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult> {
-        self.locked(|s, _| {
-            if let Some(existing) = s.types.get(def.name.as_str()) {
-                let result = support::register_again(existing.clone(), &def);
-                if let RegisterResult::Replaced { registered, .. } = &result {
-                    s.types.insert(def.name.as_str().to_owned(), registered.clone());
-                }
-                return Ok(result);
-            }
-            s.types.insert(def.name.as_str().to_owned(), def.clone());
-            Ok(RegisterResult::Registered(def))
-        })
+        self.locked(|s, _| Ok(s.register(def, support::register_again)))
+    }
+
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        self.locked(|s, _| Ok(s.register(def, support::register_over)))
     }
 
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {

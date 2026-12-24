@@ -37,7 +37,7 @@
     {"id": "T11", "status": "done", "phase": 6, "touches": ["ts", "scripts"], "after": ["T04"], "title": "The TypeScript package in a release", "brief": "T11-typescript-in-a-release.md"},
     {"id": "D01", "status": "done", "phase": 2, "touches": ["cicada-app", "cicada"], "after": [], "title": "The turn log is on by default", "brief": "D01-turn-log-on-by-default.md"},
     {"id": "A21", "status": "todo", "phase": 2, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["A03"], "title": "The newest outcomes of a busy actor are shown", "brief": "A21-newest-outcomes-first.md"},
-    {"id": "D02", "status": "doing", "phase": 2, "touches": ["cicada-app", "cicada"], "after": ["A12", "D01"], "title": "`dev`: one command starts a node", "brief": "D02-dev-command.md", "design": true},
+    {"id": "D02", "status": "done", "phase": 2, "touches": ["cicada-app", "cicada"], "after": ["A12", "D01"], "title": "`dev`: one command starts a node", "brief": "D02-dev-command.md", "design": true},
     {"id": "D04", "status": "todo", "phase": 2, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["D02"], "title": "A worker's changed contract on a dev node", "brief": "D04-a-workers-contract-on-a-dev-node.md", "design": true},
     {"id": "D03", "status": "done", "phase": 2, "touches": ["cicada-app"], "after": [], "title": "The command line finds a local node; `send` can wait and create", "brief": "D03-cli-finds-a-local-node.md"},
     {"id": "F01", "status": "done", "phase": 3, "touches": ["cicada-actors", "cicada-client", "cicada"], "after": [], "title": "A flow run has a handle: start it, await its result, cancel it", "brief": "F01-flow-run-handle.md", "design": true},

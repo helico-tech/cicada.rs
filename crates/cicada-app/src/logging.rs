@@ -13,7 +13,7 @@ use tracing_subscriber::registry::LookupSpan;
 /// The directives when `RUST_LOG` is missing, blank or does not parse.
 const DEFAULT_DIRECTIVES: &str = "info,sqlx=warn";
 
-/// The logging of `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`] with the host's
+/// The logging of `dev`, `serve` and `worker`: `tracing` to standard output, filtered by [`run_filter`] with the host's
 /// directives of `App::log_default`, with colours only on a terminal; nothing when the process has logging already.
 /// `try_init` also forwards the records of the `log` crate, through which bollard logs.
 pub(crate) fn init(host: Option<&str>) {

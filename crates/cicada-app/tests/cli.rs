@@ -1629,10 +1629,15 @@ async fn a_host_command_that_shadows_a_built_in_one_fails_every_command_line() {
 
 /// app, Scenarios: The help of a node command. Other help.
 #[tokio::test]
-async fn the_host_s_node_help_ends_the_help_of_serve_and_worker_only() {
+async fn the_host_s_node_help_ends_the_help_of_the_node_commands_only() {
     const TEXT: &str = "Config: MYAPP_CONFIG names the file.";
     let app = || App::new().host(AccountActor).node_help("an earlier text").node_help(TEXT);
-    for line in [&["myapp", "serve", "--help"][..], &["myapp", "serve", "-h"], &["myapp", "worker", "-h"]] {
+    for line in [
+        &["myapp", "dev", "--help"][..],
+        &["myapp", "serve", "--help"],
+        &["myapp", "serve", "-h"],
+        &["myapp", "worker", "-h"],
+    ] {
         let help = run(app(), &no_config(), line).await.unwrap();
         assert!(help.trim_end().ends_with(TEXT), "{line:?}: {help}");
         assert!(!help.contains("an earlier text"), "the last call wins: {help}");

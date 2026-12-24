@@ -38,13 +38,26 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
 /// Runs `cli` with the environment `env`, writing results to `out`; `name` is the binary as it was called, for the
-/// hints. Any error means exit code 1.
-pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + Send)) -> anyhow::Result<()> {
-    run_or_at(cli, name, env, out, config::LOCAL_NODE).await
+/// hints, and `node` whether it hosts types and so has `dev`. Any error means exit code 1.
+pub(crate) async fn run(
+    cli: Cli,
+    name: &str,
+    node: bool,
+    env: &Env,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
+    run_or_at(cli, name, node, env, out, config::LOCAL_NODE).await
 }
 
 /// [`run`], with `local` as the server when no flag, variable or context gives one.
-async fn run_or_at(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + Send), local: &str) -> anyhow::Result<()> {
+async fn run_or_at(
+    cli: Cli,
+    name: &str,
+    node: bool,
+    env: &Env,
+    out: &mut (dyn Write + Send),
+    local: &str,
+) -> anyhow::Result<()> {
     if let Command::Config(command) = cli.command {
         return config_command(command, cli.server, cli.token, name, env, out);
     }
@@ -61,9 +74,8 @@ async fn run_or_at(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + Send)
     match target.client(TIMEOUT)?.health().await {
         Ok(_) => {}
         Err(ClientError::Http(_)) => {
-            bail!(
-                "no server is named and {local} does not answer: start a node with your app's `serve`, or pass --server"
-            )
+            let start = if node { format!("`{name} dev`") } else { "your app's `dev`".to_owned() };
+            bail!("no server is named and {local} does not answer: start a node with {start}, or pass --server")
         }
         Err(e) => return Err(unnamed(e.into(), local, with_token)),
     }
@@ -581,7 +593,7 @@ mod tests {
         all.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
         let cli = Cli::try_parse_from(["myapp"].iter().chain(args)).unwrap();
         let mut out = Vec::new();
-        run_or_at(cli, "myapp", &all, &mut out, local).await.map_err(|e| error_text(&e))?;
+        run_or_at(cli, "myapp", true, &all, &mut out, local).await.map_err(|e| error_text(&e))?;
         Ok(String::from_utf8(out).unwrap())
     }
 
@@ -660,14 +672,17 @@ mod tests {
 
     /// Port 1 of the loopback address refuses every connection.
     #[tokio::test]
-    async fn without_a_server_and_a_local_node_the_error_names_serve_and_the_flag() {
+    async fn without_a_server_and_a_local_node_the_error_names_dev_and_the_flag() {
         let nobody = "http://127.0.0.1:1";
         let error = myapp(nobody, &[], &["get", "actors"]).await.unwrap_err();
         assert_eq!(
             error,
-            "no server is named and http://127.0.0.1:1 does not answer: start a node with your app's `serve`, or pass \
-             --server"
+            "no server is named and http://127.0.0.1:1 does not answer: start a node with `myapp dev`, or pass --server"
         );
+        let cli = Cli::try_parse_from(["cicada", "health"]).unwrap();
+        let env = Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/cicada/config.toml".to_owned())]);
+        let plain = run_or_at(cli, "cicada", false, &env, &mut Vec::new(), nobody).await.unwrap_err().to_string();
+        assert!(plain.ends_with("start a node with your app's `dev`, or pass --server"), "{plain}");
 
         for (env, args) in
             [(&[][..], &["--server", nobody, "get", "actors"][..]), (&[("CICADA_SERVER", nobody)], &["get", "actors"])]

@@ -5,8 +5,9 @@ Enable `sqlite` or `postgres` for a store and `tui` for the terminal UI; none is
 
 ## Run it as a binary
 
-Host your actor and call `run()`. This example uses the actor from [sync.rs](../../examples/src/sync.rs);
-your application hosts its own actor from the [core tutorial](core.md#define-an-actor-type).
+Host your actor and call `run()`, then start it with `dev`. This example uses the actor from
+[sync.rs](../../examples/src/sync.rs); your application hosts its own actor from the [core
+tutorial](core.md#define-an-actor-type).
 
 ```rust,no_run
 use cicada_app::App;
@@ -17,10 +18,70 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
+### Start a node while you develop
+
+```console
+$ cargo run -- dev
+Listening on http://127.0.0.1:8080
+Store: /home/me/myapp/.cicada/dev.db
+Types: reports
+Dev mode, not for production: no tokens, and a changed contract replaces the stored one
+```
+
+The [operator commands](#command-line-and-terminal-ui) in another terminal find this node by themselves. `dev` needs no
+setting:
+
+- **The store** is the SQLite file `.cicada/dev.db` in the folder where you run it, and it stays when you stop. `dev`
+  makes the folder with a `.gitignore`, so git does not see it. Build with the feature `sqlite`.
+- **`--reset`** deletes that store first, to start over.
+- **No tokens.** `dev` ignores `App::tokens` and never calls the function of `App::tokens_with`. Requests of
+  [web pages](#web-pages-and-a-node-without-auth) are refused.
+- **Another address:** `--listen 127.0.0.1:9000`, or port `0` for a free one. The commands then need `--server`. On an
+  address that other machines reach, all of them can use the API.
+- **A failed turn** is a line in [the log](#the-turn-log), next to the lines above.
+
+**Change a type and start again.** When you change a state or message type, `dev` takes the new contract, without a
+higher `VERSION`. A warning names the type:
+
+```text
+WARN Type reports: the contract changed at version 1 and replaces the registered one (sha256:… by sha256:…). A stored …
+```
+
+It also takes a lower version, as after a switch of branches. A stored state or message that does not fit the new type
+fails its turn, and the log says why: give a new field `#[serde(default)]`, or run `dev --reset`. Before you deploy the
+change, [raise `VERSION`](core.md#change-a-type): `serve` refuses a changed contract without it. A [worker over
+HTTP](#a-worker-over-http) can use a `dev` node, but its own changed contract still needs a higher `VERSION`.
+
+`dev` reads none of the `CICADA_…` variables, so a shell that is set up for a real store does not reach it. Your
+`App::node_config`, `on_start`, tasks and routes apply as in `serve`. For any other setting or store, use `serve`.
+
+If a layer of your own authenticates (`App::host_auth()`), it runs in `dev` too. Leave it out there with `ctx.dev`:
+
+```rust,no_run
+use axum::Router;
+use cicada_app::App;
+use cicada_examples::sync::ReportsActor;
+
+fn with_login(router: Router) -> Router {
+    router // your layer
+}
+
+fn main() -> std::process::ExitCode {
+    App::new()
+        .host(ReportsActor)
+        .host_auth()
+        .http_with(|router, _system, ctx| if ctx.dev { router } else { with_login(router) })
+        .run()
+}
+```
+
+### Commands
+
 | Command | Behavior |
 | --- | --- |
+| `myapp dev` | Run actors and the HTTP API on your own machine [while you develop](#start-a-node-while-you-develop) |
 | `myapp serve --store actors.db` | Run actors and the HTTP API at `127.0.0.1:8080`, with the host's [auth](#authentication) |
-| `myapp serve --store actors.db --no-auth` | The same with no auth, for a local run |
+| `myapp serve --store actors.db --no-auth` | The same with no auth, for a test or a network you trust |
 | `myapp serve --store actors.db --types none` | Serve the API without running actors |
 | `myapp worker --store actors.db --types reports` | Run selected actors; serve no HTTP |
 | `myapp worker --server https://actors.internal` | Run through the HTTP API, with no database access |
@@ -28,10 +89,10 @@ fn main() -> std::process::ExitCode {
 | `myapp get actors --server https://actors.internal` | Run an operator command against another server |
 
 `--types` accepts `all` (default), comma-separated type names, or `none` for serve only.
-A binary without hosted types, including the standalone `cicada`, has neither serve nor worker.
+A binary without hosted types, including the standalone `cicada`, has no dev, serve or worker.
 
-`serve` starts only with auth: the host gives tokens with `App::tokens`, or the operator passes `--no-auth` for a
-local run. See [authentication](#authentication).
+`serve` starts only with auth: the host gives tokens with `App::tokens`, or the operator passes `--no-auth`.
+See [authentication](#authentication).
 
 **Lifecycle.** SIGTERM/SIGINT stops claims, drains turns within the grace period, then cancels them. Serve keeps HTTP
 answering during the node stop, with `/ready` returning 503; afterward it drains HTTP for up to 5 s and closes the
@@ -47,7 +108,7 @@ Errors stop the node. It gets the node as an `Arc<dyn ActorApi>` ([ADR
 `system.create(&r, &state).await?` is `true` when it created the actor and `false` when the actor existed, and a refusal
 such as `NoSuchType` is an error, so `?` stops the start on it. Work beyond the trait's calls takes the node from
 `system.store_node()`. `observe`, `node_config`, `version` and `node_help` configure the host; `node_help(text)` prints
-a text after the help of `serve` and `worker`, such as where the host's own config comes from (the last
+a text after the help of `dev`, `serve` and `worker`, such as where the host's own config comes from (the last
 call wins). Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
 commands by checking `cicada_app::node_command` before building dependencies.
@@ -85,9 +146,9 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-A task that returns, fails or panics before the stop stops the node in good order and fails the command with exit
-code 1 and `task <name> ended before the stop`, so the process supervisor restarts it; there are no restarts inside
-the process. Two tasks with one name refuse `serve` and `worker` with exit code 2; operator commands run no task. A
+A task that returns, fails or panics before the stop stops the node in good order and fails the command with exit code 1
+and `task <name> ended before the stop`, so the process supervisor restarts it; there are no restarts inside the
+process. Two tasks with one name refuse `dev`, `serve` and `worker` with exit code 2; operator commands run no task. A
 task that ignores `Stopping` is aborted at the end of the grace period; one that never yields cannot be aborted.
 
 ### Projections in an app
@@ -227,9 +288,10 @@ The API can change and delete everything, so `serve` starts only with auth ([ADR
 | `App::tokens(lines)` | the host | `serve` checks scoped bearer tokens ([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)) |
 | `App::tokens_with(f)` | the host | as `App::tokens`, with lines that only `serve` asks `f` for |
 | `App::host_auth()` | the host | a layer of the host in `App::http` authenticates; `serve` only starts |
-| `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for local runs and tests, on a machine or a network you trust |
+| `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for tests, on a machine or a network you trust |
 
-Without any of them, `serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
+For your own machine there is [`dev`](#start-a-node-while-you-develop), which needs none of them. Without any of them,
+`serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
 or `CICADA_NO_AUTH=true` next to `App::tokens`, `App::tokens_with` or `App::host_auth()` is refused the same way, and
 the function of `App::tokens_with` is then not called. `CICADA_NO_AUTH` takes `true` or `false` (blank is unset), and
 the flag wins over the variable. With no auth, `serve` logs a warning at every start, on loopback too: every program
@@ -314,8 +376,8 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 
 #### Web pages and a node without auth
 
-A web page that you open can send requests to a node on your own machine. With `--no-auth`, `serve` answers `403` to
-them, on the API and on the routes that the host merges ([ADR
+A web page that you open can send requests to a node on your own machine. `dev`, and `serve` with `--no-auth`, answer
+`403` to them, on the API and on the routes that the host merges ([ADR
 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). You set nothing for it: `curl`, the command line, the
 terminal UI, the Rust client and workers pass, from other containers too. A request passes when all of these hold:
 
@@ -411,16 +473,16 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | `--max-turn` | `CICADA_MAX_TURN` | `default_max_turn` |
 | `--max-lost-claims` | `CICADA_MAX_LOST_CLAIMS` | `max_lost_claims`: a number, or `off` |
 
-See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options.
-On an unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after
-one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`. When it is
-unset, blank or does not parse, the filter is the host's `App::log_default(directives)` (the syntax of
-`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins. An empty or
-blank one counts as unset, and so do blank directives of `App::log_default`. For no logs, set `RUST_LOG=off`.
-Directives of `App::log_default` that do not parse fail `serve` and `worker` with exit code 2 before the store opens,
-whatever `RUST_LOG` says, and the error names `App::log_default`; other commands do not check them. The target
-`bollard` never logs below `info`, whatever `RUST_LOG` says, as its debug lines hold container secrets;
-`cicada_app::log_filter` is that filter for a host's own subscriber (see [containers](containers.md)).
+See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options. On an
+unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after one minute.
+Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`. When it is unset, blank or
+does not parse, the filter is the host's `App::log_default(directives)` (the syntax of `RUST_LOG`, such as
+`info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins. An empty or blank one counts as unset, and so
+do blank directives of `App::log_default`. For no logs, set `RUST_LOG=off`. Directives of `App::log_default` that do not
+parse fail `dev`, `serve` and `worker` with exit code 2 before the store opens, whatever `RUST_LOG` says, and the error
+names `App::log_default`; other commands do not check them. The target `bollard` never logs below `info`, whatever
+`RUST_LOG` says, as its debug lines hold container secrets; `cicada_app::log_filter` is that filter for a host's own
+subscriber (see [containers](containers.md)).
 
 `serve` writes `Listening on http://<address>` to stdout once it takes requests. A closed stdout does not
 stop it: with a `| head -1`, a log shipper that restarts or a closed terminal, that line and the log lines written to
@@ -469,7 +531,7 @@ Exit codes: **0** success or requested stop, **2** invalid usage/environment, **
 
 ### The turn log
 
-`serve` and `worker` log every turn that fails, on one line with the reason. You add nothing for it:
+`dev`, `serve` and `worker` log every turn that fails, on one line with the reason. You add nothing for it:
 
 ```text
 WARN cicada::turns: turn failed, not retried: card declined actor="order/42" msg="Pay" id="6d0…" from="outside" took=12
@@ -723,7 +785,7 @@ counts as one. The operator commands have no default token.
 When nothing names a server, the operator commands use `http://127.0.0.1:8080`. Any program can listen there, so they
 do not send it `CICADA_TOKEN`: for a local node with tokens, pass `--token` or name the server with `--server` or
 `CICADA_SERVER`. When no node answers there, a command fails with ``no server is named and http://127.0.0.1:8080 does
-not answer: start a node with your app's `serve`, or pass --server``. When another program answers, its answer follows
+not answer: start a node with `myapp dev`, or pass --server``. When another program answers, its answer follows
 `no server is named, so the command went to http://127.0.0.1:8080`.
 
 A command of the host does not try the local address on its own: without a server it fails with ``no server: pass
@@ -759,17 +821,16 @@ The display refreshes every 2 s and the header every 10 s. Sending and bulk acti
 The [sample service](../../sample-service/) hosts the worked examples and E2E actors:
 
 ```sh
-cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
+cargo run -p cicada-sample-service -- dev
 ```
 
-The default binary, `cicada-sample-service`, creates required singletons and the dead-letters watch for hosted
-types. `GET /` and `/ready` are public. `serve` needs one of three variables: `API_TOKEN` (one bearer token on the
-API, through `App::host_auth()`), `SAMPLE_TOKENS` (scoped tokens, the lines of `App::tokens`) or `CICADA_NO_AUTH=true`.
-`API_TOKEN` with `SAMPLE_TOKENS` is refused. The image does not start open: set one of them in `docker run` or
-compose.
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or `http/protobuf`.
-The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period.
-Legacy unprefixed variables are rejected; see the [upgrade procedure](../how-to/upgrading.md).
+The default binary, `cicada-sample-service`, creates required singletons and the dead-letters watch for hosted types.
+`GET /` and `/ready` are public. `dev` needs no setting. `serve` needs one of three variables: `API_TOKEN` (one bearer
+token on the API, through `App::host_auth()`), `SAMPLE_TOKENS` (scoped tokens, the lines of `App::tokens`) or
+`CICADA_NO_AUTH=true`. `API_TOKEN` with `SAMPLE_TOKENS` is refused. The image does not start open: set one of them in
+`docker run` or compose. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or `http/protobuf`.
+The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period. Legacy unprefixed variables
+are rejected; see the [upgrade procedure](../how-to/upgrading.md).
 
 Use the second binary, `cicada-sample-executor`, to run sample types through an existing API:
 

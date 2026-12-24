@@ -390,7 +390,12 @@ impl PostgresStore {
 
     // ---- type registry ----
 
-    async fn register_in(tx: &mut Tx, def: &TypeDef) -> Result<RegisterResult, TxError> {
+    /// Registers `def`; `rule` decides when its name is registered already.
+    async fn register_in(
+        tx: &mut Tx,
+        def: &TypeDef,
+        rule: fn(TypeDef, &TypeDef) -> RegisterResult,
+    ) -> Result<RegisterResult, TxError> {
         // A row that a concurrent removal or registration changes between two statements is read again: a removal
         // and a registration cannot alternate forever, so a few rounds are enough.
         for _ in 0..3 {
@@ -402,7 +407,7 @@ impl PostgresStore {
                 // The rule and a replace under the row's lock, so of two replaces the higher numbers end registered
                 // (ADR 0100). READ COMMITTED: the lock reads the row as the last committed write left it.
                 let Some(existing) = type_def_in(tx, &def.name, true).await? else { continue };
-                let result = support::register_again(existing, def);
+                let result = rule(existing, def);
                 if let RegisterResult::Replaced { registered, .. } = &result {
                     sqlx::query(
                         "UPDATE actor_types SET contract = $2, contract_hash = $3, version = $4, base_version = $5
@@ -1629,7 +1634,15 @@ impl Backend for PostgresStore {
     // ---- type registry ----
 
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult> {
-        transaction!(self, false, |tx| -> RegisterResult { commit(Self::register_in(tx, &def).await?) })
+        transaction!(self, false, |tx| -> RegisterResult {
+            commit(Self::register_in(tx, &def, support::register_again).await?)
+        })
+    }
+
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        transaction!(self, false, |tx| -> RegisterResult {
+            commit(Self::register_in(tx, &def, support::register_over).await?)
+        })
     }
 
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {

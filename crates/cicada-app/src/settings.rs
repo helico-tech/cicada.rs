@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cicada::runtime::{NodeConfig, WorkerConfig};
@@ -22,6 +22,25 @@ use crate::{AppError, Env};
 
 /// Where `serve` listens unless told otherwise: the loopback address, reached by this machine only.
 pub(crate) const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+
+/// How the errors of `serve` without a store and without auth begin.
+pub(crate) const SERVE_NEEDS: &str = "serve needs ";
+
+/// Where `dev` keeps its store, in the current folder.
+pub(crate) const DEV_STORE: &str = ".cicada/dev.db";
+
+/// The flags of `dev` (ADR 0114): no other setting, and no variable, reaches it.
+#[derive(Debug, Clone, Parser)]
+#[command(name = "dev")]
+pub(crate) struct DevArgs {
+    /// The address to listen on; the operator commands find the node without --server on the default alone
+    /// [default: 127.0.0.1:8080]
+    #[arg(long, value_name = "ADDRESS", value_parser = socket_address)]
+    pub listen: Option<SocketAddr>,
+    /// Delete the store, ./.cicada/dev.db, first
+    #[arg(long)]
+    pub reset: bool,
+}
 
 /// The flags of `serve`.
 #[derive(Debug, Clone, Parser)]
@@ -307,6 +326,14 @@ pub(crate) fn parse(
         node,
         listen: setting(listen, env, "CICADA_LISTEN", socket_address)?.unwrap_or(default_listen),
     })
+}
+
+/// The settings of `dev`: every type of `hosted`, the store in `folder`, and else the defaults of `serve`. It reads no
+/// variable, so that a shell set up for a deployment does not give its store to a node that replaces contracts.
+pub(crate) fn dev(args: &DevArgs, folder: &Path, hosted: &[&'static str]) -> Result<ParsedSettings, String> {
+    let node = NodeArgs { store: Some(DEV_STORE.to_owned()), ..NodeArgs::default() };
+    let settings = parse(Kind::Serve, &node, args.listen, &Env::new(), hosted)?;
+    Ok(Settings { store: StoreSpec::Sqlite(folder.join(DEV_STORE)), ..settings })
 }
 
 /// The API of `serve`, with the body limit of `--max-body` (`max_body`) or `CICADA_MAX_BODY`.
@@ -728,8 +755,24 @@ mod tests {
     #[test]
     fn the_flags_are_consistent() {
         use clap::CommandFactory;
+        DevArgs::command().debug_assert();
         ServeArgs::command().debug_assert();
         WorkerArgs::command().debug_assert();
+    }
+
+    /// `dev` listens on `127.0.0.1:8080` by default, hosts every type, and keeps its store in the folder.
+    #[test]
+    fn dev_has_its_own_store_and_the_defaults_of_a_node() {
+        let args = |flags: &[&str]| DevArgs::try_parse_from(std::iter::once("dev").chain(flags.iter().copied()));
+        let settings = dev(&args(&[]).unwrap(), Path::new("/work"), &HOSTED).unwrap();
+        assert_eq!(settings.store, StoreSpec::Sqlite(PathBuf::from("/work/.cicada/dev.db")));
+        assert_eq!(settings.listen, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(settings.types, HOSTED);
+        assert_eq!(settings.apply(None).node.concurrency, NodeConfig::default().concurrency);
+        let given = args(&["--listen", "0.0.0.0:9000", "--reset"]).unwrap();
+        assert!(given.reset);
+        assert_eq!(dev(&given, Path::new("/work"), &HOSTED).unwrap().listen, "0.0.0.0:9000".parse().unwrap());
+        assert!(args(&["--concurrency", "4"]).is_err());
     }
 
     /// The auth of `serve` with the `flags`, the `env`, the host's `tokens` and its `host_auth`.

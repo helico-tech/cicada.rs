@@ -426,6 +426,9 @@ agent's app tools call such a node by another name, pass `--allowed-hosts node.e
 `CICADA_ALLOWED_HOSTS` when you upgrade the node: a worker over HTTP stops on a `403`. A page on another origin can no
 longer call the node.
 
+**`dev` is a built-in command** ([start a node while you develop](../guide/app.md#start-a-node-while-you-develop)). If
+your binary has a command of its own named `dev` (`App::command`), rename it: the binary exits with code 2 otherwise.
+
 **A dashboard on loopback needs the same check.** A host that merges routes without a login when `ctx.listen` is
 loopback puts them behind it, `router.merge(ctx.refuse_web_pages(dashboard()))`: on a node with tokens a web page still
 reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-without-auth).

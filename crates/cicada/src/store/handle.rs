@@ -188,6 +188,10 @@ impl Backend for Store {
         self.backend.register(def).await
     }
 
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        self.backend.register_over(def).await
+    }
+
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {
         self.backend.list_types().await
     }

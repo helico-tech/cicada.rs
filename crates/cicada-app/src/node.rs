@@ -1,10 +1,11 @@
-//! `serve` and `worker`: open the store, build and start the node, run the host's work after the start, serve, and
-//! stop in good order.
+//! `dev`, `serve` and `worker`: open the store, build and start the node, run the host's work after the start, serve,
+//! and stop in good order.
 
 use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -115,6 +116,9 @@ pub struct HttpContext {
     /// Whether `serve` checks the tokens of [`App::tokens`](crate::App::tokens) on the API. Routes a host merges are
     /// never checked by it (ADR 0087); it says nothing about the host's own layers.
     pub token_check: bool,
+    /// Whether this is `dev`, a node of one developer without tokens. A host whose own layer authenticates
+    /// ([`App::host_auth`](crate::App::host_auth)) can leave that layer out then.
+    pub dev: bool,
     /// The names of `--allowed-hosts`.
     allowed_hosts: AllowedHosts,
 }
@@ -354,39 +358,97 @@ async fn stop_all(system: &ActorSystem, store: &Store, tasks: Tasks, grace: Dura
     ended
 }
 
-/// `serve`: steps 1 to 6 of the start, then requests until the stop.
+/// What `serve` puts around the API, and whether it runs as `dev`.
+pub(crate) struct HttpSide {
+    pub config: ApiConfig,
+    pub auth: Auth,
+    pub allowed_hosts: AllowedHosts,
+    pub dev: Option<Dev>,
+}
+
+/// What `dev` does beside `serve` (ADR 0114).
+pub(crate) struct Dev {
+    /// Whether the store is deleted first.
+    pub reset: bool,
+}
+
+/// Binds `listen`; the listener and its address, with the real port.
+async fn bind(listen: SocketAddr, dev: bool) -> Result<(TcpListener, SocketAddr), AppError> {
+    let bound = match TcpListener::bind(listen).await {
+        Ok(listener) => listener.local_addr().map(|address| (listener, address)),
+        Err(e) => Err(e),
+    };
+    bound.map_err(|e| {
+        let taken = dev && e.kind() == std::io::ErrorKind::AddrInUse;
+        let hint = if taken { " (`dev --listen 127.0.0.1:0` takes a free port)" } else { "" };
+        AppError::Failed(anyhow!(e).context(format!("cannot listen on {listen}{hint}")))
+    })
+}
+
+/// Makes the folder of the store of `dev` at `store` with a `.gitignore` for all of it; a folder that is there stays as
+/// it is. With `reset` it first deletes the store: the write-ahead log before the file, as SQLite would read one that
+/// was left into the new file.
+fn prepare_dev_store(store: &Path, reset: bool) -> anyhow::Result<()> {
+    if reset {
+        for end in ["-wal", "-shm", ""] {
+            let mut file = store.as_os_str().to_owned();
+            file.push(end);
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(anyhow!(e).context(format!("cannot delete {}", Path::new(&file).display())));
+                }
+                _ => {}
+            }
+        }
+    }
+    let folder = store.parent().expect("the store of dev is in a folder");
+    if !folder.exists() {
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(folder.join(".gitignore"), "*\n"))
+            .with_context(|| format!("cannot make the folder {}", folder.display()))?;
+    }
+    Ok(())
+}
+
+/// `serve`: steps 1 to 6 of the start, then requests until the stop. `dev` binds its address before it touches the
+/// store, so that a second one on the same address leaves the store of the first alone.
 pub(crate) async fn serve(
     parts: Parts,
     settings: Settings,
-    config: ApiConfig,
-    auth: Auth,
-    allowed_hosts: AllowedHosts,
+    http: HttpSide,
     out: &mut (dyn Write + Send),
     stop: Stop,
 ) -> Result<(), AppError> {
-    tokens::log_start(&auth, settings.listen);
+    let HttpSide { config, auth, allowed_hosts, dev } = http;
+    let is_dev = dev.is_some();
+    tokens::log_start(&auth, settings.listen, is_dev);
     let open = matches!(auth, Auth::Off);
     let tokens = match auth {
         Auth::Tokens(tokens) => Some(tokens),
         Auth::Host | Auth::Off => None,
     };
+    let bound = match (&dev, &settings.store) {
+        (Some(dev), StoreSpec::Sqlite(path)) => {
+            let bound = bind(settings.listen, true).await?;
+            prepare_dev_store(path, dev.reset).map_err(AppError::Failed)?;
+            Some(bound)
+        }
+        _ => None,
+    };
     let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
-    let listener = match TcpListener::bind(settings.listen).await {
-        Ok(listener) => listener,
+    let bound = match bound {
+        Some(bound) => Ok(bound),
+        None => bind(settings.listen, false).await,
+    };
+    let (listener, address) = match bound {
+        Ok(bound) => bound,
         Err(e) => {
             store.close().await;
-            return Err(AppError::Failed(anyhow!(e).context(format!("cannot listen on {}", settings.listen))));
+            return Err(e);
         }
     };
-    let address = match listener.local_addr() {
-        Ok(address) => address,
-        Err(e) => {
-            store.close().await;
-            return Err(AppError::Failed(anyhow!(e).context(format!("cannot listen on {}", settings.listen))));
-        }
-    };
-    let context = HttpContext { listen: address, token_check: tokens.is_some(), allowed_hosts };
-    let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
+    let context = HttpContext { listen: address, token_check: tokens.is_some(), dev: is_dev, allowed_hosts };
+    let system = build(parts.types, parts.projections, parts.observers, &settings, &store, is_dev);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
     let routes = || routes(parts.http, &system, config, tokens, open, &context);
     let routes = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
@@ -402,7 +464,16 @@ pub(crate) async fn serve(
     let tasks = Tasks::start(parts.tasks, &api(&system), &stop).await;
     let grace = settings.node.shutdown_grace_period;
     // Whoever reads the output can no longer read the line, so a closed output (`| head -1`) does not stop the node.
-    let written = writeln!(out, "Listening on http://{address}").and_then(|()| out.flush());
+    let mut lines = format!("Listening on http://{address}\n");
+    if let (true, StoreSpec::Sqlite(path)) = (is_dev, &settings.store) {
+        let types = settings.types.join(", ");
+        lines.push_str(&format!(
+            "Store: {}\nTypes: {types}\nDev mode, not for production: no tokens, and a changed contract replaces the \
+             stored one\n",
+            path.display()
+        ));
+    }
+    let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
     if let Err(e) = written {
         tracing::warn!("cannot write \"Listening on\" to the output: {e}");
     }
@@ -444,7 +515,7 @@ async fn serve_and_close(
 /// `worker`: steps 1, 4 and 5 of the start, then work until the stop.
 pub(crate) async fn worker(parts: Parts, settings: Settings, stop: Stop) -> Result<(), AppError> {
     let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
-    let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
+    let system = build(parts.types, parts.projections, parts.observers, &settings, &store, false);
     if !start(&system, &store, parts.on_start, &stop).await? {
         return Ok(());
     }
@@ -694,15 +765,18 @@ where
     }
 }
 
-/// The node of `settings` on `store`, with the types it picks, every projection and the host's observers.
+/// The node of `settings` on `store`, with the types it picks, every projection and the host's observers. Only `dev`
+/// replaces contracts that conflict (ADR 0114).
 fn build(
     types: Vec<HostedType>,
     projections: Vec<HostedProjection>,
     observers: Vec<Arc<dyn TurnObserver>>,
     settings: &Settings,
     store: &Store,
+    dev: bool,
 ) -> ActorSystem {
     let builder = ActorSystem::builder(store.clone()).config(settings.node.clone());
+    let builder = if dev { builder.replace_contracts() } else { builder };
     let builder = projections.into_iter().fold(builder, |builder, p| (p.declare)(builder));
     match Hosting::System(builder).with(types, &settings.types, observers) {
         Hosting::System(builder) => builder.build(),

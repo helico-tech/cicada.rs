@@ -275,6 +275,31 @@ async fn one_conflict_stops_the_whole_start_and_registers_nothing() {
     assert!(e.to_string().contains("raise VERSION"), "{e}");
 }
 
+/// ADR 0114: a node that replaces contracts starts with one changed at the same version and with a lower version, and
+/// runs the message that waited; the same start without it is refused as before.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_replaces_contracts_starts_with_any_contract() {
+    let store = virtual_store();
+    let first = node(store.clone(), "first").host(InvoiceV2).host(NoteActor).build();
+    first.initialize().await.unwrap();
+    first.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    accepted(first.send(&invoice("a"), InvoiceMsg::Add { amount: 2 }).await.unwrap());
+
+    let refused = node(store.clone(), "refused").host(InvoiceV1::default()).host(NoteChanged).build();
+    assert_eq!(refused.initialize().await.unwrap_err().problems.len(), 2, "a lower version and a changed contract");
+
+    let dev = node(store, "dev").host(InvoiceV1::default()).host(NoteChanged).replace_contracts().build();
+    dev.initialize().await.unwrap();
+    let v1 = contract_of::<InvoiceV1>().unwrap().hash().to_owned();
+    assert_eq!(registered(&dev, &invoice_type()).await, (1, v1));
+    let changed = contract_of::<NoteChanged>().unwrap().hash().to_owned();
+    assert_eq!(registered(&dev, &TypeName::parse("note").unwrap()).await, (1, changed));
+    assert_eq!(first.run_due_turns(10).await.unwrap(), 0, "the replaced contract claims nothing");
+    assert_eq!(dev.run_due_turns(10).await.unwrap(), 1);
+    let state = dev.get_actor(&invoice("a").address().unwrap()).await.unwrap().expect("the invoice").state;
+    assert_eq!(state["total"], 3);
+}
+
 /// Scenario: Versions out of bounds.
 #[tokio::test(start_paused = true)]
 async fn a_version_out_of_bounds_fails_the_start_and_registers_nothing() {

@@ -223,14 +223,24 @@ pub enum StartProblem {
 }
 
 /// Registers `contract` of the Rust type `actor` on `store` for a start; the problem that stops the start, when there
-/// is one. A replace (ADR 0100) is logged. Used by the node's start-up and by `TestActorsBuilder::register`, which
-/// checks the contract first.
-pub(crate) async fn register_for_start(store: &Store, actor: &str, contract: &Contract) -> Option<StartProblem> {
+/// is one. A replace (ADR 0100) is logged. With `over` a contract that would conflict replaces the registered one, with
+/// a warning (ADR 0114). Used by the node's start-up and by `TestActorsBuilder::register`, which checks the contract
+/// first.
+pub(crate) async fn register_for_start(
+    store: &Store,
+    actor: &str,
+    contract: &Contract,
+    over: bool,
+) -> Option<StartProblem> {
     let def = contract.to_type_def();
-    match store.register(def.clone()).await {
+    let result = if over { store.register_over(def.clone()).await } else { store.register(def.clone()).await };
+    match result {
         Ok(RegisterResult::Registered(_)) => None,
         Ok(RegisterResult::Replaced { previous, registered }) => {
-            log_replace(&previous, &registered);
+            match store_support::register_again(previous.clone(), &registered) {
+                RegisterResult::Conflict { .. } => log_replace_over(&previous, &registered),
+                RegisterResult::Registered(_) | RegisterResult::Replaced { .. } => log_replace(&previous, &registered),
+            }
             None
         }
         Ok(RegisterResult::Conflict { existing, reason }) => Some(start_conflict(actor, existing, &def, reason)),
@@ -280,6 +290,25 @@ pub(crate) fn log_replace(previous: &TypeDef, registered: &TypeDef) {
         registered.version,
         registered.base_version,
         registered.contract_hash,
+    );
+}
+
+/// Warns that a node with [`ActorSystemBuilder::replace_contracts`] replaced `previous` with `registered`, which the
+/// version rule refuses (ADR 0114).
+fn log_replace_over(previous: &TypeDef, registered: &TypeDef) {
+    let name = &registered.name;
+    let hashes = format!("({} by {})", previous.contract_hash, registered.contract_hash);
+    let change = if (previous.version, previous.base_version) == (registered.version, registered.base_version) {
+        format!("the contract changed at version {} and replaces the registered one {hashes}", registered.version)
+    } else {
+        format!(
+            "version {} base {} replaces the registered version {} base {} {hashes}",
+            registered.version, registered.base_version, previous.version, previous.base_version
+        )
+    };
+    tracing::warn!(
+        "Type {name}: {change}. A stored state or message that no longer fits it fails its turn; raise VERSION before a \
+         node with real data runs it"
     );
 }
 
@@ -449,6 +478,7 @@ pub struct ActorSystemBuilder {
     hosted: Vec<Arc<dyn HostedActor>>,
     observers: Observers,
     projections: Vec<Arc<dyn Declared>>,
+    replace_contracts: bool,
 }
 
 impl ActorSystemBuilder {
@@ -480,6 +510,25 @@ impl ActorSystemBuilder {
         self
     }
 
+    /// Lets the start replace every registered contract that conflicts with one of a hosted type, where it otherwise
+    /// fails with [`StartProblem::ContractConflict`]: another contract at the same version, and one with a lower
+    /// version (ADR 0114). Each replace logs a warning that names the type.
+    ///
+    /// For a developer alone on a store without data to keep, as the `dev` command of `cicada-app` uses it. Never set
+    /// it on a store that other nodes or real data use: nodes with the replaced contract claim no more turns of the
+    /// type, and a stored state or message that does not decode into the new types fails its turn. It covers the types
+    /// this node hosts, not [`ActorSystem::register_contract`].
+    ///
+    /// ```no_run
+    /// # fn node<A: cicada::Actor>(store: cicada::Store, actor: A) -> cicada::ActorSystem {
+    /// cicada::ActorSystem::builder(store).host(actor).replace_contracts().build()
+    /// # }
+    /// ```
+    pub fn replace_contracts(mut self) -> Self {
+        self.replace_contracts = true;
+        self
+    }
+
     /// Builds the node. It does nothing until [`ActorSystem::start`] (or [`ActorSystem::initialize`]).
     pub fn build(self) -> ActorSystem {
         let resolver = Arc::new(TypeResolver::new(Registry::Store(self.store.clone())));
@@ -493,6 +542,7 @@ impl ActorSystemBuilder {
                 observers: self.observers,
                 hubs: self.projections.iter().map(|_| Arc::default()).collect(),
                 projections: self.projections,
+                replace_contracts: self.replace_contracts,
                 resolver,
                 initialized: OnceCell::new(),
                 lifecycle: Mutex::new(Lifecycle::default()),
@@ -540,6 +590,8 @@ struct Inner {
     projections: Vec<Arc<dyn Declared>>,
     /// The hints of each declared projection, in the same order.
     hubs: Vec<Arc<Hub>>,
+    /// Whether the start replaces a registered contract that conflicts (ADR 0114).
+    replace_contracts: bool,
     resolver: Arc<TypeResolver>,
     initialized: OnceCell<Arc<Initialized>>,
     lifecycle: Mutex<Lifecycle>,
@@ -573,9 +625,9 @@ struct Inner {
 /// ```
 ///
 /// Life cycle: [`Self::start`] validates the hosted types, registers their contracts (a conflicting contract fails the
-/// start) and starts the dispatch loop; [`Self::stop`] stops claiming, lets running turns finish within the grace
-/// period, then cancels the rest, releases their leases and removes the node's row. The store is owned by the caller and
-/// is not closed.
+/// start, unless [`ActorSystemBuilder::replace_contracts`] is set) and starts the dispatch loop; [`Self::stop`] stops
+/// claiming, lets running turns finish within the grace period, then cancels the rest, releases their leases and
+/// removes the node's row. The store is owned by the caller and is not closed.
 ///
 /// Without `start`, [`Self::initialize`] plus [`Self::run_due_turns`] drive turns manually, as the test harness does.
 #[derive(Clone)]
@@ -602,6 +654,7 @@ impl ActorSystem {
             hosted: Vec::new(),
             observers: Observers::default(),
             projections: Vec::new(),
+            replace_contracts: false,
         }
     }
 
@@ -687,7 +740,9 @@ impl ActorSystem {
             // Every type is checked before any is registered (ADR 0100).
             match inner.store.list_types().await {
                 Ok(registered) => {
-                    problems.extend(start_conflicts(&registered, contracts()));
+                    if !inner.replace_contracts {
+                        problems.extend(start_conflicts(&registered, contracts()));
+                    }
                     unknown_sources = projection::unknown_sources(&inner.projections, |source| {
                         types.keys().chain(registered.iter().map(|def| &def.name)).any(|name| name.as_str() == source)
                     });
@@ -703,7 +758,7 @@ impl ActorSystem {
             }
         }
         for (actor, contract) in contracts() {
-            problems.extend(register_for_start(&inner.store, actor, contract).await);
+            problems.extend(register_for_start(&inner.store, actor, contract, inner.replace_contracts).await);
         }
         if !problems.is_empty() {
             return Err(StartError { problems });

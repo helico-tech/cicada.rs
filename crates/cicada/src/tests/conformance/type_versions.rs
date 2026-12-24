@@ -151,3 +151,36 @@ pub async fn type_versions_a_claim_with_an_old_hash_admits_nothing_of_a_replaced
     })
     .await
 }
+
+/// type_versions - registering over a contract replaces it also at the same version and at a lower one, keeps the
+/// actors, admits claims with the new hash only, and registers a new name or an equal hash as usual (ADR 0114)
+pub async fn type_versions_registering_over_replaces_any_other_contract<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let mut previous = versioned_def(&TYPE, "h1", 2, 1);
+        store.register(previous.clone()).await.unwrap();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        t.send(&a).await;
+        for def in [
+            versioned_def(&TYPE, "same", 2, 1),
+            versioned_def(&TYPE, "lower", 1, 1),
+            versioned_def(&TYPE, "lower-base", 1, 0),
+            versioned_def(&TYPE, "higher", 3, 0),
+        ] {
+            let replaced = store.register_over(def.clone()).await.unwrap();
+            assert_eq!(replaced, RegisterResult::Replaced { previous, registered: def.clone() });
+            assert_eq!(registration_of(t, &TYPE).await, def);
+            assert_eq!(store.register_over(def.clone()).await.unwrap(), RegisterResult::Registered(def.clone()));
+            previous = def;
+        }
+        let claim = |hash: &str| BTreeMap::from([(TYPE.clone(), hash.to_owned())]);
+        assert!(store.claim_due(&claim("lower"), &NODE_A, t.ttl(), 10).await.unwrap().is_empty(), "a replaced hash");
+        let claimed = store.claim_due(&claim("higher"), &NODE_A, t.ttl(), 10).await.unwrap();
+        assert_eq!(claimed.iter().map(|c| &c.actor).collect::<Vec<_>>(), [&a], "the actor and its message stay");
+
+        let new = versioned_def(&type_name("versions-over-new"), "n1", 1, 0);
+        assert_eq!(store.register_over(new.clone()).await.unwrap(), RegisterResult::Registered(new.clone()));
+        assert_eq!(registration_of(t, &new.name).await, new);
+    })
+    .await
+}

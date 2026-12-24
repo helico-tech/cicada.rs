@@ -11,11 +11,10 @@ If a node dies, an [eligible executor](docs/guide/core.md#pin-an-actor-to-an-exe
 [Build your first actor](docs/guide/core.md#define-an-actor-type), or try the runnable sample from this checkout:
 
 ```sh
-cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
+cargo run -p cicada-sample-service -- dev
 ```
 
-`--no-auth` is for a first run on your own machine: every program that reaches the node can then use the API. Requests
-of web pages are refused.
+`dev` starts a node for one developer: on `127.0.0.1:8080`, with its store in `./.cicada/dev.db` and without tokens.
 
 In another terminal, create a counter and send it a message:
 
@@ -24,8 +23,8 @@ cargo run -p cicada-app -- send e2e.counter/demo --type Step --payload '{"seq":1
 cargo run -p cicada-app -- get actor e2e.counter/demo -o json
 ```
 
-The state’s `count` is 1 once the send prints `done`. Before you run a node anywhere else, give it tokens with
-[`App::tokens`](docs/guide/app.md#authentication).
+The state’s `count` is 1 once the send prints `done`. To run a node anywhere else, use `serve`, with
+tokens from [`App::tokens`](docs/guide/app.md#authentication).
 
 Inspect actors and their mailboxes with the [terminal UI](docs/guide/app.md#command-line-and-terminal-ui):
 
@@ -42,7 +41,7 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 | --- | --- | --- |
 | Actor types, turns, stores and tests | `cicada`, `cicada-test` | [Core](docs/guide/core.md) |
 | An HTTP API or typed client | `cicada-axum`, `cicada-client` | [HTTP](docs/guide/http.md) |
-| A binary with serve, worker and operator commands | `cicada-app` | [App](docs/guide/app.md) |
+| A binary with dev, serve, worker and operator commands | `cicada-app` | [App](docs/guide/app.md) |
 | Supervision, scheduling, flows, permit pools, job graphs and message processing | `cicada-actors` | [Ready-made actors](docs/guide/actors.md) |
 | Containers run from an application (optional) | `cicada-containers` | [Containers](docs/guide/containers.md) |
 | Agents run in containers: the spec, its check and the run (optional) | `cicada-agents` | [Agents](docs/guide/agents.md) |

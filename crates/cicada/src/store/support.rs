@@ -57,6 +57,16 @@ pub fn register_again(existing: TypeDef, def: &TypeDef) -> RegisterResult {
     }
 }
 
+/// The result of registering `def` over `existing` without the version rule (ADR 0114): registered for an equal
+/// contract hash, replaced for any other. The caller writes a replace.
+pub(crate) fn register_over(existing: TypeDef, def: &TypeDef) -> RegisterResult {
+    if existing.contract_hash == def.contract_hash {
+        RegisterResult::Registered(existing)
+    } else {
+        RegisterResult::Replaced { previous: existing, registered: def.clone() }
+    }
+}
+
 // ---- creates ----
 
 /// Checks that the creates of one commit agree, per address, on being a child, on their pin and on their labels, and

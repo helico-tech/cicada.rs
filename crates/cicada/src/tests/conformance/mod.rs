@@ -357,6 +357,7 @@ macro_rules! for_each_case {
             type_versions_a_lower_or_equal_version_conflicts_and_names_the_rule,
             type_versions_concurrent_replaces_end_at_the_highest_version,
             type_versions_a_claim_with_an_old_hash_admits_nothing_of_a_replaced_type,
+            type_versions_registering_over_replaces_any_other_contract,
             // projections.rs
             projections_a_current_result_replaces,
             projections_an_older_result_another_life_or_a_gone_actor_writes_nothing,

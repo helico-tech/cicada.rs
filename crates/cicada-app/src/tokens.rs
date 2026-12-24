@@ -153,9 +153,14 @@ fn hex_digest(text: &str) -> Option<[u8; 32]> {
 }
 
 /// Logs how the API is protected: the counts of the token check, that the host authenticates, or, as a warning on
-/// loopback too, that `--no-auth` leaves it open to every program.
-pub(crate) fn log_start(auth: &Auth, listen: SocketAddr) {
+/// loopback too, that `--no-auth` leaves it open to every program. `dev` says itself that it has no tokens, so there it
+/// is a warning only when other machines can reach the address.
+pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
     match auth {
+        Auth::Off if dev && listen.ip().is_loopback() => {}
+        Auth::Off if dev => tracing::warn!(
+            "Dev mode checks no tokens: every program that reaches {listen}, on other machines too, can use the API"
+        ),
         Auth::Tokens(tokens) => {
             let (workers, operators) = tokens.counts();
             tracing::info!("API token check on: {workers} worker, {operators} operator tokens");
@@ -257,6 +262,32 @@ pub(crate) fn problem(status: StatusCode, problem_type: &str, title: &str, detai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `dev` says by itself that it checks no tokens; the log warns of it only when other machines can reach the node.
+    #[test]
+    fn dev_warns_only_beyond_loopback() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_start(&Auth::Off, "127.0.0.1:8080".parse().unwrap(), true);
+            log_start(&Auth::Off, "0.0.0.0:8080".parse().unwrap(), true);
+        });
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("WARN") && text.contains("every program that reaches 0.0.0.0:8080"), "{text}");
+    }
 
     const WORKER_HASH: &str = "sha256:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08";
     const OPERATOR_HASH: &str = "sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";

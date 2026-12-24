@@ -25,12 +25,26 @@ SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for
 
 ## Deploying
 
+### dev is not for production
+
+`myapp dev` is for one developer at one machine ([App](guide/app.md#start-a-node-while-you-develop)). Do not deploy it:
+
+- It checks no tokens. Every program that reaches the node can read, change and delete everything.
+- It replaces a changed contract without a higher version. Other nodes on the store then claim no more turns of that
+  type, and states that no longer fit fail their turns. `serve` refuses such a start instead.
+- Its store is a SQLite file in the folder it runs in, which `dev --reset` deletes.
+
+Use `serve` and `worker`. No flag or variable gives them any of this but `--no-auth`, which only turns the auth off.
+
+### Steps
+
 1. Build a host with the store feature and actor types it needs.
 2. Set the same retention and claim limit on every node sharing the store.
 3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
    `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a network
    you trust, never where others can reach the node: it refuses
    [web pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every program pass.
+   Never deploy [`dev`](#dev-is-not-for-production).
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 

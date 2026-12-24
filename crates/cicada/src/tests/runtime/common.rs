@@ -705,6 +705,10 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.register(def).await
     }
 
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        self.inner.register_over(def).await
+    }
+
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult> {
         self.inner.remove_type(name).await
     }

@@ -374,3 +374,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   where it used to wait for ever.
 - 2026-12-24, A32. The architecture has a section per crate and per ready-made actor in place of table rows of up to
   13,556 characters, so tasks in different crates no longer conflict there.
+- 2026-12-24, D02. `myapp dev` starts a node for one developer with no setting: its own store in `.cicada`, no tokens,
+  and a changed contract that replaces the stored one; `--reset` starts empty.

@@ -136,6 +136,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// numbers end registered.
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult>;
 
+    /// As [`Self::register`] without the version rule: another hash always replaces the registration, also with a lower
+    /// version, and there is no conflict. For a node of one developer (ADR 0114).
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult>;
+
     /// All registered types, ordered by name.
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>>;
 

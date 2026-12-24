@@ -58,7 +58,7 @@ fn main() -> std::process::ExitCode {
 Start the node, then create an instance, send to it and read it from another terminal:
 
 ```sh
-cargo run -- serve --store actors.db --no-auth
+cargo run -- dev
 # In another terminal:
 cargo run -- send counter/a --type Add --payload '{"amount":5}' --create --wait
 cargo run -- get actor counter/a -o json
@@ -67,8 +67,10 @@ cargo run -- get actor counter/a -o json
 `--create` creates the actor with the state `{}`, so `total` starts at 0 through `#[serde(default)]`. `--wait` prints
 whether the handler succeeded; then `state.total` is 5. The commands find the node on their own, as it runs on this
 machine; see [the command line](app.md#command-line-and-terminal-ui).
-`--no-auth` runs the API open, for a first run on your own machine: `serve` requires auth. Before the node
-runs anywhere else, give it tokens with [`App::tokens`](app.md#authentication).
+`dev` needs no setting: it keeps its store in `./.cicada/dev.db` and checks no tokens. After a change of your state or
+message types, start it again: it takes the new contract without a higher `VERSION`
+([dev](app.md#start-a-node-while-you-develop)). To run the node anywhere else, use `serve`, with tokens from
+[`App::tokens`](app.md#authentication).
 
 **Addressing.** The ref serializes as one string: a struct with one string field or a string newtype.
 A unit ref is a singleton at `type/_`. Keys are non-empty; reserved characters are percent-encoded, and `:` is literal.
@@ -703,6 +705,11 @@ A node's start compares its contract of each hosted type with the registered one
 | A higher version | Starts; its contract replaces the registration, which it logs at info |
 | A lower version | Fails: `Type billing.invoice: version 2 is registered, this contract has 1` |
 | The same version and another contract | Fails: `… registered with a different contract at the same version: raise VERSION, or give the type a new name` |
+
+The command `dev` starts in the last two cases too: it replaces the registration and logs a warning
+([dev](app.md#start-a-node-while-you-develop)). A node that you build yourself does so with
+`ActorSystem::builder(store).replace_contracts()`. Use that only on a store without data to keep and without other
+nodes.
 
 After a replace, only executors with the registered contract claim the type's turns. An older node finishes the turn
 it runs, claims nothing more of the type and goes on with its other types. A worker over HTTP with the old contract

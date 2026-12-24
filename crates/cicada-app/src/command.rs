@@ -1,5 +1,5 @@
-//! The command line of a binary built from [`crate::App`]: the operator commands of [`crate::cli`], `serve` and
-//! `worker` in a binary that hosts types, and the host's own commands of [`crate::App::command`], named after the
+//! The command line of a binary built from [`crate::App`]: the operator commands of [`crate::cli`], `dev`, `serve`
+//! and `worker` in a binary that hosts types, and the host's own commands of [`crate::App::command`], named after the
 //! binary as it was called.
 
 use std::ffi::OsString;
@@ -13,7 +13,7 @@ use clap::{Arg, ArgMatches, Command, CommandFactory, FromArgMatches};
 
 use crate::cli::Cli;
 use crate::config::{CommandContext, Overrides};
-use crate::settings::{ServeArgs, WorkerArgs};
+use crate::settings::{DevArgs, ServeArgs, WorkerArgs};
 
 /// The future of a host command.
 pub(crate) type HostFuture = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
@@ -28,7 +28,7 @@ pub(crate) struct HostCommand {
     pub(crate) run: HostRun,
 }
 
-/// What the host adds to the command line: its commands, and the text after the help of `serve` and `worker`.
+/// What the host adds to the command line: its commands, and the text after the help of `dev`, `serve` and `worker`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Extras<'a> {
     pub(crate) commands: &'a [HostCommand],
@@ -39,6 +39,8 @@ pub(crate) struct Extras<'a> {
 pub(crate) enum Parsed {
     /// An operator command.
     Operator(Box<Cli>),
+    /// `dev`.
+    Dev(DevArgs),
     /// `serve`.
     Serve(Box<ServeArgs>),
     /// `worker`.
@@ -51,7 +53,7 @@ pub(crate) enum Parsed {
     Version,
 }
 
-/// The flags of the operator commands, by id, which `serve` refuses.
+/// The flags of the operator commands, by id, which `dev` and `serve` refuse.
 const OPERATOR_FLAGS: [(&str, &str); 4] =
     [("context", "--context"), ("server", "--server"), ("token", "--token"), ("output", "-o")];
 /// The flag of the operator commands that `worker` refuses: it takes the others, for HTTP mode (ADR 0042).
@@ -65,11 +67,18 @@ pub(crate) fn program_name(args: &[OsString]) -> String {
         .unwrap_or_else(|| "cicada".to_owned())
 }
 
-/// The command tree of a binary called `name`; with `node`, it has `serve` and `worker`, with the host's text after
-/// their help. The host's commands come after the built-in ones, in the order of the calls, with or without `node`.
+/// The command tree of a binary called `name`; with `node`, it has `dev`, `serve` and `worker`, with the host's text
+/// after their help. The host's commands come after the built-in ones, in the order of the calls, with or without
+/// `node`.
 pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
     let mut command = Cli::command().name(name.to_owned()).bin_name(name.to_owned());
     if node {
+        let mut dev = DevArgs::command()
+            .about(
+                "Host the types and serve the HTTP API on this machine while you develop, without a setting; not for \
+                 production",
+            )
+            .display_order(0);
         let mut serve = ServeArgs::command()
             .about(
                 "Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the host's auth or --no-auth",
@@ -77,6 +86,7 @@ pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
             .display_order(0);
         let mut worker_help = WORKER_HELP.to_owned();
         if let Some(text) = extras.node_help {
+            dev = dev.after_help(text.to_owned());
             serve = serve.after_help(text.to_owned());
             worker_help = format!("{worker_help}\n\n{text}");
         }
@@ -88,6 +98,7 @@ pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
             .display_order(0);
         command = command
             .about("Run a Cicada node, or talk to one over its HTTP API.")
+            .subcommand(hide_flags(dev, &OPERATOR_FLAGS))
             .subcommand(hide_flags(serve, &OPERATOR_FLAGS))
             .subcommand(hide_flags(worker, &OUTPUT_FLAG));
     }
@@ -97,7 +108,7 @@ pub(crate) fn command(name: &str, node: bool, extras: Extras<'_>) -> Command {
 /// The names and aliases of the built-in commands of `tree`, and those that every build keeps, whatever the features
 /// and the types: a host command never takes one.
 fn built_in_names(tree: &Command) -> Vec<String> {
-    let fixed = ["serve", "worker", "tui", "help"].into_iter().map(str::to_owned);
+    let fixed = ["dev", "serve", "worker", "tui", "help"].into_iter().map(str::to_owned);
     fixed.chain(names_and_aliases(tree)).collect()
 }
 
@@ -233,7 +244,10 @@ pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result
                 ErrorKind::DisplayHelp => Ok(Parsed::Help(e.render().to_string())),
                 ErrorKind::DisplayVersion => Ok(Parsed::Version),
                 ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                    Err(hide_passwords(&format!("a command is missing\n\n{}", e.render().to_string().trim_end())))
+                    let dev =
+                        if node { format!("; `{name} dev` starts a node on this machine") } else { String::new() };
+                    let help = e.render().to_string();
+                    Err(hide_passwords(&format!("a command is missing{dev}\n\n{}", help.trim_end())))
                 }
                 _ => Err(usage(&e)),
             };
@@ -251,6 +265,10 @@ pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result
         return Ok(Parsed::Host { index, matches: Box::new(sub.clone()), flags });
     }
     match matches.subcommand() {
+        Some(("dev", sub)) => {
+            refuse_flags("dev", &OPERATOR_FLAGS, &matches, sub)?;
+            DevArgs::from_arg_matches(sub).map(Parsed::Dev).map_err(|e| usage(&e))
+        }
         Some(("serve", sub)) => {
             refuse_flags("serve", &OPERATOR_FLAGS, &matches, sub)?;
             ServeArgs::from_arg_matches(sub).map(|args| Parsed::Serve(Box::new(args))).map_err(|e| usage(&e))
@@ -272,12 +290,20 @@ pub(crate) fn parse(args: &[OsString], node: bool, extras: Extras<'_>) -> Result
     }
 }
 
-/// The flags of the operator commands are global, so clap takes them before `serve` and `worker` too, and after them as
-/// the hidden flags of [`hide_flags`]; there `flags` would do nothing, and `serve --token` would look like protection.
+/// The flags of the operator commands are global, so clap takes them before `dev`, `serve` and `worker` too, and after
+/// them as the hidden flags of [`hide_flags`]; there `flags` would do nothing, and `serve --token` would look like
+/// protection.
 fn refuse_flags(command: &str, flags: &[(&str, &str)], top: &ArgMatches, sub: &ArgMatches) -> Result<(), String> {
     let given = given_flags(flags, top, sub);
     if given.is_empty() {
         return Ok(());
+    }
+    if command == "dev" {
+        return Err(format!(
+            "dev does not take {}: --context, --server, --token and -o are flags of the operator commands; dev starts a \
+             node on this machine and checks no tokens",
+            given.join(", ")
+        ));
     }
     if command == "serve" {
         return Err(format!(
@@ -446,6 +472,23 @@ mod tests {
     fn no_command_is_a_usage_error_with_the_help() {
         let Err(error) = parse(&args(&["myapp"]), true, Extras::default()) else { panic!("an error") };
         assert!(error.starts_with("a command is missing") && error.contains("Usage: myapp"), "{error}");
+    }
+
+    #[test]
+    fn dev_comes_first_and_refuses_the_flags_of_the_operator_commands() {
+        let Ok(Parsed::Help(help)) = parse(&args(&["myapp", "--help"]), true, Extras::default()) else {
+            panic!("help")
+        };
+        let at = |command: &str| help.find(&format!("\n  {command} ")).unwrap_or_else(|| panic!("{command}: {help}"));
+        assert!(at("dev") < at("serve") && at("serve") < at("worker") && at("worker") < at("get"), "{help}");
+        for line in [&["myapp", "dev", "--token", "secret"][..], &["myapp", "--server", "http://x", "dev"]] {
+            let Err(error) = parse(&args(line), true, Extras::default()) else { panic!("{line:?}: an error") };
+            assert!(error.starts_with("dev does not take --"), "{line:?}: {error}");
+        }
+        let Err(error) = parse(&args(&["myapp", "dev", "--store", "x.db"]), true, Extras::default()) else {
+            panic!("an error")
+        };
+        assert!(error.starts_with("unexpected argument '--store'"), "{error}");
     }
 
     /// Scenario: An operator flag on `serve`.

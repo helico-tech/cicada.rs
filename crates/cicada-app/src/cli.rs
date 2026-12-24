@@ -1,5 +1,5 @@
-//! The operator commands: kubectl-style, verb first. [`crate::command`] adds `serve` and `worker` for a binary that
-//! hosts types.
+//! The operator commands: kubectl-style, verb first. [`crate::command`] adds `dev`, `serve` and `worker` for a binary
+//! that hosts types.
 
 use std::collections::BTreeMap;
 

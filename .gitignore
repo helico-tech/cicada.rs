@@ -2,6 +2,8 @@
 node_modules/
 /typescript/dist/
 /typescript/*.tgz
+# The store of the command `dev`.
+.cicada/
 *.db
 *.db-shm
 *.db-wal

@@ -327,6 +327,9 @@ await worker.run(shutdown.signal);
 send over HTTP with it; what a turn sends and creates is [checked elsewhere](#who-checks-a-value). In your handler
 `message.type` tells you what `message.payload` is.
 
+While you develop, run the node with [`dev`](app.md#start-a-node-while-you-develop); it needs no token. A changed schema
+of your actor still needs a higher `version` there.
+
 The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
 Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
 starts again, and that no other worker has.

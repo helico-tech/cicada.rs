@@ -713,7 +713,12 @@ impl SqliteStore {
 
     // ---- registry ----
 
-    async fn register_in(c: &mut SqliteConnection, def: TypeDef) -> StoreResult<RegisterResult> {
+    /// Registers `def`; `rule` decides when its name is registered already.
+    async fn register_in(
+        c: &mut SqliteConnection,
+        def: TypeDef,
+        rule: fn(TypeDef, &TypeDef) -> RegisterResult,
+    ) -> StoreResult<RegisterResult> {
         let existing = fetch_optional(
             c,
             sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = ?")
@@ -724,7 +729,7 @@ impl SqliteStore {
         .transpose()?;
         // The write transaction holds the database's one write lock, so the rule and the replace are one step.
         if let Some(existing) = existing {
-            let result = support::register_again(existing, &def);
+            let result = rule(existing, &def);
             if let RegisterResult::Replaced { registered, .. } = &result {
                 execute(
                     c,
@@ -1744,7 +1749,13 @@ impl Backend for SqliteStore {
 
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult> {
         let mut tx = self.write().await?;
-        let result = Self::register_in(tx.conn(), def).await;
+        let result = Self::register_in(tx.conn(), def, support::register_again).await;
+        tx.end(result).await
+    }
+
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        let mut tx = self.write().await?;
+        let result = Self::register_in(tx.conn(), def, support::register_over).await;
         tx.end(result).await
     }
 

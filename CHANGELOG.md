@@ -76,6 +76,15 @@ moves: a correction is a new version.
 - `cicada-containers` — `ContainerRuntime::has_label(name, &label)` says whether a container carries a label, or `None`
   when it is missing. The default asks `list` and `inspect`.
 
+- `cicada-app` — `myapp dev` starts a node for one developer, without a setting: on `127.0.0.1:8080`, with its store in
+  `./.cicada/dev.db` and without tokens. A state or message type that changed no longer needs a higher `VERSION` there:
+  the new contract replaces the stored one, with a warning. `dev --reset` starts on an empty store. `serve` is as strict
+  as before, and its errors now name `dev`
+  ([start a node while you develop](docs/guide/app.md#start-a-node-while-you-develop)).
+- `cicada-app` — `HttpContext::dev` tells a host that the node runs as `dev`, so that it can leave its own login out.
+- `cicada` — `ActorSystemBuilder::replace_contracts()` lets a node start with a contract that conflicts with the
+  registered one. Use it only on a store without data to keep.
+
 ### Changed
 
 - **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
@@ -117,6 +126,8 @@ moves: a correction is a new version.
   addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass
   `--allowed-hosts node.example.com` or set `CICADA_ALLOWED_HOSTS`
   ([ADR 0112](docs/adr/0112-a-node-without-tokens-refuses-web-pages.md)).
+- **BREAKING** `cicada-app` — `dev` is a built-in command. A binary whose own command is named `dev` exits with code 2:
+  rename the command. `node_command` answers yes for `dev`.
 - **BREAKING** `cicada-app` — `serve` and `worker` log every failed turn, on one line with the actor, the message, the
   reason and whether it is tried again. You no longer add a `TurnLog`: remove your `.observe(TurnLog)`, or every line
   comes twice. The lines your handlers log now carry the span `turn{actor msg}`; a span observer of your own still wins.

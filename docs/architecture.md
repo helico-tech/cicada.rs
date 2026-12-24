@@ -27,7 +27,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Decision | Choice | Consequence |
 | --- | --- | --- |
 | Topology | Embedded peer nodes, one shared store | No coordinator and no cluster protocol. |
-| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` starts only with auth (ADR 0090): scoped bearer tokens from the host's `App::tokens` or `App::tokens_with`, which only `serve` calls (ADR 0087), the host's own layer (`App::host_auth`), or an explicit `--no-auth`, with which it refuses the requests of web pages by their `Host`, `Origin` and `Sec-Fetch-Site` (ADR 0112); there is no tokens file. |
+| Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` starts only with auth (ADR 0090): scoped bearer tokens from the host's `App::tokens` or `App::tokens_with`, which only `serve` calls (ADR 0087), the host's own layer (`App::host_auth`), or an explicit `--no-auth`, with which it refuses the requests of web pages by their `Host`, `Origin` and `Sec-Fetch-Site` (ADR 0112); there is no tokens file. `dev` serves without auth behind the same check (ADR 0114). |
 | Long work | Lease + heartbeat | A handler may run for minutes. A turn whose node dies can run again on an eligible executor, until its message reaches the claim limit. |
 | Retries | Per message, at dispatch | The sender attaches a retry policy; a failed run puts the same message back until the policy is exhausted. |
 | Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a hosting node also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
@@ -149,7 +149,8 @@ not consume a slot or cause a busy dispatch loop; node rows and heartbeats do no
 admits an actor only when the claimer's contract hash for its type is the registered one, checked in the claim's
 statement on every backend, and `next_due_at` leaves such actors out (ADR 0100). After a newer version replaced a
 type, an older node finishes the turn it runs, claims nothing more of the type without spinning, and goes on with its
-other types.
+other types. The same holds after a node with `ActorSystemBuilder::replace_contracts` replaced a contract that the
+version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
 is versioned and migrated when a store opens a database; it is at version 16. `actors.state` is required in both stores,
@@ -587,10 +588,13 @@ run with either.
 
 ### `cicada-app`
 
-It only composes `cicada`, `cicada-axum` and `cicada-client`, and builds the binary `cicada` (no hosted type, so neither
-`serve` nor `worker`). Features: `sqlite`, `postgres` and `tui` (the terminal UI), none on by default. A binary made
-with `App` has:
+It only composes `cicada`, `cicada-axum` and `cicada-client`, and builds the binary `cicada` (no hosted type, so no
+`dev`, `serve` or `worker`). Features: `sqlite`, `postgres` and `tui` (the terminal UI), none on by default. A binary
+made with `App` has:
 
+- `dev`: `serve` for one developer (ADR 0114), on `127.0.0.1:8080` with the SQLite store `.cicada/dev.db` in the current
+  folder. It checks no tokens, runs behind the check for web pages, reads no `CICADA_…` variable and replaces contracts
+  that conflict. It binds its address before it touches the store. `--reset` deletes the store first.
 - `serve`: the node and the HTTP API at the root, with a public `/ready` outside the host's router.
 - `worker`: the node only, or a `Worker` over a server's HTTP API (ADR 0042).
 - The operator commands, which go over HTTP through `cicada-client`, to `http://127.0.0.1:8080` and without
@@ -1188,7 +1192,9 @@ any other hash is `409 contract-conflict`, whose detail starts with the rule, wi
 actors. Of two concurrent replaces the higher numbers end registered. Type views always write `version` and
 `baseVersion`. A node's or a worker's start reads the registry and checks every hosted type before it registers any,
 so one conflict registers nothing; only a concurrent start in between can still leave part of a start registered, and
-that start then fails with the conflict. Before the store, each
+that start then fails with the conflict. A node built with `ActorSystemBuilder::replace_contracts`, as `dev` is,
+skips that check for its hosted types and replaces every other contract, each with a warning (ADR 0114); this route
+keeps the rule there too. Before the store, each
 schema must be an object or a boolean, NUL-free and at most 120 arrays and objects deep, so that the stored contract
 and its views fit parsers that allow 128 levels, and each message name obey the send limits; otherwise `422
 invalid-contract`. This bound is for schemas, apart from the 64 levels of a value, and a hosting node keeps its own
@@ -1214,28 +1220,28 @@ without `arbitrary_precision`, and zmij 1.0.23. Other resolved dependencies or m
 these finite examples. An intentional canonical-format change requires a new ADR and a hash-compatibility plan.
 
 Remote turns (ADR 0040) are four POST routes of the full router: `/leases` (`{owner, types: {name: hash}, limit}`),
-`/leases/renew` and `/leases/release` (`{actor, epoch}`) and `/leases/complete` (`{actor, epoch, messageId,
-report}`), over the core operations of [Leases outside the node](#leases-outside-the-node) on any system of the store,
-started or not and hosting nothing, without sessions. The actor is a canonical address in the body, so a worker echoes
-it without a path to encode. Core alternatives are `200` results tagged by `result` (`leased`, `contractMismatch`,
-`renewed`, `leaseLost`, `completed`, `rejected`); a release is `204`; operation errors keep the problem mapping above
-(`503` for a stopping server's lease, the store's errors as everywhere). A lease carries every field of a message
-(nullable ones as `null`, counters at 0 too), its state and version, the store times and the TTL, all required and the
-policies decoded strictly; responses ignore unknown envelope fields. Requests refuse unknown fields at every level, and
-their own parser refuses a key repeated at any depth (also an escape of it), an empty or non-object body and anything
-after it, all `400` before any operation; the byte limit and serde_json's nesting limit of 128 stay, and a value within
-that budget meets the core's storage checks (a too deep new state fails the turn, `completed` with cause `handler`).
-`epoch`, `version` and `seq` are exact `i64` JSON integers, durations keep nanoseconds. A completion calls the core once:
-no retry, fallback commit, release or observer is added by HTTP. These routes are trusted writes: an epoch is a fence,
-not a secret, so authentication covers `/leases` and its children and `PUT /types/{name}`: the host's, or the
-`worker` scope of the tokens `serve` checks with `App::tokens` (ADR 0087, ADR 0090). `serve` without auth answers `403`
+`/leases/renew` and `/leases/release` (`{actor, epoch}`) and `/leases/complete` (`{actor, epoch, messageId, report}`),
+over the core operations of [Leases outside the node](#leases-outside-the-node) on any system of the store, started or
+not and hosting nothing, without sessions. The actor is a canonical address in the body, so a worker echoes it without a
+path to encode. Core alternatives are `200` results tagged by `result` (`leased`, `contractMismatch`, `renewed`,
+`leaseLost`, `completed`, `rejected`); a release is `204`; operation errors keep the problem mapping above (`503` for a
+stopping server's lease, the store's errors as everywhere). A lease carries every field of a message (nullable ones as
+`null`, counters at 0 too), its state and version, the store times and the TTL, all required and the policies decoded
+strictly; responses ignore unknown envelope fields. Requests refuse unknown fields at every level, and their own parser
+refuses a key repeated at any depth (also an escape of it), an empty or non-object body and anything after it, all `400`
+before any operation; the byte limit and serde_json's nesting limit of 128 stay, and a value within that budget meets
+the core's storage checks (a too deep new state fails the turn, `completed` with cause `handler`). `epoch`, `version`
+and `seq` are exact `i64` JSON integers, durations keep nanoseconds. A completion calls the core once: no retry,
+fallback commit, release or observer is added by HTTP. These routes are trusted writes: an epoch is a fence, not a
+secret, so authentication covers `/leases` and its children and `PUT /types/{name}`: the host's, or the `worker` scope
+of the tokens `serve` checks with `App::tokens` (ADR 0087, ADR 0090). `serve` without auth, and `dev`, answer `403`
 (`urn:cicada:problem:forbidden`) on every route but `/ready` to a request that may come from a web page (ADR 0112).
-`ActorClient` is a `TurnSource` over them and the type routes: one request per call (no use of `send_attempts`), each
-of the four bounded by `turn_timeout` (default 10 s) through the response body, and errors classified by the HTTP
-status alone (`400`/`413`/`422` invalid; `408`/`429`/`502`/`503`/`504`, transport and timeout unavailable; anything
-else, a malformed body or an unknown variant fatal). A registration conflict reads the existing type once and computes
-the requested hash from the schemas. Its `reqwest::Client` keeps its own redirect and retry policy, which a worker's
-host disables.
+`ActorClient` is a `TurnSource` over them and the type routes: one request per call (no use of `send_attempts`), each of
+the four bounded by `turn_timeout` (default 10 s) through the response body, and errors classified by the HTTP status
+alone (`400`/`413`/`422` invalid; `408`/`429`/`502`/`503`/`504`, transport and timeout unavailable; anything else, a
+malformed body or an unknown variant fatal). A registration conflict reads the existing type once and computes the
+requested hash from the schemas. Its `reqwest::Client` keeps its own redirect and retry policy, which a worker's host
+disables.
 
 ## Change hints
 

@@ -78,7 +78,7 @@ impl TestActorsBuilder {
             match contract {
                 // The checks of `ActorSystem::register_contract`, which a hosted type's contract does not need.
                 Ok(contract) => match limits::check_contract(&contract) {
-                    Ok(()) => problems.extend(register_for_start(&store, actor, &contract).await),
+                    Ok(()) => problems.extend(register_for_start(&store, actor, &contract, false).await),
                     Err(why) => {
                         problems.push(StartProblem::Other(format!("{actor}: the contract cannot be registered: {why}")))
                     }

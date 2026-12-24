@@ -20,8 +20,12 @@
 //! }
 //! ```
 //!
-//! The binary has three kinds of commands:
+//! The binary has these commands:
 //!
+//! - `dev` starts a node for one developer (ADR 0114): it hosts every type and serves the HTTP API on `127.0.0.1:8080`,
+//!   with the SQLite store `.cicada/dev.db` in the current folder (the feature `sqlite`), behind the web page check.
+//!   It checks no tokens, reads no `CICADA_…` variable, and replaces a registered contract that conflicts, with a
+//!   warning. It takes `--listen`, and `--reset` to delete the store first. Never deploy it.
 //! - `serve` hosts the types, serves the HTTP API at the root and a public `/ready`, and stops in good order on SIGTERM
 //!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. It starts only
 //!   with auth (ADR 0090): bearer tokens with a `worker` or `operator` scope from the host's [`App::tokens`] (ADR
@@ -51,7 +55,7 @@
 //! store that answers "unavailable", as containers start in any order: they try again every second and start no try
 //! after a minute, but one try can take seconds (about 10 s for an address that does not answer), so the wait is about
 //! a minute and can be longer, and a wrong password counts as unavailable and is tried again like an unreachable
-//! database. A binary without types has neither `serve` nor
+//! database. A binary without types has no `dev`, `serve` or
 //! `worker`: the plain `cicada` binary is one. The stores are the features `sqlite` and `postgres`, and the terminal UI
 //! of the operator commands the feature `tui`; none is on by default. The help, the usage errors and the hints name the
 //! binary as it was called.
@@ -86,14 +90,16 @@ use cicada::observer::{TurnLog, TurnObserver};
 use cicada::projection::Projection;
 use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
+use cicada_axum::ApiConfig;
 
 use crate::command::{Extras, HostCommand, Parsed};
 pub use crate::config::CommandContext;
 pub use crate::logging::log_filter;
-use crate::node::{HostTask, HostedProjection, HostedType, HttpFn, OnStartFn, Parts, Stop};
+use crate::node::{Dev, HostTask, HostedProjection, HostedType, HttpFn, HttpSide, OnStartFn, Parts, Stop};
 pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};
-use crate::tokens::HostTokens;
+use crate::tokens::{Auth, HostTokens};
+use crate::web_check::AllowedHosts;
 
 /// Environment variables, by name: the process environment in [`App::run`], a literal map in tests.
 pub type Env = BTreeMap<String, String>;
@@ -181,8 +187,8 @@ impl App {
     }
 
     /// Adds a type, as [`cicada::runtime::ActorSystemBuilder::host`] (or [`cicada::runtime::WorkerBuilder::host`] for a
-    /// worker over HTTP). A binary with a type has `serve` and `worker`, which host every type unless `--types` names
-    /// some.
+    /// worker over HTTP). A binary with a type has `dev`, `serve` and `worker`, which host every type unless `--types`
+    /// names some.
     pub fn host<A: Actor>(mut self, actor: impl Into<ActorType<A>>) -> Self {
         let actor = actor.into();
         let name = actor.type_name();
@@ -193,8 +199,8 @@ impl App {
     /// Declares a projection (ADR 0102; see [`cicada::projection`]), as
     /// [`cicada::runtime::ActorSystemBuilder::project`]: the node of `serve` and of a `worker` on the store keeps its
     /// rows current, also when `--types` leaves its source types to other nodes; a worker over HTTP has no store and
-    /// runs none. `serve` and `worker` refuse, before they open the store, a projection with a source type that no
-    /// [`Self::host`] names (exit code 2), unless the projection says that another program hosts it
+    /// runs none. `dev`, `serve` and `worker` refuse, before they open the store, a projection with a source type that
+    /// no [`Self::host`] names (exit code 2), unless the projection says that another program hosts it
     /// ([`Projection::external_sources`]).
     pub fn project<P: Projection>(mut self, projection: P) -> Self {
         let external = projection.external_sources();
@@ -216,9 +222,9 @@ impl App {
         self
     }
 
-    /// Turns off the turn log. `serve` and `worker` log their turns with a [`TurnLog`]: at the default level a failed
-    /// turn is one line with the actor, the message and the reason, and a turn that ends well is none. The operator's
-    /// `--turn-log on` or `CICADA_TURN_LOG=on` wins over this, and `off` turns the log off without it.
+    /// Turns off the turn log. `dev`, `serve` and `worker` log their turns with a [`TurnLog`]: at the default level a
+    /// failed turn is one line with the actor, the message and the reason, and a turn that ends well is none. The
+    /// operator's `--turn-log on` or `CICADA_TURN_LOG=on` wins over this, and `off` turns the log off without it.
     pub fn quiet_turns(mut self) -> Self {
         self.quiet_turns = true;
         self
@@ -298,7 +304,8 @@ impl App {
     /// `serve` parses the lines before it opens the store: a line that does not parse, a hash given twice, or lines
     /// without a token fail it with exit code 2 and an error that names `App::tokens` and the line number, never its
     /// text. `worker` and the operator commands do not read them. The last call of this or [`Self::tokens_with`] wins.
-    /// With `--no-auth` or `CICADA_NO_AUTH=true` it is a usage error; with [`Self::host_auth`] both checks run.
+    /// With `--no-auth` or `CICADA_NO_AUTH=true` it is a usage error; with [`Self::host_auth`] both checks run. `dev`
+    /// ignores the tokens.
     ///
     /// ```no_run
     /// # fn main() -> std::io::Result<()> {
@@ -315,8 +322,8 @@ impl App {
 
     /// As [`Self::tokens`], with lines that `serve` asks `f` for, so that no other command reads the host's secret
     /// store: `serve` calls `f` synchronously once, where it parses the lines of [`Self::tokens`], after checking the
-    /// command line, `CICADA_TOKENS_FILE` and the opt-out, and before [`Self::node_config_for`] and the store. `worker`,
-    /// the operator commands, the host's commands, the help and the version never call it.
+    /// command line, `CICADA_TOKENS_FILE` and the opt-out, and before [`Self::node_config_for`] and the store. `dev`,
+    /// `worker`, the operator commands, the host's commands, the help and the version never call it.
     ///
     /// An error of `f` fails `serve` with exit code 1; a panic propagates. Its lines are checked as those of
     /// [`Self::tokens`], and an error names `App::tokens_with` and the line number, never its text (exit code 2).
@@ -336,7 +343,8 @@ impl App {
 
     /// The host's statement that a layer of its own, added with [`Self::http`], authenticates the API, so `serve`
     /// starts without [`Self::tokens`] (ADR 0090). It changes no request: it only lets `serve` start, and logs at the
-    /// start that the host authenticates. Whether the layer covers the API is the host's to make sure of, and so is a
+    /// start that the host authenticates. In `dev` the layer still runs, unless the host leaves it out by
+    /// [`HttpContext::dev`]. Whether the layer covers the API is the host's to make sure of, and so is a
     /// check on the routes it merges. With [`Self::tokens`] both checks run; with `--no-auth` or `CICADA_NO_AUTH=true`
     /// it is a usage error.
     pub fn host_auth(mut self) -> Self {
@@ -396,7 +404,7 @@ impl App {
     /// logged as a warning and leaves the exit code alone. A task can still use the node while it ends. A worker over
     /// HTTP that stops by itself sets `Stopping` too, gives the tasks the grace period and fails the command.
     ///
-    /// Two tasks with one name refuse `serve` and `worker` (exit code 2); the operator commands run no task.
+    /// Two tasks with one name refuse `dev`, `serve` and `worker` (exit code 2); the operator commands run no task.
     ///
     /// ```no_run
     /// # fn app(app: cicada_app::App) -> cicada_app::App {
@@ -423,21 +431,21 @@ impl App {
         self
     }
 
-    /// A text printed after the help of `serve` and of `worker` (after the text of `worker` on its modes, a blank line
-    /// between), for `-h` and `--help`: where the host's own config comes from, for example. The top help and the help
-    /// of the other commands do not show it. The last call wins.
+    /// A text printed after the help of `dev`, of `serve` and of `worker` (after the text of `worker` on its modes, a
+    /// blank line between), for `-h` and `--help`: where the host's own config comes from, for example. The top help
+    /// and the help of the other commands do not show it. The last call wins.
     pub fn node_help(mut self, text: impl Into<String>) -> Self {
         self.node_help = Some(text.into());
         self
     }
 
-    /// The directives of the log filter (the syntax of `RUST_LOG`, such as `info,myapp=debug`) when `RUST_LOG` is unset,
-    /// blank or does not parse, in place of `info,sqlx=warn`, for the logging that [`Self::run`] sets up for `serve` and
-    /// `worker`. A `RUST_LOG` that parses and is not blank wins; one that is empty or only spaces counts as unset, so a
-    /// node that should log nothing sets `RUST_LOG=off`. Blank directives count as none: `info,sqlx=warn` applies. The
-    /// cap of [`log_filter`] on `bollard` stays. The last call wins.
+    /// The directives of the log filter (the syntax of `RUST_LOG`, such as `info,myapp=debug`) when `RUST_LOG` is
+    /// unset, blank or does not parse, in place of `info,sqlx=warn`, for the logging that [`Self::run`] sets up for
+    /// `dev`, `serve` and `worker`. A `RUST_LOG` that parses and is not blank wins; one that is empty or only spaces
+    /// counts as unset, so a node that should log nothing sets `RUST_LOG=off`. Blank directives count as none:
+    /// `info,sqlx=warn` applies. The cap of [`log_filter`] on `bollard` stays. The last call wins.
     ///
-    /// Directives that do not parse fail `serve` and `worker` with exit code 2 before anything starts, also in
+    /// Directives that do not parse fail `dev`, `serve` and `worker` with exit code 2 before anything starts, also in
     /// [`Self::run_with`] and whatever `RUST_LOG` says; the error names `App::log_default` and quotes them. The other
     /// commands, the help and the version do not check them.
     pub fn log_default(mut self, directives: impl Into<String>) -> Self {
@@ -468,13 +476,13 @@ impl App {
     /// process.
     ///
     /// Before it reads any command line, the binary refuses with exit code 2, naming the command: a name or alias,
-    /// hidden or visible, that is a name or alias of a built-in command (`serve`, `worker`, every operator command, `tui`
-    /// and `help`, whatever the features and the types); a name, alias or command flag that another host command has; a
-    /// flag of the command itself (`short_flag`, `long_flag` or one of their aliases) that is one of the flags below;
-    /// and an argument of the type with the id, long or short flag, or alias of `--context`, `--server`, `--token`,
-    /// `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked. A built-in
-    /// command or a global flag that a later version adds breaks a host that uses its name: that binary then exits with
-    /// 2 on every command line.
+    /// hidden or visible, that is a name or alias of a built-in command (`dev`, `serve`, `worker`, every operator
+    /// command, `tui` and `help`, whatever the features and the types); a name, alias or command flag that another host
+    /// command has; a flag of the command itself (`short_flag`, `long_flag` or one of their aliases) that is one of the
+    /// flags below; and an argument of the type with the id, long or short flag, or alias of `--context`, `--server`,
+    /// `--token`, `-o`/`--output`, `-h`/`--help` or `-V`/`--version`. The type's own subcommands are not checked. A
+    /// built-in command or a global flag that a later version adds breaks a host that uses its name: that binary then
+    /// exits with 2 on every command line.
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -515,14 +523,14 @@ impl App {
         self
     }
 
-    /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `serve` and
-    /// `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`; when it is unset, blank or does
-    /// not parse, by the directives of [`Self::log_default`] when they parse and are not blank, else by
+    /// Builds a runtime, reads the arguments and the environment of the process, and runs the command. For `dev`,
+    /// `serve` and `worker` it sets up logging (`tracing` to standard output, filtered by `RUST_LOG`; when it is unset,
+    /// blank or does not parse, by the directives of [`Self::log_default`] when they parse and are not blank, else by
     /// `info,sqlx=warn`; with the cap of [`log_filter`] on `bollard`, unless the process has logging already) and stops
     /// the node on SIGTERM or SIGINT; for an operator command or a host command it installs nothing. Returns the exit
-    /// code: 0 for success, the help, the version and a node that was stopped, 2 for a command line that cannot be used,
-    /// 1 for a command that failed, and the code of a host command's [`Exit`]; an error is printed to standard error as
-    /// `error: …`, except that `Exit`. It must not be called inside a runtime.
+    /// code: 0 for success, the help, the version and a node that was stopped, 2 for a command line that cannot be
+    /// used, 1 for a command that failed, and the code of a host command's [`Exit`]; an error is printed to standard
+    /// error as `error: …`, except that `Exit`. It must not be called inside a runtime.
     pub fn run(self) -> ExitCode {
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(self.run_async()),
@@ -546,10 +554,11 @@ impl App {
     }
 
     /// The command on the caller's runtime, with everything from outside passed in. `args` starts with the name of the
-    /// program, as [`std::env::args_os`] does. `shutdown` stops `serve` and `worker`, and is watched from the moment
-    /// the command begins; the other commands do not look at it. It never ends the process and sets up no logging: the
-    /// help and the version go to `out` and return `Ok`, and `serve` writes `Listening on http://<address>` there when
-    /// it takes requests; a failed write of that line is logged as a warning and ignored, and `serve` goes on serving.
+    /// program, as [`std::env::args_os`] does. `shutdown` stops `dev`, `serve` and `worker`, and is watched from the
+    /// moment the command begins; the other commands do not look at it. It never ends the process and sets up no
+    /// logging: the help and the version go to `out` and return `Ok`, and `serve` writes `Listening on
+    /// http://<address>` there when it takes requests (`dev` adds its store, its types and that it is not for
+    /// production); a failed write of that line is logged as a warning and ignored, and `serve` goes on serving.
     // The signature promises a future that is `Send` and `'static`, and the compiler checks it.
     #[allow(clippy::manual_async_fn)]
     pub fn run_with(
@@ -572,24 +581,44 @@ impl App {
                         self.version.unwrap_or_else(|| concat!("cicada-app ", env!("CARGO_PKG_VERSION")).into());
                     writeln!(out, "{version}").map_err(|e| AppError::Failed(e.into()))
                 }
-                Parsed::Operator(cli) => operator::run(*cli, &name, &env, &mut out).await.map_err(AppError::Failed),
+                Parsed::Operator(cli) => {
+                    operator::run(*cli, &name, !names.is_empty(), &env, &mut out).await.map_err(AppError::Failed)
+                }
                 Parsed::Host { index, matches, flags } => {
                     let host = self.commands.swap_remove(index);
                     let context = CommandContext::new(name, env, flags);
                     let run = (host.run)(&matches, context).map_err(|e| AppError::usage(command::usage(&e)))?;
                     run.await.map_err(host_failure)
                 }
+                Parsed::Dev(args) => {
+                    self.check_node_settings()?;
+                    self.add_turn_log(None, &Env::new())?;
+                    let stop = Stop::watch(shutdown);
+                    let folder = std::env::current_dir()
+                        .map_err(|e| AppError::Failed(anyhow::anyhow!(e).context("the current folder is not known")))?;
+                    let parsed = settings::dev(&args, &folder, &names).map_err(AppError::usage)?;
+                    let settings = self.store_settings(parsed, &settings::built_in())?;
+                    let http = HttpSide {
+                        config: ApiConfig::default(),
+                        auth: Auth::Off,
+                        allowed_hosts: AllowedHosts::default(),
+                        dev: Some(Dev { reset: args.reset }),
+                    };
+                    node::serve(self.into_parts(), settings, http, &mut out, stop).await
+                }
                 Parsed::Serve(args) => {
                     self.check_node_settings()?;
                     self.add_turn_log(args.node.turn_log, &env)?;
                     let stop = Stop::watch(shutdown);
-                    let parsed =
-                        settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
-                    let api = settings::api(args.max_body, &env).map_err(AppError::usage)?;
-                    let allowed = settings::allowed_hosts(args.allowed_hosts, &env).map_err(AppError::usage)?;
-                    let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)?;
+                    let parsed = settings::parse(Kind::Serve, &args.node, args.listen, &env, &names)
+                        .map_err(|e| or_dev(AppError::usage(e), &name))?;
+                    let config = settings::api(args.max_body, &env).map_err(AppError::usage)?;
+                    let allowed_hosts = settings::allowed_hosts(args.allowed_hosts, &env).map_err(AppError::usage)?;
+                    let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)
+                        .map_err(|e| or_dev(e, &name))?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
-                    node::serve(self.into_parts(), settings, api, auth, allowed, &mut out, stop).await
+                    let http = HttpSide { config, auth, allowed_hosts, dev: None };
+                    node::serve(self.into_parts(), settings, http, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
                     self.check_node_settings()?;
@@ -716,11 +745,12 @@ mod tests {
     }
 }
 
-/// True when `args` (the name of the program first) name `serve` or `worker`, read as the command line reads them:
-/// false for `--context serve get actors`, for `serve --help`, for a host command of [`App::command`] and for a command
-/// line that cannot be used. A host asks it before it builds what only a node needs, such as an exporter of telemetry.
+/// True when `args` (the name of the program first) name `dev`, `serve` or `worker`, read as the command line reads
+/// them: false for `--context serve get actors`, for `serve --help`, for a host command of [`App::command`] and for a
+/// command line that cannot be used. A host asks it before it builds what only a node needs, such as an exporter of
+/// telemetry.
 pub fn node_command(args: &[OsString]) -> bool {
-    matches!(command::parse(args, true, Extras::default()), Ok(Parsed::Serve(_) | Parsed::Worker(_)))
+    matches!(command::parse(args, true, Extras::default()), Ok(Parsed::Dev(_) | Parsed::Serve(_) | Parsed::Worker(_)))
 }
 
 /// Why a command did not succeed.
@@ -819,6 +849,16 @@ impl fmt::Display for AppError {
 }
 
 impl std::error::Error for AppError {}
+
+/// `error` of `serve`; one that says what `serve` needs, a store or auth, also names `dev` of the binary `name`.
+fn or_dev(error: AppError, name: &str) -> AppError {
+    match error {
+        AppError::Usage(text) if text.starts_with(settings::SERVE_NEEDS) => {
+            AppError::Usage(format!("{text}; on your own machine, `{name} dev` needs neither a store nor auth"))
+        }
+        error => error,
+    }
+}
 
 /// The variables of the process, without those whose name or value is not UTF-8.
 fn process_env() -> Env {

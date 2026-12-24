@@ -662,6 +662,10 @@ impl Backend for FaultStore {
         self.gate(Method::Register, || self.inner.register(def)).await
     }
 
+    async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
+        self.gate(Method::Register, || self.inner.register_over(def)).await
+    }
+
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {
         self.gate(Method::ListTypes, || self.inner.list_types()).await
     }
