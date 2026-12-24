@@ -69,16 +69,16 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
         }
         Command::Delete(Delete::Actor { actor }) => {
             found(client.delete_actor(&actor).await?.then_some(()), || format!("actor {actor}"))?;
-            writeln!(out, "actor {actor} deleted").map_err(Into::into)
+            say(out, &format!("actor {actor} deleted"))
         }
         Command::Delete(Delete::Watch(WatchArgs { target, watcher })) => {
             found(client.unwatch(&target, &watcher).await?.then_some(()), || {
                 format!("watch of {watcher} on {target}")
             })?;
-            writeln!(out, "watch of {watcher} on {target} removed").map_err(Into::into)
+            say(out, &format!("watch of {watcher} on {target} removed"))
         }
         Command::Delete(Delete::Type { name }) => match client.remove_type(&name).await? {
-            RemoveTypeResult::Removed => writeln!(out, "type {name} removed").map_err(Into::into),
+            RemoveTypeResult::Removed => say(out, &format!("type {name} removed")),
             RemoveTypeResult::Absent => bail!("type {name} not found"),
             RemoveTypeResult::InUse => bail!("type {name} is in use: actors of it exist"),
         },
@@ -114,7 +114,7 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
             done(out, format, &text, json!({"id": receipt.id, "deliverAt": due, "duplicate": receipt.duplicate}))
         }
         Command::Cancel(Cancel::Message { id }) => match client.cancel(&id).await? {
-            CancelOutcome::Cancelled => writeln!(out, "message {id} cancelled").map_err(Into::into),
+            CancelOutcome::Cancelled => say(out, &format!("message {id} cancelled")),
             CancelOutcome::Running => bail!("message {id} is running; stop its turn with `{name} cancel turn`"),
             CancelOutcome::AlreadyFinished => bail!("message {id} has already finished"),
             CancelOutcome::NotFound => bail!("message {id} not found"),
@@ -128,7 +128,7 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
             if !client.cancel_turn(&actor).await? {
                 bail!("no turn is running on actor {actor}");
             }
-            writeln!(out, "turn on actor {actor} asked to cancel").map_err(Into::into)
+            say(out, &format!("turn on actor {actor} asked to cancel"))
         }
         Command::Retry(Retry::Message { id }) => {
             let receipt = found(client.retry(&id).await?, || format!("message {id}"))?;
@@ -151,11 +151,11 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
         }
         Command::Pause { actor } => {
             found(client.pause_mailbox(&actor).await?.then_some(()), || format!("actor {actor}"))?;
-            writeln!(out, "actor {actor} paused").map_err(Into::into)
+            say(out, &format!("actor {actor} paused"))
         }
         Command::Resume { actor } => {
             found(client.resume_mailbox(&actor).await?.then_some(()), || format!("actor {actor}"))?;
-            writeln!(out, "actor {actor} resumed").map_err(Into::into)
+            say(out, &format!("actor {actor} resumed"))
         }
         Command::Purge { actor } => {
             let purged = found(client.purge_mailbox(&actor).await?, || format!("actor {actor}"))?;
@@ -166,7 +166,7 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
             if !client.health().await? {
                 bail!("{} is unhealthy: the node is stopping or its store does not answer", target.server);
             }
-            writeln!(out, "{} is healthy", target.server).map_err(Into::into)
+            say(out, &format!("{} is healthy", target.server))
         }
         Command::Config(_) => unreachable!("handled above"),
         #[cfg(feature = "tui")]
@@ -391,10 +391,15 @@ fn found<T>(value: Option<T>, what: impl FnOnce() -> String) -> anyhow::Result<T
     value.with_context(|| format!("{} not found", what()))
 }
 
+/// Writes one line of human output, which may name stored text.
+fn say(out: &mut (dyn Write + Send), text: &str) -> anyhow::Result<()> {
+    writeln!(out, "{}", output::escaped(text)).map_err(Into::into)
+}
+
 /// The result of an action: `text` for a table, `value` for JSON or YAML.
 fn done(out: &mut (dyn Write + Send), format: Format, text: &str, value: serde_json::Value) -> anyhow::Result<()> {
     match format {
-        Format::Table | Format::Wide => writeln!(out, "{text}").map_err(Into::into),
+        Format::Table | Format::Wide => say(out, text),
         Format::Json | Format::Yaml => structured(out, format, &value),
     }
 }

@@ -14,21 +14,19 @@ use serde_json::{Value, json};
 use super::app::{Action, Fact, Item, Kind, Overview, ScreenData, Summary, Target};
 use super::grid::{GridRow, Rows};
 use super::theme::{self, Tone};
-use crate::output::{Columns, age, wire};
+use crate::output::{Columns, age, escaped, wire};
 
 /// Rows per listing.
 const LIMIT: usize = 1000;
 
-/// The rows of `items`, narrow and wide.
+/// The rows of `items`, narrow and wide, each cell escaped as in a table of the command line.
 pub fn rows<T: Columns>(items: &[T], finished: bool, item: impl Fn(&T) -> Item) -> Rows {
     let now = Utc::now();
+    let cells = |item: &T, wide| item.cells(wide, now).iter().map(|cell| escaped(cell)).collect();
     Rows {
         headers: T::headers(false),
         wide_headers: T::headers(true),
-        rows: items
-            .iter()
-            .map(|i| GridRow { item: item(i), cells: i.cells(false, now), wide: i.cells(true, now) })
-            .collect(),
+        rows: items.iter().map(|i| GridRow { item: item(i), cells: cells(i, false), wide: cells(i, true) }).collect(),
         finished,
         more: false,
     }

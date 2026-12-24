@@ -320,6 +320,41 @@ async fn create_send_and_read_back() {
     );
 }
 
+/// A message id may hold any character but NUL. Human output shows its control characters escaped, so that the id
+/// cannot drive the terminal; JSON keeps the id.
+#[tokio::test]
+async fn a_control_sequence_in_a_message_id_is_shown_escaped_and_json_keeps_the_id() {
+    let s = server().await;
+    let id = "m\u{1b}[2J\u{7f}\u{85}\u{9b}2J\r\n";
+    let shows = |what: &str, output: &str, shown: &str| {
+        assert!(output.contains(shown), "{what}: {output:?}");
+        assert!(!output.chars().any(|c| c.is_control() && c != '\n'), "{what}: {output:?}");
+    };
+    let shown = "m\\u{1b}[2J\\u{7f}\\u{85}\\u{9b}2J\\r\\n";
+    cicada(&s, &["create", "actor", "account/a", "--state", "{}"]).await;
+    let send =
+        ["send", "account/a", "--type", "Deposit", "--payload", r#"{"amount":1}"#, "--delay", "PT1H", "--id", id];
+    shows("send", &cicada(&s, &send).await, shown);
+    shows("send again", &cicada(&s, &send).await, shown);
+
+    for args in [&["get", "messages"][..], &["get", "messages", "-o", "wide"], &["get", "message", id]] {
+        let table = cicada(&s, args).await;
+        assert_eq!(table.lines().count(), 2, "one row: {table:?}");
+        shows("table", &table, shown);
+    }
+
+    let yaml = cicada(&s, &["describe", "message", id]).await;
+    shows("describe", &yaml, "\\e[2J");
+    assert_eq!(serde_norway::from_str::<Value>(&yaml).unwrap()["id"], id, "the YAML holds the id");
+
+    let raw = cicada(&s, &["get", "messages", "-o", "json"]).await;
+    assert!(raw.contains("\\u001b[2J") && !raw.contains('\u{1b}'), "{raw:?}");
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()[0]["id"], id);
+
+    shows("cancel", &cicada(&s, &["cancel", "message", id]).await, shown);
+    shows("retry", &cicada(&s, &["retry", "message", id]).await, shown);
+}
+
 #[tokio::test]
 async fn pending_messages_can_be_listed_moved_cancelled_and_purged() {
     let s = server().await;

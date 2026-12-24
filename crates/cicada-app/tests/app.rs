@@ -20,6 +20,7 @@ use cicada::store::{MessageStatus, NodeId, OutcomeStatus, SqliteOptions};
 use cicada::{ActorSystem, Store};
 use cicada_app::{App, AppError, Env, HttpContext, node_command};
 use cicada_client::ActorClient;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::common::{
     Counter, CounterActor, CounterMsg, CounterState, OtherCounterActor, Registry, RegistryActor, Running, TempDb, args,
@@ -158,6 +159,52 @@ async fn serve_creates_and_sends_over_http_and_answers_ready() {
     assert_eq!(reqwest::get(format!("{base}/ready")).await.unwrap().status(), StatusCode::OK);
     node.stop().await.expect("stopped in good order");
     assert!(!answers(port).await, "the port is closed");
+}
+
+/// `--max-body` and `CICADA_MAX_BODY` size the bodies the API takes; without them it is 1 MiB.
+#[tokio::test]
+async fn max_body_raises_the_limit_of_a_request_body() {
+    // Over 2 MiB, axum's own default, which must not cut in either.
+    let body = format!(r#"{{"state":{{"count":7}}}}{}"#, " ".repeat(2 << 20));
+    let db = TempDb::new();
+    let (node, base) = Running::serve(counter_app(), &db.env(), &LOOPBACK_ANY).await;
+    // The head alone: the server refuses the length and closes, which can break the pipe of a client still sending.
+    let mut stream = tokio::net::TcpStream::connect(base.strip_prefix("http://").unwrap()).await.unwrap();
+    let head = format!(
+        "PUT /actors/counter/c HTTP/1.1\r\nHost: node\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut status = [0; 12];
+    stream.read_exact(&mut status).await.unwrap();
+    assert_eq!(std::str::from_utf8(&status).unwrap(), "HTTP/1.1 413");
+    drop(stream);
+    node.stop().await.unwrap();
+
+    let raised = [&LOOPBACK_ANY[..], &["--max-body", "3145728"]].concat();
+    let variable = ("CICADA_MAX_BODY".to_owned(), "3145728".to_owned());
+    for (line, variable) in [(&raised[..], None), (&LOOPBACK_ANY, Some(variable))] {
+        let db = TempDb::new();
+        let mut env = db.env();
+        env.extend(variable);
+        let (node, base) = Running::serve(counter_app(), &env, line).await;
+        let request = reqwest::Client::new().put(format!("{base}/actors/counter/c"));
+        let answer = request.header(header::CONTENT_TYPE, "application/json").body(body.clone()).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::CREATED, "{line:?}");
+        node.stop().await.unwrap();
+    }
+
+    let db = TempDb::new();
+    for bad in ["0", "2MiB"] {
+        let line = [&LOOPBACK_ANY[..], &["--max-body", bad]].concat();
+        let error = run(counter_app(), &db.env(), &line).await.unwrap_err();
+        assert!(error.exit_code() == 2 && error.to_string().contains("--max-body"), "{error}");
+        let mut env = db.env();
+        env.insert("CICADA_MAX_BODY".into(), bad.into());
+        let error = run(counter_app(), &env, &LOOPBACK_ANY).await.unwrap_err();
+        assert!(error.exit_code() == 2 && error.to_string().contains("CICADA_MAX_BODY"), "{error}");
+    }
+    assert!(!db.path.exists(), "nothing started");
 }
 
 /// Scenario: Stopping.

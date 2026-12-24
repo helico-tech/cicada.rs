@@ -71,10 +71,11 @@ pub fn structured<T: Serialize + ?Sized>(
     Ok(())
 }
 
-/// Aligns `rows` under `headers`, two spaces between columns, no trailing spaces.
+/// Aligns `rows` under `headers`, two spaces between columns, no trailing spaces; each cell is [`escaped`].
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let rows: Vec<Vec<String>> = rows.iter().map(|row| row.iter().map(|cell| escaped(cell)).collect()).collect();
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
-    for row in rows {
+    for row in &rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             *w = (*w).max(cell.chars().count());
         }
@@ -84,7 +85,7 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
         padded.join("  ").trim_end().to_owned() + "\n"
     };
     let mut text = line(headers.to_vec());
-    for row in rows {
+    for row in &rows {
         text += &line(row.iter().map(String::as_str).collect());
     }
     text
@@ -121,21 +122,29 @@ fn brief(text: Option<&str>, wide: bool) -> String {
     }
 }
 
-/// `text` for one cell of a table: each control character escaped (`\n`, `\r`, `\t`, else `\u{hex}`), so that a value
-/// cannot break the row; `-` for none.
-fn escaped(text: Option<&str>) -> String {
-    let Some(text) = text else { return "-".into() };
-    let mut cell = String::with_capacity(text.len());
+/// `text` for one line of human output: each control character escaped (`\n`, `\r`, `\t`, else `\u{hex}`), so that a
+/// stored value can neither break the line nor drive the terminal.
+pub(crate) fn escaped(text: &str) -> String {
+    escaped_but(text, &[])
+}
+
+/// [`escaped`] for a text of several lines: its line breaks and tabs stay.
+pub(crate) fn escaped_lines(text: &str) -> String {
+    escaped_but(text, &['\n', '\t'])
+}
+
+fn escaped_but(text: &str, kept: &[char]) -> String {
+    let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\n' => cell.push_str("\\n"),
-            '\r' => cell.push_str("\\r"),
-            '\t' => cell.push_str("\\t"),
-            c if c.is_control() => cell.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
-            c => cell.push(c),
+            c if !c.is_control() || kept.contains(&c) => shown.push(c),
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            c => shown.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
         }
     }
-    cell
+    shown
 }
 
 /// `value` as one line of JSON for one cell of a table. JSON escapes U+0000 to U+001F but leaves DEL and the C1
@@ -304,18 +313,14 @@ impl Columns for NodeView {
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         let mut cells = vec![
             self.id.to_string(),
-            escaped(self.hostname.as_deref()),
+            dash(self.hostname.as_ref()),
             wire(&self.status),
             self.running_turns.to_string(),
             when(self.last_seen, wide, now),
             when(self.started_at, wide, now),
         ];
         if wide {
-            cells.extend([
-                self.hosted.join(","),
-                escaped(self.cicada_version.as_deref()),
-                escaped(self.label.as_deref()),
-            ]);
+            cells.extend([self.hosted.join(","), dash(self.cicada_version.as_ref()), dash(self.label.as_ref())]);
         }
         cells
     }
@@ -379,7 +384,7 @@ impl Columns for ProjectionView {
         vec![
             self.name.clone(),
             self.version.to_string(),
-            escaped(Some(&self.state)),
+            self.state.clone(),
             self.behind.to_string(),
             self.failing.count.to_string(),
         ]
@@ -392,7 +397,7 @@ impl Columns for ProjectedRowView {
         vec!["SOURCE", "KEY", "ORD", "ROW"]
     }
     fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
-        vec![self.source.to_string(), escaped(Some(&self.key)), self.ord.to_string(), json_cell(&self.row)]
+        vec![self.source.to_string(), self.key.clone(), self.ord.to_string(), json_cell(&self.row)]
     }
 }
 
@@ -426,6 +431,13 @@ mod tests {
         let rows = vec![vec!["account/acme:7".to_owned(), "account".to_owned(), "acme:7".to_owned()]];
         let text = table(&ActorAddress::headers(false), &rows);
         assert_eq!(text, "ADDRESS         TYPE     KEY\naccount/acme:7  account  acme:7\n");
+    }
+
+    /// Any cell: the escape happens in the table, not in the view that fills it.
+    #[test]
+    fn a_table_escapes_control_characters_in_every_cell_and_aligns_what_it_shows() {
+        let rows = vec![vec!["m\u{1b}[2J\nx".to_owned(), "a".to_owned()], vec!["m2".to_owned(), "b\r".to_owned()]];
+        assert_eq!(table(&["ID", "TO"], &rows), "ID             TO\nm\\u{1b}[2J\\nx  a\nm2             b\\r\n");
     }
 
     #[test]
@@ -496,7 +508,7 @@ mod tests {
 
     /// Scenarios: Node list and detail output; Control characters in display metadata.
     #[test]
-    fn a_node_shows_its_host_name_and_wide_its_version_and_label_escaped() {
+    fn a_node_shows_its_host_name_and_wide_its_version_and_label() {
         let (node, old) = nodes(now());
         assert_eq!(NodeView::headers(false), ["ID", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "AGE"]);
         assert_eq!(node.cells(false, now()), ["n1", "web-1.östra", "alive", "3", "4s", "2h"]);
@@ -505,7 +517,7 @@ mod tests {
         assert_eq!(wide[..6], NodeView::headers(false)[..], "the wide columns start with the narrow ones");
         assert_eq!(wide[6..], ["HOSTED", "VERSION", "LABEL"]);
         let cells = node.cells(true, now());
-        assert_eq!(cells[6..], ["account,ledger", "0.19.0", " billing\\n2.4\\t\\r\\u{7}\\u{9b} 🦀"]);
+        assert_eq!(cells[6..], ["account,ledger", "0.19.0", " billing\n2.4\t\r\u{7}\u{9b} 🦀"]);
         assert_eq!(old.cells(true, now())[6..], ["account,ledger", "-", "-"]);
         let detail = NodeDetailView { node: node.clone(), turns: vec![] };
         assert_eq!(NodeDetailView::headers(true), wide);
@@ -514,7 +526,9 @@ mod tests {
         // A table row stays one line; JSON keeps the text and leaves out what is absent.
         let mut out = Vec::new();
         list(&mut out, Format::Wide, &[node.clone(), old.clone()]).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
+        let table = String::from_utf8(out).unwrap();
+        assert_eq!(table.lines().count(), 3);
+        assert!(table.contains("  billing\\n2.4\\t\\r\\u{7}\\u{9b} 🦀\n"), "{table}");
         let json = serde_json::to_value(&node).unwrap();
         assert_eq!(json["label"], " billing\n2.4\t\r\u{7}\u{9b} 🦀");
         assert_eq!((json["hostname"].as_str(), json["cicadaVersion"].as_str()), (Some("web-1.östra"), Some("0.19.0")));
@@ -524,13 +538,12 @@ mod tests {
 
     #[test]
     fn a_cell_escapes_control_characters_and_keeps_printable_unicode() {
-        assert_eq!(escaped(None), "-");
-        assert_eq!(escaped(Some("a\nb\rc\td\u{0}e\u{1b}f\u{7f}g")), "a\\nb\\rc\\td\\u{0}e\\u{1b}f\\u{7f}g");
-        assert_eq!(escaped(Some("Zürich 東京 🦀 \\n")), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
+        assert_eq!(escaped("a\nb\rc\td\u{0}e\u{1b}f\u{7f}g"), "a\\nb\\rc\\td\\u{0}e\\u{1b}f\\u{7f}g");
+        assert_eq!(escaped("Zürich 東京 🦀 \\n"), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
     }
 
     /// `projection-api`, code reviews 1 and 2: the ROW column escapes DEL and the C1 controls, which JSON leaves as
-    /// they are, as JSON escapes, so that the cell stays JSON; the KEY column escapes them as any cell does.
+    /// they are, as JSON escapes, so that the cell stays JSON; the table escapes them in the KEY column as in any cell.
     #[test]
     fn a_projected_row_escapes_del_and_the_c1_controls_in_its_key_and_row() {
         let note = "a\u{7f}b\u{9b}c\u{85}\nd";
@@ -541,9 +554,10 @@ mod tests {
             row: serde_json::json!({"note": note}),
         };
         let cells = row.cells(false, now());
-        assert_eq!(cells[1], "k\\u{7f}\\u{9b}");
         assert_eq!(cells[3], "{\"note\":\"a\\u007fb\\u009bc\\u0085\\nd\"}");
-        assert!(!cells.iter().any(|c| c.chars().any(char::is_control)), "{cells:?}");
+        let table = table(&ProjectedRowView::headers(false), std::slice::from_ref(&cells));
+        assert!(table.contains("  k\\u{7f}\\u{9b}  ") && table.contains(&cells[3]), "{table}");
+        assert!(!table.chars().any(|c| c.is_control() && c != '\n'), "{table:?}");
         let read: Value = serde_json::from_str(&cells[3]).expect("the cell is JSON");
         assert_eq!(read["note"], note);
     }

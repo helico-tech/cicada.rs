@@ -114,6 +114,12 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A05. ADR 0058 still says a grant notice that fails before its delivery frees the permit;
   `docs/architecture.md` has the rule of today. `crates/cicada-actors/src/flow.rs:3914` is a comment line of 147
   characters.
+- 2026-12-24, A11. `-o json` leaves U+007F to U+009F raw, as the app guide says. `--max-body` and
+  `docs/guide/app.md:356` speak of what `serve` takes; the limit covers the API's routes, not one a host adds with
+  `App::http`. A host that colours its own error text now sees the codes, which the changelog does not say.
+- 2026-12-24, A11. A client that is still sending a body over the limit can see a broken pipe instead of the 413.
+  `crates/cicada-client/src/turns.rs` may then take a report that is too large for an unavailable server and send it
+  again; not checked with a worker.
 
 ## Log
 
@@ -136,3 +142,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   crates after `cicada` and the E2E tests did not run.
 - 2026-12-24, A05. A flow that waits for a permit or a place gets its answer when a store call of the pool fails: the
   grant is kept and told again, and no permit leaks.
+- 2026-12-24, A11. The command line shows control characters in stored text escaped, so a message id cannot drive the
+  terminal; `serve` takes `--max-body` (`CICADA_MAX_BODY`).

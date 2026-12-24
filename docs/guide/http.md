@@ -335,7 +335,8 @@ Protect the type-registration and all lease routes with authentication; a `worke
 tokens, not secrets.
 Workers need type reads as well as writes. No sticky session is required, but every selected server must support the
 protocol. Size proxy/server body limits for a whole completion report, not one outgoing message:
-repeated 413 responses can exhaust the [claim limit](core.md#claim-limit).
+repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serve` takes `--max-body`
+([settings](app.md#settings)), and `actor_api_with` its `ApiConfig`.
 
 ### The actor API over HTTP
 

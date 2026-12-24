@@ -13,6 +13,8 @@ moves: a correction is a new version.
 
 - `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
   stored log because its file was too large. Over HTTP a `notice` event says it.
+- `cicada-app` — `serve --max-body BYTES` (`CICADA_MAX_BODY`) sets the largest request body, 1 MiB by default. Raise it
+  when workers over HTTP report large turns: a report over the limit gets a 413, and its message fails after five tries.
 
 ### Changed
 
@@ -25,6 +27,10 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada-app` — Stored text can no longer drive the operator's terminal. Tables, the lines of `send`, `retry` and the
+  other commands, the `error:` line and the TUI's listings show control characters escaped, such as `\u{1b}[2J`. Before,
+  a message id or an error with an escape sequence could erase or forge rows. JSON and YAML hold the same values as
+  before.
 - `cicada-actors` — A scheduler no longer skips a slot when a `Start` or an `Update` with a changed schedule, such as
   those of `Scheduler::ensure` at a boot, was sent before the slot and handled after it. The slot delivers once and the
   next one follows the current schedule.

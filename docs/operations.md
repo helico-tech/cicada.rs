@@ -12,10 +12,12 @@ For version changes use [the upgrade procedure](how-to/upgrading.md); for exact 
 | PostgreSQL connections | Sum node pools plus up to 2 listener/probe connections per node | Server `max_connections` |
 | Lease TTL | 30 s, heartbeat every 10 s | Recovery speed versus tolerance of pauses |
 | Maximum turn | 15 min, overridable by type | Timeouts and blocking handlers |
-| Request body | 1 MiB default | Many large JSON requests exhausting memory |
+| Request body | 1 MiB; `serve --max-body BYTES` or `CICADA_MAX_BODY` | A 413 for a large completion report; many large JSON requests exhausting memory |
 
 Bound HTTP concurrency as well as bytes: parsing a body into JSON can take roughly 90 times its byte size for a list
-of tiny values. Remote completion reports contain **all** effects and state, so size their limit for the whole turn.
+of tiny values. Remote completion reports contain **all** effects and state, so size their limit for the whole turn:
+raise `--max-body` (`CICADA_MAX_BODY`) on every server the workers use. A host that mounts the API itself sets
+`ApiConfig::max_request_body_bytes`.
 Use `spawn_blocking` for blocking work; blocked tokio threads also stall heartbeats.
 
 SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for multiple hosts.
@@ -420,8 +422,8 @@ is unavailable, non-UTF-8, blank, NUL-containing or over 200 characters is omitt
 invalid set value fails the start. `VERSION` is the compiled `cicada` crate's version. Set a label such as your
 application and its version with `NodeConfig::label`, `--node-label` or `CICADA_NODE_LABEL`
 ([settings](guide/app.md#settings)). JSON/YAML use `hostname`, `cicadaVersion` and `label`, omitted when absent;
-tables show `-`. Table/TUI metadata cells escape newline, carriage return and tab as `\n`, `\r` and `\t`, and other
-control characters as `\u{hex}`; JSON/YAML keep the text.
+tables show `-`. Tables and the TUI's listings [escape control characters](guide/app.md#command-line-and-terminal-ui);
+JSON/YAML keep the text.
 
 Details stay fixed while a node runs and each heartbeat replaces all three, including absent values. A dead row
 keeps its last details until expiry. Container host names may change on restart. Ids remain random by default:
@@ -463,7 +465,7 @@ server's. Workers own their lifecycle and never close their source.
 | --- | --- |
 | Lost completion response | It may have committed; repeat the same report within budget, never rerun the handler |
 | Rejected report | Replace it permanently with the returned failure |
-| 413 completion | Report too large; repeated losses can exhaust the claim limit |
+| 413 completion | Report too large; repeated losses can exhaust the claim limit. Raise `--max-body` on the servers |
 | Old deeply nested data | Lease response may be unreadable and fatal; repair data before restarting workers |
 | 401/403/404/500, redirect or unknown result | Fatal source error; inspect credentials, server version and protocol |
 | Failed renewal | No extension confirmed; work stops at its deadline unless a later renewal succeeds |

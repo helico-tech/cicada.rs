@@ -21,7 +21,7 @@ use cicada::observer::TurnObserver;
 use cicada::runtime::{ActorSystemBuilder, SourceError, TurnSource, Worker, WorkerBuilder, WorkerConfig};
 use cicada::store::StoreError;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType, Store};
-use cicada_axum::{actor_api, actor_health};
+use cicada_axum::{ApiConfig, actor_api_with, actor_health};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use tokio::net::TcpListener;
@@ -328,6 +328,7 @@ async fn stop_all(system: &ActorSystem, store: &Store, tasks: Tasks, grace: Dura
 pub(crate) async fn serve(
     parts: Parts,
     settings: Settings,
+    config: ApiConfig,
     auth: Auth,
     out: &mut (dyn Write + Send),
     stop: Stop,
@@ -355,7 +356,8 @@ pub(crate) async fn serve(
     let context = HttpContext { listen: address, token_check: tokens.is_some() };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
-    let routes = match std::panic::catch_unwind(AssertUnwindSafe(|| routes(parts.http, &system, tokens, &context))) {
+    let routes = || routes(parts.http, &system, config, tokens, &context);
+    let routes = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
         Ok(routes) => routes,
         Err(panic) => {
             store.close().await;
@@ -676,13 +678,20 @@ fn build(
     }
 }
 
-/// The API, behind the token check when there are `tokens`, with the host's functions applied in order over it with
-/// `context`, behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it, and a
-/// route `/ready` of the host is never reached.
-fn routes(http: Vec<HttpFn>, system: &ActorSystem, tokens: Option<Tokens>, context: &HttpContext) -> Router {
+/// The API of `config`, behind the token check when there are `tokens`, with the host's functions applied in order over
+/// it with `context`, behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it,
+/// and a route `/ready` of the host is never reached.
+fn routes(
+    http: Vec<HttpFn>,
+    system: &ActorSystem,
+    config: ApiConfig,
+    tokens: Option<Tokens>,
+    context: &HttpContext,
+) -> Router {
+    let api = actor_api_with(system.clone(), config);
     let api = match tokens {
-        Some(tokens) => tokens::guard(actor_api(system.clone()), tokens),
-        None => actor_api(system.clone()),
+        Some(tokens) => tokens::guard(api, tokens),
+        None => api,
     };
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
     actor_health(system.clone(), "/ready").fallback_service(api)
@@ -823,6 +832,7 @@ mod tests {
     use std::time::Instant;
 
     use axum::routing::get;
+    use cicada_axum::actor_api;
 
     use super::*;
 
@@ -966,6 +976,7 @@ mod worker_tests {
         CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, TurnReport, TurnSource,
     };
     use cicada::store::{MessageId, NodeId, TypeDef};
+    use cicada_axum::actor_api;
     use cicada_client::ActorClient;
     use serde::{Deserialize, Serialize};
     use tokio::time::Instant;

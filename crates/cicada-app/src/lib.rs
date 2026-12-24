@@ -556,9 +556,10 @@ impl App {
                     let stop = Stop::watch(shutdown);
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
+                    let api = settings::api(args.max_body, &env).map_err(AppError::usage)?;
                     let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
-                    node::serve(self.into_parts(), settings, auth, &mut out, stop).await
+                    node::serve(self.into_parts(), settings, api, auth, &mut out, stop).await
                 }
                 Parsed::Worker(args) => {
                     self.check_node_settings()?;
@@ -665,6 +666,14 @@ mod tests {
         assert_eq!(error_line(&ordinary).as_deref(), Some("error: exit code 4"), "not from a host command");
         assert_eq!(ordinary.exit_code(), 1);
         assert_eq!(error_line(&AppError::Usage("bad".into())).as_deref(), Some("error: bad"));
+    }
+
+    /// A server's answer may repeat stored text: the error line shows its control characters escaped, and keeps its
+    /// line breaks.
+    #[test]
+    fn the_error_line_escapes_control_characters_and_keeps_its_lines() {
+        let error = AppError::Failed(anyhow::anyhow!("message m\u{1b}[2J not found\r\n\n  tip"));
+        assert_eq!(error_line(&error).as_deref(), Some("error: message m\\u{1b}[2J not found\\r\n\n  tip"));
     }
 }
 
@@ -792,11 +801,12 @@ fn exit_code(result: Result<(), AppError>) -> ExitCode {
     }
 }
 
-/// What [`App::run`] prints to standard error for `error`: nothing for a host command's [`Exit`], else `error: …`.
+/// What [`App::run`] prints to standard error for `error`: nothing for a host command's [`Exit`], else `error: …`,
+/// with the control characters of the text escaped but for its line breaks and tabs: it may repeat stored text.
 fn error_line(error: &AppError) -> Option<String> {
     match error {
         AppError::Failed(failure) if failure.downcast_ref::<HostExit>().is_some() => None,
-        _ => Some(format!("error: {error}")),
+        _ => Some(format!("error: {}", output::escaped_lines(&error.to_string()))),
     }
 }
 

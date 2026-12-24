@@ -353,6 +353,7 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | `--store-pool-size` | `CICADA_STORE_POOL_SIZE` | the larger of 20 and the concurrency plus 4 | the connections of this node, on PostgreSQL; a smaller value is used as given, and the node then warns at start |
 | `--retention` | `CICADA_RETENTION` | 7 days | how long outcomes are kept, also the window in which a message id is known (S10); set one value on every node |
 | `--listen` | `CICADA_LISTEN` | `127.0.0.1:8080` | the address `serve` listens on |
+| `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body that `serve` takes, else `413`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
 | `--types` | `CICADA_TYPES` | `all` | the types of the node: `all`, type names with commas, or (`serve` only) `none`; `all` and `none` are keywords only as the whole value |
 
 | Flag | Variable | `NodeConfig` field |
@@ -502,6 +503,11 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
 | Diagnose | `get outcomes --status failed`, `get turns`, `get nodes`, `stats`, `health` |
+
+Stored text cannot drive your terminal. A message id or an error may hold control characters: tables, the lines a
+command prints and its `error:` line show them as `\n`, `\r`, `\t` or `\u{hex}`, such as `\u{1b}[2J`, and YAML quotes
+them. An `error:` line keeps its line breaks and tabs. `-o json` is for a script: it escapes only what JSON must, so
+U+007F to U+009F stay as they are.
 
 Choose a pin when creating a new instance, for example:
 

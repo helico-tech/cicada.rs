@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cicada::runtime::{NodeConfig, WorkerConfig};
 use cicada::store::NodeId;
+use cicada_axum::ApiConfig;
 use clap::{Args, Parser};
 
 use crate::config::{self, Config, Overrides, Target};
@@ -34,6 +35,10 @@ pub(crate) struct ServeArgs {
     /// [env: CICADA_NO_AUTH]
     #[arg(long)]
     pub no_auth: bool,
+    /// The most bytes of a request body, else 413. A worker over HTTP reports a whole turn in one body: its state and
+    /// every message it sends [env: CICADA_MAX_BODY] [default: 1048576]
+    #[arg(long, value_name = "BYTES", value_parser = body_bytes)]
+    pub max_body: Option<usize>,
     /// The settings of the node.
     #[command(flatten)]
     pub node: NodeArgs,
@@ -292,6 +297,15 @@ pub(crate) fn parse(
         node,
         listen: setting(listen, env, "CICADA_LISTEN", socket_address)?.unwrap_or(default_listen),
     })
+}
+
+/// The API of `serve`, with the body limit of `--max-body` (`max_body`) or `CICADA_MAX_BODY`.
+pub(crate) fn api(max_body: Option<usize>, env: &Env) -> Result<ApiConfig, String> {
+    let mut config = ApiConfig::default();
+    if let Some(bytes) = setting(max_body, env, "CICADA_MAX_BODY", body_bytes)? {
+        config.max_request_body_bytes = bytes;
+    }
+    Ok(config)
 }
 
 /// The auth of `serve` (ADR 0090): the host's `tokens` (of `App::tokens` or `App::tokens_with`), its `host_auth`, or
@@ -601,6 +615,13 @@ pub(crate) fn duration(text: &str) -> Result<Duration, String> {
 
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     text.trim().parse().map_err(|_| "expected a whole number".to_owned())
+}
+
+fn body_bytes(text: &str) -> Result<usize, String> {
+    match number(text)? {
+        0 => Err("must be at least 1".to_owned()),
+        bytes => Ok(bytes),
+    }
 }
 
 fn node_id(text: &str) -> Result<NodeId, String> {

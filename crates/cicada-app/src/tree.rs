@@ -11,7 +11,7 @@ use cicada_client::ActorClient;
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::Serialize;
 
-use crate::output::{Format, structured};
+use crate::output::{Format, escaped, structured};
 
 /// How many actor reads run at once.
 const READS: usize = 8;
@@ -148,7 +148,7 @@ impl Tree {
                 self.lines(0, None, "", None, &mut lines);
                 let width = lines.iter().map(|(head, _)| head.chars().count()).max().unwrap_or(0);
                 for (head, labels) in lines {
-                    writeln!(out, "{}", format!("{head:<width$}  {labels}").trim_end())?;
+                    writeln!(out, "{}", escaped(format!("{head:<width$}  {labels}").trim_end()))?;
                 }
                 if self.stopped {
                     let actors = if self.max == 1 { "actor" } else { "actors" };

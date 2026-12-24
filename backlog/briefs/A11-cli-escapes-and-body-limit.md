@@ -27,12 +27,12 @@ default stays 1 MiB. Regenerate `docs/reference/cli.md`.
 
 ## Done when
 
-- [ ] A test of the output: a message id that holds `ESC [ 2 J` is printed with the escape made visible, in a table
+- [x] A test of the output: a message id that holds `ESC [ 2 J` is printed with the escape made visible, in a table
       and in `describe`.
-- [ ] A test: the JSON output of the same listing holds the id unchanged.
-- [ ] A test of `serve`: with `--max-body` raised, a body of 2 MiB is accepted on a route that takes one; without
+- [x] A test: the JSON output of the same listing holds the id unchanged.
+- [x] A test of `serve`: with `--max-body` raised, a body of 2 MiB is accepted on a route that takes one; without
       it, the answer is 413.
-- [ ] `docs/operations.md` names the setting where it tells the reader to size the limit.
+- [x] `docs/operations.md` names the setting where it tells the reader to size the limit.
 
 ## Check
 
