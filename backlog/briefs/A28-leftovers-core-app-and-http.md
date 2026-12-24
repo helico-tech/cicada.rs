@@ -46,6 +46,8 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     differs, and let the check name a text that differs, if that is not a nuisance for hosts: the builder judges.
 56. Found by D01. `crates/cicada/src/runtime/executor.rs:209`: a message at the claim limit gives two warnings, this one and
     the turn log's. One is enough.
+60. After D02. With `API_TOKEN` set, the sample's own login still runs under `dev`, as it does not look at `ctx.dev`
+    (`sample-service/src/app.rs:84`). The sample shows how a host does it, so let it.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
