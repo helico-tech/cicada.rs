@@ -20,12 +20,12 @@ beside a busy one with a longer key it reads up to 10 pages of 1,000 full outcom
 
 ## Done when
 
-- [ ] A test on every store: the outcomes of `order/7` without those of `order/71`, in both orders, with paging.
-- [ ] The plan tests on SQLite and PostgreSQL show that the read uses the index and no sort.
-- [ ] A test of the terminal UI: a quiet actor beside a busy one with a longer key shows its outcomes after one read.
-- [ ] `docs/guide/http.md`, `docs/guide/app.md`, `docs/guide/typescript.md`, the references and the changelog say it. A
+- [x] A test on every store: the outcomes of `order/7` without those of `order/71`, in both orders, with paging.
+- [x] The plan tests on SQLite and PostgreSQL show that the read uses the index and no sort.
+- [x] A test of the terminal UI: a quiet actor beside a busy one with a longer key shows its outcomes after one read.
+- [x] `docs/guide/http.md`, `docs/guide/app.md`, `docs/guide/typescript.md`, the references and the changelog say it. A
       note in `docs/guide/app.md`: a server of before 0.41.0 answers oldest first.
-- [ ] The line of 144 characters in `docs/architecture.md` near `:214` is wrapped.
+- [x] The line of 144 characters in `docs/architecture.md` near `:214` is wrapped.
 
 ## Check
 

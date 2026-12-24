@@ -93,11 +93,14 @@ const second = first.next && (await findings.page(first.next));
 ```
 
 Outcomes and rows come in the order `asc`, the oldest first for outcomes; `order: "desc"` turns it around. These are the
-last ten messages that ended:
+last ten messages of one actor that ended:
 
 ```ts
-const latest = await cicada.outcomes({ prefix: "counter/", order: "desc", limit: 10 }).page();
+const latest = await cicada.outcomes({ actor: "counter/a", order: "desc", limit: 10 }).page();
 ```
+
+`actor` is that one actor. `prefix` takes every address that starts with it: `counter/a` also gives `counter/ab`. Use
+one of the two: with both the call throws an `InvalidError`.
 
 `limit` is the size of a page, not the number of items a loop sees. The pages are not one snapshot: a message that is
 rescheduled in between can show up twice.

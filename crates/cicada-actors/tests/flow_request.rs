@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use cicada::OutcomesQuery;
 use cicada::prelude::*;
 use cicada::store::{Message, NodeId, OutcomeStatus};
 use cicada_actors::{
@@ -736,7 +737,12 @@ async fn cleanup_of(test: &TestActors) -> (Vec<String>, Option<Value>) {
 
 /// The `Cancel` messages the child run `key` handled or has pending.
 async fn cancels_to(test: &TestActors, key: &str) -> usize {
-    let handled = test.system().outcomes(None, &format!("test.child/{key}"), None, None, 500).await.unwrap().items;
+    let handled = test
+        .system()
+        .outcomes(&OutcomesQuery::new().prefix(format!("test.child/{key}")).limit(500))
+        .await
+        .unwrap()
+        .items;
     let pending = test.pending(&child(key)).await;
     let types = handled.into_iter().map(|o| o.envelope.message_type).chain(pending.into_iter().map(|m| m.message_type));
     types.filter(|t| t == "Cancel").count()

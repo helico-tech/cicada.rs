@@ -26,8 +26,8 @@ use serde_json::Value;
 pub use handle::Store;
 pub use model::{
     ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageId,
-    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, Page, PageCursor, RunningTurn, StoreStats, TurnOutcome,
-    TypeDef,
+    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn, StoreStats,
+    TurnOutcome, TypeDef,
 };
 pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
 #[cfg(feature = "postgres")]
@@ -327,27 +327,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// when the id is unknown, its outcome is hidden by its retention policy, or it is past retention.
     async fn status(&self, id: &MessageId) -> StoreResult<Option<MessageStatus>>;
 
-    /// Retained, visible outcomes of instances whose URI starts with `prefix` that finished at or after `since`,
-    /// ordered by `(finished_at, message_id)`. `status` limits them to one status; `None` lists all.
-    async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>>;
-
-    /// [`Self::outcomes`] in the reverse order: the newest first. A cursor holds a place and no order: a listing reads
-    /// all its pages with the method that gave the first.
-    async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>>;
+    /// The retained, visible outcomes that `query` takes, ordered by `(finished_at, message_id)`, or in the exact reverse
+    /// with [`OutcomesQuery::newest_first`]. A cursor holds a place and no order: every page of a listing is read with
+    /// the same query. [`OutcomesQuery::check`] was done.
+    async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>>;
 
     /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those [`Self::enqueue_retry`] marked.
     async fn unretried_failures(

@@ -3,7 +3,8 @@
 //! changes it, and an outcome keeps it.
 
 use crate::store::{
-    Backend, CancelResult, Delivery, Message, MessageId, MessageStatus, OutcomeStatus, RenewResult, TurnOutcome,
+    Backend, CancelResult, Delivery, Message, MessageId, MessageStatus, OutcomeStatus, OutcomesQuery, RenewResult,
+    TurnOutcome,
 };
 use serde_json::json;
 
@@ -220,8 +221,10 @@ pub async fn lost_claims_the_message_in_an_outcome_keeps_its_count<B: FixtureFac
         assert_eq!((done_outcome.status, done_outcome.envelope.lost_claims), (OutcomeStatus::Done, 1));
         let failed_outcome = outcome_record(&*store, &failed_message.id).await.expect("failed");
         assert_eq!((failed_outcome.status, failed_outcome.envelope.lost_claims), (OutcomeStatus::Failed, 2));
-        let listed =
-            store.outcomes(Some(OutcomeStatus::Failed), "", chrono::DateTime::UNIX_EPOCH, None, 10).await.unwrap();
+        let listed = store
+            .outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed).since(chrono::DateTime::UNIX_EPOCH).limit(10))
+            .await
+            .unwrap();
         assert_eq!(listed.items.iter().find(|o| o.message_id == failed_message.id).unwrap().envelope.lost_claims, 2);
     })
     .await

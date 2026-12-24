@@ -1064,7 +1064,7 @@
     },
     "/outcomes": {
       "get": {
-        "summary": "Finished messages with envelope and error, by status, from old to new or the newest first.",
+        "summary": "Finished messages with envelope and error, by actor and status, from old to new or the newest first.",
         "operationId": "listOutcomes",
         "parameters": [
           {
@@ -1073,6 +1073,16 @@
             "description": "Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default.",
             "schema": {
               "description": "Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "address",
+            "description": "The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`.",
+            "schema": {
+              "description": "The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`.",
               "type": "string"
             },
             "style": "form"
@@ -4696,6 +4706,13 @@
         "properties": {
           "status": {
             "description": "Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "address": {
+            "description": "The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`.",
             "type": [
               "string",
               "null"

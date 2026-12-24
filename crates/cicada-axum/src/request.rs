@@ -5,7 +5,7 @@ use axum::http::{Uri, header};
 use cicada::runtime::limits::MAX_LABELS;
 use cicada::store::{MessageId, NodeId, OutcomeStatus, Page, PageCursor};
 use cicada::time::{MAX_INSTANT, Timestamp, format_instant, parse_instant};
-use cicada::{ActorAddress, ActorFilter, WatchTarget};
+use cicada::{ActorAddress, ActorFilter, OutcomesQuery, WatchTarget};
 use futures::StreamExt;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -61,8 +61,13 @@ impl Params {
 
     /// The `watcher` of a watch, `None` when absent; a value that is no address is `400`.
     pub fn watcher(&self) -> Result<Option<ActorAddress>, ApiProblem> {
-        self.get("watcher")
-            .map(|raw| ActorAddress::parse(raw).map_err(|e| ApiProblem::bad_request(format!("watcher: {e}"))))
+        self.address("watcher")
+    }
+
+    /// The address in the parameter `name`, `None` when absent; a value that is no address is `400`.
+    fn address(&self, name: &str) -> Result<Option<ActorAddress>, ApiProblem> {
+        self.get(name)
+            .map(|raw| ActorAddress::parse(raw).map_err(|e| ApiProblem::bad_request(format!("{name}: {e}"))))
             .transpose()
     }
 
@@ -125,8 +130,20 @@ impl Params {
             .ok_or_else(|| ApiProblem::bad_request(format!("limit must be a number in 1..{MAX_PAGE_SIZE}: '{raw}'")))
     }
 
+    /// The outcomes to list, in which order and which page. That `address` and `prefix` exclude each other is checked by
+    /// the read.
+    pub fn outcomes_query(&self) -> Result<OutcomesQuery, ApiProblem> {
+        let mut query = OutcomesQuery::new().prefix(self.prefix()).limit(self.limit()?);
+        query.address = self.address("address")?;
+        query.status = self.status()?;
+        query.since = self.since()?;
+        query.newest_first = self.descending()?;
+        query.cursor = self.cursor();
+        Ok(query)
+    }
+
     /// The `status` of the outcomes to list; `None` for all.
-    pub fn status(&self) -> Result<Option<OutcomeStatus>, ApiProblem> {
+    fn status(&self) -> Result<Option<OutcomeStatus>, ApiProblem> {
         let Some(raw) = self.get("status") else {
             return Ok(None);
         };
@@ -145,7 +162,7 @@ impl Params {
     }
 
     /// `since`, within the range every backend stores.
-    pub fn since(&self) -> Result<Option<Timestamp>, ApiProblem> {
+    fn since(&self) -> Result<Option<Timestamp>, ApiProblem> {
         let Some(raw) = self.get("since") else {
             return Ok(None);
         };

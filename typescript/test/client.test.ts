@@ -161,6 +161,13 @@ const calls: {
     reply: json({ items: [] }),
     gives: [],
   },
+  {
+    name: "outcomes of one actor",
+    call: c => read(c.outcomes({ actor: counter, order: "desc", limit: 9 })),
+    request: "GET /outcomes?address=counter%2Fa&order=desc&limit=9",
+    reply: json({ items: [{ id: "m1", actor: "counter/a" }] }),
+    gives: [{ id: "m1", actor: "counter/a" }],
+  },
   { name: "types", call: c => c.types(), request: "GET /types", reply: json({ items: [{ name: "counter" }] }), gives: [{ name: "counter" }] },
   { name: "type", call: c => c.type("counter"), request: "GET /types/counter", reply: json({ name: "counter" }), gives: { name: "counter" } },
   {
@@ -278,6 +285,9 @@ test("a success that is not the API's is a ResponseError", async () => {
   await assert.rejects(fake(new Response(latin1, { status: 502 })).cicada.list().page(), UnavailableError);
   // An old node ignores the filter and would list every actor.
   await assert.rejects(fake(json({ items: ["counter/a"] })).cicada.list({ labels: { a: "b" } }).page(), ResponseError);
+  // It ignores the address of an actor too.
+  const others = fake(json({ items: [{ id: "m1", actor: "counter/ab" }] })).cicada;
+  await assert.rejects(others.outcomes({ actor: "counter/a" }).page(), /ignored the address counter\/a; upgrade/);
 });
 
 test("a send is repeated with one id on a transport error and a 503, up to the limit", async () => {

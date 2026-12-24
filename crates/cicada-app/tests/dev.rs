@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use cicada::OutcomesQuery;
 use cicada::prelude::*;
 use cicada_app::{App, Env};
 use cicada_client::ActorClient;
@@ -72,7 +73,7 @@ fn counter(name: &str) -> Counter {
 async fn send(client: &ActorClient, add: i64) {
     let sent = client.send(&counter("a"), CounterMsg::Add { amount: add }).await.unwrap();
     eventually("the turn ended", || async {
-        let ended = client.outcomes(None, "counter/a", None, None, None).await.unwrap();
+        let ended = client.outcomes(&OutcomesQuery::new().prefix("counter/a")).await.unwrap();
         ended.items.iter().any(|outcome| outcome.id == sent.id)
     })
     .await;

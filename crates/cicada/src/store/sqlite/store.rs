@@ -17,9 +17,9 @@ use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
-    WorkerRecord,
+    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
+    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
+    TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -241,13 +241,14 @@ fn prefix_len(prefix: &str) -> i64 {
 const SORTED_OUTCOMES: i64 = 10_000;
 
 /// The statement of [`SqliteStore::outcome_page`], with numbered parameters: since, cutoff, now, the time and the id
-/// after which the page starts, the length of the prefix, the prefix, the limit, and the status when there is one.
+/// after which the page starts, the length of the prefix, the prefix, the limit, and the status when there is one. With
+/// `one_actor` the prefix is the address of the one actor that is listed.
 ///
 /// `by_actor` reads `outcomes_by_actor`: the actor at the address `prefix` in order, merged with those whose address
 /// is longer (`order/71` for `order/7`), whose rows are all read and sorted. Otherwise the page goes by time, through
 /// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full. `newest_first` reads the same
 /// index from its other end.
-fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool, newest_first: bool) -> String {
+fn outcome_page_sql(one_actor: bool, by_actor: bool, status: bool, unretried: bool, newest_first: bool) -> String {
     let (after, order) = if newest_first {
         // The first condition says nothing new: it lets a later page start at its place in the index.
         ("finished_at <= ?4 AND (finished_at < ?4 OR (finished_at = ?4 AND message_id < ?5))", " DESC")
@@ -266,32 +267,44 @@ fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool, newest_first:
             visible!(2, 3),
         )
     };
-    let rows = if by_actor {
-        let index = "INDEXED BY outcomes_by_actor";
-        let this = page(index, " AND actor_address = ?7");
-        let longer = page(index, " AND actor_address > ?7 AND actor_address < ?7 || char(0x10FFFF)");
-        format!("{this} UNION ALL {longer}")
-    } else {
-        page("", "")
+    const BY_ACTOR: &str = "INDEXED BY outcomes_by_actor";
+    let this = page(BY_ACTOR, " AND actor_address = ?7");
+    let rows = match (by_actor, one_actor) {
+        (true, true) => this,
+        (true, false) => {
+            let longer = page(BY_ACTOR, " AND actor_address > ?7 AND actor_address < ?7 || char(0x10FFFF)");
+            format!("{this} UNION ALL {longer}")
+        }
+        // The `+` keeps SQLite from `outcomes_by_actor`.
+        (false, true) => page("", " AND +actor_address = ?7"),
+        (false, false) => page("", ""),
     };
     format!("{rows} ORDER BY finished_at{order}, message_id{order} LIMIT ?8")
 }
 
-/// Whether a page of the outcomes for `prefix` goes through `outcomes_by_actor` (see [`outcome_page_sql`]). SQLite keeps
-/// no statistics here, so the index is asked whether the rows it could not give in order are few: at most
-/// [`SORTED_OUTCOMES`]. When they are more, going by time finds a page of them soon.
-async fn lists_by_actor(c: &mut SqliteConnection, prefix: &str, status: Option<OutcomeStatus>) -> StoreResult<bool> {
+/// Whether a page of the outcomes for `prefix`, or of the actor at that address with `one_actor`, goes through
+/// `outcomes_by_actor` (see [`outcome_page_sql`]). SQLite keeps no statistics here, so the index is asked whether the rows
+/// it could not give in order are few: at most [`SORTED_OUTCOMES`]. When they are more, going by time finds a page of
+/// them soon.
+async fn lists_by_actor(
+    c: &mut SqliteConnection,
+    one_actor: bool,
+    prefix: &str,
+    status: Option<OutcomeStatus>,
+) -> StoreResult<bool> {
     // Failures are few beside the other outcomes, so their own index is short, however many rows the actors have.
     if prefix.is_empty() || status == Some(OutcomeStatus::Failed) {
         return Ok(false);
     }
     // The actor at the very address is read in order and until the page is full, so without a status its rows do not
     // count. With one they do: it may have many rows and none of that status.
-    let from = if status.is_some() { ">=" } else { ">" };
-    let sql = format!(
-        "SELECT 1 FROM outcomes INDEXED BY outcomes_by_actor
-         WHERE actor_address {from} ?1 AND actor_address < ?1 || char(0x10FFFF) LIMIT 1 OFFSET ?2"
-    );
+    let counted = match (one_actor, status.is_some()) {
+        (true, false) => return Ok(true),
+        (true, true) => "actor_address = ?1",
+        (false, true) => "actor_address >= ?1 AND actor_address < ?1 || char(0x10FFFF)",
+        (false, false) => "actor_address > ?1 AND actor_address < ?1 || char(0x10FFFF)",
+    };
+    let sql = format!("SELECT 1 FROM outcomes INDEXED BY outcomes_by_actor WHERE {counted} LIMIT 1 OFFSET ?2");
     Ok(fetch_optional(c, sqlx::query(AssertSqlSafe(sql)).bind(prefix).bind(SORTED_OUTCOMES)).await?.is_none())
 }
 
@@ -1142,29 +1155,22 @@ impl SqliteStore {
         Ok(stored)
     }
 
-    /// A page of the visible outcomes: of one `status` or all, and only those no retry marked when `unretried`.
-    #[allow(clippy::too_many_arguments)]
-    async fn outcome_page(
-        &self,
-        status: Option<OutcomeStatus>,
-        unretried: bool,
-        prefix: &str,
-        since: Timestamp,
-        newest_first: bool,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
+    /// The page `query` asks for, of the visible outcomes, and only those no retry marked when `unretried`.
+    async fn outcome_page(&self, query: &OutcomesQuery, unretried: bool) -> StoreResult<Page<OutcomeRecord>> {
+        let limit = query.page_size();
         check_limit(limit)?;
-        let start = if newest_first { i64::MAX } else { i64::MIN };
+        let one_actor = query.address.is_some();
+        let prefix = query.address.as_ref().map_or(query.prefix.as_str(), ActorAddress::as_str);
+        let start = if query.newest_first { i64::MAX } else { i64::MIN };
         let (after_at, after_id) =
-            cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((start, String::new()));
+            query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?.unwrap_or((start, String::new()));
         let mut tx = self.read().await?;
         let now = tx.now;
         let result = async {
-            let by_actor = lists_by_actor(tx.conn(), prefix, status).await?;
-            let sql = outcome_page_sql(by_actor, status.is_some(), unretried, newest_first);
-            let mut query = sqlx::query(AssertSqlSafe(sql))
-                .bind(micros(since))
+            let by_actor = lists_by_actor(tx.conn(), one_actor, prefix, query.status).await?;
+            let sql = outcome_page_sql(one_actor, by_actor, query.status.is_some(), unretried, query.newest_first);
+            let mut statement = sqlx::query(AssertSqlSafe(sql))
+                .bind(micros(query.earliest()))
                 .bind(self.cutoff(now))
                 .bind(micros(now))
                 .bind(after_at)
@@ -1172,10 +1178,10 @@ impl SqliteStore {
                 .bind(prefix_len(prefix))
                 .bind(prefix)
                 .bind(limit as i64 + 1);
-            if let Some(status) = status {
-                query = query.bind(status.wire_name());
+            if let Some(status) = query.status {
+                statement = statement.bind(status.wire_name());
             }
-            let items = fetch_all(tx.conn(), query, rows::outcome).await?;
+            let items = fetch_all(tx.conn(), statement, rows::outcome).await?;
             Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
         }
         .await;
@@ -2187,26 +2193,8 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
-    async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(status, false, prefix, since, false, cursor, limit).await
-    }
-
-    async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(status, false, prefix, since, true, cursor, limit).await
+    async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(query, false).await
     }
 
     async fn unretried_failures(
@@ -2215,7 +2203,7 @@ impl Backend for SqliteStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, false, cursor, limit).await
+        self.outcome_page(&support::failures(prefix, cursor, limit), true).await
     }
 
     async fn caused_by(

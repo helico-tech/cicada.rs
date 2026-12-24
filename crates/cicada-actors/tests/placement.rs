@@ -35,7 +35,7 @@ use cicada::prelude::*;
 use cicada::runtime::{ActorApi, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, Timestamp};
-use cicada::{Failed, FailureCause, StopCause, Stopped};
+use cicada::{Failed, FailureCause, OutcomesQuery, StopCause, Stopped};
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, Placement,
     PlacementActor, PlacementAlerts, PlacementAnswer, PlacementAnswerKind, PlacementConflict, PlacementMsg,
@@ -911,7 +911,11 @@ async fn delete(test: &TestActors, target: &str) {
 
 /// The messages of `message_type` that the pool finished `done`.
 async fn done(test: &TestActors, message_type: &str) -> usize {
-    let page = test.system().outcomes(Some(OutcomeStatus::Done), "cicada.placement/", None, None, 500).await.unwrap();
+    let page = test
+        .system()
+        .outcomes(&OutcomesQuery::new().prefix("cicada.placement/").status(OutcomeStatus::Done).limit(500))
+        .await
+        .unwrap();
     page.items.iter().filter(|o| o.envelope.message_type == message_type).count()
 }
 
@@ -2242,7 +2246,8 @@ async fn seeker_state(test: &TestActors, run: &str) -> FlowState<Want, Placement
 
 /// The answers sent to `seeker/{run}` as a `Reply`, handled or pending: kind, grant and node.
 async fn route_answers(test: &TestActors, run: &str) -> Vec<(PlacementAnswerKind, Option<u64>, Option<String>)> {
-    let handled = test.system().outcomes(None, &format!("seeker/{run}"), None, None, 500).await.unwrap().items;
+    let handled =
+        test.system().outcomes(&OutcomesQuery::new().prefix(format!("seeker/{run}")).limit(500)).await.unwrap().items;
     let mut messages: Vec<Message> = handled.into_iter().map(|o| o.envelope).collect();
     messages.extend(test.pending(&seeker(run)).await);
     let replies = messages.into_iter().filter(|m| m.message_type == "Reply");
@@ -2582,7 +2587,8 @@ fn place_request(journal: &[JournalEntry]) -> String {
 
 /// The types of the messages the pool handled.
 async fn pool_handled(test: &TestActors) -> Vec<String> {
-    let handled = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap().items;
+    let handled =
+        test.system().outcomes(&OutcomesQuery::new().prefix("cicada.placement/").limit(500)).await.unwrap().items;
     handled.into_iter().map(|o| o.envelope.message_type).collect()
 }
 

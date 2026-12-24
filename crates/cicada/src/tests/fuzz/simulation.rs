@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use crate::prelude::*;
 use crate::runtime::NodeConfig;
-use crate::store::{Backend, CreateResult, Message, NodeId, OutcomeRecord, Page, PageCursor, SetWatchResult, Store};
+use crate::store::{
+    Backend, CreateResult, Message, NodeId, OutcomeRecord, OutcomesQuery, Page, PageCursor, SetWatchResult, Store,
+};
 use crate::testing::{InMemoryStore, TokioClock, default_start};
 use crate::watch::WatchTarget;
 use proptest::prelude::*;
@@ -498,14 +500,13 @@ impl Runner {
 
     async fn all_outcomes(&self) -> Vec<OutcomeRecord> {
         let mut all = Vec::new();
-        let mut cursor: Option<PageCursor> = None;
+        let mut query = OutcomesQuery::new().since(default_start()).limit(PAGE);
         loop {
-            let page =
-                self.memory.outcomes(None, "", default_start(), cursor.as_ref(), PAGE).await.expect("the store is up");
+            let page = self.memory.outcomes(&query).await.expect("the store is up");
             all.extend(page.items);
-            cursor = page.next;
-            if cursor.is_none() {
-                return all;
+            match page.next {
+                Some(next) => query = query.after(next),
+                None => return all,
             }
         }
     }

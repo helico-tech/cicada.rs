@@ -75,6 +75,8 @@ test("a waiting message: listed, cancelled, sent again, delivered now", live, as
   assert.equal(await cicada.cancel(randomUUID()), "notFound");
   const cancelled = await Array.fromAsync(cicada.outcomes({ prefix: address, status: "cancelled" }));
   assert.deepEqual(cancelled.map(o => o.id), [sent.id]);
+  assert.deepEqual((await cicada.outcomes({ actor: counter, order: "desc" }).page()).items.map(o => o.id), [sent.id]);
+  await assert.rejects(Array.fromAsync(cicada.outcomes({ actor: counter, prefix: address })), /exclude each other/);
 
   const again = await cicada.retry(sent.id);
   assert.ok(again && again.id !== sent.id);

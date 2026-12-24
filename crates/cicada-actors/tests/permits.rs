@@ -11,7 +11,7 @@ use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::runtime::ActorApi;
 use cicada::store::{Message, OutcomeStatus};
-use cicada::{FailureCause, WatchTarget};
+use cicada::{FailureCause, OutcomesQuery, WatchTarget};
 use cicada::{StopCause, Stopped};
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, PermitNotice,
@@ -758,7 +758,8 @@ async fn run_state(test: &TestActors, run: &str) -> FlowState<Need, PermitNotice
 
 /// The kinds of every notice sent to `agent/{run}` as a `Reply`, handled or pending.
 async fn replies(test: &TestActors, run: &str) -> Vec<PermitNoticeKind> {
-    let handled = test.system().outcomes(None, &format!("agent/{run}"), None, None, 500).await.unwrap().items;
+    let handled =
+        test.system().outcomes(&OutcomesQuery::new().prefix(format!("agent/{run}")).limit(500)).await.unwrap().items;
     let mut messages: Vec<Message> = handled.into_iter().map(|o| o.envelope).collect();
     messages.extend(test.pending(&agent(run)).await);
     messages
@@ -859,7 +860,8 @@ async fn a_flow_with_a_bad_request_id_sends_the_pool_nothing() {
     assert_eq!(failed.status, FlowStatus::Failed);
     assert!(failed.failure.unwrap().contains("a request ID must be"));
     assert_eq!(test.version(&pool()).await, version);
-    let handled = test.system().outcomes(None, "cicada.permits/", None, None, 10).await.unwrap().items;
+    let handled =
+        test.system().outcomes(&OutcomesQuery::new().prefix("cicada.permits/").limit(10)).await.unwrap().items;
     assert!(handled.is_empty() && test.pending(&pool()).await.is_empty());
 }
 
@@ -1187,7 +1189,8 @@ fn message_of(journal: &[JournalEntry], id: &str) -> String {
 
 /// The types of the messages the pool handled.
 async fn pool_handled(test: &TestActors) -> Vec<String> {
-    let handled = test.system().outcomes(None, "cicada.permits/", None, None, 500).await.unwrap().items;
+    let handled =
+        test.system().outcomes(&OutcomesQuery::new().prefix("cicada.permits/").limit(500)).await.unwrap().items;
     handled.into_iter().map(|o| o.envelope.message_type).collect()
 }
 

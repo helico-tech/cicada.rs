@@ -103,6 +103,8 @@ export interface MessageFilter extends PageOptions {
 
 /** Which outcomes to list. */
 export interface OutcomeFilter extends MessageFilter {
+  /** The one actor, without the longer addresses that a `prefix` also matches. Not together with `prefix`. */
+  actor?: ActorRef | string;
   status?: Outcome["status"];
   /** Only messages that ended at or after this time. */
   since?: Date | string;
@@ -317,8 +319,15 @@ export class Cicada {
   }
 
   /** The messages that ended and whose record is still kept. */
-  outcomes({ prefix, status, since, order, limit }: OutcomeFilter = {}): Listing<wire.OutcomeView> {
-    return this.#list("/outcomes", { prefix, status, since: since && instant(since), order, limit });
+  outcomes({ actor, prefix, status, since, order, limit }: OutcomeFilter = {}): Listing<wire.OutcomeView> {
+    const address = actor === undefined ? undefined : addressOf(actor);
+    const query = { address, prefix, status, since: since && instant(since), order, limit };
+    return this.#list<wire.OutcomeView, Page<wire.OutcomeView>>("/outcomes", query, (_, page) => {
+      // An older node ignores the address and lists every actor.
+      if (address !== undefined && page.items.some(outcome => outcome.actor !== address)) {
+        throw new ResponseError(`The node ignored the address ${address}; upgrade it to 0.41.0 or later`);
+      }
+    });
   }
 
   /**
@@ -442,12 +451,12 @@ export class Cicada {
     });
   }
 
-  #list<T, P extends Page<T>>(path: string, query: Query, check?: (answer: Answer) => void): Listing<T, P> {
+  #list<T, P extends Page<T>>(path: string, query: Query, check?: (answer: Answer, page: P) => void): Listing<T, P> {
     return new Listing<T, P>(async cursor => {
       const answer = await this.#http.request("GET", path, { query: search({ ...query, cursor }) });
-      check?.(answer);
       const page = decode<P>(answer);
       if (!Array.isArray(page.items)) throw new ResponseError(`GET ${path} answered no page`);
+      check?.(answer, page);
       return { ...page, next: page.next ?? null };
     });
   }

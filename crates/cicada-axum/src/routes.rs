@@ -298,6 +298,8 @@ struct StatsQuery {
 struct OutcomesQuery {
     /// Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default.
     status: Option<String>,
+    /// The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`.
+    address: Option<String>,
     /// A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.
     prefix: Option<String>,
     /// Only messages that finished at or after this instant.
@@ -526,7 +528,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 described(
                     op,
                     "listOutcomes",
-                    "Finished messages with envelope and error, by status, from old to new or the newest first.",
+                    "Finished messages with envelope and error, by actor and status, from old to new or the newest first.",
                 )
                 .input::<Query<OutcomesQuery>>()
                 .response::<200, Json<PageView<OutcomeView>>>()

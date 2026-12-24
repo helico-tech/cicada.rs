@@ -9,7 +9,7 @@ use cicada::runtime::{CreateActorResult, OpError, SendResult};
 use cicada::store::OutcomeStatus;
 use cicada::testing::TestActors;
 use cicada::turn::TurnError;
-use cicada::{Failed, FailureCause, Stopped, WatchTarget};
+use cicada::{Failed, FailureCause, OutcomesQuery, Stopped, WatchTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -315,7 +315,7 @@ async fn a_typed_watcher_reads_the_failed_of_a_payload_at_the_limit_and_keeping_
 
     let notices: Vec<_> = test
         .system()
-        .outcomes(None, "", None, None, 100)
+        .outcomes(&OutcomesQuery::new().limit(100))
         .await
         .unwrap()
         .items

@@ -632,7 +632,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
-| Diagnose | `get outcomes --status failed`, `--desc` for the newest first; `get turns`, `get nodes`, `stats`, `health` |
+| Diagnose | `get outcomes --status failed`, `--address ADDR` for one actor, `--desc` for the newest first; `get turns`, `get nodes`, `stats`, `health` |
 
 Create an actor, send it a message and see what its handler did, in one command:
 
@@ -816,8 +816,8 @@ comments, preserve symlinks and set Unix permissions to 0600.
 
 Actions apply to the selected row, or the displayed item, after confirmation (default No).
 A listing shows at most 1,000 rows. Outcomes are the newest 1,000, the newest on top, and a `+` after the count, as in
-`outcomes[1000+]`, says that there are more. For one actor the screen looks through the newest 10,000 outcomes of all
-addresses that start with its own, so a `+` can also mean that it stopped there.
+`outcomes[1000+]`, says that there are more. A server of before 0.41.0 answers the oldest first, here and for
+`get outcomes --desc`; upgrade it to see the newest.
 The display refreshes every 2 s and the header every 10 s. Sending and bulk actions are CLI only.
 
 ## Sample service

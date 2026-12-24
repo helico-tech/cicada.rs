@@ -9,7 +9,7 @@ use crate::contract::Contract;
 use crate::runtime::{
     ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, limits, register_for_start,
 };
-use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, PageCursor, Store};
+use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, OutcomesQuery, PageCursor, Store};
 use crate::time::{self, Timestamp};
 use crate::{ActorSystem, SendOptions};
 use serde::Serialize;
@@ -333,22 +333,12 @@ impl TestActors {
     /// All retained failed outcomes, oldest first.
     pub async fn failures(&self) -> Vec<OutcomeRecord> {
         let mut out = Vec::new();
-        let mut cursor: Option<PageCursor> = None;
+        let mut query = OutcomesQuery::new().status(OutcomeStatus::Failed);
         loop {
-            let page = self
-                .store
-                .outcomes(
-                    Some(OutcomeStatus::Failed),
-                    "",
-                    chrono::DateTime::<chrono::Utc>::MIN_UTC,
-                    cursor.as_ref(),
-                    100,
-                )
-                .await
-                .expect("store failed");
+            let page = self.store.outcomes(&query).await.expect("store failed");
             out.extend(page.items);
             match page.next {
-                Some(next) => cursor = Some(next),
+                Some(next) => query = query.after(next),
                 None => return out,
             }
         }

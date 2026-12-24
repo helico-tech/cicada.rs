@@ -485,6 +485,23 @@ async fn pending_messages_can_be_listed_moved_cancelled_and_purged() {
     assert_eq!(cicada(&s, &["delete", "actor", "account/acme:1"]).await, "actor account/acme:1 deleted\n");
 }
 
+/// `--address` is one actor, and `--prefix` also takes the longer addresses.
+#[tokio::test]
+async fn the_outcomes_of_one_actor_are_listed_by_its_address() {
+    let s = server().await;
+    for (id, actor) in [("e1", "account/acme:2"), ("e2", "account/acme:21"), ("e3", "account/acme:2")] {
+        cicada(&s, &["create", "actor", actor, "--state", "{}"]).await;
+        cicada(&s, &["send", actor, "--type", "Explode", "--id", id]).await;
+        eventually_status(&s, id, "failed").await;
+    }
+    for (by, ids) in [("--prefix", &["e3", "e2", "e1"][..]), ("--address", &["e3", "e1"])] {
+        let listed = json(&s, &["get", "outcomes", by, "account/acme:2", "--desc", "--limit", "1", "--all"]).await;
+        assert_eq!(listed.as_array().unwrap().iter().map(|o| &o["id"]).collect::<Vec<_>>(), ids, "{by}");
+    }
+    let both = usage_error(&["get", "outcomes", "--address", "account/acme:2", "--prefix", "account/"]).await;
+    assert!(both.contains("--address") && both.contains("--prefix"), "{both}");
+}
+
 #[tokio::test]
 async fn failed_messages_are_listed_and_retried() {
     let s = server().await;

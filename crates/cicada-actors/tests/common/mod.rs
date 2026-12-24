@@ -8,7 +8,7 @@ use std::time::Duration;
 use cicada::prelude::*;
 use cicada::runtime::{CompleteTurnResult, LeaseTurnsResult, TurnFailure, TurnReport};
 use cicada::store::{Message, NodeId, OutcomeStatus};
-use cicada::{Failed, FailureCause, Stopped, TypeName, WatchTarget};
+use cicada::{Failed, FailureCause, OutcomesQuery, Stopped, TypeName, WatchTarget};
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
 
@@ -178,7 +178,7 @@ pub async fn hidden(test: &TestActors, message: &Message) -> bool {
 
 /// The message types of the outcomes listed under `prefix`, in the order they finished.
 pub async fn listed(test: &TestActors, prefix: &str) -> Vec<String> {
-    let page = test.system().outcomes(None, prefix, None, None, 500).await.unwrap();
+    let page = test.system().outcomes(&OutcomesQuery::new().prefix(prefix).limit(500)).await.unwrap();
     page.items.into_iter().map(|o| o.envelope.message_type).collect()
 }
 

@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::store::{
     ActorCreate, Backend, CancelResult, CommitRequest, Control, ControlEffect, CreateResult, DeleteResult,
-    DeliverNowResult, Delivery, MessageId, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage, Page, PageCursor,
-    RemoveTypeResult, StateChange, TurnOutcome,
+    DeliverNowResult, Delivery, MessageId, MessageStatus, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
+    PageCursor, RemoveTypeResult, StateChange, TurnOutcome,
 };
 use crate::tests::conformance::{committed, enqueue_ok, type_def};
 use crate::watch::{WatchChange, WatchTarget};
@@ -134,13 +134,24 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     assert_eq!(claim.message.id, third.id);
     let failed = CommitRequest::new(actor.clone(), claim.epoch, third.id.clone(), TurnOutcome::Failed("x".into()));
     committed(store.commit(failed).await.unwrap());
-    let failures =
-        pages(
-            |c| async move { store.outcomes(Some(OutcomeStatus::Failed), prefix, since, c.as_ref(), 1).await.unwrap() },
-        )
-        .await;
+    let failures = pages(|c| async move {
+        store
+            .outcomes(&OutcomesQuery {
+                cursor: c,
+                ..OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed).since(since).limit(1)
+            })
+            .await
+            .unwrap()
+    })
+    .await;
     assert_eq!(failures.iter().map(|o| &o.message_id).collect::<Vec<_>>(), [&third.id]);
-    let outcomes = pages(|c| async move { store.outcomes(None, prefix, since, c.as_ref(), 1).await.unwrap() }).await;
+    let outcomes = pages(|c| async move {
+        store
+            .outcomes(&OutcomesQuery { cursor: c, ..OutcomesQuery::new().prefix(prefix).since(since).limit(1) })
+            .await
+            .unwrap()
+    })
+    .await;
     assert_eq!(outcomes.len(), 4, "two done, one cancelled and one failed: {outcomes:?}");
     let told = pages(|c| async move { store.pending(watcher_ref, c.as_ref(), 1).await.unwrap() }).await;
     assert!(told.iter().any(|m| m.notification), "a Failed");

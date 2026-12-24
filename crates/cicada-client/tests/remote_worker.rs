@@ -30,7 +30,7 @@ use cicada::runtime::{
     TurnSource, Worker, WorkerConfig,
 };
 use cicada::store::{MessageStatus, NodeId, OutcomeStatus, TypeDef};
-use cicada::{FailureCause, StopCause, Stopped, Store};
+use cicada::{FailureCause, OutcomesQuery, StopCause, Stopped, Store};
 use cicada_axum::{ApiConfig, actor_api, actor_api_with};
 use cicada_client::ActorClient;
 use cicada_test::{TokioClock, default_start};
@@ -373,7 +373,7 @@ async fn a_watch_existing_of_an_absent_actor_over_http_writes_the_stopped_of_a_l
     };
     eventually(async || !state().await.stopped.is_empty()).await;
     assert_eq!(state().await.stopped, [Stopped { actor: gone.clone(), cause: StopCause::Deleted, by: None }]);
-    let outcomes = s.second.outcomes(None, "ledger/a", None, None, 10).await.unwrap().items;
+    let outcomes = s.second.outcomes(&OutcomesQuery::new().prefix("ledger/a").limit(10)).await.unwrap().items;
     let notification = outcomes.iter().find(|o| o.envelope.notification).expect("the handled Stopped");
     assert_eq!(notification.envelope.caused_by.as_ref(), Some(&tracked), "caused by the turn's message");
     assert_eq!(notification.envelope.from.as_ref(), Some(&gone), "sent by the absent actor");

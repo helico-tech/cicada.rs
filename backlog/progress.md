@@ -427,3 +427,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, A21. The newest outcomes come first on request: `order=desc` over HTTP, `--desc` on the command line,
   `outcomes_newest_first` in Rust; the terminal UI shows the latest outcomes of a busy actor, not its oldest thousand
   (ADR 0115).
+- 2026-12-24, A35. The outcomes of exactly one actor: `GET /outcomes?address=`, `get outcomes --address`, and in Rust
+  one `OutcomesQuery` in place of five arguments; the terminal UI reads one page for them (ADR 0117).

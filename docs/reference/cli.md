@@ -486,6 +486,9 @@ Options:
       --status <STATUS>
           Only this status: done, failed, cancelled or purged
 
+      --address <ADDRESS>
+          Only those of this actor, `type/key`. A prefix also takes longer addresses: `order/71` for `order/7`
+
       --prefix <PREFIX>
           Address prefix
           

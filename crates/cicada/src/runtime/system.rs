@@ -37,11 +37,11 @@ use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
-    EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
+    EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult,
     Store, StoreError, StoreStats, TurnOutcome, TypeDef, support as store_support,
 };
-use crate::time::{self, MAX_INSTANT, Timestamp};
+use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
 
@@ -160,19 +160,6 @@ fn refusal(detail: String) -> String {
     let mut cut: String = detail.chars().take(MAX_REFUSAL_DETAIL - MARK.chars().count()).collect();
     cut.push_str(MARK);
     cut
-}
-
-/// The `since` of an outcomes listing, or the earliest instant; one that no backend stores is refused.
-fn checked_since(since: Option<Timestamp>) -> Result<Timestamp, OpError> {
-    let since = since.unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-    if since > MAX_INSTANT {
-        return Err(OpError::Invalid(format!(
-            "since must not be later than {}, was {}",
-            time::format_instant(MAX_INSTANT),
-            time::format_instant(since)
-        )));
-    }
-    Ok(since)
 }
 
 /// `filter` when its labels are within the bounds of a label, [`OpError::Invalid`] otherwise.
@@ -2039,30 +2026,24 @@ impl ActorSystem {
         }
     }
 
-    /// Finished messages with envelope and error (`GET /outcomes?status=&prefix=&since=`), of one `status` or, with
-    /// `None`, of every status; the oldest first. [`Self::outcomes_newest_first`] gives the latest.
-    pub async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Option<Timestamp>,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> Result<Page<OutcomeRecord>, OpError> {
-        Ok(self.inner.store.outcomes(status, prefix, checked_since(since)?, cursor, limit).await?)
-    }
-
-    /// [`Self::outcomes`] with the newest first (`GET /outcomes?order=desc`), so the first page has what just
-    /// happened. Pass a page's cursor to this method again: the other one would go back from there.
-    pub async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Option<Timestamp>,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> Result<Page<OutcomeRecord>, OpError> {
-        Ok(self.inner.store.outcomes_newest_first(status, prefix, checked_since(since)?, cursor, limit).await?)
+    /// Finished messages with envelope and error (`GET /outcomes`): one page of those `query` takes, the oldest first
+    /// unless it says [`newest_first`](OutcomesQuery::newest_first). A query with an address and a prefix is
+    /// [`OpError::Invalid`].
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+    /// use cicada::{ActorAddress, OutcomesQuery};
+    ///
+    /// let last_ten = OutcomesQuery::new().address(&ActorAddress::parse("order/7")?).newest_first().limit(10);
+    /// let page = system.outcomes(&last_ten).await?;
+    /// if let Some(next) = page.next {
+    ///     let ten_before = system.outcomes(&last_ten.after(next)).await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn outcomes(&self, query: &OutcomesQuery) -> Result<Page<OutcomeRecord>, OpError> {
+        query.check().map_err(OpError::Invalid)?;
+        Ok(self.inner.store.outcomes(query).await?)
     }
 
     /// The number of actors, pending messages and visible failed outcomes under `prefix`, and the delivery time of

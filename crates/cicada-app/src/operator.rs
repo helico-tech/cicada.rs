@@ -8,7 +8,7 @@ use cicada::api::{BulkRequest, MessageState, MessageStatusView, PageView, Projec
 use cicada::projection::RemoveProjectionResult;
 use cicada::store::{MessageId, RemoveTypeResult};
 use cicada::time::format_instant;
-use cicada::{ActorFilter, CreateOptions, SendOptions};
+use cicada::{ActorFilter, CreateOptions, OutcomesQuery, SendOptions};
 use cicada_client::{ActorClient, CancelOutcome, ClientError, RowsQuery};
 use serde_json::json;
 
@@ -384,15 +384,13 @@ async fn get_command(
             });
             list(out, format, &items.await?)
         }
-        Get::Outcomes { status, prefix, since, desc, page } => {
-            let prefix = &prefix;
+        Get::Outcomes { status, address, prefix, since, desc, page } => {
+            let mut query = OutcomesQuery::new().prefix(prefix).limit(page.limit);
+            (query.address, query.status, query.since, query.newest_first) = (address, status, since, desc);
+            let query = &query;
             let items = pages(page, |c| async move {
-                let (cursor, limit) = (c.as_deref(), Some(page.limit));
-                Ok(if desc {
-                    client.outcomes_newest_first(status, prefix, since, cursor, limit).await?
-                } else {
-                    client.outcomes(status, prefix, since, cursor, limit).await?
-                })
+                let query = c.into_iter().fold(query.clone(), OutcomesQuery::after);
+                Ok(client.outcomes(&query).await?)
             });
             list(out, format, &items.await?)
         }

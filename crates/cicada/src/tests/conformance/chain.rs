@@ -3,10 +3,9 @@
 
 use crate::address::ActorAddress;
 use crate::store::{
-    CommitRequest, Delivery, EnqueueResult, Message, MessageId, MessageStatus, OutcomeStatus, OutgoingMessage, Page,
-    TurnOutcome,
+    CommitRequest, Delivery, EnqueueResult, Message, MessageId, MessageStatus, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, Page, TurnOutcome,
 };
-use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use crate::retention::Retention;
@@ -63,10 +62,7 @@ pub async fn chain_caused_by_is_stored_with_the_message_and_returned_everywhere_
             Some(&root.id),
             "retained with the outcome"
         );
-        let failures = store
-            .outcomes(Some(OutcomeStatus::Failed), "", DateTime::<Utc>::MIN_UTC, None, Page::<Message>::DEFAULT_SIZE)
-            .await
-            .unwrap();
+        let failures = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap();
         assert_eq!(failures.items.len(), 1);
         assert_eq!(failures.items[0].envelope.caused_by.as_ref(), Some(&root.id));
     })
@@ -113,11 +109,7 @@ pub async fn chain_caused_by_survives_reschedule_and_reopen<B: FixtureFactory>(b
         }
         let outcome = outcome_record(&*t.store(), &child.id).await.expect("an outcome");
         assert_eq!(outcome.envelope.caused_by.as_ref(), Some(&root.id), "kept with the outcome");
-        let failures = t
-            .store()
-            .outcomes(Some(OutcomeStatus::Failed), "", DateTime::<Utc>::MIN_UTC, None, Page::<Message>::DEFAULT_SIZE)
-            .await
-            .unwrap();
+        let failures = t.store().outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap();
         assert_eq!(failures.items.len(), 1);
         assert_eq!(failures.items[0].envelope.caused_by.as_ref(), Some(&root.id));
     })

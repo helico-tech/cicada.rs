@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::OutcomesQuery;
 use cicada::retention::Retention;
 use cicada::runtime::NodeConfig;
 use cicada::store::{Message, NodeId};
@@ -290,7 +291,7 @@ async fn offers_and_checks_that_end_done_are_not_listed() {
     for message in [&offer, &check] {
         assert!(test.system().status(&message.id).await.unwrap().is_none(), "{message:?}");
     }
-    let page = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap();
+    let page = test.system().outcomes(&OutcomesQuery::new().prefix("cicada.placement/").limit(500)).await.unwrap();
     let listed: Vec<_> = page.items.iter().map(|o| o.envelope.message_type.as_str()).collect();
     assert_eq!(listed, ["Alert"], "the silent alert only");
     stop.send(()).unwrap();

@@ -15,7 +15,7 @@ use crate::store::projection::{Behind, ProjectionRow, ProjectionVersion, ReadRow
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
+    OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
     SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::testing::{TokioClock, default_start};
@@ -841,26 +841,8 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.status(&self.inner, id).await
     }
 
-    async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.inner.outcomes(status, prefix, since, cursor, limit).await
-    }
-
-    async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.inner.outcomes_newest_first(status, prefix, since, cursor, limit).await
+    async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
+        self.inner.outcomes(query).await
     }
 
     async fn unretried_failures(

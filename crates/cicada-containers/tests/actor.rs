@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use cicada::OutcomesQuery;
 use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
@@ -464,7 +465,7 @@ async fn an_end_leaves_a_network_the_job_did_not_get() {
 
 /// The message types of the outcomes listed under `prefix`, in the order they finished.
 async fn listed(test: &TestActors, prefix: &str) -> Vec<String> {
-    let page = test.system().outcomes(None, prefix, None, None, 500).await.unwrap();
+    let page = test.system().outcomes(&OutcomesQuery::new().prefix(prefix).limit(500)).await.unwrap();
     page.items.into_iter().map(|o| o.envelope.message_type).collect()
 }
 

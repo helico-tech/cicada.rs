@@ -9,7 +9,7 @@ use std::time::Duration;
 use cicada::prelude::*;
 use cicada::runtime::ActorApi;
 use cicada::store::{Message, MessageStatus, OutcomeStatus, SqliteOptions};
-use cicada::{Failed, FailureCause, Store, WatchTarget};
+use cicada::{Failed, FailureCause, OutcomesQuery, Store, WatchTarget};
 use cicada_actors::{DeadLetter, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, LetterPayload};
 use cicada_axum::assert_state_sample;
 use cicada_test::TestActors;
@@ -744,7 +744,9 @@ async fn a_deep_letter_from_before_stops_the_letters_until_it_is_discarded() {
 
     let (status, _) = handled(&system, &worker("w"), WorkerMsg::Fail).await;
     assert_eq!(status, OutcomeStatus::Failed);
-    let notification = system.outcomes(Some(OutcomeStatus::Failed), "cicada.dead-letters/", None, None, 10).await;
+    let notification = system
+        .outcomes(&OutcomesQuery::new().prefix("cicada.dead-letters/").status(OutcomeStatus::Failed).limit(10))
+        .await;
     let notification = notification.unwrap().items.pop().expect("the Failed of the dead-letters actor failed");
     assert_eq!(notification.error.as_deref(), Some(TOO_DEEP));
     assert_eq!(held(&system).await, std::slice::from_ref(&old), "no letter is recorded");

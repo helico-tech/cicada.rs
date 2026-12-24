@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use cicada::api::{ActorView, MessageStatusView, OutcomeView};
 use cicada::store::{MessageId, OutcomeStatus};
-use cicada::{ActorAddress, ActorRef};
+use cicada::{ActorAddress, ActorRef, OutcomesQuery};
 use cicada_client::ActorClient;
 use cicada_sample_service::e2e::Effect;
 use reqwest::Method;
@@ -204,7 +204,7 @@ impl Node {
 
     /// The failed messages of instances whose URI starts with `prefix` (for [`eventually`]).
     pub async fn try_failures(&self, prefix: &str) -> anyhow::Result<Vec<OutcomeView>> {
-        Ok(self.client.outcomes(Some(OutcomeStatus::Failed), prefix, None, None, None).await?.items)
+        Ok(self.client.outcomes(&OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed)).await?.items)
     }
 
     /// The status of message `id`.
@@ -227,7 +227,7 @@ impl Node {
     /// When the call fails.
     pub async fn failures(&self, prefix: &str) -> Vec<OutcomeView> {
         self.client
-            .outcomes(Some(OutcomeStatus::Failed), prefix, None, None, None)
+            .outcomes(&OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed))
             .await
             .unwrap_or_else(|e| panic!("failures on {self}: {e}"))
             .items

@@ -10,8 +10,9 @@ use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::store::{
     ActorCreate, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult, Delivery,
-    EnqueueResult, Message, MessageId, MessageStatus, OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor,
-    RegisterResult, RemoveTypeResult, RenewResult, StateChange, StoreError, StoreStats, TurnOutcome, TypeDef,
+    EnqueueResult, Message, MessageId, MessageStatus, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage,
+    Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, StateChange, StoreError, StoreStats, TurnOutcome,
+    TypeDef,
 };
 use crate::time::Timestamp;
 use serde_json::json;
@@ -1893,38 +1894,36 @@ pub async fn s10_a_message_id_can_be_reused_once_its_outcome_expired<B: FixtureF
     .await
 }
 
-/// All outcomes of `status` and `prefix` since `since`, following pages of 2; asserts the `(finished_at, message_id)`
-/// order, and that newest first gives the same outcomes in reverse.
+/// All outcomes of `status` and `prefix` since `since`; see [`collect`].
 async fn collect_outcomes(
     store: &dyn Backend,
     status: Option<OutcomeStatus>,
     prefix: &str,
     since: Timestamp,
 ) -> Vec<OutcomeRecord> {
-    let mut out: Vec<OutcomeRecord> = Vec::new();
-    let mut cursor: Option<PageCursor> = None;
-    loop {
-        let page = store.outcomes(status, prefix, since, cursor.as_ref(), 2).await.unwrap();
-        out.extend(page.items);
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => break,
+    collect(store, OutcomesQuery { status, ..OutcomesQuery::new().prefix(prefix).since(since) }).await
+}
+
+/// All outcomes of `query`, following pages of 2; asserts the `(finished_at, message_id)` order, and that newest first
+/// gives the same outcomes in reverse.
+async fn collect(store: &dyn Backend, query: OutcomesQuery) -> Vec<OutcomeRecord> {
+    async fn pages(store: &dyn Backend, mut query: OutcomesQuery) -> Vec<OutcomeRecord> {
+        let mut out = Vec::new();
+        loop {
+            let page = store.outcomes(&query).await.unwrap();
+            assert!(page.items.len() == 2 || page.next.is_none(), "only the last page is short");
+            out.extend(page.items);
+            match page.next {
+                Some(next) => query = query.after(next),
+                None => return out,
+            }
         }
     }
+    let out = pages(store, query.clone().limit(2)).await;
     let mut sorted = out.clone();
     sorted.sort_by(|a, b| (a.finished_at, a.message_id.as_str()).cmp(&(b.finished_at, b.message_id.as_str())));
     assert_eq!(sorted, out, "outcomes are ordered by (finishedAt, messageId)");
-    let mut newest: Vec<OutcomeRecord> = Vec::new();
-    let mut cursor: Option<PageCursor> = None;
-    loop {
-        let page = store.outcomes_newest_first(status, prefix, since, cursor.as_ref(), 2).await.unwrap();
-        assert!(page.items.len() == 2 || page.next.is_none(), "only the last page is short");
-        newest.extend(page.items);
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
+    let mut newest = pages(store, query.limit(2).newest_first()).await;
     newest.reverse();
     assert_eq!(newest, out, "newest first is the reverse, each outcome once");
     out
@@ -2069,6 +2068,52 @@ pub async fn s10_the_outcomes_of_one_address_are_listed_in_order_with_those_of_l
     .await
 }
 
+/// S10 - the outcomes of one actor are listed without those of longer addresses, in both orders and with paging
+pub async fn s10_the_outcomes_of_one_actor_are_listed_without_those_of_longer_addresses<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let start = store.now().await.unwrap();
+        let mut actors = Vec::new();
+        for key in ["6", "7", "71", "7a", "8"] {
+            actors.push(t.new_actor_named(&TYPE, key, json!({})).await);
+        }
+        let quiet = t.new_actor_named(&TYPE, "9", json!({})).await;
+        let of = |actor: &ActorAddress| OutcomesQuery::new().address(actor);
+        let mut done_at = Vec::new();
+        for _ in 0..3 {
+            for actor in &actors {
+                t.send(actor).await;
+                t.commit_ok(done(&t.claim_one().await)).await;
+                // Several of one time.
+                for _ in 0..2 {
+                    t.send(actor).await;
+                }
+                assert_eq!(store.purge(actor).await.unwrap(), Some(2));
+                t.advance_ticks(1).await;
+            }
+            done_at.push(store.now().await.unwrap());
+        }
+        for actor in &actors {
+            // `collect` reads both orders in pages of 2 and compares them.
+            let listed = collect(&*store, of(actor)).await;
+            assert_eq!(listed.len(), 9, "{actor}: {listed:?}");
+            assert!(listed.iter().all(|o| o.actor == *actor), "{actor}: {listed:?}");
+            for (status, count) in [(OutcomeStatus::Done, 3), (OutcomeStatus::Purged, 6), (OutcomeStatus::Failed, 0)] {
+                let of_status = collect(&*store, of(actor).status(status)).await;
+                assert_eq!(of_status.len(), count, "{actor} {status:?}");
+                assert!(of_status.iter().all(|o| o.actor == *actor && o.status == status));
+            }
+            assert_eq!(collect(&*store, of(actor).since(start)).await.len(), 9, "{actor}");
+            assert_eq!(collect(&*store, of(actor).since(done_at[1])).await.len(), 3, "{actor}");
+        }
+        assert!(collect(&*store, of(&quiet)).await.is_empty());
+        assert!(collect(&*store, of(&ActorAddress::of(&TYPE, "none").unwrap())).await.is_empty(), "no such actor");
+    })
+    .await
+}
+
 /// S10 - outcomes are listed newest first over several pages, also with several outcomes at one time
 pub async fn s10_outcomes_are_listed_newest_first_with_paging_also_several_of_one_time<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
@@ -2095,7 +2140,10 @@ pub async fn s10_outcomes_are_listed_newest_first_with_paging_also_several_of_on
             assert_eq!(listed.len(), 31, "{prefix}");
             assert_eq!(listed.iter().map(|o| o.finished_at).collect::<HashSet<_>>().len(), 7, "{prefix}");
             assert_eq!(collect_outcomes(&*store, Some(OutcomeStatus::Purged), prefix, start).await.len(), 30);
-            let newest = store.outcomes_newest_first(None, prefix, start, None, 1).await.unwrap();
+            let newest = store
+                .outcomes(&OutcomesQuery::new().prefix(prefix).since(start).newest_first().limit(1))
+                .await
+                .unwrap();
             assert_eq!(newest.items[0].message_id, last.id, "{prefix}");
         }
     })

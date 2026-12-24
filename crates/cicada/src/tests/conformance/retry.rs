@@ -4,9 +4,9 @@ use crate::ActorSystem;
 use crate::address::ActorAddress;
 use crate::prelude::*;
 use crate::store::{
-    Backend, EnqueueResult, Message, MessageId, OutcomeStatus, OutgoingMessage, Page, PageCursor, Store, TurnOutcome,
+    Backend, EnqueueResult, Message, MessageId, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, Store,
+    TurnOutcome,
 };
-use crate::time::Timestamp;
 use serde_json::json;
 
 use crate::tests::conformance::env::*;
@@ -122,10 +122,7 @@ pub async fn retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that
         let again = store.enqueue_retry(&first.id, copy_of(&first), false).await.unwrap();
         assert_matches!(again, Some(EnqueueResult::Enqueued(_)), "without once a marked one is sent again");
         assert_eq!(unretried(&*store, "").await.len(), 2, "and stays marked");
-        let listed = store
-            .outcomes(Some(OutcomeStatus::Failed), "", Timestamp::MIN_UTC, None, Page::<Message>::DEFAULT_SIZE)
-            .await
-            .unwrap();
+        let listed = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap();
         assert_eq!(listed.items.len(), 4, "the outcomes listing leaves none out");
     })
     .await

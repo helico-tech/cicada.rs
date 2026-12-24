@@ -7,7 +7,7 @@ use crate::address::ActorAddress;
 use crate::retention::{Keep, Retention};
 use crate::store::{
     Backend, CancelResult, CommitRequest, CommitResult, Delivery, EnqueueResult, Message, MessageId, MessageStatus,
-    OutcomeStatus, OutgoingMessage, Page, TurnOutcome,
+    OutcomeStatus, OutcomesQuery, OutgoingMessage, TurnOutcome,
 };
 use crate::time::Timestamp;
 use serde_json::json;
@@ -50,16 +50,12 @@ async fn is_duplicate(store: &dyn Backend, message: &Message) -> bool {
 }
 
 async fn failure_ids(store: &dyn Backend, since: Timestamp) -> Vec<crate::store::MessageId> {
-    let page =
-        store.outcomes(Some(OutcomeStatus::Failed), "", since, None, Page::<Message>::DEFAULT_SIZE).await.unwrap();
+    let page = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed).since(since)).await.unwrap();
     page.items.into_iter().map(|o| o.message_id).collect()
 }
 
 async fn check_failed_count(store: &dyn Backend, prefix: &str, expected: u64) {
-    let page = store
-        .outcomes(Some(OutcomeStatus::Failed), prefix, Timestamp::MIN_UTC, None, Page::<Message>::DEFAULT_SIZE)
-        .await
-        .unwrap();
+    let page = store.outcomes(&OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed)).await.unwrap();
     assert!(page.next.is_none(), "all failures fit in one page");
     assert_eq!(page.items.len() as u64, expected, "listed failures for {prefix:?}");
     assert_eq!(store.stats(prefix).await.unwrap().failed, expected, "counted failures for {prefix:?}");

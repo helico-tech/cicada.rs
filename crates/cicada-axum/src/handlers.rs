@@ -383,13 +383,7 @@ pub(crate) async fn outcomes(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let (status, since) = (params.status()?, params.since()?);
-        let (prefix, cursor, limit) = (params.prefix(), params.cursor(), params.limit()?);
-        let page = if params.descending()? {
-            api.system.outcomes_newest_first(status, &prefix, since, cursor.as_ref(), limit).await?
-        } else {
-            api.system.outcomes(status, &prefix, since, cursor.as_ref(), limit).await?
-        };
+        let page = api.system.outcomes(&params.outcomes_query()?).await?;
         Ok(json(StatusCode::OK, &PageView::of(page, OutcomeView::from)))
     })
     .await

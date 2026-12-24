@@ -19,7 +19,7 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
 use cicada::time::parse_instant;
-use cicada::{ActorAddress, ActorFilter, ActorSystem, CreateOptions, WatchTarget};
+use cicada::{ActorAddress, ActorFilter, ActorSystem, CreateOptions, OutcomesQuery, WatchTarget};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, CancelOutcome, ClientError};
 use common::*;
@@ -715,6 +715,56 @@ async fn send_bodies_leave_out_absent_optional_fields_so_nodes_that_do_not_know_
     assert_eq!(last(), r#"{"state":{}}"#);
 }
 
+/// One actor is listed by its address, without the actors of longer addresses.
+#[tokio::test]
+async fn outcomes_of_one_actor() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let (own, longer) = (account("acme", 7), account("acme", 71));
+    let mut sent = Vec::new();
+    for to in [&own, &longer, &own] {
+        actors.create(to, &AccountState::default()).await.unwrap();
+        let id = actors.send(to, AccountMsg::Deposit { amount: 1 }).await.unwrap().id;
+        eventually(async || actors.outcomes(&OutcomesQuery::new()).await.unwrap().items.iter().any(|o| o.id == id))
+            .await;
+        sent.push(id);
+    }
+    let address = own.address().unwrap();
+    let by_prefix = actors.outcomes(&OutcomesQuery::new().prefix(address.as_str())).await.unwrap();
+    assert_eq!(by_prefix.items.len(), 3, "a prefix matches the longer address too");
+
+    let query = OutcomesQuery::new().address(&address);
+    let oldest = actors.outcomes(&query).await.unwrap();
+    assert_eq!(oldest.items.iter().map(|o| &o.id).collect::<Vec<_>>(), [&sent[0], &sent[2]]);
+    let query = query.newest_first().limit(1);
+    let newest = actors.outcomes(&query).await.unwrap();
+    assert_eq!(newest.items[0].id, sent[2]);
+    let before = actors.outcomes(&query.clone().after(newest.next.unwrap())).await.unwrap();
+    assert_eq!((&before.items[0].id, before.next), (&sent[0], None));
+
+    assert_problem(actors.outcomes(&query.prefix("account/")).await, 400, pt::BAD_REQUEST);
+}
+
+/// A server before 0.41.0 does not know `address` and lists every actor: that is an error and not an answer.
+#[tokio::test]
+async fn outcomes_of_one_actor_fail_when_the_server_ignored_the_address() {
+    let older = |router: Router| {
+        router.layer(middleware::from_fn(|mut req: Request, next: Next| async move {
+            if req.uri().path() == "/outcomes" {
+                *req.uri_mut() = "/outcomes".parse().unwrap();
+            }
+            next.run(req).await
+        }))
+    };
+    let (actors, _, _) = client_test(older).await;
+    actors.create(&account("other", 1), &AccountState::default()).await.unwrap();
+    actors.send(&account("other", 1), AccountMsg::Explode).await.unwrap();
+    eventually(async || !actors.outcomes(&OutcomesQuery::new()).await.unwrap().items.is_empty()).await;
+
+    let e = actors.outcomes(&OutcomesQuery::new().address(&acme().address().unwrap())).await.unwrap_err();
+    assert!(matches!(e, ClientError::Body(_)), "{e:?}");
+    assert!(e.to_string().contains("the server ignored the address"), "{e}");
+}
+
 #[tokio::test]
 async fn outcomes_and_types() {
     let (actors, _, _) = client_test(|r| r).await;
@@ -723,34 +773,44 @@ async fn outcomes_and_types() {
     let boom = actors.send(&acme(), AccountMsg::Explode).await.unwrap();
     actors.send(&account("other", 1), AccountMsg::Explode).await.unwrap();
     eventually(async || {
-        actors.outcomes(Some(OutcomeStatus::Failed), "", None, None, None).await.unwrap().items.len() == 2
+        actors.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap().items.len() == 2
     })
     .await;
 
-    let mine = actors.outcomes(Some(OutcomeStatus::Failed), "account/acme:", None, None, None).await.unwrap();
+    let mine =
+        actors.outcomes(&OutcomesQuery::new().prefix("account/acme:").status(OutcomeStatus::Failed)).await.unwrap();
     let [mine] = mine.items.as_slice() else { panic!("one failure: {mine:?}") };
     assert_eq!(mine.id, boom.id);
     assert_eq!(mine.status, MessageState::Failed);
     assert!(mine.error.as_deref().unwrap().contains("boom"));
     assert_eq!(mine.message.message_type, "Explode");
     let far = parse_instant("2999-01-01T00:00:00Z").unwrap();
-    assert!(actors.outcomes(Some(OutcomeStatus::Failed), "", Some(far), None, None).await.unwrap().items.is_empty());
-    assert_eq!(actors.outcomes(Some(OutcomeStatus::Failed), "", None, None, Some(1)).await.unwrap().items.len(), 1);
+    assert!(
+        actors.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed).since(far)).await.unwrap().items.is_empty()
+    );
+    assert_eq!(
+        actors.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed).limit(1)).await.unwrap().items.len(),
+        1
+    );
 
     // A finished message of another status shows with `status=done` and without a status, not under `failed`.
     let deposit = actors.send(&acme(), AccountMsg::Deposit { amount: 1 }).await.unwrap();
     eventually(async || {
-        let done = actors.outcomes(Some(OutcomeStatus::Done), "account/acme:", None, None, None).await.unwrap();
+        let done =
+            actors.outcomes(&OutcomesQuery::new().prefix("account/acme:").status(OutcomeStatus::Done)).await.unwrap();
         done.items.iter().any(|o| o.id == deposit.id)
     })
     .await;
-    let newest = actors.outcomes_newest_first(None, "account/acme:", None, None, Some(1)).await.unwrap();
+    let newest = actors.outcomes(&OutcomesQuery::new().prefix("account/acme:").newest_first().limit(1)).await.unwrap();
     assert_eq!(newest.items[0].id, deposit.id);
-    let before = actors.outcomes_newest_first(None, "account/acme:", None, newest.next.as_deref(), None).await.unwrap();
+    let before = actors
+        .outcomes(&OutcomesQuery::new().prefix("account/acme:").newest_first().after(newest.next.unwrap()))
+        .await
+        .unwrap();
     assert_eq!((before.items.len(), &before.items[0].id, before.next), (1, &boom.id, None));
-    let everything = actors.outcomes(None, "", None, None, None).await.unwrap();
+    let everything = actors.outcomes(&OutcomesQuery::new()).await.unwrap();
     assert!(everything.items.iter().any(|o| o.id == deposit.id) && everything.items.iter().any(|o| o.id == boom.id));
-    assert_eq!(actors.outcomes(Some(OutcomeStatus::Failed), "", None, None, None).await.unwrap().items.len(), 2);
+    assert_eq!(actors.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap().items.len(), 2);
 
     let types = actors.types().await.unwrap();
     assert_eq!(types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["account", "beacon"]);

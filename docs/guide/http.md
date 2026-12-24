@@ -213,16 +213,42 @@ reads a missing field from an older server as `None`.
 ### List outcomes
 
 `GET /outcomes` lists the messages that ended, the oldest first. Add `order=desc` for the newest first. These are the
-last ten that ended under `counter/a`, one page:
+last ten that ended for the actor `counter/a`, one page:
 
 ```sh
-curl 'http://localhost:8080/outcomes?prefix=counter/a&order=desc&limit=10'
+curl 'http://localhost:8080/outcomes?address=counter/a&order=desc&limit=10'
 ```
 
+- **`address`** is one actor.
+- **`prefix`** is every actor whose address starts with it: `counter/` is one type, and `counter/a` also matches
+  `counter/ab`. With `address` and `prefix` together the answer is a `400`.
+- **`status`** (`done`, `failed`, `cancelled` or `purged`) and **`since`** (an instant) narrow the list further.
+
 `next` in the answer is the `cursor` of the page after it. Send the same `order` and filters with it: a cursor is only a
-place in the list, so without `order=desc` the next page goes back to newer outcomes. A prefix also matches longer
-addresses, such as `counter/ab`. In Rust, `outcomes` of `ActorClient` and `ActorSystem` gives the oldest first and
-`outcomes_newest_first` the newest first.
+place in the list, so without `order=desc` the next page goes back to newer outcomes.
+
+In Rust, `outcomes` of `ActorClient` and of `ActorSystem` takes an `OutcomesQuery`:
+
+<!-- doctest
+# async fn example(client: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+@@10
+# let _ = ten_before;
+@@1
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::{ActorAddress, OutcomesQuery};
+
+let counter = ActorAddress::parse("counter/a")?;
+let last_ten = OutcomesQuery::new().address(&counter).newest_first().limit(10);
+let page = client.outcomes(&last_ten).await?;
+for outcome in &page.items {
+    println!("{} {:?}", outcome.id, outcome.status);
+}
+if let Some(next) = page.next {
+    let ten_before = client.outcomes(&last_ten.after(next)).await?;
+}
+```
 
 ### Errors and limits
 

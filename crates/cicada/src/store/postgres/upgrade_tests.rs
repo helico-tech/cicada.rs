@@ -13,7 +13,7 @@ use crate::actor::contract_of;
 use crate::prelude::*;
 use crate::store::{
     Backend, CommitRequest, CommitResult, DeleteResult, EnqueueResult, MessageStatus, NodeId, OutcomeRecord,
-    OutcomeStatus, OutgoingMessage, SetWatchResult, Store, StoreError, TurnOutcome, support,
+    OutcomeStatus, OutcomesQuery, OutgoingMessage, SetWatchResult, Store, StoreError, TurnOutcome, support,
 };
 use crate::time;
 use crate::watch::WatchTarget;
@@ -23,7 +23,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::store::postgres::schema::{self, quote};
-use crate::store::postgres::store::{STRIP_HIDDEN, outcome_page_sql};
+use crate::store::postgres::store::{OutcomesOf, STRIP_HIDDEN, outcome_page_sql};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 
 static SCHEMAS: AtomicU32 = AtomicU32::new(0);
@@ -249,7 +249,7 @@ async fn an_old_literal_colon() {
         assert_eq!(store.get(&moved).await.unwrap().unwrap().address.as_str(), "notes/a:b");
         let mailbox = store.pending(&moved, None, 10).await.unwrap().items;
         assert_eq!(mailbox.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m2"]);
-        let outcomes = store.outcomes(None, "notes/a:b", time::from_micros(0), None, 10).await.unwrap().items;
+        let outcomes = store.outcomes(&OutcomesQuery::new().prefix("notes/a:b").since(time::from_micros(0)).limit(10)).await.unwrap().items;
         let found: Vec<_> = outcomes.iter().map(|o| (&o.message_id, o.actor.as_str())).collect();
         assert_eq!(found, [(&earlier.id, "notes/a:b")]);
         assert_eq!(outcomes[0].envelope.to, moved);
@@ -782,7 +782,11 @@ async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_
 
         let store = db.open().await;
         assert_eq!(db.version().await, schema::VERSION);
-        let kept = store.outcomes(None, "notes/", time::from_micros(0), None, 10).await.unwrap().items;
+        let kept = store
+            .outcomes(&OutcomesQuery::new().prefix("notes/").since(time::from_micros(0)).limit(10))
+            .await
+            .unwrap()
+            .items;
         let left = store.unretried_failures("notes/", None, 10).await.unwrap().items;
         store.close().await;
         assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
@@ -879,7 +883,8 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
         assert_eq!(db.version().await, schema::VERSION);
         assert_eq!(db.texts("SELECT count(*) FROM {s}.outcomes").await, ["20000"], "every outcome is kept");
         let since = time::from_micros(0);
-        let listed = store.outcomes(None, "notes/quiet", since, None, 10).await.unwrap().items;
+        let listed =
+            store.outcomes(&OutcomesQuery::new().prefix("notes/quiet").since(since).limit(10)).await.unwrap().items;
         store.close().await;
         assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m20000", "m10000"]);
 
@@ -891,23 +896,28 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
             .unwrap();
         let now = chrono::Utc::now();
         for (actor, newest_first) in [("quiet", false), ("quiet", true), ("busy", false), ("busy", true)] {
-            let prefix = format!("notes/{actor}");
-            let sql = outcome_page_sql(true, false, false, false, newest_first);
-            let plan: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {sql}")))
-                .bind(since)
-                .bind(now - chrono::TimeDelta::days(7))
-                .bind(now)
-                .bind(&prefix)
-                .bind(format!("{prefix}{}", char::MAX))
-                .bind(&prefix)
-                .bind(11_i64)
-                .fetch_all(&mut c)
-                .await
-                .unwrap();
-            // The busy actor's page comes from the index in order: nothing reads its other rows to sort them.
-            let rows = if actor == "busy" { "rows=11" } else { "rows=2" };
-            let read = plan.iter().find(|step| step.contains("outcomes_by_actor"));
-            assert!(read.is_some_and(|step| step.contains(rows)), "{actor} {newest_first}: {plan:#?}");
+            for of in [OutcomesOf::Actor, OutcomesOf::ActorAndLonger] {
+                let prefix = format!("notes/{actor}");
+                let sql = outcome_page_sql(of, false, false, false, newest_first);
+                let explain = AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {sql}"));
+                let mut query = sqlx::query_scalar(explain)
+                    .bind(since)
+                    .bind(now - chrono::TimeDelta::days(7))
+                    .bind(now)
+                    .bind(&prefix);
+                if matches!(of, OutcomesOf::ActorAndLonger) {
+                    query = query.bind(format!("{prefix}{}", char::MAX)).bind(&prefix);
+                }
+                let plan: Vec<String> = query.bind(11_i64).fetch_all(&mut c).await.unwrap();
+                // The busy actor's page comes from the index in order: nothing reads its other rows to sort them.
+                let rows = if actor == "busy" { "rows=11" } else { "rows=2" };
+                let read = plan.iter().find(|step| step.contains("outcomes_by_actor"));
+                assert!(read.is_some_and(|step| step.contains(rows)), "{prefix} {newest_first}: {plan:#?}");
+                // The planner may sort the two rows of the quiet one.
+                if matches!(of, OutcomesOf::Actor) && actor == "busy" {
+                    assert!(!plan.iter().any(|step| step.contains("Sort")), "{newest_first}: {plan:#?}");
+                }
+            }
         }
         c.close().await.unwrap();
     })

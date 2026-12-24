@@ -10,7 +10,8 @@ use crate::contract::Contract;
 use crate::runtime::{CreateActorResult, SendResult};
 use crate::schema;
 use crate::store::{
-    Backend, CancelResult, DeleteResult, Delivery, MessageId, MessageStatus, OutcomeStatus, RemoveTypeResult, Store,
+    Backend, CancelResult, DeleteResult, Delivery, MessageId, MessageStatus, OutcomeStatus, OutcomesQuery,
+    RemoveTypeResult, Store,
 };
 use crate::testing::{TestActors, VirtualClock};
 use crate::time;
@@ -165,18 +166,35 @@ async fn status_cancel_outcomes_types() {
     test.advance_time_by(Duration::from_secs(1)).await;
     let boom = test.send(&a(), CounterMsg::Boom { reason: "x".into() }).await;
     test.run_until_idle().await;
-    let failed = Some(OutcomeStatus::Failed);
-    let failures = system.outcomes(failed, "counter/", None, None, 100).await.unwrap().items;
+    let failures = system
+        .outcomes(&OutcomesQuery::new().prefix("counter/").status(OutcomeStatus::Failed).limit(100))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(failures.into_iter().map(|f| f.message_id).collect::<Vec<_>>(), vec![boom.id.clone()]);
-    assert!(system.outcomes(failed, "other/", None, None, 100).await.unwrap().items.is_empty());
+    assert!(
+        system
+            .outcomes(&OutcomesQuery::new().prefix("other/").status(OutcomeStatus::Failed).limit(100))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
     // Without a status, every finished message is listed: the cancelled one and the failed one.
-    let all = system.outcomes(None, "counter/", None, None, 100).await.unwrap().items;
+    let all = system.outcomes(&OutcomesQuery::new().prefix("counter/").limit(100)).await.unwrap().items;
     assert_eq!(
         all.into_iter().map(|o| (o.message_id, o.status)).collect::<Vec<_>>(),
         vec![(later.id.clone(), OutcomeStatus::Cancelled), (boom.id.clone(), OutcomeStatus::Failed)]
     );
-    let cancelled = system.outcomes(Some(OutcomeStatus::Cancelled), "", None, None, 100).await.unwrap().items;
+    let cancelled =
+        system.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Cancelled).limit(100)).await.unwrap().items;
     assert_eq!(cancelled.into_iter().map(|o| o.message_id).collect::<Vec<_>>(), vec![later.id]);
+
+    // One actor by its address; with a prefix as well it is refused.
+    let of_a = OutcomesQuery::new().address(&a().address());
+    assert_eq!(system.outcomes(&of_a).await.unwrap().items.len(), 2);
+    let refused = system.outcomes(&of_a.prefix("counter/")).await.unwrap_err();
+    assert!(matches!(&refused, crate::OpError::Invalid(why) if why.contains("address and prefix")), "{refused}");
 
     let types = system.types().await.unwrap();
     assert_eq!(types.iter().map(|t| t.name().clone()).collect::<Vec<_>>(), vec![type_name::<Counter>()]);

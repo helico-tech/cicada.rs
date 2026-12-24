@@ -10,8 +10,8 @@ use crate::prelude::*;
 use crate::retry::{Backoff, RetryPolicy};
 use crate::runtime::{RetryResult, SendResult};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, DeleteResult, MessageStatus, OutcomeStatus, OutgoingMessage, SetWatchResult,
-    Store, StoreError, TurnOutcome, support,
+    Backend, CommitRequest, CommitResult, DeleteResult, MessageStatus, OutcomeStatus, OutcomesQuery, OutgoingMessage,
+    SetWatchResult, Store, StoreError, TurnOutcome, support,
 };
 use crate::time;
 use crate::watch::WatchTarget;
@@ -289,7 +289,11 @@ async fn an_old_literal_colon() {
     assert_eq!(store.get(&moved).await.unwrap().unwrap().address.as_str(), "notes/a:b");
     let mailbox = store.pending(&moved, None, 10).await.unwrap().items;
     assert_eq!(mailbox.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m2"]);
-    let outcomes = store.outcomes(None, "notes/a:b", time::from_micros(0), None, 10).await.unwrap().items;
+    let outcomes = store
+        .outcomes(&OutcomesQuery::new().prefix("notes/a:b").since(time::from_micros(0)).limit(10))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(
         outcomes.iter().map(|o| (&o.message_id, o.actor.as_str())).collect::<Vec<_>>(),
         [(&earlier.id, "notes/a:b")]
@@ -1182,7 +1186,11 @@ async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_
 
     let store = db.open().await;
     assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
-    let kept = store.outcomes(None, "notes/", time::from_micros(0), None, 10).await.unwrap().items;
+    let kept = store
+        .outcomes(&OutcomesQuery::new().prefix("notes/").since(time::from_micros(0)).limit(10))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
     let marks = "SELECT message_id || '=' || retried_by FROM outcomes WHERE retried_by IS NOT NULL ORDER BY 1";
     assert_eq!(Db::texts(&db.file, marks).await, ["hidden=hidden-copy", "waiting=waiting-copy"]);
@@ -1221,7 +1229,11 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
     let index = "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'outcomes_by_actor'";
     assert_eq!(Db::texts(&db.file, index).await, ["outcomes_by_actor"]);
     assert_eq!(Db::texts(&db.file, "SELECT count(*) FROM outcomes").await, ["4"], "every outcome is kept");
-    let listed = store.outcomes(None, "notes/a", time::from_micros(0), None, 10).await.unwrap().items;
+    let listed = store
+        .outcomes(&OutcomesQuery::new().prefix("notes/a").since(time::from_micros(0)).limit(10))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m2", "m3"]);
     store.close().await;
 }

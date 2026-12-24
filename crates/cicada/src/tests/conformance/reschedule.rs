@@ -8,9 +8,9 @@ use std::time::Duration;
 use crate::retry::{Backoff, RetryPolicy};
 use crate::store::{
     ActorCreate, Backend, CancelResult, CommitRequest, CommitResult, DeleteResult, Delivery, EnqueueResult, Message,
-    MessageId, MessageStatus, OutcomeStatus, OutgoingMessage, Page, StateChange, TurnOutcome,
+    MessageId, MessageStatus, OutcomeStatus, OutcomesQuery, OutgoingMessage, StateChange, TurnOutcome,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::json;
 
 use crate::tests::conformance::env::*;
@@ -43,8 +43,7 @@ fn policy() -> RetryPolicy {
 }
 
 async fn failure_ids(store: &dyn Backend, since: chrono::DateTime<Utc>) -> Vec<MessageId> {
-    let page =
-        store.outcomes(Some(OutcomeStatus::Failed), "", since, None, Page::<Message>::DEFAULT_SIZE).await.unwrap();
+    let page = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed).since(since)).await.unwrap();
     page.items.into_iter().map(|o| o.message_id).collect()
 }
 
@@ -428,10 +427,7 @@ pub async fn retry_policy_survives_reschedule_and_reopen<B: FixtureFactory>(back
         let outcome = outcome_record(&*store, &sent.id).await.expect("an outcome");
         assert_eq!(outcome.envelope.retry.as_ref(), Some(&policy));
         assert_eq!(outcome.envelope.failures, 1);
-        let failures = store
-            .outcomes(Some(OutcomeStatus::Failed), "", DateTime::<Utc>::MIN_UTC, None, Page::<Message>::DEFAULT_SIZE)
-            .await
-            .unwrap();
+        let failures = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap();
         let failure: Vec<_> = failures.items.iter().filter(|o| o.message_id == sent.id).collect();
         assert_eq!(failure.len(), 1);
         assert_eq!(failure[0].envelope.retry.as_ref(), Some(&policy));

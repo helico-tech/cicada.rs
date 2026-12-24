@@ -14,9 +14,9 @@ use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
-    WorkerRecord,
+    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
+    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
+    TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -284,16 +284,15 @@ impl InMemoryStore {
         Ok(EnqueueResult::Enqueued(self.insert(s, message, now, false)?))
     }
 
-    /// The visible outcomes `keep` takes, a page after `cursor` in the order of the outcomes listing, or in its reverse.
+    /// The page `query` asks for, of the visible outcomes that `keep` takes too.
     fn outcome_page(
         &self,
-        newest_first: bool,
-        cursor: Option<&PageCursor>,
-        limit: usize,
+        query: &OutcomesQuery,
         keep: impl Fn(&OutcomeRow) -> bool,
     ) -> StoreResult<Page<OutcomeRecord>> {
+        let (limit, newest_first) = (query.page_size(), query.newest_first);
         check_limit(limit)?;
-        let after = cursor.map(support::decode_outcome_cursor).transpose()?;
+        let after = query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?;
         let in_order = |a: (i64, &str), b: (i64, &str)| if newest_first { b.cmp(&a) } else { a.cmp(&b) };
         fn place(r: &OutcomeRecord) -> (i64, &str) {
             (time::to_micros(r.finished_at), r.message_id.as_str())
@@ -302,7 +301,7 @@ impl InMemoryStore {
             let mut items: Vec<OutcomeRecord> = s
                 .outcomes
                 .values()
-                .filter(|r| self.is_visible(r, now) && keep(r))
+                .filter(|r| self.is_visible(r, now) && query.matches(&r.record) && keep(r))
                 .map(|r| &r.record)
                 .filter(|r| after.as_ref().is_none_or(|(at, id)| in_order(place(r), (*at, id)).is_gt()))
                 .cloned()
@@ -973,34 +972,8 @@ impl Backend for InMemoryStore {
         self.locked(|s, now| Ok(self.status_locked(s, id, now)))
     }
 
-    async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(false, cursor, limit, |r| {
-            status.is_none_or(|status| r.record.status == status)
-                && r.record.actor.has_prefix(prefix)
-                && r.record.finished_at >= since
-        })
-    }
-
-    async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Timestamp,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(true, cursor, limit, |r| {
-            status.is_none_or(|status| r.record.status == status)
-                && r.record.actor.has_prefix(prefix)
-                && r.record.finished_at >= since
-        })
+    async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(query, |_| true)
     }
 
     async fn unretried_failures(
@@ -1009,9 +982,7 @@ impl Backend for InMemoryStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(false, cursor, limit, |r| {
-            r.record.status == OutcomeStatus::Failed && r.retried_by.is_none() && r.record.actor.has_prefix(prefix)
-        })
+        self.outcome_page(&support::failures(prefix, cursor, limit), |r| r.retried_by.is_none())
     }
 
     async fn caused_by(

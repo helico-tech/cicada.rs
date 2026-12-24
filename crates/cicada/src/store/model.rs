@@ -123,6 +123,18 @@ impl fmt::Display for PageCursor {
     }
 }
 
+impl From<&str> for PageCursor {
+    fn from(cursor: &str) -> Self {
+        Self(cursor.to_owned())
+    }
+}
+
+impl From<String> for PageCursor {
+    fn from(cursor: String) -> Self {
+        Self(cursor)
+    }
+}
+
 /// One page of a listing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page<T> {
@@ -208,6 +220,126 @@ impl From<&String> for ActorFilter {
 impl From<String> for ActorFilter {
     fn from(prefix: String) -> Self {
         Self::prefix(prefix)
+    }
+}
+
+/// Which outcomes a listing returns, in which order and which page: all of them, the oldest first and
+/// [`Page::DEFAULT_SIZE`] a page, until a method says otherwise. [`ActorSystem::outcomes`](crate::ActorSystem::outcomes)
+/// and the `outcomes` of `cicada_client::ActorClient` take it.
+///
+/// ```
+/// use cicada::{ActorAddress, OutcomesQuery};
+///
+/// # fn main() -> Result<(), cicada::address::AddressError> {
+/// // The last ten outcomes of `order/7`, without those of `order/71`.
+/// let latest = OutcomesQuery::new().address(&ActorAddress::parse("order/7")?).newest_first().limit(10);
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutcomesQuery {
+    /// Only the outcomes of the actor at this very address. A listing refuses it together with a prefix.
+    pub address: Option<ActorAddress>,
+    /// A plain string prefix of the canonical address; empty for every address.
+    pub prefix: String,
+    /// Only outcomes of this status.
+    pub status: Option<OutcomeStatus>,
+    /// Only messages that finished at or after this instant.
+    pub since: Option<Timestamp>,
+    /// The reverse order: the newest first.
+    pub newest_first: bool,
+    /// Where the page starts: the `next` of the page before. `None` for the first page.
+    pub cursor: Option<PageCursor>,
+    /// The most outcomes of a page, 1 to 1,000 over HTTP; `None` for [`Page::DEFAULT_SIZE`].
+    pub limit: Option<usize>,
+}
+
+impl OutcomesQuery {
+    /// The first page of all outcomes, the oldest first.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Only the outcomes of the actor at `address`: `order/7` without `order/71`. Not together with [`Self::prefix`].
+    pub fn address(mut self, address: &ActorAddress) -> Self {
+        self.address = Some(address.clone());
+        self
+    }
+
+    /// Only the outcomes of actors whose address starts with `prefix`: `order/` is one type, `order/7` also matches
+    /// `order/71`.
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    /// Only outcomes of `status`.
+    pub fn status(mut self, status: OutcomeStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    /// Only messages that finished at or after `since`.
+    pub fn since(mut self, since: Timestamp) -> Self {
+        self.since = Some(since);
+        self
+    }
+
+    /// The newest first, so the first page has what just happened.
+    pub fn newest_first(mut self) -> Self {
+        self.newest_first = true;
+        self
+    }
+
+    /// The page after `cursor`, the `next` of the page before. Keep the filters and the order of that page: a cursor is
+    /// a place in the list, so with the other order the listing goes back from there.
+    pub fn after(mut self, cursor: impl Into<PageCursor>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+
+    /// At most `limit` outcomes a page.
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Refuses an address together with a prefix, and a `since` that no backend stores.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if let Some(address) = self.address.as_ref().filter(|_| !self.prefix.is_empty()) {
+            return Err(format!(
+                "address and prefix exclude each other: list the outcomes of the actor '{address}' or those under the \
+                 prefix '{}'",
+                self.prefix
+            ));
+        }
+        match self.since {
+            Some(since) if since > time::MAX_INSTANT => Err(format!(
+                "since must not be later than {}, was {}",
+                time::format_instant(time::MAX_INSTANT),
+                time::format_instant(since)
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::since`], or the earliest instant.
+    pub(crate) fn earliest(&self) -> Timestamp {
+        self.since.unwrap_or(Timestamp::MIN_UTC)
+    }
+
+    /// The most outcomes of the page.
+    pub(crate) fn page_size(&self) -> usize {
+        self.limit.unwrap_or(Page::<()>::DEFAULT_SIZE)
+    }
+
+    /// True when `outcome` passes the filters.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn matches(&self, outcome: &OutcomeRecord) -> bool {
+        self.address.as_ref().is_none_or(|address| outcome.actor == *address)
+            && outcome.actor.has_prefix(&self.prefix)
+            && self.status.is_none_or(|status| outcome.status == status)
+            && outcome.finished_at >= self.earliest()
     }
 }
 

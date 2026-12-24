@@ -182,6 +182,7 @@ macro_rules! for_each_case {
             s10_failures_are_listed_by_prefix_and_since_with_paging_within_retention,
             s10_outcomes_are_listed_by_status_prefix_and_since_with_paging_and_a_hidden_record_stays_out,
             s10_the_outcomes_of_one_address_are_listed_in_order_with_those_of_longer_addresses,
+            s10_the_outcomes_of_one_actor_are_listed_without_those_of_longer_addresses,
             s10_outcomes_are_listed_newest_first_with_paging_also_several_of_one_time,
             stats_count_actors_and_pending_messages_under_a_prefix_and_find_the_oldest_due_one,
             // robustness.rs

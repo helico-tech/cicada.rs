@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{TimeDelta, Utc};
+use cicada::OutcomesQuery;
 use cicada::SendOptions;
 use cicada::api::{MessageState, SendResponse};
 use cicada::store::OutcomeStatus;
@@ -198,7 +199,7 @@ async fn failures_list_a_failed_message_with_its_envelope_and_error() {
     let none = c
         .node3
         .client
-        .outcomes(Some(OutcomeStatus::Failed), &address_text(&flaky), Some(later), None, None)
+        .outcomes(&OutcomesQuery::new().prefix(address_text(&flaky)).status(OutcomeStatus::Failed).since(later))
         .await
         .unwrap();
     assert!(none.items.is_empty(), "{:?}", none.items);

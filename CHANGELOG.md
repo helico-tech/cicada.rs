@@ -92,13 +92,21 @@ moves: a correction is a new version.
 - `cicada-app` — `HttpContext::dev` tells a host that the node runs as `dev`, so that it can leave its own login out.
 - `cicada` — `ActorSystemBuilder::replace_contracts()` lets a node start with a contract that conflicts with the
   registered one. Use it only on a store without data to keep.
-- Outcomes with the newest first: `GET /outcomes?order=desc`, `outcomes_newest_first` on `ActorSystem` and `ActorClient`,
-  `order: "desc"` in the TypeScript client and `cicada get outcomes --desc`. "The last ten outcomes of this actor" is one
-  page now. The default stays the oldest first ([list outcomes](docs/guide/http.md#list-outcomes),
-  [ADR 0115](docs/adr/0115-outcomes-newest-first.md)).
+- Outcomes with the newest first: `GET /outcomes?order=desc`, `newest_first()` on the `OutcomesQuery` of `ActorSystem`
+  and `ActorClient`, `order: "desc"` in the TypeScript client and `cicada get outcomes --desc`. The default stays the
+  oldest first ([list outcomes](docs/guide/http.md#list-outcomes), [ADR 0115](docs/adr/0115-outcomes-newest-first.md)).
+- The outcomes of one actor: `GET /outcomes?address=order/7`, `address(…)` on `OutcomesQuery`, `actor` in the TypeScript
+  client and `cicada get outcomes --address order/7`. A prefix also gives those of `order/71`. "The last ten outcomes of
+  this actor" is one page now ([list outcomes](docs/guide/http.md#list-outcomes),
+  [ADR 0117](docs/adr/0117-outcomes-of-one-actor.md)).
 
 ### Changed
 
+- **BREAKING** `cicada`, `cicada-client` — `outcomes` of `ActorSystem` and `ActorClient` takes one `&OutcomesQuery`, in
+  place of the status, prefix, since, cursor and limit. Write
+  `outcomes(&OutcomesQuery::new().prefix("order/").status(OutcomeStatus::Failed))` for
+  `outcomes(Some(OutcomeStatus::Failed), "order/", None, None, None)`
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
   container never started or its log and outputs are safe in the end and the store. It used to stay until `Remove`. To
   keep every ended container, add `settings.remove_on_end = false;`. After an end that may lose something, such as

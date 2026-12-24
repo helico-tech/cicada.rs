@@ -54,9 +54,9 @@ use cicada::api::{
     WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
-use cicada::store::{MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
+use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::{Timestamp, format_instant};
-use cicada::{ActorAddress, ActorFilter, ActorRef, CreateOptions, SendOptions, WatchTarget, message};
+use cicada::{ActorAddress, ActorFilter, ActorRef, CreateOptions, OutcomesQuery, SendOptions, WatchTarget, message};
 use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -651,46 +651,45 @@ impl ActorClient {
         self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
     }
 
-    /// Finished messages with envelope and error (`GET /outcomes`), of one `status` or all, optionally limited to a
-    /// URI `prefix` and to those that finished at or after `since`; the oldest first. [`Self::outcomes_newest_first`]
-    /// gives the latest.
-    pub async fn outcomes(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Option<Timestamp>,
-        cursor: Option<&str>,
-        limit: Option<usize>,
-    ) -> ClientResult<PageView<OutcomeView>> {
-        self.outcome_listing(status, listing(prefix, since, cursor, limit)).await
-    }
-
-    /// [`Self::outcomes`] with the newest first (`GET /outcomes?order=desc`): the last ten outcomes under `counter/a`
-    /// are `outcomes_newest_first(None, "counter/a", None, None, Some(10))`. Pass a page's cursor to this method again:
-    /// the other one would go back from there. A server older than 0.41.0 ignores the order and answers the oldest
-    /// first.
-    pub async fn outcomes_newest_first(
-        &self,
-        status: Option<OutcomeStatus>,
-        prefix: &str,
-        since: Option<Timestamp>,
-        cursor: Option<&str>,
-        limit: Option<usize>,
-    ) -> ClientResult<PageView<OutcomeView>> {
-        let mut query = listing(prefix, since, cursor, limit);
-        query.push(("order", "desc".to_owned()));
-        self.outcome_listing(status, query).await
-    }
-
-    async fn outcome_listing(
-        &self,
-        status: Option<OutcomeStatus>,
-        mut query: Vec<(&'static str, String)>,
-    ) -> ClientResult<PageView<OutcomeView>> {
-        if let Some(status) = status {
-            query.push(("status", status.wire_name().to_owned()));
+    /// Finished messages with envelope and error (`GET /outcomes`): one page of those `query` takes, the oldest first
+    /// unless it says [`newest_first`](OutcomesQuery::newest_first). A query with an address and a prefix is a `400`.
+    ///
+    /// A server older than 0.41.0 knows no order and no address: it answers the oldest first, and an outcome of another
+    /// actor than the one asked for is a [`ClientError::Body`].
+    ///
+    /// ```no_run
+    /// # async fn example(client: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// use cicada::{ActorAddress, OutcomesQuery};
+    ///
+    /// let last_ten = OutcomesQuery::new().address(&ActorAddress::parse("order/7")?).newest_first().limit(10);
+    /// let page = client.outcomes(&last_ten).await?;
+    /// if let Some(next) = page.next {
+    ///     let ten_before = client.outcomes(&last_ten.after(next)).await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn outcomes(&self, query: &OutcomesQuery) -> ClientResult<PageView<OutcomeView>> {
+        let cursor = query.cursor.as_ref().map(|cursor| cursor.0.as_str());
+        let mut params = listing(&query.prefix, query.since, cursor, query.limit);
+        if let Some(address) = &query.address {
+            params.push(("address", address.to_string()));
         }
-        self.call(Method::GET, self.url("/outcomes", &query)?, None).await?.ok()
+        if let Some(status) = query.status {
+            params.push(("status", status.wire_name().to_owned()));
+        }
+        if query.newest_first {
+            params.push(("order", "desc".to_owned()));
+        }
+        let page: PageView<OutcomeView> = self.call(Method::GET, self.url("/outcomes", &params)?, None).await?.ok()?;
+        match &query.address {
+            Some(address) if page.items.iter().any(|outcome| outcome.actor != *address) => {
+                Err(ClientError::Body(format!(
+                    "the server ignored the address {address} and answered outcomes of other actors; upgrade it to \
+                     0.41.0 or later"
+                )))
+            }
+            _ => Ok(page),
+        }
     }
 
     /// The number of actors, pending messages and visible failed outcomes under the URI `prefix` (empty: all), and

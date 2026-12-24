@@ -6,6 +6,8 @@ Date: 2026-12-24
 
 Accepted (2026-12-24, task A21). Adds a parameter to the listing of
 [ADR 0014](0014-management-reads-and-type-removal.md). No guarantee and no schema changes.
+[ADR 0117](0117-outcomes-of-one-actor.md) replaces `outcomes_newest_first` in Rust by one query value, and gives the
+terminal UI a filter on the address.
 
 ## Context
 

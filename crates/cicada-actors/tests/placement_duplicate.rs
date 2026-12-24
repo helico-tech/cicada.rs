@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::OutcomesQuery;
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::NodeConfig;
@@ -168,7 +169,7 @@ async fn settle() {
 
 /// The outcomes of `message_type` listed for the pool.
 async fn listed(test: &TestActors, message_type: &str) -> usize {
-    let page = test.system().outcomes(None, "cicada.placement/", None, None, 500).await.unwrap();
+    let page = test.system().outcomes(&OutcomesQuery::new().prefix("cicada.placement/").limit(500)).await.unwrap();
     page.items.iter().filter(|o| o.envelope.message_type == message_type).count()
 }
 

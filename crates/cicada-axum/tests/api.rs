@@ -920,6 +920,39 @@ async fn outcomes_are_listed_newest_first_with_order_desc() {
     }
 }
 
+/// `address` lists one actor, without those whose longer address a prefix also matches.
+#[tokio::test(start_paused = true)]
+async fn outcomes_of_one_actor_are_listed_by_its_address() {
+    let app = app().await;
+    let mut sent = Vec::new();
+    for actor in ["a", "ab", "a"] {
+        put(&app, &format!("/actors/counter/{actor}"), r#"{"state": {}}"#).await;
+        let path = format!("/actors/counter/{actor}/messages");
+        let id = send_id(&app, &path, r#"{"type": "Add", "payload": {"n": 1}}"#).await;
+        eventually(async || get_json(&app, &format!("/messages/{id}")).await["status"] == "done").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sent.push(id);
+    }
+    let ids = |page: &Value| items(page).iter().map(|o| o["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    assert_eq!(ids(&get_json(&app, "/outcomes?prefix=counter/a").await), sent);
+    assert_eq!(ids(&get_json(&app, "/outcomes?address=counter/a").await), [sent[0].clone(), sent[2].clone()]);
+    let first = get_json(&app, "/outcomes?address=counter/a&status=done&order=desc&limit=1").await;
+    assert_eq!(ids(&first), [sent[2].clone()]);
+    let next = first["next"].as_str().unwrap();
+    let second = get_json(&app, &format!("/outcomes?address=counter/a&order=desc&limit=1&cursor={next}")).await;
+    assert_eq!((ids(&second), &second["next"]), (vec![sent[0].clone()], &Value::Null));
+    assert!(items(&get_json(&app, "/outcomes?address=counter/none").await).is_empty());
+
+    let both = get(&app, "/outcomes?address=counter/a&prefix=counter/").await;
+    assert_problem(&both, 400, pt::BAD_REQUEST);
+    let detail = both.json()["detail"].as_str().unwrap().to_owned();
+    assert!(detail.contains("address and prefix exclude each other"), "{detail}");
+    for bad in ["", "counter", "counter/", "Counter/a"] {
+        assert_problem(&get(&app, &format!("/outcomes?address={bad}")).await, 400, pt::BAD_REQUEST);
+    }
+}
+
 /// Scenario: The failed outcomes, and Scenario: The old route. Failed messages are the outcomes of status `failed`;
 /// there is no route of their own.
 #[tokio::test(start_paused = true)]

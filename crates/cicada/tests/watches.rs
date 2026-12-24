@@ -9,7 +9,7 @@ use cicada::prelude::*;
 use cicada::runtime::{BulkSelection, NodeConfig, RetryResult, SendResult, WatchResult};
 use cicada::store::{Message, MessageStatus, OutcomeRecord, OutcomeStatus};
 use cicada::testing::{TestActors, TokioClock, default_start};
-use cicada::{Failed, FailureCause, StopCause, Stopped, Store, WatchTarget};
+use cicada::{Failed, FailureCause, OutcomesQuery, StopCause, Stopped, Store, WatchTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -247,7 +247,7 @@ async fn watch_from_outside(test: &TestActors, target: WatchTarget, watcher: &Su
 
 /// The retained outcomes of `actor`, oldest first.
 async fn outcomes_of(test: &TestActors, actor: &ActorAddress) -> Vec<OutcomeRecord> {
-    let page = test.system().outcomes(None, actor.as_str(), None, None, 100).await.unwrap();
+    let page = test.system().outcomes(&OutcomesQuery::new().prefix(actor.as_str()).limit(100)).await.unwrap();
     page.items.into_iter().filter(|o| o.actor == *actor).collect()
 }
 

@@ -183,7 +183,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Finished messages with envelope and error, by status, from old to new or the newest first. */
+        /** Finished messages with envelope and error, by actor and status, from old to new or the newest first. */
         get: operations["listOutcomes"];
         put?: never;
         post?: never;
@@ -1334,6 +1334,8 @@ export interface components {
         OutcomesQuery: {
             /** @description Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default. */
             status?: string | null;
+            /** @description The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`. */
+            address?: string | null;
             /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
             prefix?: string | null;
             /** @description Only messages that finished at or after this instant. */
@@ -2910,6 +2912,8 @@ export interface operations {
             query?: {
                 /** @description Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default. */
                 status?: string;
+                /** @description The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`. */
+                address?: string;
                 /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
                 prefix?: string;
                 /** @description Only messages that finished at or after this instant. */

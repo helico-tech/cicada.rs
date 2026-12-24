@@ -13,12 +13,11 @@ use super::{SORTED_OUTCOMES, SqliteStore, lists_by_actor, outcome_page_sql};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, NodeId, OutcomeStatus, OutgoingMessage,
-    SqliteOptions, TurnOutcome,
+    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, NodeId, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, SqliteOptions, TurnOutcome,
 };
 use crate::tests::conformance::type_def;
 use crate::tests::sqlite::common::TempDb;
-use crate::time::Timestamp;
 
 fn kind() -> TypeName {
     TypeName::parse("x").unwrap()
@@ -62,7 +61,7 @@ async fn a_record_hidden_by_keep_last_leaves_the_index_of_the_trim() {
     };
     assert_eq!(count(" AND keep_last = 1").await, COUNT);
     assert_eq!(count("").await, COUNT + 50, "the hidden records stay for the dedup window");
-    let listed = store.outcomes(None, "x/a", Timestamp::MIN_UTC, None, 100).await.unwrap().items;
+    let listed = store.outcomes(&OutcomesQuery::new().prefix("x/a").limit(100)).await.unwrap().items;
     assert_eq!(listed.len(), COUNT as usize);
     store.close().await;
 }
@@ -80,17 +79,22 @@ async fn add_outcomes(db: &TempDb, key: &str, count: i64) {
 
 /// The steps of the plan that read `outcomes`, for a page of the outcomes of `prefix`. Newest first has the same plan.
 async fn plan(store: &SqliteStore, prefix: &str, status: Option<OutcomeStatus>) -> Vec<String> {
+    plan_of(store, false, prefix, status).await
+}
+
+/// [`plan`], or with `one_actor` that for a page of the outcomes of the actor at the address `prefix`.
+async fn plan_of(store: &SqliteStore, one_actor: bool, prefix: &str, status: Option<OutcomeStatus>) -> Vec<String> {
     let mut tx = store.read().await.unwrap();
-    let by_actor = lists_by_actor(tx.conn(), prefix, status).await.unwrap();
+    let by_actor = lists_by_actor(tx.conn(), one_actor, prefix, status).await.unwrap();
     let unretried = status == Some(OutcomeStatus::Failed);
     let mut plans = Vec::new();
     for newest_first in [false, true] {
-        let sql = outcome_page_sql(by_actor, status.is_some(), unretried, newest_first);
+        let sql = outcome_page_sql(one_actor, by_actor, status.is_some(), unretried, newest_first);
         let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}"));
         let rows = sqlx::query(explain).fetch_all(tx.conn()).await.unwrap();
         let steps: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
         let sorts = steps.iter().filter(|step| step.contains("TEMP B-TREE")).count();
-        assert_eq!(sorts, usize::from(by_actor), "only the longer addresses are sorted: {steps:?}");
+        assert_eq!(sorts, usize::from(by_actor && !one_actor), "only the longer addresses are sorted: {steps:?}");
         plans.push(steps.into_iter().filter(|s| s.starts_with("SEARCH") || s.starts_with("SCAN")).collect::<Vec<_>>());
     }
     tx.end(Ok(())).await.unwrap();
@@ -132,6 +136,26 @@ async fn the_outcomes_of_one_actor_are_listed_from_its_index_and_no_page_sorts_m
     for prefix in ["", "x/", "x/quiet", "x/busy", "x/many"] {
         assert_eq!(plan(&store, prefix, Some(OutcomeStatus::Failed)).await, BY_STATUS, "{prefix}");
     }
+    store.close().await;
+}
+
+/// The listing of one actor reads its rows in order, whatever the longer addresses hold, and sorts nothing (`plan_of`
+/// checks that, in both orders). With a status it goes by status when the actor has many rows.
+#[tokio::test]
+async fn the_outcomes_of_one_actor_alone_are_read_in_order_without_a_sort() {
+    const ONE_ACTOR: [&str; 1] = [BY_ACTOR[0]];
+    let db = TempDb::new();
+    let (store, _) = open(&db).await;
+    add_outcomes(&db, "a", 1).await;
+    add_outcomes(&db, "a%d", SORTED_OUTCOMES + 1).await;
+    add_outcomes(&db, "busy", SORTED_OUTCOMES + 1).await;
+    let done = Some(OutcomeStatus::Done);
+    assert_eq!(plan_of(&store, true, "x/a", None).await, ONE_ACTOR);
+    assert_eq!(plan_of(&store, true, "x/a", done).await, ONE_ACTOR);
+    assert_eq!(plan_of(&store, true, "x/busy", None).await, ONE_ACTOR);
+    assert_eq!(plan_of(&store, true, "x/busy", done).await, BY_STATUS, "it may have few of the status");
+    assert_eq!(plan_of(&store, true, "x/a", Some(OutcomeStatus::Failed)).await, BY_STATUS);
+    assert_eq!(plan(&store, "x/a", None).await, BY_TIME, "by prefix the longer addresses count");
     store.close().await;
 }
 
@@ -192,7 +216,7 @@ async fn a_listing_dropped_at_any_poll_leaves_no_snapshot_open() {
     let (store, actor) = open(&db).await;
     for polls in 1.. {
         finish_one(&store, &actor, None).await;
-        let finished = dropped_after(store.outcomes(None, "x/a", Timestamp::MIN_UTC, None, 10), polls).await;
+        let finished = dropped_after(store.outcomes(&OutcomesQuery::new().prefix("x/a").limit(10)), polls).await;
         finish_one(&store, &actor, None).await;
         assert!(!checkpoint_is_blocked(&db, PATIENCE).await, "dropped after {polls} polls");
         if finished {

@@ -9,7 +9,7 @@ use cicada::prelude::*;
 use cicada::runtime::NodeConfig;
 use cicada::store::{Message, OutcomeRecord, OutcomeStatus};
 use cicada::testing::{TestActors, TokioClock, default_start};
-use cicada::{Failed, StopCause, Stopped, Store, WatchTarget};
+use cicada::{Failed, OutcomesQuery, StopCause, Stopped, Store, WatchTarget};
 use serde::{Deserialize, Serialize};
 
 use tokio::sync::Notify;
@@ -494,7 +494,7 @@ async fn a_delete_by_a_turn_removes_the_children_and_tells_the_watchers_who_dele
             Stopped { actor: address("w"), cause: StopCause::Deleted, by: Some(address("boss")) },
         ]
     );
-    let told = test.system().outcomes(None, "unit/sup", None, None, 100).await.unwrap().items;
+    let told = test.system().outcomes(&OutcomesQuery::new().prefix("unit/sup").limit(100)).await.unwrap().items;
     let notifications: Vec<_> = told.iter().filter(|o| o.envelope.notification).collect();
     assert_eq!(notifications.len(), 2);
     assert!(notifications.iter().all(|o| o.envelope.caused_by.as_ref() == Some(&m.id)), "caused by the turn's message");

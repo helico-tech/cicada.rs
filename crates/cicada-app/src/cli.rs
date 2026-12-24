@@ -194,6 +194,9 @@ pub enum Get {
         /// Only this status: done, failed, cancelled or purged.
         #[arg(long, value_parser = outcome_status)]
         status: Option<OutcomeStatus>,
+        /// Only those of this actor, `type/key`. A prefix also takes longer addresses: `order/71` for `order/7`.
+        #[arg(long, value_parser = address, conflicts_with = "prefix")]
+        address: Option<ActorAddress>,
         /// Address prefix.
         #[arg(long, default_value = "")]
         prefix: String,

@@ -492,6 +492,18 @@ A run cancelled before the upgrade may still wait in its cleanup for a pool that
 The pool answers, the cleanup goes on and the run ends `cancelled`. Code that used `acquire_with` or `ask_with` puts its
 own request ID or holder id in the first field; `reply.request` stays the message id.
 
+**`outcomes` takes one value in Rust.** `ActorSystem::outcomes` and `ActorClient::outcomes` take an
+[`OutcomesQuery`](../guide/http.md#list-outcomes). What you leave out keeps its default: every actor and status, the
+oldest first, 100 a page.
+
+| Before | Now |
+| --- | --- |
+| `outcomes(None, "order/", None, None, None)` | `outcomes(&OutcomesQuery::new().prefix("order/"))` |
+| `Some(OutcomeStatus::Failed)`, `Some(instant)` | `.status(OutcomeStatus::Failed)`, `.since(instant)` |
+| `Some(&cursor)`, `Some(50)` | `.after(cursor)`, `.limit(50)` |
+
+If you passed an actor's address as the prefix, pass it to `.address(&address)`: a prefix also matches longer addresses.
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

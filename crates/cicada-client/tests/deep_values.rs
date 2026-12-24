@@ -12,7 +12,7 @@ use cicada::prelude::*;
 use cicada::runtime::limits::MAX_DEPTH;
 use cicada::runtime::{Worker, WorkerConfig};
 use cicada::store::OutcomeStatus;
-use cicada::{Failed, Stopped, WatchTarget};
+use cicada::{Failed, OutcomesQuery, Stopped, WatchTarget};
 use cicada_axum::actor_api;
 use cicada_client::ActorClient;
 use common::*;
@@ -158,7 +158,7 @@ async fn a_message_at_the_limit_is_read_pending_and_in_the_outcomes() {
 
     assert!(actors.resume_mailbox(&a).await.unwrap());
     eventually(async || actors.status(&sent.id).await.unwrap().unwrap().status == MessageState::Done).await;
-    let page = actors.outcomes(Some(OutcomeStatus::Done), "deep/", None, None, None).await.unwrap();
+    let page = actors.outcomes(&OutcomesQuery::new().prefix("deep/").status(OutcomeStatus::Done)).await.unwrap();
     let outcome = page.items.iter().find(|o| o.id == sent.id).expect("its outcome");
     assert_eq!(outcome.message.payload, payload(MAX_DEPTH));
 }
@@ -174,7 +174,8 @@ async fn the_deepest_view_a_page_of_outcomes_that_holds_a_failed_at_the_limit_is
     assert!(actors.watch(&WatchTarget::Actor(deep("a").address().unwrap()), &refuser).await.unwrap());
     let failed = actors.send(&deep("a"), DeepMsg::Fail { v: nested(MAX_DEPTH - 1) }).await.unwrap();
 
-    let failures = async || actors.outcomes(Some(OutcomeStatus::Failed), "refuser/", None, None, None).await.unwrap();
+    let failures =
+        async || actors.outcomes(&OutcomesQuery::new().prefix("refuser/").status(OutcomeStatus::Failed)).await.unwrap();
     eventually(async || !failures().await.items.is_empty()).await;
     let page = failures().await;
     let [outcome] = page.items.as_slice() else { panic!("one failed notification: {page:?}") };
@@ -230,7 +231,7 @@ async fn a_worker_over_http_leases_and_decodes_the_failed_of_a_payload_at_the_li
     let probed = async || actors.state::<_, Probed>(&Probe).await.unwrap().unwrap_or_default().seen;
     eventually(async || !probed().await.is_empty()).await;
     assert_eq!(probed().await, [(failed.id.clone(), true)], "the handler saw the whole payload");
-    let page = actors.outcomes(None, "probe/", None, None, None).await.unwrap();
+    let page = actors.outcomes(&OutcomesQuery::new().prefix("probe/")).await.unwrap();
     let [notice] = page.items.as_slice() else { panic!("one notice: {page:?}") };
     assert_eq!((notice.status, notice.message.payload["payload"].clone()), (MessageState::Done, payload(MAX_DEPTH)));
     worker.stop().await;

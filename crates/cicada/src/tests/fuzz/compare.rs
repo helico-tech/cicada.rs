@@ -37,8 +37,8 @@ use crate::store::sqlite::{SqliteOptions, SqliteStore};
 use crate::store::{
     ActorCreate, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control, ControlEffect,
     CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageId, MessageStatus, NodeId,
-    OutcomeRecord, OutcomeStatus, OutgoingMessage, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, TurnOutcome, TypeDef,
+    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, RegisterResult, RemoveTypeResult,
+    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::time::{self, Timestamp};
@@ -265,6 +265,8 @@ pub enum Op {
     Outcomes {
         newest_first: bool,
         status: Option<OutcomeStatus>,
+        /// The one actor to list, in place of `prefix`.
+        of: Option<usize>,
         prefix: usize,
         since_back: Option<Duration>,
         limit: usize,
@@ -587,13 +589,15 @@ pub fn op() -> BoxedStrategy<Op> {
                 Just(OutcomeStatus::Cancelled),
                 Just(OutcomeStatus::Purged),
             ]),
+            prop::option::of(address()),
             prefix(),
             prop::option::of(step()),
             limit(),
         )
-            .prop_map(|(newest_first, status, prefix, since_back, limit)| Op::Outcomes {
+            .prop_map(|(newest_first, status, of, prefix, since_back, limit)| Op::Outcomes {
                 newest_first,
                 status,
+                of,
                 prefix,
                 since_back,
                 limit,
@@ -1003,7 +1007,14 @@ impl Side {
             3 => paged!(
                 this,
                 cursor,
-                |c: Option<PageCursor>| async move { store.outcomes(None, prefix, epoch, c.as_ref(), limit).await },
+                |c: Option<PageCursor>| async move {
+                    store
+                        .outcomes(&OutcomesQuery {
+                            cursor: c,
+                            ..OutcomesQuery::new().prefix(prefix).since(epoch).limit(limit)
+                        })
+                        .await
+                },
                 |s: &mut Side, o: &OutcomeRecord| s.outcome(o)
             ),
             4 => {
@@ -1189,20 +1200,21 @@ impl Side {
                 Ok(None) => Value::Null,
                 Err(error) => json!({"error": error_kind(&error)}),
             },
-            Op::Outcomes { newest_first, status, prefix, since_back, limit } => {
+            Op::Outcomes { newest_first, status, of, prefix, since_back, limit } => {
                 let store_ref = store;
-                let prefix = PREFIXES[*prefix];
                 let since = since_back.map_or(time::from_micros(0), |back| time::sub(now, back));
+                let query = match of {
+                    Some(to) => OutcomesQuery::new().address(&address_at(*to)),
+                    None => OutcomesQuery::new().prefix(PREFIXES[*prefix]),
+                };
+                let query = OutcomesQuery { status: *status, newest_first: *newest_first, ..query };
+                let query = &query.since(since).limit(*limit);
                 let this = &mut *self;
                 paged!(
                     this,
                     None,
                     |c: Option<PageCursor>| async move {
-                        if *newest_first {
-                            store_ref.outcomes_newest_first(*status, prefix, since, c.as_ref(), *limit).await
-                        } else {
-                            store_ref.outcomes(*status, prefix, since, c.as_ref(), *limit).await
-                        }
+                        store_ref.outcomes(&OutcomesQuery { cursor: c, ..query.clone() }).await
                     },
                     |s: &mut Side, o: &OutcomeRecord| s.outcome(o)
                 )
@@ -1335,7 +1347,10 @@ impl Side {
             ("types", Op::ListTypes),
             ("actors", Op::List { prefix: 0, limit: 2 }),
             ("pending", Op::ListPending { prefix: 0, limit: 2 }),
-            ("outcomes", Op::Outcomes { newest_first: false, status: None, prefix: 0, since_back: None, limit: 2 }),
+            (
+                "outcomes",
+                Op::Outcomes { newest_first: false, status: None, of: None, prefix: 0, since_back: None, limit: 2 },
+            ),
             ("stats", Op::Stats { prefix: 0 }),
             ("nextDue", Op::NextDueAt { types: vec![0, 1, 2], node: 0 }),
             ("running", Op::RunningTurns { node: None, prefix: 0, limit: 2 }),
