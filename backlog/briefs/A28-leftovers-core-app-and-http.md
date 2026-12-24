@@ -36,6 +36,11 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     test: a node without types logs nothing about sources that are not registered.
 53. After F01. `fixtures/status.json` has no success row for `read_state` under `actorApi`. A test for the documented 403
     of `FlowHandle::status` with a `worker` token, unless F02 changed that by then.
+54. After A30. `retrying` (`crates/cicada/src/tests/postgres/connect.rs`) is not used where a test expects a refusal of
+    the store: `src/tests/postgres/store.rs:62`, `src/store/postgres/upgrade_tests.rs:311`, `tests/store.rs:122`; it gives
+    such a refusal back at once, so they can use it. Other crates open stores without it:
+    `crates/cicada-app/tests/app.rs:762`, `crates/cicada-client/tests/remote_worker.rs:549`. The doc of `never_answered`
+    says "before PostgreSQL answered", but around a store it also repeats a fault in the middle of a migration.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
