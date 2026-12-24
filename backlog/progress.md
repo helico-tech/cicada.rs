@@ -240,3 +240,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   broken, so landing goes on. Until A20 lands, builders and reviewers run no E2E while the gate runs.
 - 2026-12-24, L03. The agent catalog has a `door` section of its own, so a host without an LLM can give its command
   runs egress; the old keys under `llm` fail with the place they moved to.
+- 2026-12-24, gate with E2E on `8e3f5730` (A10, A12, A02, A16, T02 since the last): red on the script test of A17 again,
+  `test_term_while_reading_tool_versions_leaves_the_record_unusable`, this time in the case `full`; the script tests took
+  385 s beside three builders and two reviewers. Nothing after them ran. The test failed the same way on `f35875ed`, so
+  the batch is not at fault. The next gate waits for A17.

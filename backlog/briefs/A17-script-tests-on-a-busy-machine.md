@@ -14,6 +14,10 @@ system has reaped the zombie (its `PermissionError` branch). The script tests to
 the one before, with three builders and two reviewers at work beside them. Alone, on the same commit, the test passes
 6 times out of 6, each in about 6 seconds.
 
+It failed at the same line again in the gate on `8e3f5730`, this time for the kind `full`; that run of the script tests
+took 385 seconds. It passed in the gate on `84c3bbbb` in between, also beside other work. So it now stops about every
+second gate.
+
 So load is the likely cause, but it is not proven. The other cause would be a real one: a window in which
 `supervised` (`scripts/gate.py:577`) has started the child but a SIGTERM does not reach its group.
 
