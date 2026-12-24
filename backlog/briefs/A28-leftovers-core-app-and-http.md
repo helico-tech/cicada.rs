@@ -23,7 +23,6 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     a cause that tells the worker why, unless a stored actor of an older contract would then no longer end its turns.
 47. Found by A25. `crates/cicada-client/src/lib.rs:866`: invalid UTF-8 in a successful answer is replaced without a word,
     as reqwest's `text()` does; the TypeScript client now refuses it. Refuse it here too.
-    `typescript/src/gen.ts:39`: `intrinsic` belongs in `RESERVED_TYPES`; a definition of that name does not compile.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
