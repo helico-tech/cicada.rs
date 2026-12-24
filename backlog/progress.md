@@ -147,6 +147,15 @@ Questions, blocked tasks, and what waits for a yes.
   it leaves out that a retry is refused when the flow went on after the failed step. The fix is that sentence and the
   snapshots. The branch is `task/F07` at `065183ba`, its worktree is kept. The question: a fourth round for that
   (recommended), or not? F10, F02 and F09 wait for it, and with them S01 and the rest of the TypeScript tasks.
+- K01, a send can create its actor: three review rounds are used, and the store, the runtime and the wire passed all of
+  them. The third found one fault, which is real: `cicada send counter/b --create='{"total":100}'` sends first and
+  creates only after a 404 (`send_command` in `crates/cicada-app/src/operator.rs`); for a type with a first state the
+  404 never comes, so the actor starts with the type's state and the given one is lost. The fix is one branch in that
+  command and a test. The branch `task/K01` (head `a141beb0`) and its worktree `agent-a42a551f36d7dc0ba` stay. The
+  question: a fourth round? K07 waits for it.
+- The limit of three review rounds has now stopped A07, F07 and K01, each with its code passed or nearly so and one small
+  finding left. The question: five rounds as the limit, with the rule that a round after the third looks only at the
+  finding and at what its fix touched?
 - To know: on 2026-12-24 the Docker VM ran out of memory (8 GB for all projects), and the loop had part in it. Three loads
   ran at once: an image build of another project (20:38 to 21:16, not the loop's), the image build of our gate
   (21:03 to 21:16), and a million rows that A24's builder loaded at about 21:10. Between 21:12 and 21:16 local time the
