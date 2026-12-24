@@ -32,9 +32,9 @@ So load is the likely cause, but it is not proven. The other cause would be a re
 
 ## Done when
 
-- [ ] The report says which of the two it is, with the evidence.
-- [ ] The test passes 20 times in a row beside a load that makes the suite take twice its time or more.
-- [ ] The script tests pass, and alone they take no longer than before.
+- [x] The report says which of the two it is, with the evidence.
+- [x] The test passes 20 times in a row beside a load that makes the suite take twice its time or more.
+- [x] The script tests pass, and alone they take no longer than before.
 
 ## Check
 

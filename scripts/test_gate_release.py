@@ -15,7 +15,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gate_testing import Sandbox, copy_script, flag_command, group_gone, install_fake_gh, policy  # noqa: E402
+from gate_testing import (FAILURE_LIMIT, Sandbox, copy_script, flag_command, group_gone,  # noqa: E402
+                          install_fake_gh, policy)
 import gate  # noqa: E402
 
 GITHUB = "https://github.com/acme/cicada.git"
@@ -405,7 +406,7 @@ class ReleaseTests(unittest.TestCase):
     def test_a_killed_release_keeps_its_publisher_locked_until_recovery(self):
         self.set_gh(sleep="create")
         parent = self.s.spawn_gate("release", "v1.0.0")
-        child = self.s.wait_for_child(timeout=120, argv_contains="release create")["child"]
+        child = self.s.wait_for_child(argv_contains="release create")["child"]
         parent.kill()
         parent.wait()
         os.killpg(child["pgid"], 0)  # gh outlives the gate
@@ -424,9 +425,9 @@ class ReleaseTests(unittest.TestCase):
     def test_term_during_publication_stops_gh_and_blocks_until_recovery(self):
         self.set_gh(sleep="publish")
         parent = self.s.spawn_gate("release", "v1.0.0")
-        child = self.s.wait_for_child(timeout=120, argv_contains="PATCH")["child"]
+        child = self.s.wait_for_child(argv_contains="PATCH")["child"]
         parent.send_signal(signal.SIGTERM)
-        parent.wait(timeout=90)
+        parent.wait(timeout=FAILURE_LIMIT)
         self.assertEqual(parent.returncode, 130, self.s.spawned_log())
         self.assertTrue(group_gone(child["pgid"]))
         self.assertTrue(self.gh()["releases"][0]["draft"], "nothing was published")

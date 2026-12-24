@@ -269,3 +269,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   log stays small.
 - 2026-12-24, F03. A flow can catch a step's error: `step.run` returns it once the retries are used up or at once when
   it is permanent, and a replay takes the same branch. The contract of every flow changes.
+- 2026-12-24, A17. The gate no longer leaves a running command behind when a signal comes just as it starts one; that
+  fault, not the load, was what made its script tests red. Users see no change.

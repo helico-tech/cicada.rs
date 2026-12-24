@@ -577,29 +577,33 @@ def session(repo: Repo, what: str):
 def supervised(sess: Session, argv: list[str], cwd: Path, env: dict, capture: bool = False,
                ) -> subprocess.CompletedProcess:
     """Run one command in a process group of its own that holds the inherited lock and is recorded in the marker,
-    so that a killed gate leaves the lock held and `recover` can identify it. Interruption stops and reaps the group.
-    Captured output goes through files, so a straggler holding a pipe cannot block the gate."""
+    so that a killed gate leaves the lock held and `recover` can identify it. An interruption, at whatever moment,
+    stops and reaps the group. Captured output goes through files, so a straggler holding a pipe cannot block the
+    gate."""
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        proc = None
         try:
-            proc = subprocess.Popen(argv, cwd=cwd, env=env, pass_fds=(sess.lock,), start_new_session=True,
-                                    stdin=subprocess.DEVNULL, stdout=stdout if capture else None,
-                                    stderr=stderr if capture else None)
-        except OSError as error:
-            return subprocess.CompletedProcess(argv, 127, b"", f"cannot start {argv[0]}: {error}".encode())
-        sess.marker.child(proc.pid, argv)
-        try:
+            with interruption_held():
+                try:
+                    proc = subprocess.Popen(argv, cwd=cwd, env=env, pass_fds=(sess.lock,), start_new_session=True,
+                                            stdin=subprocess.DEVNULL, stdout=stdout if capture else None,
+                                            stderr=stderr if capture else None)
+                except OSError as error:
+                    return subprocess.CompletedProcess(argv, 127, b"", f"cannot start {argv[0]}: {error}".encode())
+                sess.marker.child(proc.pid, argv)
             code = proc.wait()
+            if group_alive(proc.pid):
+                time.sleep(0.5)  # members that exit with their leader
+            if group_alive(proc.pid):
+                if not stop_group(proc.pid):
+                    raise Uncertain(f"{argv[0]} left processes in group {proc.pid} that do not stop")
+                print(f"gate: {shlex.join(argv)} left processes behind; they were stopped and the command fails",
+                      file=sys.stderr)
+                code = code or 1
         except Interrupted:
-            stop_group(proc.pid, proc)
+            if proc is not None:
+                stop_group(proc.pid, proc)
             raise
-        if group_alive(proc.pid):
-            time.sleep(0.5)  # members that exit with their leader
-        if group_alive(proc.pid):
-            if not stop_group(proc.pid):
-                raise Uncertain(f"{argv[0]} left processes in group {proc.pid} that do not stop")
-            print(f"gate: {shlex.join(argv)} left processes behind; they were stopped and the command fails",
-                  file=sys.stderr)
-            code = code or 1
         sess.marker.child(None)
         stdout.seek(0)
         stderr.seek(0)
@@ -622,16 +626,41 @@ def supervised_git(sess: Session, args: list[str], cwd: Path, check: bool = True
     return done
 
 
+class Interruption:
+    """What the signal handler shares with `interruption_held`: the first signal raises Interrupted, once."""
+
+    raised = False
+    held = False
+    pending: str | None = None
+
+
 def install_signals() -> None:
-    state = {"raised": False}
+    Interruption.raised, Interruption.held, Interruption.pending = False, False, None
 
     def handler(signum, frame):
-        if not state["raised"]:
-            state["raised"] = True
-            raise Interrupted(signal.Signals(signum).name)
+        name = signal.Signals(signum).name
+        if Interruption.held:
+            Interruption.pending = Interruption.pending or name
+        elif not Interruption.raised:
+            Interruption.raised = True
+            raise Interrupted(name)
 
     signal.signal(signal.SIGINT, handler)
     signal.signal(signal.SIGTERM, handler)
+
+
+@contextmanager
+def interruption_held():
+    """A signal within the block raises Interrupted at its end: a command that has started is known to its caller
+    before anything can end the gate. Only for short work; the block itself cannot be interrupted."""
+    Interruption.held = True
+    try:
+        yield
+    finally:
+        Interruption.held = False
+        if Interruption.pending and not Interruption.raised:
+            Interruption.raised = True
+            raise Interrupted(Interruption.pending)
 
 
 # --- The owned worktree ---------------------------------------------------------------------------------------------

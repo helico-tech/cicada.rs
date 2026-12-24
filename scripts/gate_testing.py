@@ -17,6 +17,10 @@ SCRIPTS = Path(__file__).resolve().parent
 GATE = SCRIPTS / "gate.py"
 REAL_POLICY = json.loads((SCRIPTS / "gate-policy.json").read_text())
 PASS = ["python3", "-c", "pass"]
+# Seconds after which a wait counts as a failure. It only bounds a failing test, so a busy machine must keep it: the
+# gate itself takes up to 85 seconds to stop a group (stop_group).
+FAILURE_LIMIT = 120.0
+FOREVER = 1200  # seconds a fake command sleeps: far over FAILURE_LIMIT, so that one nobody stops is still there
 
 
 def policy(full=None, docs=None, e2e=None) -> dict:
@@ -34,9 +38,9 @@ def flag_command(name: str, flag: Path, action: str = "fail") -> dict:
     """A command that fails, sleeps or writes into its checkout only while the flag file exists."""
     code = {
         "fail": "sys.exit(1)",
-        "sleep": "time.sleep(60)",
+        "sleep": f"time.sleep({FOREVER})",
         "write": "open('stray.txt', 'w').write('x')",
-        "orphan": "os.closerange(3, 1024); time.sleep(60)",
+        "orphan": f"os.closerange(3, 1024); time.sleep({FOREVER})",
     }[action]
     script = f"import os, sys, time\nif os.path.exists({str(flag)!r}):\n    {code}\n"
     return {"name": name, "argv": ["python3", "-c", script]}
@@ -137,7 +141,7 @@ class Sandbox:
         path = self.state / "in-progress.json"
         return json.loads(path.read_text()) if path.exists() else None
 
-    def wait_for_child(self, timeout=30.0, argv_contains: str | None = None) -> dict:
+    def wait_for_child(self, timeout=FAILURE_LIMIT, argv_contains: str | None = None) -> dict:
         """The marker once it records a running command (whose argv holds argv_contains, if given)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -158,7 +162,8 @@ class Sandbox:
         return path
 
 
-def group_gone(pgid: int, timeout=10.0) -> bool:
+def group_gone(pgid: int, timeout=FAILURE_LIMIT) -> bool:
+    """True once the process group has no members; when it still has some at the limit, stderr says which."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -168,6 +173,11 @@ def group_gone(pgid: int, timeout=10.0) -> bool:
         except PermissionError:
             pass  # macOS answers EPERM while the group holds only a zombie nobody has reaped yet
         time.sleep(0.05)
+    listed = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,ppid=,stat=,lstart=,command="], capture_output=True,
+                            text=True)
+    members = [line for line in listed.stdout.splitlines() if line.split(None, 1)[:1] == [str(pgid)]]
+    print(f"group {pgid} still has members after {timeout:g} seconds (pgid, pid, ppid, state, start, command):",
+          *(members or ["none that ps lists"]), sep="\n", file=sys.stderr)
     return False
 
 
@@ -186,7 +196,7 @@ def save():
 def fail(name):
     if name == state.get("sleep"):
         import time
-        time.sleep(60)
+        time.sleep(state["forever"])
     if name in state.get("fail", []):
         state["fail"].remove(name)
         save()
@@ -278,7 +288,8 @@ def install_fake_gh(sandbox: Sandbox, origin: Path, repo: str = "acme/cicada") -
     gh.chmod(0o755)
     state = sandbox.dir / "gh" / "state.json"
     state.parent.mkdir(exist_ok=True)
-    state.write_text(json.dumps({"repo": repo, "origin": str(origin), "releases": [], "calls": []}))
+    state.write_text(json.dumps({"repo": repo, "origin": str(origin), "releases": [], "calls": [],
+                                 "forever": FOREVER}))
     sandbox.env["PATH"] = f"{bin_dir}{os.pathsep}{sandbox.env['PATH']}"
     sandbox.env["FAKE_GH_STATE"] = str(state)
     return state

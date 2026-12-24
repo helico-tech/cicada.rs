@@ -8,12 +8,16 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
-from gate_testing import Sandbox, flag_command, group_gone, install_blocking_rustc, policy  # noqa: E402
+from gate_testing import (FAILURE_LIMIT, FOREVER, Sandbox, flag_command, group_gone,  # noqa: E402
+                          install_blocking_rustc, policy)
 
 
 def auth(sandbox, rev="HEAD"):
@@ -379,13 +383,66 @@ class EarlyFailureTests(unittest.TestCase):
                 parent = sandbox.spawn_gate(*args)
                 child = sandbox.wait_for_child(argv_contains="rustc")["child"]
                 parent.send_signal(signal.SIGTERM)
-                parent.wait(timeout=30)
+                parent.wait(timeout=FAILURE_LIMIT)
                 self.assertEqual(parent.returncode, 130, sandbox.spawned_log())
                 self.assertTrue(group_gone(child["pgid"]))
                 self.assertEqual(sandbox.record(kind)["status"], "running")
                 self.unusable(sandbox, kind)
                 flag.unlink()
                 self.assertEqual(sandbox.gate("recover").returncode, 0)
+
+
+class SupervisedTests(unittest.TestCase):
+    """A signal at any moment of a supervised command stops its process group, not only while the gate waits for it."""
+
+    def signal_after(self, target, argv):
+        """Runs argv and sends this process a SIGTERM right after the first call of target once argv has started."""
+        groups, sent, real_popen = [], [], subprocess.Popen
+        owner, name = target
+
+        def popen(args, **options):
+            proc = real_popen(args, **options)
+            if options.get("start_new_session"):
+                groups.append(proc.pid)
+                self.addCleanup(self.stop, proc)
+            return proc
+
+        def signalling(*args, **options):
+            value = real(*args, **options)
+            if groups and not sent:
+                sent.append(target)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return value
+
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        gate.install_signals()
+        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", popen):
+            state = Path(directory)
+            lock = os.open(state / "lock", os.O_RDWR | os.O_CREAT)
+            self.addCleanup(os.close, lock)
+            marker = gate.Marker(SimpleNamespace(state=state))
+            sess = gate.Session(None, lock, marker, state)
+            real = getattr(owner, name)
+            with mock.patch.object(owner, name, signalling), self.assertRaises(gate.Interrupted):
+                gate.supervised(sess, argv, state, dict(os.environ), capture=True)
+        self.assertEqual(sent, [target], "the signal was sent")
+        self.assertFalse(gate.group_alive(groups[0]), "the command outlives the interrupted gate")
+
+    def stop(self, proc):
+        if gate.group_alive(proc.pid):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+    def test_a_signal_before_the_gate_knows_its_child(self):
+        self.signal_after((subprocess, "Popen"), ["sleep", str(FOREVER)])
+
+    def test_a_signal_once_the_marker_shows_the_child(self):
+        self.signal_after((os, "replace"), ["sleep", str(FOREVER)])
+
+    def test_a_signal_once_the_command_ended_but_not_its_group(self):
+        straggler = f"import subprocess; subprocess.Popen(['sleep', '{FOREVER}'])"
+        self.signal_after((gate, "group_alive"), [sys.executable, "-c", straggler])
 
 
 class LockTests(unittest.TestCase):
@@ -437,7 +494,7 @@ class LockTests(unittest.TestCase):
         parent = sandbox.spawn_gate("run")
         child = sandbox.wait_for_child(argv_contains="import os, sys, time")["child"]
         parent.send_signal(signal.SIGTERM)
-        parent.wait(timeout=30)
+        parent.wait(timeout=FAILURE_LIMIT)
         self.assertEqual(parent.returncode, 130, sandbox.spawned_log())
         self.assertIn("interrupted by SIGTERM", sandbox.spawned_log())
         self.assertTrue(group_gone(child["pgid"]))
@@ -466,7 +523,7 @@ class LockTests(unittest.TestCase):
         parent.wait()
         os.killpg(child["pgid"], signal.SIGKILL)
         self.assertTrue(group_gone(child["pgid"]))
-        squatter = subprocess.Popen(["sleep", "60"], cwd=sandbox.owned)
+        squatter = subprocess.Popen(["sleep", str(FOREVER)], cwd=sandbox.owned)
         self.addCleanup(squatter.wait)
         self.addCleanup(squatter.kill)
         done = sandbox.gate("recover")
