@@ -21,6 +21,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     `crates/cicada/src/runtime/system.rs:1205` (`complete_turn`): a leased turn may set a watch for a type that has no
     `Failed` and `Stopped`, which `Turn::watch` refuses in Rust, and the actor fails at its first notice. Refuse it with
     a cause that tells the worker why, unless a stored actor of an older contract would then no longer end its turns.
+47. Found by A25. `crates/cicada-client/src/lib.rs:866`: invalid UTF-8 in a successful answer is replaced without a word,
+    as reqwest's `text()` does; the TypeScript client now refuses it. Refuse it here too.
+    `typescript/src/gen.ts:39`: `intrinsic` belongs in `RESERVED_TYPES`; a definition of that name does not compile.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
