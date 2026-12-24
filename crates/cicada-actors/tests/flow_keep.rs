@@ -69,7 +69,7 @@ impl Flow for Kept {
         let counts = self.counts.clone();
         step.run("work", |_key| async move {
             counts.work.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            Ok::<_, HandlerError>(())
         })
         .await?;
         if job.fail {
@@ -125,7 +125,7 @@ impl Flow for Asker {
             Some(Waited::TimedOut) => "timedOut",
             Some(Waited::Received(_)) => "received",
         };
-        cleanup.run("result", |_key| async move { Ok(result.to_owned()) }).await.map(|_: String| ())
+        cleanup.run("result", |_key| async move { Ok::<_, HandlerError>(result.to_owned()) }).await.map(|_: String| ())
     }
 }
 

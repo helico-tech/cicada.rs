@@ -73,7 +73,7 @@ impl Flow for Email {
         let probe = self.0.clone();
         step.run("send", |key| async move {
             probe.keys.lock().unwrap().push(key);
-            Ok(())
+            Ok::<_, HandlerError>(())
         })
         .await
     }
@@ -112,7 +112,7 @@ impl Flow for Typed {
     type Output = ();
 
     async fn run(&self, step: &mut Step, order: Order) -> HandlerResult {
-        step.run("bill", |_key| async move { Ok(order.order) }).await.map(drop)
+        step.run("bill", |_key| async move { Ok::<_, HandlerError>(order.order) }).await.map(drop)
     }
 }
 
@@ -131,7 +131,7 @@ impl Flow for Batched {
     type Output = ();
 
     async fn run(&self, step: &mut Step, rows: Rows) -> HandlerResult {
-        step.run("load", |_key| async move { Ok(rows.items.len()) }).await.map(drop)
+        step.run("load", |_key| async move { Ok::<_, HandlerError>(rows.items.len()) }).await.map(drop)
     }
 }
 

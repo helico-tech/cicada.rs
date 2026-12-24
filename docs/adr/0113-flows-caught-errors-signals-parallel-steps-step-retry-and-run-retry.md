@@ -4,7 +4,7 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted (0.41.0) for the parts below, F03, F04 and F05. The tasks F06 and F07 each add a part here. Changes
+Accepted (0.41.0) for the parts below, F03 to F06. The task F07 adds a part here. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
 by itself. No guarantee changes.
 
@@ -159,3 +159,48 @@ took the request, kept its route and answered it later.
   second way to run flow code.
 - An id for the wait besides the name: two names where nearly every flow needs one.
 - Ignoring a signal to an ended run, as for a reply: an approval that nobody reads must not look accepted.
+
+## Step retry
+
+### Context
+
+One retry policy covered every step of a flow, so a charge that may be tried twice and a webhook that may be tried for
+an hour could not differ. The closure of a step had to return a `HandlerError`, so each call of a real service ended in
+a conversion.
+
+### Decision
+
+- `Step::run_with`, `all_with` and `both_with` take `StepOptions`, whose `retry` is a policy for that step alone. In a
+  parallel step each call has its attempts for itself.
+- The executing `Continue` was sent with the flow's policy before the step was known. So an error with an attempt left
+  under a policy of the step's own does not fail the turn: the turn commits, counts the attempt in `tries`, sets `rerun`
+  and arms a `Continue` after the policy's pause. This is what a turn that saves a part of a parallel step does already,
+  and nothing new is on the wire. `tries` counts for any unfinished step now.
+- The policy is not saved. The code gives it at each attempt.
+- The policy covers the errors that a closure returns. A panic, a turn past its maximum duration and a lost claim follow
+  the flow's policy or the claim limit, as before; the first two count as attempts of the step.
+- An attempt that fails in a turn that commits is a warning in the log, the final one of every step included.
+- A closure may return any `std::error::Error`, a `HandlerError`, an `anyhow::Error`, a boxed error or a text
+  (`StepFailure`), with its causes in the reason. Only a `HandlerError` can be permanent.
+- `HandlerError::context` adds a text and keeps the error as the cause, so the step's error with a context still ends
+  the run at once. The reason of a permanent error holds its causes, as that of an ordinary one does.
+- `FLOW_VERSION` stays 3, which no release has had.
+
+### Consequences
+
+- A closure whose body ends in `Ok(value)` without an error type no longer compiles: it needs
+  `Ok::<_, HandlerError>(value)`. The usual step, one call, gets shorter.
+- `failures` and `lastError` of the `Continue` do not show the attempts of a step with its own policy; `tries` and the
+  log do.
+- One commit more for each failed attempt of such a step.
+- `RetryPolicy::none()` is one attempt, not "at most once".
+
+### Rejected
+
+- A second method for closures of any error type: nothing breaks, but there are two names to choose from, and twice the
+  variants of `all` and `both`.
+- `E: Display`: it takes everything, but loses the causes, so a failed request says only "error sending request".
+- An error with its own retry delay, which the core obeys: `lastError` stays, but it changes the lease routes and every
+  worker, for the flows alone.
+- A predicate in the options that says which errors are permanent: a second way to say what
+  `HandlerError::permanent_from` says.

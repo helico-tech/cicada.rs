@@ -55,9 +55,23 @@ impl HandlerError {
         Self { permanent: true, error: anyhow::Error::msg(reason) }
     }
 
-    /// A permanent failure caused by `error`; its message is the reason.
+    /// A permanent failure caused by `error`; its message and its causes are the reason.
     pub fn permanent_from(error: impl Into<anyhow::Error>) -> Self {
         Self { permanent: true, error: error.into() }
+    }
+
+    /// The same failure with `context` in front of its reason: what the code was doing, `charging order 7: card
+    /// declined`. The error stays inside as the cause, and a permanent failure stays permanent.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    ///
+    /// let e = HandlerError::permanent("card declined").context("charging order 7");
+    /// assert_eq!(e.reason(), "charging order 7: card declined");
+    /// assert!(e.is_permanent());
+    /// ```
+    pub fn context(self, context: impl fmt::Display + Send + Sync + 'static) -> Self {
+        Self { permanent: self.permanent, error: self.error.context(context) }
     }
 
     /// True for a permanent failure.
@@ -70,10 +84,9 @@ impl HandlerError {
         &self.error
     }
 
-    /// The reason the failure is recorded with: the message of a permanent failure, the error chain of an ordinary
-    /// one.
+    /// The reason the failure is recorded with: the error's message, then those of its causes, joined by `: `.
     pub fn reason(&self) -> String {
-        if self.permanent { self.error.to_string() } else { format!("{:#}", self.error) }
+        format!("{:#}", self.error)
     }
 
     /// True when the chain of causes of the error holds a [`TurnError::Store`] or a [`StoreError`]: a failed store
@@ -923,5 +936,38 @@ fn check_send(message_type: &str, payload: &Value, options: &SendOptions) -> Res
 impl<A: Actor> fmt::Debug for Turn<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Turn").field("self", &self.info.self_address).field("message", &self.info.message.id).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("the request failed")]
+    struct RequestFailed(#[source] std::io::Error);
+
+    fn failed() -> RequestFailed {
+        RequestFailed(std::io::Error::other("connection refused"))
+    }
+
+    #[test]
+    fn a_reason_holds_the_causes_whether_permanent_or_not() {
+        let text = "the request failed: connection refused";
+        assert_eq!(HandlerError::from(failed()).reason(), text);
+        assert_eq!(HandlerError::permanent_from(failed()).reason(), text);
+    }
+
+    #[test]
+    fn a_context_keeps_the_error_and_its_permanence() {
+        for (error, permanent) in [(HandlerError::new(failed()), false), (HandlerError::permanent_from(failed()), true)]
+        {
+            let error = error.context("charging").context("order 7");
+            assert_eq!(error.reason(), "order 7: charging: the request failed: connection refused");
+            assert_eq!(error.is_permanent(), permanent);
+            assert!(error.error().chain().any(|cause| cause.is::<RequestFailed>()), "found along the causes");
+        }
+        let store = HandlerError::new(StoreError::unavailable("down")).context("loading");
+        assert_eq!(HandlerFailure::Error(store).cause(), FailureCause::Node, "the cause stays visible");
     }
 }

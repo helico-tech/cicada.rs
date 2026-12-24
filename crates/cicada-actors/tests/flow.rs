@@ -849,7 +849,7 @@ impl ScriptFlow {
             Op::PanicSerialize { id } => {
                 let call = |key: String| async move {
                     p.record(&key);
-                    Ok(Exploding)
+                    Ok::<_, HandlerError>(Exploding)
                 };
                 let _ = AssertUnwindSafe(step.run(&id, call)).catch_unwind().await;
             }
@@ -1041,7 +1041,7 @@ impl Flow for PlainFlow {
     type Output = ();
 
     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
-        step.run("only", |_key| async { Ok(()) }).await
+        step.run("only", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 
@@ -6922,7 +6922,7 @@ impl Flow for HelperFlow {
         let saved: String = step
             .run("address", move |_key| async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(me)
+                Ok::<_, HandlerError>(me)
             })
             .await?;
         if helped.fail {
@@ -6933,7 +6933,7 @@ impl Flow for HelperFlow {
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _helped: Helped) -> HandlerResult {
         let seen = json!({"address": cleanup.address().to_string(), "failure": cleanup.failure()});
-        let _: Value = cleanup.run("seen", move |_key| async move { Ok(seen) }).await?;
+        let _: Value = cleanup.run("seen", move |_key| async move { Ok::<_, HandlerError>(seen) }).await?;
         Ok(())
     }
 }

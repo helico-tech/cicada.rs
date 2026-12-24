@@ -292,8 +292,7 @@ impl Actor for SupervisorActor {
 /// The retry policy of a `StartChild` and of a delivery of a topic: up to 7 attempts, the waits doubling from one
 /// second, 63 seconds in all.
 pub(crate) fn retry_policy() -> RetryPolicy {
-    let backoff = Backoff::exponential(Duration::from_secs(1), 2.0, Duration::from_secs(32)).expect("a valid backoff");
-    RetryPolicy::new(7, backoff).expect("a valid retry policy")
+    RetryPolicy::exponential(7, Duration::from_secs(1), Duration::from_secs(32))
 }
 
 /// True when the message of this turn has no attempt after this one.

@@ -1989,9 +1989,10 @@ impl Flow for SignUpFlow {
     type Output = ();
 
     async fn run(&self, step: &mut cicada_actors::Step, input: SignUp) -> HandlerResult {
-        let account: String = step.run("account", |key| async move { Ok(format!("{}@{key}", input.user)) }).await?;
+        let account: String =
+            step.run("account", |key| async move { Ok::<_, HandlerError>(format!("{}@{key}", input.user)) }).await?;
         step.sleep("cool-off", std::time::Duration::from_secs(60)).await?;
-        step.run("welcome", |_key| async move { Ok(account.len()) }).await?;
+        step.run("welcome", |_key| async move { Ok::<_, HandlerError>(account.len()) }).await?;
         Ok(())
     }
 }

@@ -67,6 +67,57 @@ impl RetryPolicy {
         RetryPolicy::try_from(RawRetryPolicy { max_attempts: max_attempts as i64, backoff })
     }
 
+    /// Up to `attempts` runs, the first included, with the same `delay` before each retry.
+    ///
+    /// It never fails: a value out of range becomes the nearest allowed one. Attempts are 1 to
+    /// [`Self::MAX_ATTEMPTS`]; a delay of zero is one millisecond, and one over [`MAX_DELAY`] is [`MAX_DELAY`].
+    /// [`Self::new`] refuses such values instead.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use cicada::prelude::*;
+    ///
+    /// let policy = RetryPolicy::fixed(3, Duration::from_secs(5));
+    /// assert_eq!(policy, RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(5))?)?);
+    /// assert_eq!(RetryPolicy::fixed(0, Duration::from_secs(5)).max_attempts(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn fixed(attempts: u32, delay: Duration) -> Self {
+        Self::within(attempts, Backoff::Fixed { delay: allowed(delay) })
+    }
+
+    /// Up to `attempts` runs, the first included; the delay is `first` before the first retry and doubles before each
+    /// next one, up to `max`.
+    ///
+    /// It never fails: a value out of range becomes the nearest allowed one, as for [`Self::fixed`], and a `max`
+    /// shorter than `first` is `first`. For another factor than 2, use [`Self::new`] with [`Backoff::exponential`].
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use cicada::prelude::*;
+    ///
+    /// // After 1, 2, 4 and 5 seconds.
+    /// let policy = RetryPolicy::exponential(5, Duration::from_secs(1), Duration::from_secs(5));
+    /// assert_eq!(policy.backoff().delay(4), Duration::from_secs(5));
+    /// ```
+    pub fn exponential(attempts: u32, first: Duration, max: Duration) -> Self {
+        let initial = allowed(first);
+        Self::within(
+            attempts,
+            Backoff::Exponential { initial, factor: default_factor(), max: allowed(max).max(initial) },
+        )
+    }
+
+    /// One run and no retry.
+    pub fn none() -> Self {
+        Self::fixed(1, Duration::from_secs(1))
+    }
+
+    /// A policy with a valid `backoff`, and `attempts` moved into the allowed range.
+    fn within(attempts: u32, backoff: Backoff) -> Self {
+        Self { max_attempts: attempts.clamp(1, Self::MAX_ATTEMPTS), backoff }
+    }
+
     /// Handler runs of the message, including the first.
     pub fn max_attempts(&self) -> u32 {
         self.max_attempts
@@ -184,6 +235,11 @@ fn check_delay(name: &str, value: Duration) -> Result<(), RetryError> {
         )));
     }
     Ok(())
+}
+
+/// The nearest delay a [`Backoff`] allows.
+fn allowed(delay: Duration) -> Duration {
+    if delay.is_zero() { Duration::from_millis(1) } else { delay.min(MAX_DELAY) }
 }
 
 impl Backoff {

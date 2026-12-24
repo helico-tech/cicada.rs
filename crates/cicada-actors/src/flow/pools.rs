@@ -134,7 +134,7 @@ impl Step {
     ///         if notice.kind != PermitNoticeKind::Granted {
     ///             return Err(HandlerError::permanent(format!("no permit: {:?}", notice.kind)));
     ///         }
-    ///         step.run("work", |_key| async move { Ok(task) }).await?;
+    ///         step.run("work", |_key| async move { Ok::<_, HandlerError>(task) }).await?;
     ///         step.release("permit").await
     ///     }
     ///
@@ -180,7 +180,7 @@ impl Step {
     ///             return Err(HandlerError::permanent(format!("no place: {:?}", answer.kind)));
     ///         };
     ///         let _pin = NodeId::new(node.clone()).map_err(HandlerError::permanent)?;
-    ///         step.run("work", |_key| async { Ok(()) }).await?;
+    ///         step.run("work", |_key| async { Ok::<_, HandlerError>(()) }).await?;
     ///         step.release("place").await?;
     ///         Ok(node)
     ///     }

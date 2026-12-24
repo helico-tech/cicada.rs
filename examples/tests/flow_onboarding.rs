@@ -1,7 +1,7 @@
 //! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17,
 //! 0.34, 0.35 and 0.40 (ADR 0101, ADR 0106, ADR 0113).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ use serde_json::json;
 struct FakeServices {
     calls: Arc<Mutex<Vec<String>>>,
     workspace_down: Arc<AtomicBool>,
+    /// How many welcome mails still fail.
+    mail_failures: Arc<AtomicU32>,
 }
 
 impl FakeServices {
@@ -43,6 +45,11 @@ impl OnboardingServices for FakeServices {
     async fn send_welcome(&self, email: &str, idempotency_key: &str) -> Result<(), ServiceError> {
         assert_eq!(email, "bob@example.test");
         self.note("welcome", idempotency_key);
+        let left = self.mail_failures.load(Ordering::SeqCst);
+        if left > 0 {
+            self.mail_failures.store(left - 1, Ordering::SeqCst);
+            return Err(ServiceError("mail server unavailable".into()));
+        }
         Ok(())
     }
 
@@ -152,6 +159,21 @@ async fn a_step_that_fails_on_every_attempt_ends_the_run_failed_keeping_the_comm
     let workspace: Vec<&String> = calls.iter().filter(|c| c.starts_with("workspace")).collect();
     assert_eq!(workspace.len(), 3, "the flow's three attempts");
     assert!(workspace.iter().all(|c| *c == "workspace flows.onboarding/bob/provision-workspace"), "one key: {calls:?}");
+}
+
+/// The welcome mail has a policy of its own: it is tried for longer than the flow's three attempts, and the run goes
+/// on.
+#[tokio::test(start_paused = true)]
+async fn the_welcome_mail_is_tried_for_longer_than_the_other_steps() {
+    let services = FakeServices::default();
+    services.mail_failures.store(5, Ordering::SeqCst);
+    let test = harness(&services).await;
+    start(&test).await;
+    // The pauses are 1, 2, 4, 8 and 10 minutes.
+    test.advance_time_by(Duration::from_secs(25 * 60) + COOL_OFF).await;
+    let welcomes = services.calls().iter().filter(|c| c.starts_with("welcome")).count();
+    assert_eq!(welcomes, 6, "five failures and a success");
+    assert_eq!(test.state::<_, State>(&bob()).await.status, FlowStatus::Done);
 }
 
 /// The contract of `flows.onboarding` as 0.17 registered it: the snapshot of the sample service at 0.17.4.

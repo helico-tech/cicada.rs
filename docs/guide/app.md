@@ -544,7 +544,8 @@ any more, and when a changed flow does not match what a run has saved. Payloads 
 reason is the text of your error.
 
 A turn that ends well gives no line. A flow run that ends `failed` is no failed turn either: the run
-[keeps its reason](actors.md#list-the-runs). To see every turn, set `RUST_LOG=info,cicada::turns=debug`.
+[keeps its reason](actors.md#list-the-runs), and a step that failed for good gives a warning of its own, ``Step `charge`
+of orders/42 failed at attempt 7 for good: …``. To see every turn, set `RUST_LOG=info,cicada::turns=debug`.
 
 To turn the log off, call `App::quiet_turns()`, or run with `--turn-log off` or `CICADA_TURN_LOG=off`. The flag wins
 over the variable, and both win over the host, so `--turn-log on` brings the log back. The log also puts the actor and

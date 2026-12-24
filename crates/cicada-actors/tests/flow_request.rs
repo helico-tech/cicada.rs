@@ -44,7 +44,7 @@ impl Flow for Child {
         if job.sleep > 0 {
             step.sleep("nap", Duration::from_secs(job.sleep)).await?;
         }
-        step.run("work", |_key| async { Ok(()) }).await?;
+        step.run("work", |_key| async { Ok::<_, HandlerError>(()) }).await?;
         if job.fail {
             return Err(HandlerError::permanent("the job failed"));
         }
@@ -55,7 +55,7 @@ impl Flow for Child {
         if job.slow_undo > 0 {
             cleanup.sleep("slow", Duration::from_secs(job.slow_undo)).await?;
         }
-        cleanup.run("undo", |_key| async { Ok(()) }).await
+        cleanup.run("undo", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 
@@ -702,7 +702,7 @@ impl Flow for Overseer {
             Some(Waited::TimedOut) => json!("timedOut"),
             Some(Waited::Received(outcome)) => serde_json::to_value(outcome).unwrap(),
         };
-        cleanup.run("result", |_key| async move { Ok(result) }).await.map(|_: Value| ())
+        cleanup.run("result", |_key| async move { Ok::<_, HandlerError>(result) }).await.map(|_: Value| ())
     }
 }
 

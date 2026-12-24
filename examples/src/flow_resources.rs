@@ -256,7 +256,7 @@ impl<C: Capacity> Flow for SandboxJob<C> {
     type Output = ();
 
     fn retry() -> RetryPolicy {
-        RetryPolicy::new(3, Backoff::fixed(Duration::from_secs(5)).expect("a valid backoff")).expect("a valid policy")
+        RetryPolicy::fixed(3, Duration::from_secs(5))
     }
 
     async fn run(&self, step: &mut Step, input: JobInput) -> HandlerResult {
@@ -264,7 +264,7 @@ impl<C: Capacity> Flow for SandboxJob<C> {
         let reservation: String = step
             .run("reserve", |key| async move {
                 capacity.reserve(&key).await?;
-                Ok(key)
+                Ok::<_, HandlerError>(key)
             })
             .await?;
         let sandbox = Sandbox(input.job.clone());
@@ -272,7 +272,7 @@ impl<C: Capacity> Flow for SandboxJob<C> {
         let start =
             step.request("start", Target::create(&sandbox, &initial), |reply| SandboxMsg::Start { reply }).await?;
         let finished = step.wait("finished", &start).await?;
-        step.run("release", |_key| async move { Ok(capacity.release(&reservation).await?) }).await?;
+        step.run("release", |_key| async move { capacity.release(&reservation).await }).await?;
         let report = NoticesMsg::Finished { job: input.job, output: finished.output };
         step.send("report", &Notices(input.owner), report).await
     }
@@ -289,7 +289,7 @@ impl<C: Capacity> Flow for SandboxJob<C> {
                 cleanup.wait("stopped", &stop).await?;
             }
         }
-        cleanup.run("release", |_key| async move { Ok(capacity.release(&reservation).await?) }).await?;
+        cleanup.run("release", |_key| async move { capacity.release(&reservation).await }).await?;
         cleanup.send("report", &Notices(input.owner), NoticesMsg::Cancelled { job: input.job }).await
     }
 }

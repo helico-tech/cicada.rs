@@ -51,7 +51,7 @@ impl Waiter {
                     let seen = format!("{id} after {seen:?}");
                     step.run(&id, |_key| async move {
                         calls.lock().unwrap().push(seen);
-                        Ok(())
+                        Ok::<_, HandlerError>(())
                     })
                     .await?;
                 }

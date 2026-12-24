@@ -29,7 +29,7 @@ impl Flow for Chore {
     type Output = ();
 
     async fn run(&self, step: &mut Step, _: ()) -> HandlerResult {
-        step.run("work", |_key| async { Ok(()) }).await
+        step.run("work", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 

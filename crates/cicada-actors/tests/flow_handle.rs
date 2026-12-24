@@ -40,7 +40,7 @@ impl Flow for Work {
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _job: Job) -> HandlerResult {
-        cleanup.run("undo", |_key| async { Ok(()) }).await
+        cleanup.run("undo", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 

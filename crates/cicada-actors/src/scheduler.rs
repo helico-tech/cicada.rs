@@ -1,7 +1,5 @@
 //! The scheduler: an actor that sends a stored message to a target on each slot of a [`Schedule`].
 
-use std::time::Duration;
-
 use cicada::prelude::*;
 use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::Message;
@@ -62,7 +60,7 @@ impl Scheduler {
         if !created {
             let retry = match state.retry {
                 Some(retry) => retry,
-                None => one_attempt(),
+                None => RetryPolicy::none(),
             };
             let update = SchedulerMsg::Update {
                 schedule: Some(state.schedule),
@@ -102,12 +100,6 @@ impl Scheduler {
 fn parse_slot(text: &str) -> Option<Timestamp> {
     let slot = cicada::time::parse_instant(text).ok()?;
     (slot.timestamp_subsec_nanos() == 0 && slot.format(SLOT_FORMAT).to_string() == text).then_some(slot)
-}
-
-/// A retry policy of one attempt: what `Update` takes to turn retries off.
-fn one_attempt() -> RetryPolicy {
-    let backoff = Backoff::fixed(Duration::from_secs(1)).expect("a fixed backoff of one second is valid");
-    RetryPolicy::new(1, backoff).expect("one attempt is a valid policy")
 }
 
 impl ActorRef for Scheduler {

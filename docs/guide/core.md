@@ -799,21 +799,23 @@ It observes heartbeats; it neither moves pins nor changes who may claim work.
 The **sender** chooses each message’s `RetryPolicy` through `SendOptions::retry`. Without it, a failed handler is not
 retried. `max_attempts` includes the first run; backoff is fixed or capped exponential.
 
-<!-- doctest
-@@5
-# Ok::<(), Box<dyn std::error::Error>>(())
--->
 ```rust
 use std::time::Duration;
 use cicada::prelude::*;
 
-let backoff = Backoff::exponential(Duration::from_secs(1), 2.0, Duration::from_secs(30))?;
-let options = SendOptions::new().retry(RetryPolicy::new(4, backoff)?);
+// Four runs at most: the first, then others after 1, 2 and 4 seconds, and never more than 30 seconds apart.
+let options = SendOptions::new().retry(RetryPolicy::exponential(4, Duration::from_secs(1), Duration::from_secs(30)));
 ```
 
+`RetryPolicy::fixed(attempts, delay)` waits the same time before each retry, and `RetryPolicy::none()` runs once. These
+three never fail: they move a value out of range to the nearest allowed one, such as 0 attempts to 1. For a policy from
+settings that you want to check, or a factor other than 2, use `RetryPolicy::new` with a `Backoff`: both return an
+error.
+
 Use `send_with(&target, message, options)` to apply it. Retries discard the failed run’s buffered effects and keep the
-message id. `turn.fail(..)` / `HandlerError::permanent(..)` veto retries. Undecodable state/messages and rejected
-commits are not retried. See [saga](../../examples/src/saga/) for sender policy and external-call idempotency.
+message id. `turn.fail(..)` / `HandlerError::permanent(..)` veto retries. `error.context("charging order 7")` on a
+`HandlerError` puts your text in front of its reason and keeps the rest, a veto included. Undecodable state/messages and
+rejected commits are not retried. See [saga](../../examples/src/saga/) for sender policy and external-call idempotency.
 
 `attempt` counts claims, `failures` counts failed runs rescheduled by policy, and `lost_claims` counts replaced claims.
 A crash recovery does not consume a policy attempt. Unknown stored policies are read as no policy, with a warning.

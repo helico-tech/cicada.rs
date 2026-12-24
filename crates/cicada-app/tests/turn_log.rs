@@ -313,7 +313,7 @@ impl Flow for Deploy {
     type Output = ();
 
     async fn run(&self, step: &mut Step, _: ()) -> HandlerResult {
-        step.run(self.0, |_key| async { Ok(()) }).await?;
+        step.run(self.0, |_key| async { Ok::<_, HandlerError>(()) }).await?;
         step.sleep("pause", Duration::from_secs(1)).await
     }
 }

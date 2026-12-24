@@ -90,7 +90,7 @@ impl TopicMsg {
     /// use cicada::prelude::*;
     /// use cicada_actors::TopicMsg;
     ///
-    /// let policy = RetryPolicy::new(3, Backoff::Fixed { delay: Duration::from_secs(5) })?;
+    /// let policy = RetryPolicy::fixed(3, Duration::from_secs(5));
     /// let subscribe = TopicMsg::subscribe_with_retry(ActorAddress::parse("outlet/jira")?, policy);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

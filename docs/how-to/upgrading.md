@@ -357,6 +357,22 @@ still fail. A call over several lines hides from `grep`, so read the flows that 
 an exhaustive `match` on `JournalEntry` needs arms for `StepFailed` and `Signal`, one on `FlowMsg` an arm for `Signal`,
 and a struct literal of `FlowState` the fields `tries`, 0 for a new run, and `signals`, empty for one.
 
+**A step's closure returns any error, and some closures must name it** ([a flow's steps](../guide/actors.md#flows)).
+`step.run`, `step.all` and `step.both` took only a `HandlerError`. Now Rust must learn the error type from the closure.
+One that does not say it stops compiling with E0283, "type annotations needed". Edit it like this; the same holds in a
+cleanup:
+
+| Your closure | Edit |
+| --- | --- |
+| `charge(&key).await` for a `HandlerError`, or an `Err(HandlerError::…)` in the body | None |
+| `Ok(charge(&key).await?)` | `charge(&key).await` |
+| Several `?`, then `Ok(value)` | `Ok::<_, HandlerError>(value)` |
+| `async { Ok(()) }` | `async { Ok::<_, HandlerError>(()) }` |
+| `.await.map_err(HandlerError::new)` | Still compiles; you can remove it |
+
+A permanent failure with causes now says them: the reason of `HandlerError::permanent_from(e)`, in every actor, is the
+message of `e` and those of its causes, joined by `: `. Look at code that compares such a reason with a fixed text.
+
 **Every flow's contract changes once, in a rolling upgrade.** `cicada_actors::flow::FLOW_VERSION` goes from 2 to 3, as
 the journal gains the failed step and the signal, the state `tries` and `signals`, and the flow a message `Signal`. The
 first new node replaces each flow type's registration, and nodes of 0.40.2 then claim no more turns of the type; you

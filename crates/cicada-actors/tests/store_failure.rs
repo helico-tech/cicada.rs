@@ -405,7 +405,7 @@ impl Flow for Mail {
     type Output = ();
 
     async fn run(&self, step: &mut Step, _input: serde_json::Value) -> HandlerResult {
-        step.run("send", |_key| async { Ok(()) }).await
+        step.run("send", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 
@@ -418,7 +418,7 @@ impl Flow for Ship {
     type Output = ();
 
     async fn run(&self, step: &mut Step, _input: serde_json::Value) -> HandlerResult {
-        step.run("ship", |_key| async { Ok(()) }).await
+        step.run("ship", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 

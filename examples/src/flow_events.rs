@@ -148,7 +148,7 @@ impl<S: ShopServices> Flow for ReceiptFlow<S> {
 
     async fn run(&self, step: &mut Step, order: PlacedOrder) -> HandlerResult {
         let (services, order) = (&self.services, &order);
-        step.run("send-receipt", |key| async move { Ok(services.send_receipt(order, &key).await?) }).await
+        step.run("send-receipt", |key| async move { services.send_receipt(order, &key).await }).await
     }
 }
 
@@ -169,7 +169,7 @@ impl<S: ShopServices> Flow for FulfilFlow<S> {
 
     async fn run(&self, step: &mut Step, order: PlacedOrder) -> HandlerResult {
         let (services, order) = (&self.services, &order);
-        let _tracking: String = step.run("ship", |key| async move { Ok(services.ship(order, &key).await?) }).await?;
+        let _tracking: String = step.run("ship", |key| async move { services.ship(order, &key).await }).await?;
         Ok(())
     }
 }
@@ -187,7 +187,7 @@ impl<S: ShopServices> Flow for DigestFlow<S> {
 
     async fn run(&self, step: &mut Step, digest: Digest) -> HandlerResult {
         let (services, items) = (&self.services, digest.items.as_slice());
-        step.run("write-digest", |key| async move { Ok(services.write_digest(items, &key).await?) }).await
+        step.run("write-digest", |key| async move { services.write_digest(items, &key).await }).await
     }
 }
 

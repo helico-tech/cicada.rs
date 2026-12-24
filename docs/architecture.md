@@ -792,13 +792,17 @@ A signal comes from outside (`FlowMsg::Signal`, a name and a value; ADR 0113) an
 ##### Steps
 
 - A step runs at least once with the key `<run address>/<step id>`.
-- Its error fails the turn while the flow's retry policy allows another attempt.
+- Its error, of any error type, fails the turn while the flow's retry policy allows another attempt.
+- Under a retry policy of its own (`Step::run_with`; ADR 0113) an error with an attempt left commits instead: the turn
+  counts the attempt in `tries` and arms a `Continue` after that policy's pause. A panic or a killed turn still follows
+  the flow's policy, and counts as an attempt.
+- Every failed attempt is a line in the log: the failed turn's, or a warning of the runner when the turn commits.
 - Its final error, permanent or on the last attempt, is saved as a `stepFailed` entry with the next `Continue` and
   returned to the flow by every replay without calling the closure: the flow handles it and goes on, or passes it on, as
   it is or as a cause, which ends its main code at once (ADR 0113).
 - A step can ask whether its delivery may have run it before (`Step::may_have_run`): the armed `Continue` was claimed
   before, or the run holds the `rerun` mark. A re-arm replacing an armed `Continue` sets that mark, as does a turn that
-  saves a part of a parallel step and leaves calls that failed; other progress clears it (ADR 0092, ADR 0113).
+  commits `tries`; other progress clears it (ADR 0092, ADR 0113).
 
 ##### Parallel steps
 
@@ -811,7 +815,8 @@ calls side by side in one turn, waits for all of them and commits once.
   the first final one in list order.
 - A panic in a call fails the turn, which drops the other calls and saves none.
 - Otherwise the ended calls are saved and a `Continue` after the policy's pause calls only the others, whose attempts so
-  far the run keeps in `tries`. A turn in which no call ended fails.
+  far the run keeps in `tries`. A turn in which no call ended fails, or, under a policy of the step's own
+  (`Step::all_with`, `Step::both_with`), commits the attempt alone.
 
 ##### Cancel and cleanup
 

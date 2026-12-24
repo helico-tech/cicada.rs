@@ -34,7 +34,7 @@ const MAX_FAILURE: usize = 1_000;
 ///     type Output = ();
 ///
 ///     async fn run(&self, step: &mut Step, _pr: String) -> HandlerResult {
-///         step.run("check", |_key| async { Ok(()) }).await
+///         step.run("check", |_key| async { Ok::<_, HandlerError>(()) }).await
 ///     }
 /// }
 ///

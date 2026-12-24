@@ -27,7 +27,7 @@ impl Flow for Count {
             "ask" => return Ok(step.signal::<String>("text").await?.len()),
             _ => {}
         }
-        step.run("count", |_key| async move { Ok(text.len()) }).await
+        step.run("count", |_key| async move { Ok::<_, HandlerError>(text.len()) }).await
     }
 }
 

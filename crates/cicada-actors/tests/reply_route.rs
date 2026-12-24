@@ -123,7 +123,7 @@ impl Flow for Build {
     async fn run(&self, step: &mut Step, (): ()) -> HandlerResult {
         let request = step.request("start", &Job, |r| JobMsg::Start { reply: r.into() }).await?;
         let JobReply::Finished { size } = step.wait("finished", &request).await?;
-        step.run("record", |_| async move { Ok(size) }).await?;
+        step.run("record", |_| async move { Ok::<_, HandlerError>(size) }).await?;
         Ok(())
     }
 }

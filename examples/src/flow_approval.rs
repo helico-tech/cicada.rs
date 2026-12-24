@@ -240,12 +240,11 @@ impl<O: Orders> Flow for SignOffFlow<O> {
             _ => None,
         });
         if let Some(by) = rejected {
-            step.run("notify-rejected", |key| async move { Ok(orders.reject(item, by, &key).await?) }).await?;
+            step.run("notify-rejected", |key| async move { orders.reject(item, by, &key).await }).await?;
         } else if slots.contains(&Waited::TimedOut) {
-            step.run("notify-expired", |key| async move { Ok(orders.expire(item, &key).await?) }).await?;
+            step.run("notify-expired", |key| async move { orders.expire(item, &key).await }).await?;
         } else {
-            let _order: String =
-                step.run("place-order", |key| async move { Ok(orders.place(item, &key).await?) }).await?;
+            let _order: String = step.run("place-order", |key| async move { orders.place(item, &key).await }).await?;
         }
         Ok(())
     }
@@ -365,7 +364,7 @@ impl<O: Orders> Flow for QuoteFlow<O> {
         let (winner, offer) = step.wait_first("first-quote", &quotes).await?;
         let supplier = input.suppliers[winner].as_str();
         let _order: String =
-            step.run("order", |key| async move { Ok(orders.buy(item, supplier, offer.cents, &key).await?) }).await?;
+            step.run("order", |key| async move { orders.buy(item, supplier, offer.cents, &key).await }).await?;
         Ok(())
     }
 }
@@ -392,14 +391,14 @@ impl<O: Orders> Flow for PurchaseFlow<O> {
         match step.wait_timeout("decision", &request, DECISION_TIMEOUT).await? {
             Waited::Received(Decision { approved: true, .. }) => {
                 let _order: String =
-                    step.run("place-order", |key| async move { Ok(orders.place(item, &key).await?) }).await?;
+                    step.run("place-order", |key| async move { orders.place(item, &key).await }).await?;
             }
             Waited::Received(Decision { approved: false, by }) => {
                 let by = by.as_str();
-                step.run("notify-rejected", |key| async move { Ok(orders.reject(item, by, &key).await?) }).await?;
+                step.run("notify-rejected", |key| async move { orders.reject(item, by, &key).await }).await?;
             }
             Waited::TimedOut => {
-                step.run("notify-expired", |key| async move { Ok(orders.expire(item, &key).await?) }).await?;
+                step.run("notify-expired", |key| async move { orders.expire(item, &key).await }).await?;
             }
         }
         Ok(())

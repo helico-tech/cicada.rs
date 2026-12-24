@@ -528,6 +528,7 @@ dependencies = [
 name = "cicada-actors"
 version = "0.41.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "cicada",

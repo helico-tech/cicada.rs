@@ -406,3 +406,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   took up to 378 ms on PostgreSQL and 1.3 s on SQLite (migration 17).
 - 2026-12-24, A34. The gate checks that the shared Docker VM has 3 GB free before its Docker tests, the sample's image
   builds with 1.6 GB in place of 2.4, and builders and reviewers keep large loads out of the VM.
+- 2026-12-24, F06. A flow step takes any error type, so a call of a service needs no `map_err`; a step can have a
+  retry policy of its own; a retry policy is made without a `Result`.

@@ -1614,7 +1614,7 @@
       },
       "tries": {
         "default": 0,
-        "description": "How often the calls of an unfinished parallel step were tried in turns that saved some of them; absent: 0.",
+        "description": "How often the unfinished step was tried in turns that committed: one with a retry policy of its own, or a\nparallel one of which some calls were saved; absent: 0.",
         "format": "uint32",
         "minimum": 0,
         "type": "integer"

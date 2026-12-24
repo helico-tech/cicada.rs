@@ -897,7 +897,9 @@ impl<R: Runs> AgentRun<R> {
             return Ok(None);
         }
         let store = Arc::clone(store);
-        let read: DoorRead = step.run(DOOR_READ, |_key| async move { Ok(read_usage(&*store, &outputs).await) }).await?;
+        let read: DoorRead = step
+            .run(DOOR_READ, |_key| async move { Ok::<_, HandlerError>(read_usage(&*store, &outputs).await) })
+            .await?;
         match read {
             DoorRead::Read { usage, egress, mcp } => Ok(Some(DoorCounts { usage, egress, mcp })),
             DoorRead::Unread { why } => {
@@ -930,7 +932,7 @@ impl<R: Runs> AgentRun<R> {
         let forgot: Forgot = step
             .run(FORGET, |_key| async move {
                 match store.remove(&key).await {
-                    Ok(()) => Ok(Forgot { removed: true }),
+                    Ok(()) => Ok::<_, HandlerError>(Forgot { removed: true }),
                     Err(error) => {
                         tracing::warn!(
                             %run,
@@ -969,7 +971,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let setup: Setup = step
             .run(SETUP, |_key| async move {
                 let (placement, needs) = pools.placement.unzip();
-                Ok(Setup {
+                Ok::<_, HandlerError>(Setup {
                     container: uuid::Uuid::new_v4().simple().to_string(),
                     permits: pools.permits,
                     placement,
@@ -986,7 +988,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let checked: Checked = step
             .run(CHECK, |_key| async move {
                 let outputs = StoredListing { store: &*store, prefix: &prefix, key: &key };
-                Ok(Checked::of(&*policy, outputs, &spec, &author).await)
+                Ok::<_, HandlerError>(Checked::of(&*policy, outputs, &spec, &author).await)
             })
             .await?;
         let (resolved, stored) = match checked {
@@ -1013,8 +1015,9 @@ impl<R: Runs> Flow for AgentRun<R> {
         });
         if let Some(door) = &mut door_request {
             let (secrets, asked) = (self.secrets.clone(), door.clone());
-            let secret: DoorSecret =
-                step.run(SECRET, |_key| async move { Ok(DoorSecret::read(secrets.as_deref(), asked)) }).await?;
+            let secret: DoorSecret = step
+                .run(SECRET, |_key| async move { Ok::<_, HandlerError>(DoorSecret::read(secrets.as_deref(), asked)) })
+                .await?;
             if let Some(why) = secret.missing {
                 let left = Self::forget(step, &self.outputs, &outputs).await?;
                 return Ok(RunEnd { outputs: left, ..RunEnd::not_started(EndReason::Door, why) });
@@ -1102,7 +1105,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         let schema = request.spec.output_schema.clone();
         let run_end: RunEnd = step
             .run(READ, |_key| async move {
-                Ok(read_end(&*store, &outputs, &end, schema.as_ref(), runtime.as_deref()).await)
+                Ok::<_, HandlerError>(read_end(&*store, &outputs, &end, schema.as_ref(), runtime.as_deref()).await)
             })
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;

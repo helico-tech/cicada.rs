@@ -549,6 +549,7 @@ draws one. Give the permit back with `step.release(id)` in the code that took it
 <!-- doctest
 # use cicada::prelude::*;
 # use cicada_actors::{PermitNoticeKind, Permits, Step};
+# async fn work(_task: String, _key: String) -> Result<(), std::io::Error> { Ok(()) }
 # async fn hold(step: &mut Step, task: String) -> HandlerResult {
 @@6
 # Ok(()) }
@@ -558,7 +559,7 @@ let notice = step.take_permit("permit", &Permits::named("agent-runs")).await?;
 if notice.kind != PermitNoticeKind::Granted {
     return Err(HandlerError::permanent(format!("no permit: {:?}", notice.kind)));
 }
-step.run("work", |_key| async move { Ok(task) }).await?;
+step.run("work", |key| work(task, key)).await?;
 step.release("permit").await?;
 ```
 
@@ -1269,13 +1270,40 @@ The central part of [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) 
 -->
 ```rust
 let account_id: String = step.run("create-account", |key| async move {
-    Ok(services.create_account(email, &key).await?)
+    services.create_account(email, &key).await
 }).await?;
 step.run("send-welcome", |key| async move {
-    Ok(services.send_welcome(email, &key).await?)
+    services.send_welcome(email, &key).await
 }).await?;
 step.sleep("cool-off", Duration::from_secs(60)).await?;
 ```
+
+A closure returns the error of its call as it is: one of a client, of `anyhow`, a type of your own that implements
+`std::error::Error`, or a `String`. **When a step does more than one thing**, its body has several `?`, and Rust must
+know which error type they become. Name it at the end, `Ok::<_, HandlerError>(value)`. An HTTP call that is sent,
+checked and decoded:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# use serde::{Deserialize, Serialize};
+# #[derive(Serialize, Deserialize)]
+# struct Workspace { id: String }
+# async fn run(step: &mut Step, http: &reqwest::Client, account_id: &str) -> HandlerResult {
+@@6
+# let _ = workspace.id;
+# Ok(()) }
+-->
+```rust
+let workspace: Workspace = step.run("create-workspace", |key| async move {
+    let request = http.post("https://api.example.com/workspaces").header("Idempotency-Key", key);
+    let response = request.json(&serde_json::json!({ "account": account_id })).send().await?;
+    let workspace = response.error_for_status()?.json().await?;
+    Ok::<_, HandlerError>(workspace)
+}).await?;
+```
+
+Without the name the compiler stops at an `Ok` with E0283, "type annotations needed".
 
 [The flow replay diagram](patterns.md#durable-flows) shows the commit boundaries.
 
@@ -1292,6 +1320,7 @@ a log line with it to write the line once per run. In a real flow the line is a 
 <!-- doctest
 # use cicada::HandlerResult;
 # use cicada_actors::Step;
+# async fn head_of(_repo: String) -> Result<String, std::io::Error> { Ok("abc123".to_owned()) }
 # async fn run(step: &mut Step, repo: String) -> HandlerResult {
 @@7
 # Ok(()) }
@@ -1300,7 +1329,7 @@ a log line with it to write the line once per run. In a real flow the line is a 
 if !step.replaying() {
     eprintln!("run of {repo} started");
 }
-let commit: String = step.run("fetch", |_key| async { Ok("abc123".to_owned()) }).await?;
+let commit: String = step.run("fetch", |_key| head_of(repo.clone())).await?;
 if !step.replaying() {
     eprintln!("{repo} fetched at {commit}");
 }
@@ -1319,7 +1348,7 @@ create](#find-or-create-in-another-system).
 
 | Concern | Rule |
 | --- | --- |
-| Errors | A step is tried again until the last attempt of the flow's retry policy; a permanent error ends it at once. Then `step.run` returns the error: [handle it](#when-a-step-fails), or pass it on with `?`, which ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
+| Errors | A step is tried again until the last attempt of its [own retry policy](#a-retry-policy-for-one-step) or the flow's; a permanent error ends it at once. Then `step.run` returns the error: [handle it](#when-a-step-fails), or pass it on with `?`, which ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
 | Business decisions | A yes or no: handle the step's permanent error. Data to branch on, such as a decline code: save a successful value such as `Result<T, Decline>` |
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
 | Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step under the same rule; fail after a few rounds. Never branch flow code on `may_have_run` itself |
@@ -1419,7 +1448,7 @@ match run.result(Duration::from_secs(30)).await {
 #     type Input = String;
 #     type Output = String;
 #     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
-#         step.run("mail", |_key| async move { Ok(format!("mail-{user}")) }).await
+#         step.run("mail", |_key| async move { Ok::<_, HandlerError>(format!("mail-{user}")) }).await
 #     }
 # }
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -1444,9 +1473,10 @@ runs everything that comes due on the way.
 
 ### When a step fails
 
-A step that returns an error is tried again with the flow's retry policy, `Flow::retry()`, seven attempts by default.
-Each step starts its count from zero. A `HandlerError::permanent` is not tried again. After that, `step.run` returns
-the error to your code. Handle it, and the flow goes on:
+A step that returns an error is tried again with the flow's retry policy, `Flow::retry()`, seven attempts by default, or
+with [a policy of its own](#a-retry-policy-for-one-step). Each step starts its count from zero. A
+`HandlerError::permanent` is not tried again. After that, `step.run` returns the error to your code. Handle it, and the
+flow goes on:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -1477,13 +1507,65 @@ cut at 1,000 characters, and `is_permanent()` are saved, not its type.
 **A failed step may still have acted.** A charge that timed out may have gone through. Before you do something else
 instead, look the charge up, or undo it with a call that accepts the same idempotency key.
 
-**Passing the error on ends the run at once**, with `?` or as the `source` of an error type of your own. An error made
+**Passing the error on ends the run at once**, with `?`, with a text in front of it, or as the `source` of an error type
+of your own:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# async fn charge(_order: &str, _key: &str) -> Result<String, std::io::Error> { Ok("receipt-1".to_owned()) }
+# async fn run(step: &mut Step, order: String) -> HandlerResult {
+# let order = order.as_str();
+@@2
+# let _ = receipt;
+# Ok(()) }
+-->
+```rust
+let charged = step.run("charge", |key| async move { charge(order, &key).await }).await;
+let receipt: String = charged.map_err(|e| e.context(format!("charging order {order}")))?;
+```
+
+The run then fails with `charging order 7: card declined`: the context keeps the error, its causes and whether it is
+permanent. An error made
 from its text alone, such as `HandlerError::msg(format!("charge: {e}"))`, is a new error of the flow's code: the turn
 is tried again with the flow's retry policy before the run fails. Use `HandlerError::permanent(format!("charge: {e}"))`
 to end the run at once with a text of your own.
 
 `step.run` returns an error only for a step that failed for good. The other helpers, such as `step.sleep` and
 `step.wait`, give your code no error to handle; pass theirs on with `?`. A step in a cleanup follows the same rules.
+
+### A retry policy for one step
+
+A charge that may be tried twice and a webhook that may be tried for an hour need different policies. Give one step its
+own with `run_with`:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::{Step, StepOptions};
+# use std::time::Duration;
+# async fn notify(_key: String) -> Result<(), std::io::Error> { Ok(()) }
+# async fn run(step: &mut Step) -> HandlerResult {
+@@2
+# Ok(()) }
+-->
+```rust
+let hook = StepOptions::new().retry(RetryPolicy::fixed(3, Duration::from_secs(5)));
+step.run_with("webhook", hook, |key| notify(key)).await?;
+```
+
+The closure is called at most three times, five seconds apart, and then `run_with` returns the last error. All other
+steps follow `Flow::retry()`. `RetryPolicy::exponential(attempts, first, max)` doubles the pause each time, and
+`RetryPolicy::none()` tries once. `step.all_with` and `step.both_with` give a policy to [calls side by
+side](#calls-side-by-side): each call has all its attempts. [flow_onboarding.rs](../../examples/src/flow_onboarding.rs)
+tries its welcome mail for longer than its other steps.
+
+- **Who is told.** The log has one warning per failed attempt, with the step, the pause and the reason. The state counts
+  the attempts in `tries`.
+- **`none()` is not "at most once".** The policy counts errors that the closure returns. After a panic, a turn past its
+  maximum duration or a node that stopped, the step runs again, and only its key keeps the call from acting twice. A
+  panic and a turn past its maximum count as attempts.
+- **The code decides at each attempt.** The run does not save the policy, so a deploy changes it for running runs too. A
+  public `Continue` tries at once and starts the count again.
 
 ### Calls side by side
 
@@ -1520,15 +1602,15 @@ Each call is a step of its own: call `i` has the id `fetch:i`, so its key ends i
 `cleanup.main_result("fetch:0")` finds its result. The id you give has at most 97 characters.
 
 **A call that fails does not stop the others.** The turn waits for all of them. Each call has the attempts of
-`Flow::retry()` for itself. A panic is different: it fails the turn at once, drops the calls that still run and saves
-nothing, so the next try of the turn makes every call again.
+`Flow::retry()`, or of the policy given to `all_with`, for itself. A panic is different: it fails the turn at once,
+drops the calls that still run and saves nothing, so the next try of the turn makes every call again.
 
 | What happened in the turn | What follows |
 | --- | --- |
 | Every call succeeded | All results are saved, and the flow goes on |
 | A call failed for good: a permanent error, or its last attempt | The step is over. The results and that error are saved, no call is tried again, and `step.all` returns the error of the first call in the list that failed for good: [handle it](#when-a-step-fails) or pass it on |
 | Some succeeded, the others failed with an attempt left | The results are saved. After the policy's pause, only the others are called again |
-| All failed with an attempt left | Nothing is saved. After the policy's pause, all are called again |
+| All failed with an attempt left | No result is saved. After the policy's pause, all are called again |
 
 To get the outcome of every call, let the closure return `Ok` of a `Result<T, String>`.
 
@@ -1596,7 +1678,7 @@ for round in 1..=ROUNDS {
         if unsure {
             return Ok(Found::Unsure); // never create after a possible create without a settle wait
         }
-        Ok(Found::Note(create_note(&marker).await?))
+        Ok::<_, HandlerError>(Found::Note(create_note(&marker).await?))
     }).await?;
     match found {
         Found::Note(note) => return Ok(note),
@@ -2083,7 +2165,7 @@ and record its output:
 #     type Input = String;
 #     type Output = u32;
 #     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
-#         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+#         step.run("check", |_key| async move { Ok::<_, HandlerError>(build.len() as u32) }).await
 #     }
 # }
 # #[derive(Clone, Serialize, Deserialize)]
@@ -2213,7 +2295,7 @@ impl Flow for Report {
     }
 
     async fn run(&self, step: &mut Step, _day: String) -> HandlerResult {
-        step.run("render", |_key| async { Ok(()) }).await
+        step.run("render", |_key| async { Ok::<_, HandlerError>(()) }).await
     }
 }
 ```
@@ -2437,7 +2519,7 @@ cancellation. This test cancels the sleeping flow from the
 #     type Output = ();
 #     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
 #         step.sleep("wait", Duration::from_secs(3600)).await?;
-#         step.run("report", |_key| async { Ok(()) }).await
+#         step.run("report", |_key| async { Ok::<_, HandlerError>(()) }).await
 #     }
 # }
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -2559,7 +2641,7 @@ if let Some(start) = cleanup.main_request::<Finished>("start")? {
         cleanup.wait("stopped", &stop).await?;
     }
 }
-cleanup.run("release", |_key| async move { Ok(capacity.release(&reservation).await?) }).await?;
+cleanup.run("release", |_key| async move { capacity.release(&reservation).await }).await?;
 cleanup.send("report", &Notices(input.owner), NoticesMsg::Cancelled { job: input.job }).await
 ```
 

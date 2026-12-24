@@ -55,7 +55,8 @@ pub use error::EncodeError;
 pub use event::{Event, EventActor, EventMsg, EventState};
 pub use flow::{
     Cleanup, CreateKind, Flow, FlowActor, FlowHandle, FlowMsg, FlowOutcome, FlowReply, FlowRun, FlowSignal, FlowState,
-    FlowStatus, JournalEntry, MainReply, ReplyTo, Request, Step, Target, WaitMode, WaitOutcome, Waited,
+    FlowStatus, JournalEntry, MainReply, ReplyTo, Request, Step, StepFailure, StepOptions, Target, WaitMode,
+    WaitOutcome, Waited,
 };
 pub use flow_runs::{FlowRunRow, FlowRunStatus, FlowRuns};
 pub use heartbeat_watch::{

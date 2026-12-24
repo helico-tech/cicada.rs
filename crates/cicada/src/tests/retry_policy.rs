@@ -40,6 +40,37 @@ fn retries_after_counts_handler_runs_including_the_first() {
 }
 
 #[test]
+fn the_short_constructors_equal_the_checked_ones() {
+    assert_eq!(RetryPolicy::fixed(3, secs(5)), RetryPolicy::new(3, fixed(secs(5))).unwrap());
+    let doubling = Backoff::exponential(secs(1), 2.0, secs(60)).unwrap();
+    assert_eq!(RetryPolicy::exponential(4, secs(1), secs(60)), RetryPolicy::new(4, doubling).unwrap());
+    assert!(!RetryPolicy::none().retries_after(1), "one run, no retry");
+}
+
+#[test]
+fn the_short_constructors_take_the_nearest_allowed_value() {
+    let valid = |policy: RetryPolicy| {
+        // What is stored must be read back: `from_stored` drops a policy out of its bounds.
+        assert_eq!(RetryPolicy::from_stored(&policy.to_json(), "a test").as_ref(), Some(&policy));
+        policy
+    };
+    let (max, milli) = (RetryPolicy::MAX_ATTEMPTS, Duration::from_millis(1));
+    for (asked, used) in [(0, 1), (1, 1), (max, max), (max + 1, max), (u32::MAX, max)] {
+        assert_eq!(valid(RetryPolicy::fixed(asked, secs(1))).max_attempts(), used);
+        assert_eq!(valid(RetryPolicy::exponential(asked, secs(1), secs(2))).max_attempts(), used);
+    }
+    let bounds = [(Duration::ZERO, milli), (milli, milli), (MAX_DELAY, MAX_DELAY), (Duration::MAX, MAX_DELAY)];
+    for (asked, used) in bounds.into_iter().chain([(Duration::from_nanos(1), Duration::from_nanos(1))]) {
+        assert_eq!(valid(RetryPolicy::fixed(2, asked)).backoff(), &Backoff::Fixed { delay: used });
+        let same = Backoff::Exponential { initial: used, factor: 2.0, max: used };
+        assert_eq!(valid(RetryPolicy::exponential(2, asked, asked)).backoff(), &same);
+    }
+    let short_max = Backoff::Exponential { initial: secs(60), factor: 2.0, max: secs(60) };
+    assert_eq!(valid(RetryPolicy::exponential(2, secs(60), secs(1))).backoff(), &short_max, "max is at least first");
+    valid(RetryPolicy::none());
+}
+
+#[test]
 fn bounds_are_validated() {
     assert!(RetryPolicy::new(0, fixed(secs(1))).is_err());
     assert!(RetryPolicy::new(RetryPolicy::MAX_ATTEMPTS + 1, fixed(secs(1))).is_err());

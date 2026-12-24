@@ -48,6 +48,14 @@ moves: a correction is a new version.
   their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
   attempts. A node that stops while one runs makes all of them again
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
+- `cicada-actors` — `step.run_with("webhook", StepOptions::new().retry(policy), call)` gives one step its own retry
+  policy in place of `Flow::retry()`. `step.all_with` and `step.both_with` do it for calls side by side ([a retry policy
+  for one step](docs/guide/actors.md#a-retry-policy-for-one-step)).
+- `cicada` — `RetryPolicy::fixed(attempts, delay)`, `RetryPolicy::exponential(attempts, first, max)` and
+  `RetryPolicy::none()` return a policy, not a `Result`. A value out of range becomes the nearest allowed one. `new` and
+  the `Backoff` constructors still refuse it ([retry](docs/guide/core.md#retry)).
+- `cicada` — `HandlerError::context("charging order 7")` puts a text in front of an error's reason. The error stays
+  inside and stays permanent, so a step's error with a context still ends its flow run at once.
 - `cicada-actors` — A flow waits for a value from outside, such as a person's approval: `step.signal("approval")`, or
   `step.signal_timeout` with a deadline. `run.signal("approval", &value)` on the handle sends it, from a node or over
   HTTP; `FlowMsg::signal` makes the message for an actor's turn. A signal may come before the wait. One that does not
@@ -109,6 +117,14 @@ moves: a correction is a new version.
   that ignores a step's error, such as `let _ = step.run(…)`, `.ok()` or `unwrap_or`: the run failed there before and
   goes on now ([when a step fails](docs/guide/actors.md#when-a-step-fails),
   [ADR 0113](docs/adr/0113-flows-caught-errors-signals-parallel-steps-step-retry-and-run-retry.md)).
+- **BREAKING** `cicada-actors` — The closure of `step.run`, `step.all` and `step.both` may return any error type, so
+  `step.run("charge", |key| payments.charge(order, key))` works as it is. A closure that names no error type no longer
+  compiles (E0283, "type annotations needed"): write `charge(&key).await` for `Ok(charge(&key).await?)`, and
+  `Ok::<_, HandlerError>(value)` where a body with several `?`, or with none, ends in `Ok(value)`. The table in
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410) has each case.
+- **BREAKING** `cicada` — The reason of a permanent failure holds its causes, as that of an ordinary one does:
+  `HandlerError::permanent_from(e)` used to record the message of `e` alone. Check code that compares such a reason.
+- `cicada-actors` — A step of a flow that failed for good is a warning in the log, also when the flow handles its error.
 - **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has the new entries `stepFailed`
   and `signal`, there is a message `Signal`, and `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no
   turns of flows; saved runs replay. Record your contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add

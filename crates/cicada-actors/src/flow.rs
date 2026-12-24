@@ -105,9 +105,9 @@ pub const FLOW_VERSION: u32 = 3;
 ///     type Output = String;
 ///
 ///     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
-///         let account: String = step.run("account", |key| async move { Ok(create_account(&user, &key).await?) }).await?;
+///         let account: String = step.run("account", |key| async move { create_account(&user, &key).await }).await?;
 ///         let welcome = account.clone();
-///         step.run("welcome", |key| async move { Ok(send_welcome(&welcome, &key).await?) }).await?;
+///         step.run("welcome", |key| async move { send_welcome(&welcome, &key).await }).await?;
 ///         Ok(account)
 ///     }
 /// }
@@ -130,9 +130,9 @@ pub trait Flow: Send + Sync + 'static {
     /// a flow without a result.
     type Output: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static;
 
-    /// The retry policy of every `Continue` the runner sends itself, and so of every step and of a send's check of the
-    /// registry; by default the crate's shared policy (7 attempts, exponential from 1 s to 32 s). A message of
-    /// [`Step::send`] has none.
+    /// The retry policy of every `Continue` the runner sends itself, and so of every step without a policy of its own
+    /// ([`Step::run_with`]) and of a send's check of the registry; by default the crate's shared policy (7 attempts,
+    /// exponential from 1 s to 32 s). A message of [`Step::send`] has none.
     fn retry() -> RetryPolicy {
         retry_policy()
     }
@@ -175,7 +175,7 @@ pub trait Flow: Send + Sync + 'static {
     ///     }
     ///
     ///     async fn run(&self, step: &mut Step, _day: String) -> HandlerResult {
-    ///         step.run("render", |_key| async { Ok(()) }).await
+    ///         step.run("render", |_key| async { Ok::<_, HandlerError>(()) }).await
     ///     }
     /// }
     ///
@@ -249,14 +249,14 @@ pub trait Flow: Send + Sync + 'static {
     ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, _name: String) -> HandlerResult {
-    ///         step.run("reserve", |key| async move { Ok(reserve(&key).await?) }).await?;
-    ///         step.run("work", |_key| async { Ok(()) }).await
+    ///         step.run("reserve", |key| async move { reserve(&key).await }).await?;
+    ///         step.run("work", |_key| async { Ok::<_, HandlerError>(()) }).await
     ///     }
     ///
     ///     async fn on_cancel(&self, cleanup: &mut Cleanup, _name: String) -> HandlerResult {
     ///         // By the reservation's own key, also when its result was never saved.
     ///         let reserved = cleanup.main_key("reserve")?;
-    ///         cleanup.run("release", |_key| async move { Ok(release(&reserved).await?) }).await
+    ///         cleanup.run("release", |_key| async move { release(&reserved).await }).await
     ///     }
     /// }
     /// ```
@@ -341,7 +341,7 @@ impl<F: Flow> FlowRun<F> {
     ///     type Output = String;
     ///
     ///     async fn run(&self, step: &mut Step, user: String) -> Result<String, HandlerError> {
-    ///         step.run("mail", |_key| async move { Ok(format!("mail-{user}")) }).await
+    ///         step.run("mail", |_key| async move { Ok::<_, HandlerError>(format!("mail-{user}")) }).await
     ///     }
     /// }
     ///
@@ -425,7 +425,7 @@ impl<F: Flow> FlowRun<F> {
     ///     type Output = u32;
     ///
     ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
-    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///         step.run("check", |_key| async move { Ok::<_, HandlerError>(build.len() as u32) }).await
     ///     }
     /// }
     ///
@@ -520,7 +520,7 @@ impl<F: Flow> ActorRef for FlowRun<F> {
 ///
 ///     async fn run(&self, step: &mut Step, _input: String) -> HandlerResult {
 ///         step.sleep("wait", Duration::from_secs(3600)).await?;
-///         step.run("report", |_key| async { Ok(()) }).await
+///         step.run("report", |_key| async { Ok::<_, HandlerError>(()) }).await
 ///     }
 /// }
 ///
@@ -1010,16 +1010,16 @@ pub struct FlowState<I, O = ()> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replied: bool,
     /// Whether the next new step of the active journal may have run before without a commit (ADR 0092): set by a turn
-    /// that re-arms the run in place of an armed `Continue` or that saves a part of a parallel step, set to
+    /// that re-arms the run in place of an armed `Continue` or that commits [`Self::tries`], set to
     /// [`Step::may_have_run`] by one that runs flow code, saves nothing and arms again (a sleep or a deadline not due),
     /// and cleared by one that saves an entry, closes a wait, parks, cancels, fails the main code for good or ends the
     /// run. [`Step::may_have_run`] reads it. Any value is valid: a wrong `true` only sends a step down its slower path.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rerun: bool,
-    /// How often the calls of the unfinished parallel step at the end of the active journal were tried in turns that
-    /// saved some of them (ADR 0113): it counts toward the attempts of the calls that are left, as a saving turn arms a
-    /// fresh `Continue`. Zero when no such step is unfinished, and after a public `Continue`, which resets the attempts.
-    /// Any value is valid.
+    /// How often the unfinished step at the end of the active journal was tried in turns that committed (ADR 0113): one
+    /// with a retry policy of its own ([`Step::run_with`]), or a parallel one of which some calls were saved. It counts
+    /// toward the attempts that are left, as such a turn arms a fresh `Continue`. Zero when no such step is unfinished,
+    /// and after a public `Continue`, which resets the attempts. Any value is valid.
     #[serde(skip_serializing_if = "is_zero")]
     pub tries: u32,
     /// The signals the run keeps until a wait for their name takes them, oldest first (ADR 0113): at most 100, and 1
@@ -1081,7 +1081,8 @@ struct RawState<I, O> {
     /// Whether the next new step may have run before without a commit; absent: false.
     #[serde(default)]
     rerun: bool,
-    /// How often the calls of an unfinished parallel step were tried in turns that saved some of them; absent: 0.
+    /// How often the unfinished step was tried in turns that committed: one with a retry policy of its own, or a
+    /// parallel one of which some calls were saved; absent: 0.
     #[serde(default)]
     tries: u32,
     /// The signals no wait has taken yet, oldest first; at most 100; absent: none.
@@ -1884,11 +1885,9 @@ enum Latch {
     Signal(usize, JournalEntry),
     /// A saved open wait without a deadline whose replies have not come: no continuation is armed, and nothing is saved.
     Parked,
-    /// The error of the closure of the step with this id, with its retryability.
-    Failed(String, HandlerError),
     /// The calls of a parallel step that ran in this execution, in list order, each with its encoded result or its
-    /// error.
-    Calls(Vec<(String, Result<Value, HandlerError>)>),
+    /// error, and the step's own retry policy; or the one call of a single step, when it failed.
+    Calls(Vec<(String, Result<Value, HandlerError>)>, Option<RetryPolicy>),
     /// A replay or result that cannot be saved; refused for good.
     Permanent(String),
 }
@@ -1963,15 +1962,101 @@ fn call_id(id: &str, index: usize) -> String {
     format!("{id}:{index}")
 }
 
-/// Runs one call of a parallel step.
-async fn call_one<T, C, Fut>(id: String, key: String, call: C) -> Called
+/// Runs one call of a step.
+async fn call_one<T, E, K: ?Sized, C, Fut>(id: String, key: String, call: C) -> Called
 where
     T: Serialize,
+    E: StepFailure<K>,
     C: FnOnce(String) -> Fut,
-    Fut: Future<Output = Result<T, HandlerError>>,
+    Fut: Future<Output = Result<T, E>>,
 {
-    let result = call(key).await.map(|value| encode(&id, &value));
+    let result = call(key).await.map(|value| encode(&id, &value)).map_err(StepFailure::into_failure);
     (id, result)
+}
+
+/// An error that the closure of a step may return ([`Step::run`]): any [`std::error::Error`], a [`HandlerError`], an
+/// `anyhow::Error`, a boxed error, a `String` or a `&'static str`. Give an error type of your own
+/// `impl std::error::Error`; you do not implement this trait.
+///
+/// Only a [`HandlerError`] can be permanent: every other error is tried again under the step's retry policy.
+///
+/// `Kind` only tells the implementations apart; the compiler finds it.
+#[diagnostic::on_unimplemented(
+    message = "a step cannot fail with `{Self}`",
+    label = "this step's closure returns the error `{Self}`",
+    note = "implement `std::error::Error` for the type, or turn it into a text: `.map_err(|e| e.to_string())`",
+    note = "for an error that must not be tried again, return `HandlerError::permanent(..)`"
+)]
+pub trait StepFailure<Kind: ?Sized> {
+    /// The error as the failure of the step, with its causes.
+    fn into_failure(self) -> HandlerError;
+}
+
+// One impl per kind: a blanket impl next to `String` or `anyhow::Error` needs another `Kind` to be allowed. The impls
+// are explicit, as the compiler lists them when a closure names no error type.
+impl StepFailure<Self> for HandlerError {
+    fn into_failure(self) -> HandlerError {
+        self
+    }
+}
+
+impl<E: std::error::Error + Send + Sync + 'static> StepFailure<dyn std::error::Error> for E {
+    fn into_failure(self) -> HandlerError {
+        HandlerError::new(self)
+    }
+}
+
+impl StepFailure<Self> for anyhow::Error {
+    fn into_failure(self) -> HandlerError {
+        HandlerError::new(self)
+    }
+}
+
+impl StepFailure<Self> for Box<dyn std::error::Error + Send + Sync> {
+    fn into_failure(self) -> HandlerError {
+        HandlerError::new(anyhow::Error::from_boxed(self))
+    }
+}
+
+impl StepFailure<Self> for String {
+    fn into_failure(self) -> HandlerError {
+        HandlerError::msg(self)
+    }
+}
+
+impl StepFailure<Self> for &'static str {
+    fn into_failure(self) -> HandlerError {
+        HandlerError::msg(self)
+    }
+}
+
+/// Options of a step: [`Step::run_with`], [`Step::all_with`] and [`Step::both_with`] take them.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use cicada::prelude::*;
+/// use cicada_actors::StepOptions;
+///
+/// let options = StepOptions::new().retry(RetryPolicy::fixed(3, Duration::from_secs(5)));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepOptions {
+    /// The step's own retry policy; `None`: that of the flow, [`Flow::retry`].
+    pub retry: Option<RetryPolicy>,
+}
+
+impl StepOptions {
+    /// Default options: the flow's retry policy.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the step's own retry policy.
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.retry = Some(policy);
+        self
+    }
 }
 
 /// The steps of one execution of a flow: it replays saved results, elapsed sleeps, saved sends and requests, closed
@@ -2053,6 +2138,7 @@ impl Step {
     ///
     /// struct Build;
     ///
+    /// # async fn fetch(_repo: String) -> Result<String, std::io::Error> { Ok("abc123".to_owned()) }
     /// impl Flow for Build {
     ///     const TYPE: &'static str = "build";
     ///     type Input = String;
@@ -2062,11 +2148,11 @@ impl Step {
     ///         if !step.replaying() {
     ///             tracing::info!(%repo, "run started");
     ///         }
-    ///         let commit: String = step.run("fetch", |_key| async { Ok("abc123".to_owned()) }).await?;
+    ///         let commit: String = step.run("fetch", |_key| fetch(repo)).await?;
     ///         if !step.replaying() {
     ///             tracing::info!(%commit, "repo fetched");
     ///         }
-    ///         step.run("note", |_key| async { Ok(()) }).await?;
+    ///         step.run("note", |_key| async { Ok::<_, HandlerError>(()) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -2078,10 +2164,10 @@ impl Step {
     /// Whether the delivery running this execution may have run its new step before, without a commit (ADR 0092): true
     /// when the armed `Continue` was claimed before (a retried error, a lost claim, a lease given back) or the run's
     /// state holds [`FlowState::rerun`] (a re-arm replaced an armed `Continue` that may have run, such as a public
-    /// `Continue`, an operator retry or a redrive after a turn that failed for good, or a turn saved a part of a
-    /// parallel step and left calls that failed). It is the same for the whole execution and speaks of its one new
-    /// step, and so of every call of a parallel step, as replayed steps do not call their closures; over a [`Cleanup`]
-    /// it speaks of the cleanup's new step.
+    /// `Continue`, an operator retry or a redrive after a turn that failed for good, or a turn committed the attempt of
+    /// a step with a policy of its own, or saved a part of a parallel step and left calls that failed). It is the same
+    /// for the whole execution and speaks of its one new step, and so of every call of a parallel step, as replayed
+    /// steps do not call their closures; over a [`Cleanup`] it speaks of the cleanup's new step.
     ///
     /// Within one life of a run it is never false when an earlier execution reached the same new step and did not
     /// commit; it may be true when nothing ran. A step that finds or creates something in another system uses it to
@@ -2187,14 +2273,50 @@ impl Step {
     /// cleanup, and saves its result and the next continuation in this turn's commit; that turn runs nothing after the
     /// step, and the next one returns the saved result here.
     ///
+    /// **The closure returns the error of its call as it is**, whatever its type ([`StepFailure`]). A step that is one
+    /// call needs no error type:
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada_actors::Step;
+    /// # struct Payments;
+    /// # impl Payments {
+    /// #     async fn charge(&self, _order: u32, key: String) -> Result<String, std::io::Error> { Ok(key) }
+    /// # }
+    /// # async fn pay(step: &mut Step, payments: &Payments, order: u32) -> HandlerResult {
+    /// let receipt: String = step.run("charge", |key| payments.charge(order, key)).await?;
+    /// # let _ = receipt;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A body with several `?` names the error type where it ends, `Ok::<_, HandlerError>(value)`:
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada_actors::Step;
+    /// # async fn read(_path: &str) -> Result<Vec<u8>, std::io::Error> { Ok(b"3".to_vec()) }
+    /// # async fn count(step: &mut Step, path: &str) -> HandlerResult {
+    /// let rows: u32 = step.run("count", |_key| async move {
+    ///     let text = String::from_utf8(read(path).await?)?;
+    ///     Ok::<_, HandlerError>(text.trim().parse()?)
+    /// }).await?;
+    /// # let _ = rows;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Without that name the compiler stops at an `Ok` with E0283, "type annotations needed", as a `?` can convert to
+    /// many error types: write `Ok::<_, HandlerError>(value)` where the body ends. A body that also returns a
+    /// `HandlerError::permanent(..)` has named it already.
+    ///
     /// **An `Err` is the step's final error** (ADR 0113). A closure's error fails the turn, and the closure is tried
     /// again, while the flow's retry policy allows another attempt; every step has the attempts of [`Flow::retry`] for
-    /// itself. A permanent error, or the one of the last attempt, is saved in place of a result and returned here, now
-    /// and on every replay: [`HandlerError::is_permanent`] says which it was, and its text is that of the closure's
-    /// error, cut at 1000 characters. Only the text is saved, not the error's type: a business outcome to branch on is
-    /// better a successful `T`, such as a `Result<T, String>`. Handle the error and go on, or pass it on with `?`,
-    /// which ends the main code (see [`Flow::run`]). A failed step may still have acted: a charge that timed out may
-    /// have gone through.
+    /// itself, or of a policy of its own ([`Step::run_with`]). Only a [`HandlerError`] can be permanent. A permanent
+    /// error, or the one of the last attempt, is saved in place of a result and returned here, now and on every replay:
+    /// [`HandlerError::is_permanent`] says which it was, and its text is that of the closure's error, cut at 1000
+    /// characters. Only the text is saved, not the error's type: a business outcome to branch on is better a successful
+    /// `T`, such as a `Result<T, String>`. Handle the error and go on, or pass it on with `?`, which ends the main code
+    /// (see [`Flow::run`]); [`HandlerError::context`] puts a text in front of it. A failed step may still have acted: a
+    /// charge that timed out may have gone through.
     ///
     /// A result that does not encode, holds a NUL or is more than 61 levels deep, a step id that is invalid or
     /// repeated, a step that does not match the saved entry at its place, a saved result that does not decode as a `T`,
@@ -2226,18 +2348,63 @@ impl Step {
     ///             Ok(_receipt) => Ok(()),
     ///             Err(e) if e.is_permanent() => step.run("notify-declined", |_key| async move {
     ///                 tracing::info!(why = %e, "no charge"); // "card declined"
-    ///                 Ok(())
+    ///                 Ok::<_, HandlerError>(())
     ///             }).await,
     ///             Err(e) => Err(e), // still down after the last attempt: the run fails
     ///         }
     ///     }
     /// }
     /// ```
-    pub async fn run<T, C, Fut>(&mut self, id: &str, call: C) -> Result<T, HandlerError>
+    pub async fn run<T, E, K: ?Sized, C, Fut>(&mut self, id: &str, call: C) -> Result<T, HandlerError>
     where
         T: Serialize + DeserializeOwned + Send,
+        E: StepFailure<K>,
         C: FnOnce(String) -> Fut + Send,
-        Fut: Future<Output = Result<T, HandlerError>> + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+    {
+        self.run_with(id, StepOptions::new(), call).await
+    }
+
+    /// [`Step::run`] with options: a retry policy for this step alone, in place of [`Flow::retry`].
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step, StepOptions};
+    ///
+    /// struct Notify;
+    ///
+    /// # async fn post(url: String, _key: String) -> Result<(), std::io::Error> { let _ = url; Ok(()) }
+    /// impl Flow for Notify {
+    ///     const TYPE: &'static str = "notify";
+    ///     type Input = String;
+    ///     type Output = ();
+    ///
+    ///     async fn run(&self, step: &mut Step, url: String) -> HandlerResult {
+    ///         let three_times = StepOptions::new().retry(RetryPolicy::fixed(3, Duration::from_secs(5)));
+    ///         step.run_with("webhook", three_times, |key| post(url, key)).await
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The policy covers the errors that the closure returns. The code gives it at every attempt, and the run does not
+    /// save it, so a changed policy holds for running runs too. An error with an attempt left does not fail the turn:
+    /// the turn counts the attempt in [`FlowState::tries`], logs a warning and arms the next `Continue` after the
+    /// policy's pause. A panic, a turn past its maximum duration and a node that stopped fail or lose the turn, and the
+    /// flow's policy or the next claim runs it again, also under [`RetryPolicy::none`]: only the idempotency key keeps
+    /// a call from acting twice. A panic and a turn past its maximum count as attempts of the step.
+    pub async fn run_with<T, E, K: ?Sized, C, Fut>(
+        &mut self,
+        id: &str,
+        options: StepOptions,
+        call: C,
+    ) -> Result<T, HandlerError>
+    where
+        T: Serialize + DeserializeOwned + Send,
+        E: StepFailure<K>,
+        C: FnOnce(String) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
     {
         if self.latch.is_some() {
             return self.suspend().await;
@@ -2253,15 +2420,10 @@ impl Step {
             return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("step", id.to_owned()));
-        let outcome = call(self.key(id)).await;
-        let latch = match outcome {
-            Err(e) => Latch::Failed(id.to_owned(), e),
-            Ok(value) => match encode(id, &value) {
-                Ok(result) => Latch::New(JournalEntry::Step { id: id.to_owned(), result, at: None }, None),
-                Err(reason) => Latch::Permanent(reason),
-            },
-        };
-        self.decided(latch).await
+        match call_one(id.to_owned(), self.key(id), call).await {
+            (id, Ok(Ok(result))) => self.decided(Latch::New(JournalEntry::Step { id, result, at: None }, None)).await,
+            called => self.end_calls(vec![called], options).await,
+        }
     }
 
     /// Several calls side by side, in one turn: the parallel step `id`. Call `i` of the list is a step of its own, with
@@ -2316,12 +2478,45 @@ impl Step {
     ///     }
     /// }
     /// ```
-    pub async fn all<T, I, C, Fut>(&mut self, id: &str, calls: I) -> Result<Vec<T>, HandlerError>
+    pub async fn all<T, E, K: ?Sized, I, C, Fut>(&mut self, id: &str, calls: I) -> Result<Vec<T>, HandlerError>
     where
         T: Serialize + DeserializeOwned + Send,
+        E: StepFailure<K>,
         I: IntoIterator<Item = C> + Send,
         C: FnOnce(String) -> Fut + Send,
-        Fut: Future<Output = Result<T, HandlerError>> + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+    {
+        self.all_with(id, StepOptions::new(), calls).await
+    }
+
+    /// [`Step::all`] with options: every call has the attempts of [`StepOptions::retry`] for itself, by the rules of
+    /// [`Step::run_with`].
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Step, StepOptions};
+    ///
+    /// # async fn fetch(url: String, _key: String) -> Result<usize, std::io::Error> { Ok(url.len()) }
+    /// async fn sizes(step: &mut Step, urls: &[String]) -> Result<Vec<usize>, HandlerError> {
+    ///     let twice = StepOptions::new().retry(RetryPolicy::fixed(2, Duration::from_secs(1)));
+    ///     let calls = urls.iter().map(|url| move |key| fetch(url.clone(), key));
+    ///     step.all_with("fetch", twice, calls).await
+    /// }
+    /// ```
+    pub async fn all_with<T, E, K: ?Sized, I, C, Fut>(
+        &mut self,
+        id: &str,
+        options: StepOptions,
+        calls: I,
+    ) -> Result<Vec<T>, HandlerError>
+    where
+        T: Serialize + DeserializeOwned + Send,
+        E: StepFailure<K>,
+        I: IntoIterator<Item = C> + Send,
+        C: FnOnce(String) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
     {
         let calls: Vec<C> = calls.into_iter().collect();
         match self.begin_calls(id, calls.len()).await? {
@@ -2340,7 +2535,7 @@ impl Step {
                     .map(|(index, call)| call_one(call_id(id, index), self.key(&call_id(id, index)), call))
                     .collect();
                 let called = join_all(running).await;
-                self.end_calls(called).await
+                self.end_calls(called, options).await
             }
         }
     }
@@ -2371,7 +2566,7 @@ impl Step {
     ///     }
     /// }
     /// ```
-    pub async fn both<A, B, CallA, CallB, FutA, FutB>(
+    pub async fn both<A, B, ErrA, ErrB, KindA: ?Sized, KindB: ?Sized, CallA, CallB, FutA, FutB>(
         &mut self,
         id: &str,
         first: CallA,
@@ -2380,10 +2575,34 @@ impl Step {
     where
         A: Serialize + DeserializeOwned + Send,
         B: Serialize + DeserializeOwned + Send,
+        ErrA: StepFailure<KindA>,
+        ErrB: StepFailure<KindB>,
         CallA: FnOnce(String) -> FutA + Send,
         CallB: FnOnce(String) -> FutB + Send,
-        FutA: Future<Output = Result<A, HandlerError>> + Send,
-        FutB: Future<Output = Result<B, HandlerError>> + Send,
+        FutA: Future<Output = Result<A, ErrA>> + Send,
+        FutB: Future<Output = Result<B, ErrB>> + Send,
+    {
+        self.both_with(id, StepOptions::new(), first, second).await
+    }
+
+    /// [`Step::both`] with options: each of the two calls has the attempts of [`StepOptions::retry`] for itself, by the
+    /// rules of [`Step::run_with`].
+    pub async fn both_with<A, B, ErrA, ErrB, KindA: ?Sized, KindB: ?Sized, CallA, CallB, FutA, FutB>(
+        &mut self,
+        id: &str,
+        options: StepOptions,
+        first: CallA,
+        second: CallB,
+    ) -> Result<(A, B), HandlerError>
+    where
+        A: Serialize + DeserializeOwned + Send,
+        B: Serialize + DeserializeOwned + Send,
+        ErrA: StepFailure<KindA>,
+        ErrB: StepFailure<KindB>,
+        CallA: FnOnce(String) -> FutA + Send,
+        CallB: FnOnce(String) -> FutB + Send,
+        FutA: Future<Output = Result<A, ErrA>> + Send,
+        FutB: Future<Output = Result<B, ErrB>> + Send,
     {
         let (id_a, id_b) = (call_id(id, 0), call_id(id, 1));
         match self.begin_calls(id, 2).await? {
@@ -2395,7 +2614,7 @@ impl Step {
                 let a = missing.contains(&0).then(|| call_one(id_a, key_a, first));
                 let b = missing.contains(&1).then(|| call_one(id_b, key_b, second));
                 let (a, b) = join(OptionFuture::from(a), OptionFuture::from(b)).await;
-                self.end_calls(a.into_iter().chain(b).collect()).await
+                self.end_calls(a.into_iter().chain(b).collect(), options).await
             }
         }
     }
@@ -2459,8 +2678,8 @@ impl Step {
         Ok(Ok(Calls::Missing(missing)))
     }
 
-    /// Latches how the calls of a parallel step ended, and ends this execution.
-    async fn end_calls<T>(&mut self, called: Vec<Called>) -> T {
+    /// Latches how the calls of a step ended, and ends this execution.
+    async fn end_calls<T>(&mut self, called: Vec<Called>, options: StepOptions) -> T {
         let ended: Result<Vec<_>, String> = called
             .into_iter()
             .map(|(id, result)| match result {
@@ -2468,7 +2687,7 @@ impl Step {
                 Err(e) => Ok((id, Err(e))),
             })
             .collect();
-        self.decided(ended.map_or_else(Latch::Permanent, Latch::Calls)).await
+        self.decided(ended.map_or_else(Latch::Permanent, |called| Latch::Calls(called, options.retry))).await
     }
 
     /// The idempotency key of the step `id`.
@@ -2517,9 +2736,9 @@ impl Step {
     ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, user: String) -> HandlerResult {
-    ///         step.run("signed-up", |_key| async { Ok(()) }).await?;
+    ///         step.run("signed-up", |_key| async { Ok::<_, HandlerError>(()) }).await?;
     ///         step.sleep("cool-off", Duration::from_secs(24 * 3600)).await?;
-    ///         step.run("remind", |key| async move { Ok(format!("{user}: {key}")) }).await?;
+    ///         step.run("remind", |key| async move { Ok::<_, HandlerError>(format!("{user}: {key}")) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -2601,7 +2820,7 @@ impl Step {
     ///         let job = Job(name);
     ///         // Creates the job as a child of the run and starts it, in the commit that saves the entry.
     ///         step.send("start", Target::child(&job, &JobState { size: 3 }), JobMsg::Start { size: 3 }).await?;
-    ///         step.run("wait-for-it", |_key| async { Ok(()) }).await?;
+    ///         step.run("wait-for-it", |_key| async { Ok::<_, HandlerError>(()) }).await?;
     ///         step.send("stop", &job, JobMsg::Stop).await?;
     ///         Ok(())
     ///     }
@@ -2685,7 +2904,7 @@ impl Step {
     ///         let start = Target::child(&job, &NoState {});
     ///         let request = step.request("start", start, |reply| JobMsg::Start { size: 3, reply }).await?;
     ///         let done = step.wait("done", &request).await?;
-    ///         step.run("publish", |_key| async move { Ok(done.artifact) }).await?;
+    ///         step.run("publish", |_key| async move { Ok::<_, HandlerError>(done.artifact) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -2757,7 +2976,7 @@ impl Step {
     ///     type Output = u32;
     ///
     ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
-    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///         step.run("check", |_key| async move { Ok::<_, HandlerError>(build.len() as u32) }).await
     ///     }
     /// }
     ///
@@ -2773,7 +2992,9 @@ impl Step {
     ///         let initial = FlowState::new(build);
     ///         let verify = step.request_flow::<Verify>("verify", Target::child(&run, &initial)).await?;
     ///         match step.wait("verified", &verify).await? {
-    ///             FlowOutcome::FlowDone { output, .. } => step.run("publish", |_key| async move { Ok(output) }).await?,
+    ///             FlowOutcome::FlowDone { output, .. } => {
+    ///                 step.run("publish", |_key| async move { Ok::<_, HandlerError>(output) }).await?
+    ///             }
     ///             FlowOutcome::FlowCancelled { .. } => return Err(HandlerError::permanent("verify was cancelled")),
     ///             FlowOutcome::FlowFailed { reason, .. } => return Err(HandlerError::permanent(reason)),
     ///         };
@@ -2885,8 +3106,12 @@ impl Step {
     ///         let start = Target::child(&job, &NoState {});
     ///         let request = step.request("start", start, |reply| JobMsg::Start { reply }).await?;
     ///         match step.wait_timeout("done", &request, Duration::from_secs(3600)).await? {
-    ///             Waited::Received(artifact) => step.run("publish", |_key| async move { Ok(artifact) }).await?,
-    ///             Waited::TimedOut => step.run("report-stuck", |key| async move { Ok(key) }).await?,
+    ///             Waited::Received(artifact) => {
+    ///                 step.run("publish", |_key| async move { Ok::<_, HandlerError>(artifact) }).await?
+    ///             }
+    ///             Waited::TimedOut => {
+    ///                 step.run("report-stuck", |key| async move { Ok::<_, HandlerError>(key) }).await?
+    ///             }
     ///         };
     ///         Ok(())
     ///     }
@@ -2961,7 +3186,7 @@ impl Step {
     ///         }
     ///         // One artifact per target, in the order of `targets`, whichever build finished first.
     ///         let artifacts = step.wait_all("built", &builds).await?;
-    ///         step.run("publish", |_key| async move { Ok(artifacts) }).await?;
+    ///         step.run("publish", |_key| async move { Ok::<_, HandlerError>(artifacts) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -3027,7 +3252,7 @@ impl Step {
     ///         let slots = step.wait_all_timeout("checked", &[east, west], Duration::from_secs(60)).await?;
     ///         // [Received(true), TimedOut]: east answered in time, west did not and may still be working.
     ///         let silent: Vec<usize> = (0..slots.len()).filter(|&i| slots[i] == Waited::TimedOut).collect();
-    ///         step.run("report", |_key| async move { Ok(silent) }).await?;
+    ///         step.run("report", |_key| async move { Ok::<_, HandlerError>(silent) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -3095,7 +3320,7 @@ impl Step {
     ///         }
     ///         let (winner, cents) = step.wait_first("quoted", &quotes).await?;
     ///         let chosen = suppliers[winner].0.clone();
-    ///         step.run("order", |_key| async move { Ok((chosen, cents)) }).await?;
+    ///         step.run("order", |_key| async move { Ok::<_, HandlerError>((chosen, cents)) }).await?;
     ///         Ok(())
     ///     }
     /// }
@@ -3712,7 +3937,7 @@ impl Step {
 ///     async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
 ///         let start = step.request("start", &Job(name), |reply| JobMsg::Start { reply }).await?;
 ///         let artifact = step.wait("built", &start).await?;
-///         step.run("publish", |_key| async move { Ok(artifact) }).await?;
+///         step.run("publish", |_key| async move { Ok::<_, HandlerError>(artifact) }).await?;
 ///         Ok(())
 ///     }
 ///
@@ -3798,7 +4023,7 @@ impl Cleanup {
     ///         let why = cleanup.failure().unwrap_or("cancelled").to_owned();
     ///         cleanup.run("notify", |_key| async move {
     ///             tracing::warn!(%why, "deploy rolled back");
-    ///             Ok(())
+    ///             Ok::<_, HandlerError>(())
     ///         }).await
     ///     }
     /// }
@@ -3940,7 +4165,7 @@ impl Cleanup {
     ///     type Output = u32;
     ///
     ///     async fn run(&self, step: &mut Step, build: String) -> Result<u32, HandlerError> {
-    ///         step.run("check", |_key| async move { Ok(build.len() as u32) }).await
+    ///         step.run("check", |_key| async move { Ok::<_, HandlerError>(build.len() as u32) }).await
     ///     }
     /// }
     ///
@@ -4154,11 +4379,15 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// gives the error to the flow code; when that passes it on, as it is or as a cause, the run ends without another
 /// attempt. The runner installs no watch.
 ///
+/// A step with a retry policy of its own ([`Step::run_with`]) does not fail the turn while that policy allows another
+/// attempt, as the executing `Continue` has the flow's: the turn succeeds, sets `rerun`, counts the attempt in
+/// [`FlowState::tries`] and arms a `Continue` due after the policy's pause. Each attempt that fails in a turn that
+/// succeeds, the last one of any step included, is a warning in the log.
+///
 /// The calls of a parallel step ([`Step::all`], [`Step::both`]) run in one turn, which saves an entry for each call
 /// that ended, in one commit with the next armed `Continue` (ADR 0113). When some calls ended and the others failed
-/// with an attempt left, that `Continue` is due after the policy's pause and calls only the others;
-/// [`FlowState::tries`] keeps their attempts, as a fresh `Continue` counts from zero. A public `Continue` sets it to
-/// zero.
+/// with an attempt left, that `Continue` is due after the policy's pause and calls only the others, whose attempts so
+/// far `tries` keeps, as a fresh `Continue` counts from zero. A public `Continue` sets it to zero.
 ///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of
 /// the run, comes from the address the request went to, and its request has no kept reply and no closed wait; only then
@@ -4357,18 +4586,7 @@ async fn settle<F: Flow>(
             "{kind} `{id}` panicked while its target, message or initial state was converted, built or encoded, \
              and the flow caught the panic"
         ))),
-        Some(Latch::Failed(id, e)) => {
-            if next_try(turn, 0, &e).is_some() {
-                return Err(e);
-            }
-            // The next turn returns the saved error to the flow, which handles it or ends with it.
-            let entry = failed_step(id, &e, turn.now());
-            let state = turn.state_mut();
-            active(state, phase).push(entry);
-            progressed(state);
-            arm(turn, None)
-        }
-        Some(Latch::Calls(called)) => settle_calls(turn, phase, called),
+        Some(Latch::Calls(called, retry)) => settle_calls(turn, phase, called, retry.as_ref()),
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
         Some(Latch::New(mut entry, outbox)) => {
             entry.stamp(turn.now());
@@ -4470,57 +4688,60 @@ async fn settle<F: Flow>(
     }
 }
 
-/// Commits what the calls of a parallel step did (ADR 0113). A final error ends the step: it is saved with the results,
-/// and no call is tried again. Otherwise the results are saved, and the calls that failed are tried again after the
-/// policy's pause, with their attempts so far kept in `tries`; without any result the turn fails, as for a single step.
+/// Commits what the calls of a step did (ADR 0113); a single step is one call. A final error ends the step: it is saved
+/// with the results, no call is tried again, and the next turn gives it to the flow, which handles it or ends with it.
+/// Otherwise the results are saved, and the calls that failed are tried again after the pause of `own`, the step's
+/// policy, or the flow's, with their attempts so far kept in `tries`. Without any result a step under the flow's policy
+/// fails the turn, whose `Continue` has that policy; under a policy of its own the turn saves the attempt alone.
 fn settle_calls<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
     phase: Phase,
     called: Vec<(String, Result<Value, HandlerError>)>,
+    own: Option<&RetryPolicy>,
 ) -> HandlerResult {
     let now = turn.now();
     let before = turn.state().tries;
     let mut entries = Vec::new();
-    let mut over = false;
-    let mut again: Vec<(String, HandlerError, Duration)> = Vec::new();
+    let mut failed: Vec<(String, HandlerError, Option<Duration>)> = Vec::new();
     for (id, result) in called {
         match result {
             Ok(result) => entries.push(JournalEntry::Step { id, result, at: Some(now) }),
-            Err(e) => match next_try(turn, before, &e) {
-                Some(pause) => again.push((id, e, pause)),
-                None => {
-                    over = true;
-                    entries.push(failed_step(id, &e, now));
+            Err(e) => {
+                let pause = next_try(turn, before, own, &e);
+                if pause.is_none() {
+                    let (error, permanent) = (reason(&e.reason()), e.is_permanent());
+                    entries.push(JournalEntry::StepFailed { id: id.clone(), error, permanent, at: Some(now) });
                 }
-            },
+                failed.push((id, e, pause));
+            }
         }
     }
-    if entries.is_empty() {
-        let (_, error, _) = again.swap_remove(0);
+    if entries.is_empty() && own.is_none() {
+        let (_, error, _) = failed.swap_remove(0);
         return Err(error);
     }
-    for (id, error, _) in &again {
-        let run = turn.self_address();
-        let next = if over { "is not tried again, as another call failed for good" } else { "is tried again" };
-        tracing::warn!("Call `{id}` of {run} failed and {next}: {}", error.reason());
-    }
+    let over = failed.iter().any(|(_, _, pause)| pause.is_none());
     let tries = tried(turn, before);
+    for (id, error, pause) in &failed {
+        let next = match pause {
+            None => "for good".to_owned(),
+            Some(_) if over => "and is not tried again, as another call failed for good".to_owned(),
+            Some(pause) => format!("and is tried again in {}", time::format_duration(*pause)),
+        };
+        // The turn succeeds, so nothing else tells of the failure.
+        tracing::warn!("Step `{id}` of {} failed at attempt {tries} {next}: {}", turn.self_address(), error.reason());
+    }
     let state = turn.state_mut();
     active(state, phase).extend(entries);
     progressed(state);
-    let Some((_, _, pause)) = again.first().filter(|_| !over) else {
+    let Some(pause) = failed.first().and_then(|(_, _, pause)| *pause).filter(|_| !over) else {
         return arm(turn, None);
     };
     // The calls that are left ran in this turn without an entry (ADR 0092).
     state.rerun = true;
     state.tries = tries;
-    let due = time::add(turn.current_time(), *pause).map(time::ceil).map_err(HandlerError::permanent_from)?;
+    let due = time::add(turn.current_time(), pause).map(time::ceil).map_err(HandlerError::permanent_from)?;
     arm(turn, Some(due))
-}
-
-/// The entry of the step `id` that failed for good with `error`.
-fn failed_step(id: String, error: &HandlerError, now: Timestamp) -> JournalEntry {
-    JournalEntry::StepFailed { id, error: reason(&error.reason()), permanent: error.is_permanent(), at: Some(now) }
 }
 
 /// Notes that the turn saved progress: the next new step has not run before, and has all its attempts.
@@ -4645,10 +4866,15 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Durat
 
 /// The pause before another attempt after `error` of this turn, whose work was tried `before` times in turns that
 /// committed; `None` when the error is final (ADR 0080): it is permanent, the executing `Continue` has no retry policy,
-/// or this was the last attempt, as the core counts (`failures + 1`). It is the one place where the policy decides, for
-/// a single step, for each call of a parallel one and for the flow code.
-fn next_try<F: Flow>(turn: &Turn<FlowActor<F>>, before: u32, error: &HandlerError) -> Option<Duration> {
-    let policy = turn.message().retry.as_ref().filter(|_| !error.is_permanent())?;
+/// or this was the last attempt, as the core counts (`failures + 1`). `own` is the step's policy, which goes before the
+/// `Continue`'s. It is the one place where the policy decides, for each call of a step and for the flow code.
+fn next_try<F: Flow>(
+    turn: &Turn<FlowActor<F>>,
+    before: u32,
+    own: Option<&RetryPolicy>,
+    error: &HandlerError,
+) -> Option<Duration> {
+    let policy = own.or(turn.message().retry.as_ref()).filter(|_| !error.is_permanent())?;
     let tried = tried(turn, before);
     policy.retries_after(tried).then(|| policy.backoff().delay(tried))
 }
@@ -4668,7 +4894,7 @@ fn fail<F: Flow>(
     error: HandlerError,
     keep: impl FnOnce() -> Option<Duration>,
 ) -> HandlerResult {
-    if next_try(turn, 0, &error).is_some() && !StepError::is_in(&error) {
+    if next_try(turn, 0, None, &error).is_some() && !StepError::is_in(&error) {
         return Err(error);
     }
     let state = turn.state_mut();
@@ -5717,8 +5943,7 @@ mod send_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
@@ -5795,7 +6020,7 @@ mod send_tests {
         let mut invoked = false;
         let caught = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(caught.is_err() && !invoked);
         let later = Arc::new(Counters::default());
@@ -5821,7 +6046,7 @@ mod send_tests {
             let mut invoked = false;
             let _ = block_on(step.run("next", |_key| {
                 invoked = true;
-                async { Ok(()) }
+                async { Ok::<_, HandlerError>(()) }
             }));
             assert!(later.hits().is_empty() && !invoked, "{point}: no later helper runs");
             assert_eq!(latched(&step), "in progress send start", "{point}");
@@ -5918,7 +6143,7 @@ mod send_tests {
 
         let mut step = execution(journal_full);
         for i in 0..1000 {
-            block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+            block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         }
         let counters = Arc::new(Counters::default());
         assert!(send(&mut step, "start", &counters));
@@ -6094,7 +6319,7 @@ mod send_tests {
         journal.push(saved_send("last", true));
         let mut step = execution(journal);
         for i in 0..999 {
-            block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+            block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         }
         assert!(request(&mut step, "last", &Arc::default()).is_some(), "entry 1000 replays");
         let counters = Arc::new(Counters::default());
@@ -6201,8 +6426,7 @@ mod sleep_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
@@ -6259,14 +6483,14 @@ mod sleep_tests {
         assert!(latched(&step).contains("a step id is"), "{}", latched(&step));
 
         let mut step = execution(vec![saved_step("a")], now);
-        block_on(step.run("a", |_key| async { Ok(()) })).unwrap();
+        block_on(step.run("a", |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         sleep(&mut step, "a", SECOND);
         assert!(latched(&step).contains("calls the id `a` twice"), "{}", latched(&step));
 
         let full: Vec<JournalEntry> = (0..1000).map(|i| saved_step(&format!("s{i}"))).collect();
         let mut step = execution(full, now);
         for i in 0..1000 {
-            block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+            block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         }
         sleep(&mut step, "w", SECOND);
         assert!(latched(&step).contains("sleep `w` would be entry 1001"), "{}", latched(&step));
@@ -6303,7 +6527,7 @@ mod sleep_tests {
         let mut invoked = false;
         let _ = block_on(step.run("w", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(!invoked);
         assert!(latched(&step).contains("calls step `w` where its journal holds sleep `w`"), "{}", latched(&step));
@@ -6325,7 +6549,7 @@ mod sleep_tests {
             let mut invoked = false;
             let caught = block_on(step.run("next", |_key| {
                 invoked = true;
-                async { Ok(()) }
+                async { Ok::<_, HandlerError>(()) }
             }));
             assert!(caught.is_err() && !invoked, "{before}: a later step invokes nothing");
             assert!(sleep(&mut step, "again", SECOND));
@@ -6343,15 +6567,15 @@ mod sleep_tests {
         let now = at("2026-11-14T00:00:00Z");
         let mut step = execution(vec![saved_step("a"), saved_sleep("w", "2026-11-13T00:00:00Z")], now);
         assert!(step.replaying(), "two saved entries ahead");
-        block_on(step.run("a", |_key| async { Ok(()) })).unwrap();
+        block_on(step.run("a", |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         assert!(step.replaying(), "the elapsed sleep is ahead");
         assert!(!sleep(&mut step, "w", SECOND), "elapsed");
         assert!(!step.replaying(), "nothing saved ahead, nothing suspended: a first run of this point");
-        assert!(block_on(step.run("b", |_key| async { Ok(()) })).is_err(), "a new step suspends");
+        assert!(block_on(step.run("b", |_key| async { Ok::<_, HandlerError>(()) })).is_err(), "a new step suspends");
         assert!(step.replaying(), "after a new step");
 
         let mut step = execution(vec![saved_step("a"), saved_sleep("w", "2026-11-15T00:00:00Z")], now);
-        block_on(step.run("a", |_key| async { Ok(()) })).unwrap();
+        block_on(step.run("a", |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         assert!(sleep(&mut step, "w", SECOND), "not over");
         assert_eq!(step.cursor, step.journal.len(), "the sleep is the last entry");
         assert!(step.replaying(), "after a sleep not over as the last entry");
@@ -6415,8 +6639,7 @@ mod wait_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
@@ -6483,7 +6706,7 @@ mod wait_tests {
         };
         let replay = |entries: Vec<JournalEntry>| {
             let mut step = execution(entries, &[("m1", json!(7))]);
-            let result = block_on(step.run("s", |_key| async { Ok(0) })).unwrap();
+            let result = block_on(step.run("s", |_key| async { Ok::<_, HandlerError>(0) })).unwrap();
             block_on(step.sleep("nap", Duration::from_secs(60))).unwrap();
             let waited = replay_and_wait::<u32>(&mut step, "ask", "done").ok();
             (result, waited, latched(&step), step.cursor)
@@ -6517,7 +6740,7 @@ mod wait_tests {
         let mut step = execution(journal.clone(), &[("m1", json!("v"))]);
         assert_eq!(replay_and_wait::<String>(&mut step, "ask", "done").unwrap(), "v");
         assert_eq!(latched(&step), "none", "the decoding marker is cleared");
-        assert!(block_on(step.run("next", |_key| async { Ok(()) })).is_err(), "later helpers go on");
+        assert!(block_on(step.run("next", |_key| async { Ok::<_, HandlerError>(()) })).is_err(), "later helpers go on");
         assert!(latched(&step).starts_with("new "), "{}", latched(&step));
 
         let mut step = execution(journal, &[("m1", Value::Null)]);
@@ -6549,7 +6772,7 @@ mod wait_tests {
         let mut invoked = false;
         let _ = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(!invoked, "the marker blocks later helpers");
         assert_eq!(latched(&step), "in progress wait done");
@@ -6625,7 +6848,7 @@ mod wait_tests {
         journal.push(request("ask", "m1"));
         let mut step = execution(journal, &[]);
         for i in 0..999 {
-            block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+            block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         }
         let handle: Request<Value> = block_on(step.request("ask", &job(), |_| Never::Go)).unwrap();
         assert!(block_on(step.wait("done", &handle)).is_err());
@@ -6636,7 +6859,7 @@ mod wait_tests {
         journal.push(request("ask", "m1"));
         let mut step = execution(journal, &[]);
         for i in 0..998 {
-            block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+            block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
         }
         let handle: Request<Value> = block_on(step.request("ask", &job(), |_| Never::Go)).unwrap();
         assert!(block_on(step.wait("done", &handle)).is_err());
@@ -6656,7 +6879,7 @@ mod wait_tests {
         let mut invoked = false;
         let _ = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(block_on(step.wait("other", &handle)).is_err());
         assert!(!invoked && latched(&step) == open, "the swallowed wait's latch stays");
@@ -6736,8 +6959,7 @@ mod wait_timeout_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
@@ -6867,7 +7089,10 @@ mod wait_timeout_tests {
             let mut step = execution(timed_out.clone(), &replies, at(NOW));
             assert_eq!(timed::<u32>(&mut step, SECOND).unwrap(), Waited::TimedOut, "{replies:?}");
             assert_eq!(latched(&step), "none");
-            assert!(block_on(step.run("next", |_key| async { Ok(()) })).is_err(), "later helpers go on");
+            assert!(
+                block_on(step.run("next", |_key| async { Ok::<_, HandlerError>(()) })).is_err(),
+                "later helpers go on"
+            );
             assert!(latched(&step).starts_with(r#"new {"kind":"step""#), "{}", latched(&step));
         }
     }
@@ -6933,7 +7158,7 @@ mod wait_timeout_tests {
             journal.push(request("ask", "m1"));
             let mut step = execution(journal, &[], at(NOW));
             for i in 0..count {
-                block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+                block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
             }
             assert!(timed::<Value>(&mut step, SECOND).is_err());
             let expected = if fits { r#"new {"kind":"wait""# } else { "permanent wait `done` would be entry 1001" };
@@ -6969,7 +7194,7 @@ mod wait_timeout_tests {
             let mut invoked = false;
             let caught = block_on(step.run("next", |_key| {
                 invoked = true;
-                async { Ok(()) }
+                async { Ok::<_, HandlerError>(()) }
             }));
             assert!(caught.is_err() && !invoked, "{first}: a later step invokes nothing");
             assert!(block_on(step.wait_timeout("other", &handle, SECOND)).is_err());
@@ -7002,7 +7227,7 @@ mod wait_timeout_tests {
         let mut invoked = false;
         let _ = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(!invoked && latched(&step) == "in progress wait done", "the marker blocks later helpers");
     }
@@ -7019,8 +7244,8 @@ mod wait_timeout_tests {
             async fn run(&self, step: &mut Step, name: String) -> HandlerResult {
                 let request = step.request("ask", &Job(name), |_reply: ReplyTo<u32>| Never::Go).await?;
                 match step.wait_timeout("done", &request, SECOND).await? {
-                    Waited::Received(n) => step.run("got", |_key| async move { Ok(n + 1) }).await?,
-                    Waited::TimedOut => step.run("late", |_key| async { Ok(0) }).await?,
+                    Waited::Received(n) => step.run("got", |_key| async move { Ok::<_, HandlerError>(n + 1) }).await?,
+                    Waited::TimedOut => step.run("late", |_key| async { Ok::<_, HandlerError>(0) }).await?,
                 };
                 Ok(())
             }
@@ -7125,8 +7350,7 @@ mod join_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
@@ -7252,7 +7476,7 @@ mod join_tests {
             journal.extend(requests(100));
             let mut step = execution(journal, &[], at(NOW));
             for i in 0..steps {
-                block_on(step.run(&format!("s{i}"), |_key| async { Ok(()) })).unwrap();
+                block_on(step.run(&format!("s{i}"), |_key| async { Ok::<_, HandlerError>(()) })).unwrap();
             }
             let asked = ask::<Value>(&mut step, 100);
             assert!(block_on(step.wait_all("done", &asked)).is_err());
@@ -7370,7 +7594,7 @@ mod join_tests {
         let asked = ask::<u32>(&mut step, 3);
         let slots = block_on(step.wait_all_timeout("done", &asked, SECOND)).unwrap();
         assert_eq!(slots, [Waited::Received(1), Waited::TimedOut, Waited::Received(3)]);
-        assert!(block_on(step.run("next", |_key| async { Ok(()) })).is_err(), "later helpers go on");
+        assert!(block_on(step.run("next", |_key| async { Ok::<_, HandlerError>(()) })).is_err(), "later helpers go on");
         assert!(latched(&step).starts_with(r#"new {"kind":"step""#), "{}", latched(&step));
 
         // A received timed all join has only Received slots.
@@ -7428,7 +7652,7 @@ mod join_tests {
         let mut invoked = false;
         let _ = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(!invoked && latched(&step) == "in progress wait done", "the marker blocks later helpers");
     }
@@ -7578,7 +7802,7 @@ mod join_tests {
         let mut invoked = false;
         let _ = block_on(step.run("next", |_key| {
             invoked = true;
-            async { Ok(()) }
+            async { Ok::<_, HandlerError>(()) }
         }));
         assert!(block_on(step.wait_all("other", &asked)).is_err());
         assert!(!invoked && latched(&step) == first, "the swallowed join's latch stays");
@@ -7609,7 +7833,7 @@ mod join_tests {
                 let slots = step.wait_all_timeout("slots", &list, SECOND).await?;
                 let won = step.wait_first_timeout("won", &pair, SECOND).await?;
                 let total = all.len() + slots.len() + first.get() as usize + usize::from(won == Waited::TimedOut);
-                step.run("sum", |_key| async move { Ok(total) }).await?;
+                step.run("sum", |_key| async move { Ok::<_, HandlerError>(total) }).await?;
                 Ok(())
             }
         }
@@ -7713,8 +7937,7 @@ mod cleanup_tests {
             Some(Latch::Close(index, outcome, _)) => format!("close {index} {outcome:?}"),
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Waiting(_)) => "waiting".to_owned(),
-            Some(Latch::Failed(_, e)) => format!("failed {e}"),
-            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
+            Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
         }
     }
@@ -7998,12 +8221,12 @@ mod cleanup_tests {
             };
             let answer: MainReply<Cell<u32>> = cleanup.main_reply(&started)?;
             let key = cleanup.main_key("start")?;
-            cleanup.run("note", |_key| async move { Ok(format!("{input} {key}")) }).await?;
+            cleanup.run("note", |_key| async move { Ok::<_, HandlerError>(format!("{input} {key}")) }).await?;
             if let MainReply::Replied(size) = answer {
-                cleanup.run("size", |_key| async move { Ok(size.get()) }).await?;
+                cleanup.run("size", |_key| async move { Ok::<_, HandlerError>(size.get()) }).await?;
             } else {
                 let size: Cell<u32> = cleanup.wait("started", &started).await?;
-                cleanup.run("late-size", |_key| async move { Ok(size.get()) }).await?;
+                cleanup.run("late-size", |_key| async move { Ok::<_, HandlerError>(size.get()) }).await?;
             }
             Ok(())
         }
