@@ -363,6 +363,18 @@ const outcome = checked(
   "deliverAt or delay, not both",
 );
 
+const typeView = object<Required<wire.TypeView>>(
+  {
+    name: typeName,
+    hash: text,
+    state: data,
+    messages: map(data),
+    version: defaulted(uint32, 1),
+    baseVersion: defaulted(uint32, 0),
+  },
+  "ignored",
+);
+
 /** The bodies of the answers that have one. */
 export const answers = {
   lease: tagged<"result", LeaseResult>(
@@ -391,15 +403,9 @@ export const answers = {
     value => value.result !== "completed" || (value.outcome.kind === "failed") === (value.cause !== null),
     "a cause exactly when the outcome is failed",
   ),
-  type: object<Required<wire.TypeView>>(
-    {
-      name: typeName,
-      hash: text,
-      state: data,
-      messages: map(data),
-      version: defaulted(uint32, 1),
-      baseVersion: defaulted(uint32, 0),
-    },
+  type: typeView,
+  types: object<Required<wire.TypeListView> & { items: Required<wire.TypeView>[] }>(
+    { items: list(typeView), replacesContracts: defaulted(flag, false) },
     "ignored",
   ),
 };

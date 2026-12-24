@@ -506,11 +506,12 @@ async fn registration_recomputes_the_requested_hash_and_listing_keeps_served_def
     );
     client.register_contract(&described).await.unwrap();
     let listed = client.list_types().await.unwrap();
-    let served = listed.iter().find(|d| d.name.as_str() == "described").unwrap();
+    assert!(!listed.replaces_contracts, "not sent by a node that keeps the version rule");
+    let served = listed.types.iter().find(|d| d.name.as_str() == "described").unwrap();
     assert_eq!(served.contract_hash, described.hash());
     assert_eq!(served.contract, described.to_json(), "descriptions kept");
     let from_system: Vec<TypeDef> = system.types().await.unwrap().into_iter().map(|t| t.definition).collect();
-    assert_eq!(listed, from_system);
+    assert_eq!(listed.types, from_system);
 }
 
 /// The management API keeps its own behaviour: a send is still retried on 503.

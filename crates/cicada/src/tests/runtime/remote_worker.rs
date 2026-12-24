@@ -20,9 +20,9 @@ use crate::contract::Contract;
 use crate::runtime::executor::{Holder, MIN_GRANT};
 use crate::runtime::{
     CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, SourceError,
-    TurnLease, TurnReport, TurnSource, Worker, WorkerConfig, WorkerError,
+    SourceTypes, TurnLease, TurnReport, TurnSource, Worker, WorkerConfig, WorkerError,
 };
-use crate::store::{Message, MessageId, MessageStatus, NodeId, OutcomeStatus, Store, TypeDef};
+use crate::store::{Message, MessageId, MessageStatus, NodeId, OutcomeStatus, Store};
 
 /// Edits a leased batch before the worker gets it.
 pub(super) type LeaseEdit = fn(&mut Vec<TurnLease>);
@@ -124,7 +124,7 @@ impl TurnSource for Scripted {
         TurnSource::register_contract(&self.server, contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         let delay = *self.lookup_delay.lock().unwrap();
         if self.leases.load(Ordering::SeqCst) > 0
             && let Some(delay) = delay

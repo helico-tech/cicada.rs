@@ -126,8 +126,11 @@ pub enum WorkerError {
     /// The source has a hosted type registered with another contract hash, or not at all: an old worker for a replaced
     /// contract.
     #[error(
-        "The source has {type_name} registered {}, this worker has {requested}",
-        .registered.as_deref().map(|h| format!("as {h}")).unwrap_or_else(|| "nowhere".to_owned())
+        "The source has {type_name} registered {}, this worker has {requested}{}",
+        .registered.as_deref().map(|h| format!("as {h}")).unwrap_or_else(|| "nowhere".to_owned()),
+        .registered.as_ref().map_or("", |_| {
+            ": the contract was replaced after this worker started. Start it again with the current code"
+        })
     )]
     ContractMismatch {
         /// The type.
@@ -369,12 +372,13 @@ impl Worker {
             return Err(StartError { problems });
         }
         if !types.is_empty() {
-            // Every type is checked before any is registered (ADR 0100).
+            // Every type is checked before any is registered (ADR 0100), unless the source replaces them (ADR 0114).
             let contracts = types
                 .values()
                 .map(|h| (h.actor.name(), h.actor.contract().expect("a valid type has a contract").as_ref()));
             match inner.source.list_types().await {
-                Ok(registered) => problems.extend(start_conflicts(&registered, contracts)),
+                Ok(listed) if listed.replaces_contracts => {}
+                Ok(listed) => problems.extend(start_conflicts(&listed.types, contracts)),
                 Err(e) => {
                     problems.extend(types.values().map(|h| {
                         StartProblem::Other(format!("{}: registering the contract failed: {e}", h.actor.name()))

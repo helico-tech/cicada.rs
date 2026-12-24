@@ -300,6 +300,66 @@ async fn a_node_that_replaces_contracts_starts_with_any_contract() {
     assert_eq!(state["total"], 3);
 }
 
+fn worker(source: &ActorSystem, id: &str) -> crate::runtime::WorkerBuilder {
+    let config = WorkerConfig { worker_id: NodeId::new(id).unwrap(), ..WorkerConfig::default() };
+    Worker::builder(source.clone()).config(config)
+}
+
+/// ADR 0114: a worker of a node that replaces contracts starts with one changed at the same version and with a lower
+/// version, and its turns run with it. The worker with the old contract stops, and its error says why.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_replaces_contracts_takes_those_of_its_workers() {
+    let dev = node(virtual_store(), "dev").host(NoteActor).replace_contracts().build();
+    dev.initialize().await.unwrap();
+    let raised = worker(&dev, "raised").host(InvoiceV2).build();
+    raised.initialize().await.unwrap();
+    dev.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    accepted(dev.send(&invoice("a"), InvoiceMsg::Add { amount: 2 }).await.unwrap());
+
+    let lower = worker(&dev, "lower").host(InvoiceV1::default()).build();
+    lower.initialize().await.unwrap();
+    let v1 = contract_of::<InvoiceV1>().unwrap().hash().to_owned();
+    assert_eq!(registered(&dev, &invoice_type()).await, (1, v1.clone()));
+    assert_eq!(lower.run_due_turns(10).await.unwrap(), 1);
+    let state = dev.get_actor(&invoice("a").address().unwrap()).await.unwrap().expect("the invoice").state;
+    assert_eq!(state["total"], 3);
+
+    worker(&dev, "changed").host(InvoiceV2Unraised).build().initialize().await.unwrap();
+    let changed = contract_of::<InvoiceV2Unraised>().unwrap().hash().to_owned();
+    assert_eq!(registered(&dev, &invoice_type()).await, (1, changed.clone()));
+    lower.run_due_turns(10).await.unwrap_err();
+    let why = lower.stopped().await.expect("the replaced contract stops the worker").to_string();
+    assert_eq!(
+        why,
+        format!(
+            "The source has billing.invoice registered as {changed}, this worker has {v1}: the contract was replaced \
+             after this worker started. Start it again with the current code"
+        )
+    );
+}
+
+/// ADR 0114: a type that the replacing node hosts itself keeps the version rule against others, with a reason of its
+/// own; its own contract and a higher version register as anywhere.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_replaces_contracts_keeps_the_types_it_hosts() {
+    let dev = node(virtual_store(), "dev").host(InvoiceV1::default()).replace_contracts().build();
+    dev.initialize().await.unwrap();
+    let e = worker(&dev, "w").host(InvoiceV2Unraised).build().initialize().await.unwrap_err();
+    let [StartProblem::ContractConflict { reason, .. }] = &e.problems[..] else { panic!("one conflict: {e:?}") };
+    assert_eq!(
+        reason,
+        "This node hosts type billing.invoice with another contract: start the node again with the code of the worker, \
+         or give one of the two types a new name"
+    );
+    let v1 = contract_of::<InvoiceV1>().unwrap();
+    assert_eq!(registered(&dev, &invoice_type()).await, (1, v1.hash().to_owned()));
+
+    dev.register_contract(&contract_of::<InvoiceV2>().unwrap()).await.unwrap();
+    assert_eq!(registered(&dev, &invoice_type()).await.0, 2, "a higher version replaces, as on any node");
+    dev.register_contract(&v1).await.unwrap();
+    assert_eq!(registered(&dev, &invoice_type()).await, (1, v1.hash().to_owned()), "the contract of the node itself");
+}
+
 /// Scenario: Versions out of bounds.
 #[tokio::test(start_paused = true)]
 async fn a_version_out_of_bounds_fails_the_start_and_registers_nothing() {

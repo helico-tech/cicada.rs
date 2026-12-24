@@ -294,6 +294,11 @@ entire actor tree. See [operations](../operations.md#on-call) before using destr
 | Another hash, a higher version or base version and neither lower | `200` with the new type: it replaces the registration ([change a type](core.md#change-a-type)) |
 | Any other hash | `409 contract-conflict`, whose detail starts with the rule and names both hashes; nothing is replaced |
 
+On a [`dev`](app.md#start-a-node-while-you-develop) node the last row is a `200` too: the new contract replaces the
+registered one, with a warning in the node's log. Only a type that the node hosts itself, with another contract, is
+still a `409`. `GET /types` of such a node has `"replacesContracts": true` beside `items`; any other node leaves the
+field out.
+
 `GET /types` and `GET /types/{name}` always write `version` and `baseVersion`; a view of an older server reads as 1
 and 0. `ActorClient::register_type` sends the versions only when they are not 1 and 0, so a contract at the defaults
 still registers on an older server that does not know them. That server refuses a body with them: upgrade servers before

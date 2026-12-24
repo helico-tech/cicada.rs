@@ -441,11 +441,12 @@ or an event id: the serving system derives them, with the policy the local execu
 
 ### Workers
 
-A `Worker` runs ordinary Rust actors through a `TurnSource` instead of a store (ADR 0039). The source is an
-object-safe async trait over the core results of `register_contract`, `types` (as `list_types`, full `TypeDef`s),
-`lease_turns`, `renew_turn`, `release_turn` and `complete_turn`, with `SourceError::{Unavailable, Invalid, Fatal}`;
-`ActorSystem` and `Arc<T>` implement it. A source is trusted to keep the core's fencing, unique claims, non-shortening
-renewal and explicit rejection, and not to retry a mutation behind the caller's back.
+A `Worker` runs ordinary Rust actors through a `TurnSource` instead of a store (ADR 0039). The source is an object-safe
+async trait over the core results of `register_contract`, `types` (as `list_types`: full `TypeDef`s, and whether a
+registration replaces contracts, ADR 0114), `lease_turns`, `renew_turn`, `release_turn` and `complete_turn`, with
+`SourceError::{Unavailable, Invalid, Fatal}`; `ActorSystem` and `Arc<T>` implement it. A source is trusted to keep the
+core's fencing, unique claims, non-shortening renewal and explicit rejection, and not to retry a mutation behind the
+caller's back.
 The duties of a worker over HTTP that only the worker can keep are numbered W1–W12 in
 [ADR 0089](adr/0089-rules-for-a-worker-over-http.md) ([table](worker-rules.md)), and `fixtures/worker.json` lists them
 for ports; the referee `cicada-conformance` checks a worker against them.
@@ -1247,8 +1248,10 @@ actors. Of two concurrent replaces the higher numbers end registered. Type views
 `baseVersion`. A node's or a worker's start reads the registry and checks every hosted type before it registers any,
 so one conflict registers nothing; only a concurrent start in between can still leave part of a start registered, and
 that start then fails with the conflict. A node built with `ActorSystemBuilder::replace_contracts`, as `dev` is,
-skips that check for its hosted types and replaces every other contract, each with a warning (ADR 0114); this route
-keeps the rule there too. Before the store, each
+skips that check for its hosted types and replaces every other contract, each with a warning (ADR 0114). This route does
+the same there, except for a type that the node hosts with another contract, whose `409` says so. `GET /types` writes
+`replacesContracts: true` on such a node and leaves the field out on any other; a worker that reads it registers without
+the check, and one that ignores it refuses by itself. Before the store, each
 schema must be an object or a boolean, NUL-free and at most 120 arrays and objects deep, so that the stored contract
 and its views fit parsers that allow 128 levels, and each message name obey the send limits; otherwise `422
 invalid-contract`. This bound is for schemas, apart from the 64 levels of a value, and a hosting node keeps its own

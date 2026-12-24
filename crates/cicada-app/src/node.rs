@@ -1081,9 +1081,10 @@ mod worker_tests {
     use cicada::contract::Contract;
     use cicada::prelude::*;
     use cicada::runtime::{
-        CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, TurnReport, TurnSource,
+        CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, SourceTypes, TurnReport,
+        TurnSource,
     };
-    use cicada::store::{MessageId, NodeId, TypeDef};
+    use cicada::store::{MessageId, NodeId};
     use cicada_axum::actor_api;
     use cicada_client::ActorClient;
     use serde::{Deserialize, Serialize};
@@ -1154,7 +1155,7 @@ mod worker_tests {
     /// each call with the time it began.
     struct Fake {
         system: ActorSystem,
-        list: Box<dyn Fn(usize) -> Answer<Vec<TypeDef>> + Send + Sync>,
+        list: Box<dyn Fn(usize) -> Answer<SourceTypes> + Send + Sync>,
         register: Option<Box<dyn Fn() -> Answer<RegisterContractResult> + Send + Sync>>,
         lease_error: Option<SourceError>,
         calls: Mutex<Vec<(&'static str, Instant)>>,
@@ -1172,7 +1173,7 @@ mod worker_tests {
         }
 
         /// Type listings answered by `answer` of the number of the call, from 0.
-        fn listing(mut self, answer: impl Fn(usize) -> Answer<Vec<TypeDef>> + Send + Sync + 'static) -> Self {
+        fn listing(mut self, answer: impl Fn(usize) -> Answer<SourceTypes> + Send + Sync + 'static) -> Self {
             self.list = Box::new(answer);
             self
         }
@@ -1207,7 +1208,7 @@ mod worker_tests {
             }
         }
 
-        async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+        async fn list_types(&self) -> Result<SourceTypes, SourceError> {
             let number = self.record("list");
             (self.list)(number).await
         }
@@ -1248,8 +1249,8 @@ mod worker_tests {
         Box::pin(async { Err(SourceError::Unavailable("connection refused".into())) })
     }
 
-    fn listed() -> Answer<Vec<TypeDef>> {
-        Box::pin(async { Ok(Vec::new()) })
+    fn listed() -> Answer<SourceTypes> {
+        Box::pin(async { Ok(SourceTypes { types: Vec::new(), replaces_contracts: false }) })
     }
 
     fn never() -> Stop {
@@ -1463,7 +1464,7 @@ mod worker_tests {
             self.0.register_contract(contract).await
         }
 
-        async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+        async fn list_types(&self) -> Result<SourceTypes, SourceError> {
             let _held = in_flight();
             self.0.list_types().await
         }

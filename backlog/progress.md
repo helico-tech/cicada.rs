@@ -435,3 +435,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, C02. A container in one call: `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"]))` in
   a flow and `containers.run(..)` in host code, over the ready-made job `cicada.container`; a cancelled run stops its
   containers by itself (`Target::on_cancel`, ADR 0116).
+- 2026-12-24, D04. A worker, in Rust or TypeScript, that changed its contract while developing registers it at the
+  same version on a `dev` node; against `serve` it is refused as before (ADR 0114).

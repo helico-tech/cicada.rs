@@ -13,6 +13,8 @@ use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use cicada::OutcomesQuery;
+use cicada::actor::contract_of;
+use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada_app::{App, Env};
 use cicada_client::ActorClient;
@@ -273,6 +275,95 @@ async fn a_worker_over_http_runs_turns_of_a_dev_node() {
     send(&client, 2).await;
     assert_eq!(state(&client).await, Some(json!({"count": 3})));
     worker.stop().await.unwrap();
+    node.stop().await.unwrap();
+}
+
+/// A worker over HTTP with a changed contract starts against `dev`, which warns, and runs turns with it. The worker with
+/// the old contract stops and says why.
+#[tokio::test]
+async fn a_changed_contract_of_a_worker_is_replaced_by_dev() {
+    let _folder = Folder::new().await;
+    let (log, _logging) = capture();
+    let (node, base) = Running::serve(App::new().host(common::RegistryActor), &no_config(), DEV).await;
+    let line = ["myapp", "worker", "--server", &base];
+    let old = Running::spawn(counter_app(), &no_config(), &line);
+    let client = ActorClient::new(&base);
+    let counter_type = cicada::TypeName::parse("counter").unwrap();
+    let registered = async |contract: Contract| {
+        eventually("the worker registered its type", || async {
+            client.get_type(&counter_type).await.unwrap().is_some_and(|t| t.hash == contract.hash())
+        })
+        .await;
+    };
+    registered(contract_of::<CounterActor>().unwrap()).await;
+
+    let worker = Running::spawn(App::new().host(ChangedCounter), &no_config(), &line);
+    registered(contract_of::<ChangedCounter>().unwrap()).await;
+    client.create_actor(&counter("a").address().unwrap(), json!({"count": 1, "unit": "m"})).await.unwrap();
+    send(&client, 2).await;
+    let ended = client.outcomes(&OutcomesQuery::new().prefix("counter/a")).await.unwrap();
+    assert_eq!(ended.items[0].error, None, "the new handler read the new state");
+    let text = log.text();
+    let warned = "Type counter: the contract changed at version 1 and replaces the registered one";
+    assert_eq!(text.lines().filter(|l| l.contains("WARN") && l.contains(warned)).count(), 1, "{text}");
+
+    let error = old.ended().await.unwrap_err().to_string();
+    assert!(
+        error.contains("the contract was replaced after this worker started. Start it again with the current code"),
+        "{error}"
+    );
+    worker.stop().await.unwrap();
+    node.stop().await.unwrap();
+}
+
+/// type `note`, at a raised version.
+struct RaisedNote;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Note {
+    id: String,
+}
+
+impl ActorRef for Note {
+    const TYPE: &'static str = "note";
+    type Message = CounterMsg;
+}
+
+impl Actor for RaisedNote {
+    type Ref = Note;
+    type State = NoState;
+    const VERSION: u32 = 2;
+
+    async fn handle(&self, _: &mut Turn<Self>, _: CounterMsg) -> HandlerResult {
+        Ok(())
+    }
+}
+
+/// Against `serve` the same worker is refused with the text it always had, and its other type, which may replace the
+/// registered one, stays as it was.
+#[tokio::test]
+async fn a_changed_contract_of_a_worker_is_refused_by_serve() {
+    let folder = Folder::new().await;
+    let store = folder.dir.path().join("serve.db").display().to_string();
+    let serve = ["myapp", "serve", "--store", &store, "--listen", "127.0.0.1:0", "--no-auth"];
+    let (node, base) = Running::serve(App::new().host(common::RegistryActor), &no_config(), &serve).await;
+    let client = ActorClient::new(&base);
+    client.register_type(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let note = Contract::new(cicada::TypeName::parse("note").unwrap(), json!({}), Default::default());
+    client.register_type(&note).await.unwrap();
+    let before = client.types().await.unwrap();
+
+    let app = App::new().host(RaisedNote).host(ChangedCounter);
+    let error = run(app, &no_config(), &["myapp", "worker", "--server", &base]).await.unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains(
+            "Type counter is registered with a different contract at the same version: raise VERSION, or give the type \
+             a new name"
+        ),
+        "{text}"
+    );
+    assert_eq!(client.types().await.unwrap(), before, "no type is replaced");
     node.stop().await.unwrap();
 }
 

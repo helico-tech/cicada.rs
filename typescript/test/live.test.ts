@@ -6,7 +6,7 @@ import { addressOf } from "../src/address.ts";
 import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailure, t, Worker } from "../src/worker/index.ts";
 
 // Against a node that hosts the sample service's types, such as
-// `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`.
+// `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`, or the same with `dev`.
 const { CICADA_SERVER: server, CICADA_TOKEN: token } = process.env;
 const live = { skip: server ? false : "set CICADA_SERVER to the URL of a sample node", timeout: 60_000 };
 
@@ -272,6 +272,35 @@ test("actors written with t: the counter of the guide, a child, its watcher, and
   assert.equal((await cicada.sendAndWait(b, "Turn", {}, { timeoutMs: 10_000 }))?.status, "done");
   assert.deepEqual(await cicada.state(b), { ...ends, i64: -(2n ** 63n), u64: 2n ** 64n - 2n });
 
+  stop.abort();
+  await running;
+});
+
+test("a changed contract at the same version: `dev` takes it and a turn runs with it, `serve` refuses it", live, async t => {
+  const define = <Field extends string>(field: Field) =>
+    defineActor({ type, state: amount(field), messages: { Add: amount("amount") }, handle: turn => void turn.state[field]++ });
+  const type = `ts.changed-${randomUUID()}`;
+  const source = new HttpTurnSource(server ?? "", { token });
+  const worker = (actor: ReturnType<typeof define>) =>
+    new Worker({ source, actors: [actor], pollIntervalMs: 50, log: () => {} });
+  const [old, changed] = [worker(define("before")), worker(define("after"))];
+  await old.register();
+  const { types, replacesContracts } = await source.types();
+  if (!replacesContracts) {
+    await assert.rejects(changed.register(), /with another contract, version 1 .* Raise the version of the actor/);
+    assert.deepEqual((await source.types()).types, types);
+    return;
+  }
+  const stop = new AbortController();
+  await changed.register();
+  const running = changed.run(stop.signal);
+  const cicada = new Cicada(server ?? "", { token });
+  const actor = { type, key: "a" };
+  await cicada.create(actor, { after: 1 });
+  t.after(() => cicada.delete(actor));
+  assert.equal((await cicada.sendAndWait(actor, "Add", { amount: 1 }, { timeoutMs: 10_000 }))?.status, "done");
+  assert.deepEqual(await cicada.state(actor), { after: 2 });
+  await assert.rejects(old.runOnce(), /the contract was replaced after this worker started/);
   stop.abort();
   await running;
 });

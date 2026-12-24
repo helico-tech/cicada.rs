@@ -45,6 +45,17 @@ impl From<OpError> for SourceError {
     }
 }
 
+/// The registered types of a [`TurnSource`], and whether it replaces their contracts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceTypes {
+    /// Every registered type with its full definition.
+    pub types: Vec<TypeDef>,
+    /// Whether a registration replaces a contract that the version rule keeps, as on a node of the command `dev` (ADR
+    /// 0114). A worker then registers without comparing first. A source that wraps another passes its answer on; any
+    /// other says no.
+    pub replaces_contracts: bool,
+}
+
 /// The operations a [`Worker`](super::Worker) needs from the system that serves its turns: the core results of
 /// [`ActorSystem::register_contract`], [`ActorSystem::types`], [`ActorSystem::lease_turns`],
 /// [`ActorSystem::renew_turn`], [`ActorSystem::release_turn`] and [`ActorSystem::complete_turn`], with a
@@ -61,8 +72,9 @@ pub trait TurnSource: Send + Sync {
     /// Registers `contract` without hosting it, as [`ActorSystem::register_contract`].
     async fn register_contract(&self, contract: &Contract) -> Result<RegisterContractResult, SourceError>;
 
-    /// Every registered type with its full definition, as [`ActorSystem::types`] has them.
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError>;
+    /// Every registered type with its full definition, as [`ActorSystem::types`] has them, and
+    /// [`ActorSystem::replaces_contracts`].
+    async fn list_types(&self) -> Result<SourceTypes, SourceError>;
 
     /// Leases up to `limit` due turns of `types` (type name to contract hash) for `owner`, as
     /// [`ActorSystem::lease_turns`].
@@ -96,8 +108,9 @@ impl TurnSource for ActorSystem {
         Ok(ActorSystem::register_contract(self, contract).await?)
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
-        Ok(self.types().await?.into_iter().map(|t| t.definition).collect())
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
+        let types = self.types().await?.into_iter().map(|t| t.definition).collect();
+        Ok(SourceTypes { types, replaces_contracts: self.replaces_contracts() })
     }
 
     async fn lease_turns(
@@ -134,7 +147,7 @@ impl<T: TurnSource + ?Sized> TurnSource for Arc<T> {
         (**self).register_contract(contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         (**self).list_types().await
     }
 

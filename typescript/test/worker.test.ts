@@ -61,7 +61,7 @@ function harness(
   const released: unknown[] = [];
   const logged: string[] = [];
   const source: TurnSource = {
-    types: async () => [],
+    types: async () => ({ types: [], replacesContracts: false }),
     async register(name, contract): Promise<RegisterResult> {
       const hash = await contractHash(writeJson({ type: name, ...contract }));
       return { result: "registered", type: { version: 1, baseVersion: 0, ...contract, name, hash } as never };
@@ -641,13 +641,80 @@ test("one type in conflict keeps every type from being registered; a higher vers
   const { register } = source;
   source.register = (name, contract) => (names.push(name), register(name, contract));
   const registered = { hash: "sha256:x", state: true, messages: {}, version: 1, baseVersion: 0 };
-  source.types = async () => [{ ...registered, name: "a" }, { ...registered, name: "b" }];
+  const types = [{ ...registered, name: "a" }, { ...registered, name: "b" }];
+  source.types = async () => ({ types, replacesContracts: false });
   const worker = (...actors: ReturnType<typeof define>[]) => new Worker({ source, owner: "w", actors });
   await assert.rejects(worker(define("a", 2), define("b")).register(), /has b with another contract/);
   assert.deepEqual(names, []);
   await worker(define("a", 2), define("c")).register();
   assert.deepEqual(names, ["a", "c"]);
   assert.equal(define("a", 2).contract.version, 2);
+});
+
+/** A worker of `counter` with a second type, on a node that has `counter` with another contract, over HTTP. */
+async function changed(t: TestContext, listing: Record<string, unknown>) {
+  const { actor, lease } = harness(turn => void turn.state++);
+  const other = defineActor({ type: "other", state: integer, messages, handle() {} });
+  const puts: string[] = [];
+  const reports: { state: unknown }[] = [];
+  const registered = { name: "counter", hash: "sha256:x", state: true, messages: {}, version: 1, baseVersion: 0 };
+  t.mock.method(globalThis, "fetch", async (url: string | URL, init: RequestInit = {}) => {
+    const { pathname } = new URL(url);
+    const body = init.body ? parseExact(String(init.body)) : undefined;
+    if (pathname === "/types") return Response.json({ items: [registered], ...listing });
+    if (pathname.startsWith("/types/")) {
+      const name = pathname.slice("/types/".length);
+      puts.push(name);
+      return Response.json({ name, hash: await contractHash(writeJson({ type: name, ...(body as object) })), ...(body as object) });
+    }
+    if (pathname === "/leases") {
+      assert.notEqual((body as { types: Record<string, string> }).types.counter, "sha256:x");
+      return new Response(writeJson({ result: "leased", leases: [lease] }));
+    }
+    assert.equal(pathname, "/leases/complete");
+    reports.push((body as { report: { state: unknown } }).report);
+    return new Response(writeJson(completed));
+  });
+  return { worker: new Worker({ server: "http://127.0.0.1:1", actors: [other, actor] }), puts, reports };
+}
+
+test("a node that replaces contracts gets the changed one, and a turn runs with it", async t => {
+  const { worker, puts, reports } = await changed(t, { replacesContracts: true });
+  assert.equal(await worker.runOnce(), true);
+  assert.deepEqual(puts, ["other", "counter"]);
+  assert.deepEqual(reports[0]?.state, { kind: "set", value: 18 });
+});
+
+test("a node that replaces contracts gives its own reason when it hosts the type itself", async () => {
+  const { worker, source } = harness(() => {});
+  const existing = { name: "counter", hash: "sha256:x", state: true, messages: {}, version: 1, baseVersion: 0 };
+  source.types = async () => ({ types: [existing], replacesContracts: true });
+  source.register = async () => ({ result: "conflict", existing, reason: "This node hosts type counter" });
+  await assert.rejects(worker.register(), { message: "The node refuses the contract of counter: This node hosts type counter" });
+});
+
+test("a node that does not say so, as an older one, gets no contract at all", async t => {
+  for (const listing of [{}, { replacesContracts: false }]) {
+    const { worker, puts, reports } = await changed(t, listing);
+    await assert.rejects(worker.runOnce(), error => {
+      const text = (error as Error).message;
+      assert.match(text, /^The node has counter with another contract, version 1 \(sha256:x\), than this worker \(sha256:/);
+      assert.match(text, /Raise the version of the actor to replace it, or give the type another name$/);
+      return true;
+    });
+    assert.deepEqual([puts, reports], [[], []]);
+    t.mock.restoreAll();
+  }
+});
+
+test("a worker whose contract was replaced says why it stops", async () => {
+  const { worker, source } = harness(() => {});
+  source.lease = async () => ({ result: "contractMismatch", type: "counter", registered: "sha256:x", requested: "sha256:y" });
+  await assert.rejects(worker.runOnce(), {
+    message:
+      "The node has sha256:x for counter, and this worker sha256:y: the contract was replaced after this worker " +
+      "started. Start it again with the current code",
+  });
 });
 
 test("run waits between two requests without a turn, and asks again when the node is away", async t => {

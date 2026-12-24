@@ -5216,6 +5216,10 @@
             "items": {
               "$ref": "#/components/schemas/TypeView"
             }
+          },
+          "replacesContracts": {
+            "description": "True on a node that replaces a registered contract by another at the same or a lower version, as `dev` does (ADR\n0114): a worker then registers without comparing first. Written only when true; absent means false.",
+            "type": "boolean"
           }
         },
         "required": [

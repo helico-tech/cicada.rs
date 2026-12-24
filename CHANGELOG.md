@@ -103,8 +103,14 @@ moves: a correction is a new version.
   as before, and its errors now name `dev`
   ([start a node while you develop](docs/guide/app.md#start-a-node-while-you-develop)).
 - `cicada-app` — `HttpContext::dev` tells a host that the node runs as `dev`, so that it can leave its own login out.
+- `cicada`, `cicada-client`, `typescript/` — A worker over HTTP, in Rust or TypeScript, starts against a `dev` node
+  with a changed contract too: save, let it start again, and the node takes the new contract with a warning. `GET
+  /types` of such a node has `"replacesContracts": true`. Against `serve` a worker is refused as before
+  ([TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript), [ADR
+  0114](docs/adr/0114-dev-starts-a-node-for-one-developer.md#workers-over-http)).
 - `cicada` — `ActorSystemBuilder::replace_contracts()` lets a node start with a contract that conflicts with the
-  registered one. Use it only on a store without data to keep.
+  registered one, and take such a contract from `register_contract` and `PUT /types/{name}`. Use it only on a store
+  without data to keep.
 - Outcomes with the newest first: `GET /outcomes?order=desc`, `newest_first()` on the `OutcomesQuery` of `ActorSystem`
   and `ActorClient`, `order: "desc"` in the TypeScript client and `cicada get outcomes --desc`. The default stays the
   oldest first ([list outcomes](docs/guide/http.md#list-outcomes), [ADR 0115](docs/adr/0115-outcomes-newest-first.md)).
@@ -115,6 +121,11 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — `TurnSource::list_types` returns a `SourceTypes`. In a source of your own, return
+  `SourceTypes { types, replaces_contracts: false }` in place of `types`; one that wraps another source passes on what
+  that gives. `cicada::api::TypeListView` has the new field `replaces_contracts`.
+- `cicada`, `typescript/` — The error of a worker that stops because its contract was replaced says so, and to start it
+  again with the current code.
 - **BREAKING** `cicada`, `cicada-client` — `outcomes` of `ActorSystem` and `ActorClient` takes one `&OutcomesQuery`, in
   place of the status, prefix, since, cursor and limit. Write
   `outcomes(&OutcomesQuery::new().prefix("order/").status(OutcomeStatus::Failed))` for

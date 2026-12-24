@@ -40,9 +40,9 @@ use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::{
     ActorApi, CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, RetryResult, SourceError,
-    StateReport, TurnFailure, TurnReport, TurnSource,
+    SourceTypes, StateReport, TurnFailure, TurnReport, TurnSource,
 };
-use cicada::store::{DeliverNowResult, Message, NodeId, OutcomeStatus, TurnOutcome, TypeDef};
+use cicada::store::{DeliverNowResult, Message, NodeId, OutcomeStatus, TurnOutcome};
 use cicada::time::{self, MAX_DELAY, Timestamp};
 use cicada::turn::TurnError;
 use cicada::{FailureCause, Store};
@@ -4056,7 +4056,7 @@ impl TurnSource for RejectingDecisions {
         TurnSource::register_contract(&self.system, contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         TurnSource::list_types(&self.system).await
     }
 
@@ -5349,7 +5349,7 @@ impl TurnSource for CancelFaults {
         TurnSource::register_contract(&self.system, contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         TurnSource::list_types(&self.system).await
     }
 

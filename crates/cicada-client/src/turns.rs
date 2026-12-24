@@ -27,7 +27,8 @@
 //! contract-conflict` one `GET /types/{name}` for the registration that stays (a diagnostic, not a snapshot taken
 //! with the conflict; a type gone by then is [`SourceError::Unavailable`]). The requested hash is computed from the
 //! contract's name and schemas, not taken from a contract read from the registry. [`list_types`](TurnSource::list_types)
-//! is `GET /types`, with each served hash and schema, descriptions included. Leasing, renewing, releasing and
+//! is `GET /types`, with each served hash and schema, descriptions included, and its `replacesContracts`, which a server
+//! that replaces no contracts leaves out. Leasing, renewing, releasing and
 //! completing are `POST /leases`, `/leases/renew`, `/leases/release` and `/leases/complete`: one request each, never
 //! retried by this client whatever [`ActorClient::send_attempts`] says, and bounded by
 //! [`ActorClient::turn_timeout`] from sending to the end of the response body.
@@ -57,7 +58,7 @@ use cicada::api::{TypeListView, TypeView, problem_types};
 use cicada::contract::Contract;
 use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RegisteredType, RenewTurnResult, SourceError,
-    TurnReport, TurnSource,
+    SourceTypes, TurnReport, TurnSource,
 };
 use cicada::store::{MessageId, NodeId, TypeDef};
 use reqwest::{Method, StatusCode};
@@ -164,14 +165,15 @@ impl TurnSource for ActorClient {
         }
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         const WHAT: &str = "Listing the types";
         let url = self.url("/types", &[]).map_err(|e| client_error(WHAT, e))?;
         let answer = self.call(Method::GET, url, None).await.map_err(|e| client_error(WHAT, e))?;
         if answer.status != StatusCode::OK {
             return Err(unexpected(WHAT, &answer));
         }
-        decoded::<TypeListView>(WHAT, &answer)?.items.into_iter().map(type_def).collect()
+        let TypeListView { items, replaces_contracts } = decoded(WHAT, &answer)?;
+        Ok(SourceTypes { types: items.into_iter().map(type_def).collect::<Result<_, _>>()?, replaces_contracts })
     }
 
     async fn lease_turns(

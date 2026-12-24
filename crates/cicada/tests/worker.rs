@@ -17,10 +17,11 @@ use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, TurnReport,
     WorkerConfig,
 };
-use cicada::store::{MessageId, NodeId, OutcomeStatus, StoreError, TypeDef};
+use cicada::store::{MessageId, NodeId, OutcomeStatus, StoreError};
 use cicada::testing::{TokioClock, default_start};
 use cicada::{
-    OpError, SendResult, SourceError, StartError, StartProblem, Store, TurnSource, TypeName, Worker, WorkerError,
+    OpError, SendResult, SourceError, SourceTypes, StartError, StartProblem, Store, TurnSource, TypeName, Worker,
+    WorkerError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -188,7 +189,7 @@ impl TurnSource for Probe {
         TurnSource::register_contract(&self.server(), contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         TurnSource::list_types(&self.server()).await
     }
 
@@ -290,7 +291,8 @@ async fn the_reference_source_is_object_safe_and_lists_full_type_definitions() {
     let server = server(&store);
     setup(&server, &[]).await;
     let source: Arc<dyn TurnSource> = Arc::new(server.clone());
-    let types = source.list_types().await.unwrap();
+    let SourceTypes { types, replaces_contracts } = source.list_types().await.unwrap();
+    assert!(!replaces_contracts);
     let contract = contract_of::<CounterActor>().unwrap();
     assert_eq!(types.len(), 1);
     assert_eq!(types[0].name.as_str(), "counter");
@@ -361,7 +363,7 @@ impl TurnSource for Liar {
         TurnSource::register_contract(&self.0, &contract_of::<OtherActor>().unwrap()).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         TurnSource::list_types(&self.0).await
     }
 

@@ -114,17 +114,19 @@ export class Worker {
 
   /**
    * Registers the types, once; {@link run} does it too. Call it first when start-up code creates actors of these types.
-   * A type that the node has with another contract is an error, and then none is registered.
+   * A type that the node has with another contract is an error, and then none is registered. A node of the command
+   * `dev` takes the contract of this worker instead.
    */
   async register(signal?: AbortSignal): Promise<void> {
     if (this.#hashes) return;
-    const registered = new Map((await this.#source.types(signal)).map(type => [type.name, type]));
+    const { types, replacesContracts } = await this.#source.types(signal);
+    const registered = new Map(types.map(type => [type.name, type]));
     const hashes: Record<string, string> = {};
     for (const { type: name, contract } of this.#actors.values()) {
       const hash = await contractHash(writeJson({ type: name, ...contract }));
       hashes[name] = hash;
       const existing = registered.get(name);
-      if (!existing || existing.hash === hash) continue;
+      if (replacesContracts || !existing || existing.hash === hash) continue;
       // The rule of the registry (ADR 0100), looked at for every type before the first is replaced.
       const version = contract.version ?? 1;
       const baseVersion = contract.baseVersion ?? 0;
@@ -135,7 +137,8 @@ export class Worker {
     for (const { type: name, contract } of this.#actors.values()) {
       const hash = hashes[name] ?? "";
       const answer = await this.#source.register(name, contract, signal);
-      if (answer.result === "invalidContract") {
+      // A node that replaces contracts has a reason of its own: it hosts the type itself.
+      if (answer.result === "invalidContract" || (answer.result === "conflict" && replacesContracts)) {
         throw new CicadaError(`The node refuses the contract of ${name}: ${answer.reason}`);
       }
       if (answer.result === "conflict") throw conflict(name, hash, answer.existing);
@@ -215,7 +218,10 @@ export class Worker {
     const answer = await this.#source.lease(this.#owner, this.#hashes ?? {}, limit);
     if (answer.result === "contractMismatch") {
       const found = answer.registered ?? "no contract";
-      throw new CicadaError(`The node has ${found} for ${answer.type}, and this worker ${answer.requested}`);
+      const why = answer.registered
+        ? ": the contract was replaced after this worker started. Start it again with the current code"
+        : "";
+      throw new CicadaError(`The node has ${found} for ${answer.type}, and this worker ${answer.requested}${why}`);
     }
     const { leases } = answer;
     const wrong = this.#wrong(leases, limit);

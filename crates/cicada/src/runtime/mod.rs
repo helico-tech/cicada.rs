@@ -18,7 +18,7 @@ pub use results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
     OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
 };
-pub use source::{SourceError, TurnSource};
+pub use source::{SourceError, SourceTypes, TurnSource};
 #[cfg(feature = "testing")]
 pub(crate) use system::register_for_start;
 #[cfg(test)]

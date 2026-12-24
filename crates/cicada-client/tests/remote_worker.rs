@@ -26,10 +26,10 @@ use cicada::address::TypeName;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, RegisterContractResult, RenewTurnResult, SourceError, TurnReport,
-    TurnSource, Worker, WorkerConfig,
+    CompleteTurnResult, LeaseTurnsResult, NodeConfig, RegisterContractResult, RenewTurnResult, SourceError,
+    SourceTypes, TurnReport, TurnSource, Worker, WorkerConfig,
 };
-use cicada::store::{MessageStatus, NodeId, OutcomeStatus, TypeDef};
+use cicada::store::{MessageStatus, NodeId, OutcomeStatus};
 use cicada::{FailureCause, OutcomesQuery, StopCause, Stopped, Store};
 use cicada_axum::{ApiConfig, actor_api, actor_api_with};
 use cicada_client::ActorClient;
@@ -204,7 +204,7 @@ impl TurnSource for Barrier {
         self.0.register_contract(contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         let _held = in_flight();
         self.0.list_types().await
     }

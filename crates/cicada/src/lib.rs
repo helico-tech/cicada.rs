@@ -40,8 +40,8 @@ pub use address::{ActorAddress, ActorRef, TypeName};
 pub use change::{ActorChange, ActorChanges};
 pub use message::NoState;
 pub use runtime::{
-    ActorApi, ActorApiError, ActorCalls, ActorSystem, CreateActorResult, OpError, SendResult, SourceError, StartError,
-    StartProblem, TurnSource, Worker, WorkerBuilder, WorkerConfig, WorkerError,
+    ActorApi, ActorApiError, ActorCalls, ActorSystem, CreateActorResult, OpError, SendResult, SourceError, SourceTypes,
+    StartError, StartProblem, TurnSource, Worker, WorkerBuilder, WorkerConfig, WorkerError,
 };
 pub use store::{ActorFilter, OutcomesQuery, Store};
 pub use turn::{CreateOptions, HandlerError, HandlerResult, SendOptions, Turn};

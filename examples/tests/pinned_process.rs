@@ -14,8 +14,8 @@ use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, NodeConfig, RegisterContractResult, RenewTurnResult, TurnReport, WorkerConfig,
 };
 use cicada::store::DeleteResult;
-use cicada::store::{NodeId, OutcomeStatus, TypeDef};
-use cicada::{SourceError, TurnSource, TypeName, Worker};
+use cicada::store::{NodeId, OutcomeStatus};
+use cicada::{SourceError, SourceTypes, TurnSource, TypeName, Worker};
 use cicada_examples::pinned_process::{
     ChildProcess, Delivered, Desired, IO_TIMEOUT, MAX_SLOTS, ObservationSink, Observed, ProcessBackend, ProcessHost,
     Refusal, Run, RunActor, RunMsg, RunState, create_run, observation_id, pump, reconcile, run_host,
@@ -377,7 +377,7 @@ impl TurnSource for Withhold {
         TurnSource::register_contract(&self.inner, contract).await
     }
 
-    async fn list_types(&self) -> Result<Vec<TypeDef>, SourceError> {
+    async fn list_types(&self) -> Result<SourceTypes, SourceError> {
         TurnSource::list_types(&self.inner).await
     }
 

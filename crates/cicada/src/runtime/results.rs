@@ -35,7 +35,8 @@ pub enum RegisterContractResult {
     /// descriptions of the first registration.
     Registered(RegisteredType),
     /// The contract has a higher version or base version than the registered one, and none lower: it replaced the
-    /// registration (ADR 0100). From now on only executors with this contract claim the type's turns.
+    /// registration (ADR 0100). A system that replaces contracts answers this for any other contract too (ADR 0114).
+    /// From now on only executors with this contract claim the type's turns.
     Replaced {
         /// The registration now stored: this contract.
         registered: RegisteredType,
@@ -49,7 +50,8 @@ pub enum RegisterContractResult {
         existing: RegisteredType,
         /// The hash computed for the refused contract.
         requested_hash: String,
-        /// Why, naming the rule: a lower version or base version, or another contract at the same versions.
+        /// Why, naming the rule: a lower version or base version, or another contract at the same versions; or, on a
+        /// system that replaces contracts, that it hosts the type itself.
         reason: String,
     },
     /// The contract cannot be registered: a schema that is not an object or a boolean, nested deeper than

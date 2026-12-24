@@ -612,6 +612,10 @@ pub struct RegisterTypeRequest {
 pub struct TypeListView {
     /// Every registered type, by name.
     pub items: Vec<TypeView>,
+    /// True on a node that replaces a registered contract by another at the same or a lower version, as `dev` does (ADR
+    /// 0114): a worker then registers without comparing first. Written only when true; absent means false.
+    #[serde(rename = "replacesContracts", default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaces_contracts: bool,
 }
 
 /// Response of `GET /health` when healthy (`200`).

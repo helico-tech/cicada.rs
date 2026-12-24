@@ -39,7 +39,7 @@ impl Registry {
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {
         match self {
             Registry::Store(store) => store.list_types().await,
-            Registry::Source(source) => source.list_types().await.map_err(|e| match e {
+            Registry::Source(source) => source.list_types().await.map(|listed| listed.types).map_err(|e| match e {
                 SourceError::Invalid(why) => StoreError::Invalid(why),
                 e @ (SourceError::Unavailable(_) | SourceError::Fatal(_)) => StoreError::unavailable(e.to_string()),
             }),

@@ -49,8 +49,11 @@ WARN Type reports: the contract changed at version 1 and replaces the registered
 
 It also takes a lower version, as after a switch of branches. A stored state or message that does not fit the new type
 fails its turn, and the log says why: give a new field `#[serde(default)]`, or run `dev --reset`. Before you deploy the
-change, [raise `VERSION`](core.md#change-a-type): `serve` refuses a changed contract without it. A [worker over
-HTTP](#a-worker-over-http) can use a `dev` node, but its own changed contract still needs a higher `VERSION`.
+change, [raise `VERSION`](core.md#change-a-type): `serve` refuses a changed contract without it.
+
+A [worker over HTTP](#a-worker-over-http) on a `dev` node gets the same: start it again after a change, and the node
+takes its contract. The worker that still runs the old code stops, and its error says that the contract was replaced. A
+type that the node hosts itself is not replaced by a worker: start the node again instead.
 
 `dev` reads none of the `CICADA_…` variables, so a shell that is set up for a real store does not reach it. Your
 `App::node_config`, `on_start`, tasks and routes apply as in `serve`. For any other setting or store, use `serve`.

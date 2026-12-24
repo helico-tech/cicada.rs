@@ -725,7 +725,7 @@ pub(crate) async fn types(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let items = api.system.types().await?.iter().map(TypeView::from).collect();
-        Ok(json(StatusCode::OK, &TypeListView { items }))
+        Ok(json(StatusCode::OK, &TypeListView { items, replaces_contracts: api.system.replaces_contracts() }))
     })
     .await
 }

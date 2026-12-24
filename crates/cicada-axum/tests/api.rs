@@ -1326,6 +1326,27 @@ async fn a_newer_version_registered_over_http_replaces_the_type_and_an_older_one
     assert_eq!(get_json(&app, "/types/counter").await["baseVersion"], 1, "nothing changed");
 }
 
+/// ADR 0114: a node that replaces contracts says so in the listing and takes any contract of a type it does not host.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_replaces_contracts_says_so_and_takes_any_contract() {
+    let plain = bare(memory_store()).await;
+    assert_eq!(get_json(&plain, "/types").await, json!({"items": []}), "another node leaves the field out");
+
+    let app = cicada_axum::actor_api(node_with(memory_store(), |b| b.host(CounterActor).replace_contracts()).await);
+    assert_eq!(get_json(&app, "/types").await["replacesContracts"], true);
+    let first = r#"{"state": {}, "messages": {"Go": {}}, "version": 2}"#;
+    put(&app, "/types/elsewhere", first).await.json();
+    let changed = r#"{"state": {}, "messages": {"Stay": {}}}"#;
+    let reply = put(&app, "/types/elsewhere", changed).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(get_json(&app, "/types/elsewhere").await["hash"], hash_of("elsewhere", changed));
+
+    let own = put(&app, "/types/counter", changed).await;
+    assert_problem(&own, 409, pt::CONTRACT_CONFLICT);
+    let detail = own.json()["detail"].as_str().unwrap().to_owned();
+    assert!(detail.starts_with("This node hosts type counter with another contract"), "{detail}");
+}
+
 /// Scenario: Existing body and store errors.
 #[tokio::test(start_paused = true)]
 async fn a_registration_above_the_body_limit_is_a_413_and_one_after_the_close_a_503() {

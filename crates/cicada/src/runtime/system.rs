@@ -237,10 +237,7 @@ pub(crate) async fn register_for_start(
     match result {
         Ok(RegisterResult::Registered(_)) => None,
         Ok(RegisterResult::Replaced { previous, registered }) => {
-            match store_support::register_again(previous.clone(), &registered) {
-                RegisterResult::Conflict { .. } => log_replace_over(&previous, &registered),
-                RegisterResult::Registered(_) | RegisterResult::Replaced { .. } => log_replace(&previous, &registered),
-            }
+            log_registered_over(&previous, &registered);
             None
         }
         Ok(RegisterResult::Conflict { existing, reason }) => Some(start_conflict(actor, existing, &def, reason)),
@@ -275,6 +272,15 @@ fn start_conflict(actor: &str, existing: TypeDef, def: &TypeDef, reason: String)
         registered_hash: existing.contract_hash,
         node_hash: def.contract_hash.clone(),
         reason,
+    }
+}
+
+/// Logs that a start or a registration replaced `previous` with `registered`: with a warning when the version rule
+/// refuses that (ADR 0114).
+fn log_registered_over(previous: &TypeDef, registered: &TypeDef) {
+    match store_support::register_again(previous.clone(), registered) {
+        RegisterResult::Conflict { .. } => log_replace_over(previous, registered),
+        RegisterResult::Registered(_) | RegisterResult::Replaced { .. } => log_replace(previous, registered),
     }
 }
 
@@ -516,8 +522,11 @@ impl ActorSystemBuilder {
     ///
     /// For a developer alone on a store without data to keep, as the `dev` command of `cicada-app` uses it. Never set
     /// it on a store that other nodes or real data use: nodes with the replaced contract claim no more turns of the
-    /// type, and a stored state or message that does not decode into the new types fails its turn. It covers the types
-    /// this node hosts, not [`ActorSystem::register_contract`].
+    /// type, and a stored state or message that does not decode into the new types fails its turn.
+    ///
+    /// [`ActorSystem::register_contract`], and with it `PUT /types/{name}`, replaces on this node too, so a worker with a
+    /// changed contract starts as well. Only a type that this node hosts with another contract keeps the version rule
+    /// there: its own handler would get no more turns.
     ///
     /// ```no_run
     /// # fn node<A: cicada::Actor>(store: cicada::Store, actor: A) -> cicada::ActorSystem {
@@ -2060,6 +2069,11 @@ impl ActorSystem {
         Ok(types)
     }
 
+    /// Whether this system was built with [`ActorSystemBuilder::replace_contracts`]: `GET /types` tells workers so.
+    pub fn replaces_contracts(&self) -> bool {
+        self.inner.replace_contracts
+    }
+
     /// Registers `contract` without hosting its type (`PUT /types/{name}`): for a worker or a peer that runs the type
     /// elsewhere, so that this system's HTTP door can accept its creates and sends. Works on any system, started or
     /// not; it neither initializes the node nor adds a hosted type, a node row or a change hint.
@@ -2071,7 +2085,9 @@ impl ActorSystem {
     /// [`Contract::of`] does), and registers it atomically: the first registration wins. An equal hash answers the
     /// stored contract, with its first descriptions. A different hash with a higher version or base version, and none
     /// lower, replaces the registration ([`RegisterContractResult::Replaced`], ADR 0100); any other different hash
-    /// answers [`RegisterContractResult::Conflict`] and changes nothing.
+    /// answers [`RegisterContractResult::Conflict`] and changes nothing. On a system with
+    /// [`ActorSystemBuilder::replace_contracts`] such a hash replaces the registration too, with a warning, unless the
+    /// system hosts the type with another contract than `contract` (ADR 0114).
     pub async fn register_contract(&self, contract: &Contract) -> Result<RegisterContractResult, OpError> {
         if let Err(why) = limits::check_contract(contract) {
             return Ok(RegisterContractResult::InvalidContract(why));
@@ -2082,11 +2098,19 @@ impl ActorSystem {
             contract.message_schemas().clone(),
         )
         .versioned(contract.version(), contract.base_version());
-        let resolver = &self.inner.resolver;
-        Ok(match self.inner.store.register(contract.to_type_def()).await? {
+        let Inner { store, resolver, hosted, replace_contracts, .. } = &*self.inner;
+        // A type of this node that `contract` would take from its handler.
+        let taken = hosted
+            .iter()
+            .filter_map(|h| h.contract())
+            .any(|own| own.type_name() == contract.type_name() && own.hash() != contract.hash());
+        let def = contract.to_type_def();
+        let result =
+            if *replace_contracts && !taken { store.register_over(def).await? } else { store.register(def).await? };
+        Ok(match result {
             RegisterResult::Registered(stored) => RegisterContractResult::Registered(resolver.registered(stored)?),
             RegisterResult::Replaced { previous, registered } => {
-                log_replace(&previous, &registered);
+                log_registered_over(&previous, &registered);
                 RegisterContractResult::Replaced {
                     registered: resolver.registered(registered)?,
                     previous: resolver.registered(previous)?,
@@ -2095,7 +2119,15 @@ impl ActorSystem {
             RegisterResult::Conflict { existing, reason } => RegisterContractResult::Conflict {
                 existing: resolver.registered(existing)?,
                 requested_hash: contract.hash().to_owned(),
-                reason,
+                reason: if *replace_contracts {
+                    format!(
+                        "This node hosts type {} with another contract: start the node again with the code of the \
+                         worker, or give one of the two types a new name",
+                        contract.type_name()
+                    )
+                } else {
+                    reason
+                },
             },
         })
     }

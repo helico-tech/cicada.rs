@@ -19,6 +19,17 @@ export type Contract = wire.RegisterTypeRequest;
 /** A type as it is registered, with its hash. */
 export type RegisteredType = Required<wire.TypeView>;
 
+/** The registered types of a {@link TurnSource}, and whether it replaces their contracts. */
+export interface SourceTypes {
+  types: RegisteredType[];
+  /**
+   * Whether a registration replaces another contract at the same or a lower version, as on a node of the command `dev`.
+   * A worker then registers without comparing first. A source that wraps another passes its answer on; any other says
+   * false.
+   */
+  replacesContracts: boolean;
+}
+
 /** What became of a registration. */
 export type RegisterResult =
   | { result: "registered"; type: RegisteredType }
@@ -30,8 +41,8 @@ export type RegisterResult =
  * or a `ConnectionError` it may be asked again, with any other it may not.
  */
 export interface TurnSource {
-  /** The registered types. */
-  types(signal?: AbortSignal): Promise<RegisteredType[]>;
+  /** The registered types, and whether a registration replaces their contracts. */
+  types(signal?: AbortSignal): Promise<SourceTypes>;
   /** Registers a type. */
   register(name: string, contract: Contract, signal?: AbortSignal): Promise<RegisterResult>;
   /** Leases at most `limit` turns of `types`, which has the hash of each contract by type name. */
@@ -69,9 +80,10 @@ export class HttpTurnSource implements TurnSource {
     this.#http = new Http(url, options.token, options.timeoutMs ?? 10_000, options.fetch ?? fetch);
   }
 
-  async types(signal?: AbortSignal): Promise<RegisteredType[]> {
+  async types(signal?: AbortSignal): Promise<SourceTypes> {
     const answer = await this.#http.request("GET", "/types", { signal });
-    return read(answer, value => (value as { items: unknown[] }).items.map(answers.type));
+    const { items, replacesContracts } = read(answer, answers.types);
+    return { types: items, replacesContracts };
   }
 
   async register(name: string, contract: Contract, signal?: AbortSignal): Promise<RegisterResult> {

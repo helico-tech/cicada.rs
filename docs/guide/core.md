@@ -707,7 +707,8 @@ A node's start compares its contract of each hosted type with the registered one
 | The same version and another contract | Fails: `… registered with a different contract at the same version: raise VERSION, or give the type a new name` |
 
 The command `dev` starts in the last two cases too: it replaces the registration and logs a warning
-([dev](app.md#start-a-node-while-you-develop)). A node that you build yourself does so with
+([dev](app.md#start-a-node-while-you-develop)). It does the same for a worker over HTTP. A node that you build yourself
+does so with
 `ActorSystem::builder(store).replace_contracts()`. Use that only on a store without data to keep and without other
 nodes.
 

@@ -1558,6 +1558,11 @@ export interface components {
         TypeListView: {
             /** @description Every registered type, by name. */
             items: components["schemas"]["TypeView"][];
+            /**
+             * @description True on a node that replaces a registered contract by another at the same or a lower version, as `dev` does (ADR
+             *     0114): a worker then registers without comparing first. Written only when true; absent means false.
+             */
+            replacesContracts?: boolean;
         };
         /** @description Response of `GET /projections`. */
         ProjectionListView: {

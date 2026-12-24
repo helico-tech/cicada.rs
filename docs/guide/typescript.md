@@ -337,8 +337,24 @@ await worker.run(shutdown.signal);
 send over HTTP with it; what a turn sends and creates is [checked elsewhere](#who-checks-a-value). In your handler
 `message.type` tells you what `message.payload` is.
 
-While you develop, run the node with [`dev`](app.md#start-a-node-while-you-develop); it needs no token. A changed schema
-of your actor still needs a higher `version` there.
+**While you develop**, run the node with [`dev`](app.md#start-a-node-while-you-develop), which needs no token, and let
+Node start the worker again after each change, in another terminal:
+
+```console
+$ myapp dev
+$ node --watch worker.ts
+```
+
+Add a field to the state and save. The worker starts with the new schemas, and the node takes them without a higher
+`version`. It logs:
+
+```text
+WARN Type tally: the contract changed at version 1 and replaces the registered one (sha256:… by sha256:…). A stored …
+```
+
+A stored state that does not fit the new schema fails its turn: make a new field
+[`t.optional`](#describe-the-state-and-the-messages), or start the node with `dev --reset`. Raise the
+[`version`](#change-the-state-or-the-messages) before the change goes to a node that runs with `serve`.
 
 The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
 Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
@@ -618,10 +634,10 @@ end first, as at a stop, which can take 45 seconds; `log` gets the error at once
 
 ### Change the state or the messages
 
-The first registration of a type fixes its contract: the schemas of its state and messages. A worker with other schemas
-does not start, and its error names the type. When your new handler still reads the old states and messages, raise the
-version: `defineActor({ type: "tally", version: 2, … })`. The new contract then replaces the old one, and `run` of a
-worker with the old one throws. Otherwise use another name.
+The first registration of a type fixes its contract: the schemas of its state and messages. On a node that runs with
+`serve`, a worker with other schemas does not start, and its error names the type. When your new handler still reads
+the old states and messages, raise the version: `defineActor({ type: "tally", version: 2, … })`. The new contract then
+replaces the old one, and `run` of a worker with the old one throws. Otherwise use another name.
 [Changing a contract](../operations.md#changing-a-contract) has the rules.
 
 [ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows in TypeScript.
