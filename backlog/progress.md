@@ -99,6 +99,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   kept, one per wait in order; one to an ended run is refused. A value of the wrong shape is dropped and the run waits
   on. Changed by the loop: the open wait keeps the reason of the last dropped one, so that it shows outside the log, and
   all kept signals together are at most 1 MiB.
+- F07 design: go. `run.retry()` resumes a failed run at the step that ended it, with the same key; what worked is not
+  repeated. Refused when the cleanup saved something, since it may have undone earlier steps. Changed by the loop: a
+  cancelled run whose cleanup failed is refused too, as main code never resumes after a cancel. The retry of a parent
+  whose child failed is F10, to be built before F09 fixes the flow cases.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
