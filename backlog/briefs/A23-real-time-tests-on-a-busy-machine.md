@@ -31,9 +31,9 @@ A longer tick for all of them is not wanted: the suite in real time would take t
 
 - [ ] The conformance suite passes 20 times in a row on SQLite, in memory and on PostgreSQL beside a load that at least
       doubles its time.
-- [ ] A fault in the store still fails a real-time case, shown with one put in on purpose (not committed): an outcome
+- [x] A fault in the store still fails a real-time case, shown with one put in on purpose (not committed): an outcome
       removed too early, a message claimed too early.
-- [ ] Alone, the suite takes no longer than before; both times are in the report.
+- [x] Alone, the suite takes no longer than before; both times are in the report.
 
 ## Check
 

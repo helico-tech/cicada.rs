@@ -83,7 +83,7 @@ pub trait FixtureFactory: Send + Sync {
 
     /// The suite's unit of time. Lease TTLs, delays and retention in the cases are small multiples of it.
     /// Virtual-time backends can keep the default; real-time backends should use a value well above their operation
-    /// latency, e.g. 250 ms.
+    /// latency, e.g. 250 ms. On a machine that is too slow for it, a case that fails runs again with a multiple of it.
     fn tick(&self) -> Duration {
         Duration::from_secs(1)
     }
@@ -98,7 +98,7 @@ pub trait FixtureFactory: Send + Sync {
         None
     }
 
-    /// Creates a fresh, empty store that keeps outcomes for `retention`. Called once per case; the fixture is closed
-    /// afterwards.
+    /// Creates a fresh, empty store that keeps outcomes for `retention`. Called once per attempt at a case. The fixture
+    /// is closed when the attempt passes, and dropped when it fails.
     async fn create(&self, retention: Duration) -> Self::Fixture;
 }

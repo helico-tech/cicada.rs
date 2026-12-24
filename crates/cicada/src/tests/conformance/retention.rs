@@ -361,9 +361,13 @@ pub async fn retention_the_sweep_keeps_hidden_records_as_duplicates_and_visible_
         }
         let store = t.store();
         let a = t.new_actor(&TYPE, json!({})).await;
-        let short =
-            send_kept(t, &a, Some(Retention { done: Some(Keep::For { age: t.tick }), failed: None }), Delivery::Now)
-                .await;
+        let short = send_kept(
+            t,
+            &a,
+            Some(Retention { done: Some(Keep::For { age: t.ticks(1) }), failed: None }),
+            Delivery::Now,
+        )
+        .await;
         let plain = send_kept(t, &a, None, Delivery::Now).await;
         finish(t, &short, TurnOutcome::Done).await;
         finish(t, &plain, TurnOutcome::Done).await;

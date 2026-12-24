@@ -75,7 +75,7 @@ async fn status_of(store: &dyn Backend, id: &MessageId) -> Option<OutcomeStatus>
 /// `request` merged in by the caller.
 async fn turn_of<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) -> crate::store::Claim {
     t.send(actor).await;
-    let c = t.claim_one_types(&[actor.type_name()]).await;
+    let c = single(t.claim_with(&[actor.type_name()], &NODE_A, LONG_LEASE, 10).await);
     assert_eq!(&c.actor, actor, "the only due instance of its type");
     c
 }

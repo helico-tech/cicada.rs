@@ -687,7 +687,7 @@ pub async fn watches_a_delete_racing_a_send_from_a_watcher_that_sorts_first_ends
             assert!(w < x, "the watcher sorts first");
             watch(&*store, x.as_str(), &w).await;
             t.send(&w).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let results = t
                 .concurrently(2, |i, peer| {
                     let (c, x) = (c.clone(), x.clone());
@@ -732,7 +732,7 @@ pub async fn watches_a_watch_set_while_a_message_of_its_target_fails_ends_withou
             let late = watcher(t, &format!("late{round}")).await;
             watch(&*store, x.as_str(), &early).await;
             t.send(&x).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let failure =
                 CommitRequest { event: event(&format!("e{round}")), ..ending(&c, TurnOutcome::Failed("boom".into())) };
             let results = t

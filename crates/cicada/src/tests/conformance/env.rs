@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use crate::store::{
     MessageStatus, NodeId, OutcomeRecord, OutgoingMessage, Page, PageCursor, TurnOutcome, TypeDef,
 };
 use crate::time::{self, Timestamp};
+use futures::FutureExt;
 use serde_json::{Value, json};
 
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
@@ -28,38 +31,81 @@ pub static NODE_A: LazyLock<NodeId> = LazyLock::new(|| node("node-a"));
 /// A second node identity used by the cases.
 pub static NODE_B: LazyLock<NodeId> = LazyLock::new(|| node("node-b"));
 
-/// How long a case may run unless it says otherwise.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a case may run unless it says otherwise. It ends a store that hangs. The longest case takes some seconds
+/// alone, and more than two minutes on a machine that does not get to it.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A lease TTL that holds for a whole case on every fixture: for a claim (or a renewal) that a later assertion needs
 /// held, as running or exclusive, where nothing waits for the lease to end. [`Env::ttl`] is four ticks, less than a
 /// second of real time on PostgreSQL, which a slow machine can use up between two calls.
+///
+/// A case that races calls ([`Env::concurrently`]) claims only with it, or with [`Env::claim_one_expired`]: it must not
+/// depend on the clock, as a rerun could hide a fault that shows only sometimes. [`store_test_with`] checks that.
 pub const LONG_LEASE: Duration = Duration::from_secs(3600);
 
 /// The most peers a case may hold; [`Env::concurrently`] panics above it, on every fixture. On PostgreSQL every peer
 /// is a connection, and `PARALLEL_TESTS` in `tests/postgres/common.rs` is sized for this many per case.
 pub const MAX_PEERS: usize = 16;
 
+/// The ticks of the attempts at a case, as multiples of [`FixtureFactory::tick`]. A case gets another attempt only when
+/// it fails on the real clock after running late ([`Env::is_late`]).
+const STRETCHES: [u32; 3] = [1, 4, 16];
+
 /// Runs `block` against a fresh fixture with the long retention and the default timeout, closing the fixture
-/// afterwards.
-pub async fn store_test<B: FixtureFactory>(backend: &B, block: impl AsyncFnOnce(&mut Env<B::Fixture>)) {
+/// afterwards. See [`store_test_with`].
+pub async fn store_test<B: FixtureFactory>(backend: &B, block: impl AsyncFn(&mut Env<B::Fixture>)) {
     store_test_with(backend, backend.long_retention(), DEFAULT_TIMEOUT, block).await
 }
 
-/// Runs `block` against a fresh fixture that keeps outcomes for `retention`, failing after `timeout`, and closes the
-/// fixture afterwards.
+/// Runs `block` against a fresh fixture that keeps outcomes for `retention`, a multiple of the tick or the long
+/// retention, failing after `timeout`, and closes the fixture afterwards.
+///
+/// On the real clock a case that fails says that the store is wrong, or that the machine was too slow: a message that
+/// must not be due yet is due when the calls before took too long. When the attempt ran late enough for the second,
+/// `block` runs again on a fresh fixture with a longer tick. The last attempt decides, however late it ran, so a store
+/// that is wrong every time never passes. A failure of a case that was not late, or that does not depend on the clock,
+/// is final at once, and so is a timeout. A case that races calls and depends on the clock is refused, on every fixture.
 pub async fn store_test_with<B: FixtureFactory>(
     backend: &B,
     retention: Duration,
     timeout: Duration,
-    block: impl AsyncFnOnce(&mut Env<B::Fixture>),
+    block: impl AsyncFn(&mut Env<B::Fixture>),
 ) {
-    let fixture = backend.create(retention).await;
-    let mut env = Env::new(fixture, backend.tick());
-    if tokio::time::timeout(timeout, block(&mut env)).await.is_err() {
-        panic!("the case did not finish within {timeout:?}");
+    let short_retention = retention != backend.long_retention();
+    let mut stretches = STRETCHES.into_iter().peekable();
+    while let Some(stretch) = stretches.next() {
+        let fixture = backend.create(if short_retention { retention * stretch } else { retention }).await;
+        let mut env = Env::new(fixture, backend.tick() * stretch);
+        if short_retention {
+            env.relies_on(1);
+        }
+        let started = tokio::time::Instant::now();
+        let ended = AssertUnwindSafe(tokio::time::timeout(timeout, block(&mut env))).catch_unwind().await;
+        let late = started.elapsed().saturating_sub(env.waited());
+        match ended {
+            Ok(Ok(())) => {
+                let raced = !env.peers.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                assert!(!raced || !env.notes_the_clock(), "a case that races calls must not depend on the clock");
+                return env.fixture.close().await;
+            }
+            Ok(Err(_)) => panic!("the case did not finish within {timeout:?}"),
+            Err(failure) if !env.is_late(late) => resume_unwind(failure),
+            Err(failure) => match stretches.peek() {
+                // Not `eprintln!`, which cargo shows only for a test that fails.
+                Some(next) => {
+                    let name = std::thread::current().name().unwrap_or("a case").to_owned();
+                    let (tick, next) = (env.tick, backend.tick() * *next);
+                    let line =
+                        format!("{name}: failed {late:?} late, at a tick of {tick:?}: it runs again at {next:?}\n");
+                    let _ = std::io::stderr().write_all(line.as_bytes());
+                }
+                None => {
+                    eprintln!("the case failed {late:?} late, also at the longest tick, {:?}", env.tick);
+                    resume_unwind(failure)
+                }
+            },
+        }
     }
-    env.fixture.close().await;
 }
 
 /// Skips the rest of a case unless `condition` holds: returns `false` after printing why.
@@ -74,8 +120,12 @@ pub fn assume(condition: bool, reason: &str) -> bool {
 pub struct Env<F: StoreFixture> {
     /// The fixture under test.
     pub fixture: F,
-    /// The suite's unit of time.
-    pub tick: Duration,
+    /// The suite's unit of time. The cases read it with [`Self::ticks`], which notes that they depend on it.
+    tick: Duration,
+    /// How many ticks late the case may run before that can fail it; `u32::MAX` while nothing depends on the clock.
+    slack: AtomicU32,
+    /// The waits the case asked for so far.
+    waited: Mutex<Duration>,
     counter: AtomicU64,
     /// The peers of [`Self::concurrently`], opened once and reused by every later call of the case.
     peers: Mutex<Vec<Arc<dyn Backend>>>,
@@ -84,7 +134,14 @@ pub struct Env<F: StoreFixture> {
 impl<F: StoreFixture> Env<F> {
     /// An environment over `fixture`.
     pub fn new(fixture: F, tick: Duration) -> Self {
-        Self { fixture, tick, counter: AtomicU64::new(0), peers: Mutex::new(Vec::new()) }
+        Self {
+            fixture,
+            tick,
+            slack: AtomicU32::new(u32::MAX),
+            waited: Mutex::new(Duration::ZERO),
+            counter: AtomicU64::new(0),
+            peers: Mutex::new(Vec::new()),
+        }
     }
 
     /// Closes every handle and opens the same backend again ([`StoreFixture::reopen`]), and forgets the peers of
@@ -99,13 +156,36 @@ impl<F: StoreFixture> Env<F> {
         self.fixture.store()
     }
 
+    /// Notes that the case can fail when it runs more than `ticks` late.
+    fn relies_on(&self, ticks: u32) {
+        self.slack.fetch_min(ticks, Ordering::SeqCst);
+    }
+
+    /// True when the time a case takes can fail it.
+    fn notes_the_clock(&self) -> bool {
+        self.slack.load(Ordering::SeqCst) != u32::MAX
+    }
+
+    /// The waits the case asked for so far; the rest of its time is what its calls took and what the waits overran.
+    fn waited(&self) -> Duration {
+        *self.waited.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// True when a case that took `late` more than its waits can have failed for that alone.
+    fn is_late(&self, late: Duration) -> bool {
+        !self.fixture.is_virtual_time() && late > self.tick * self.slack.load(Ordering::SeqCst)
+    }
+
     /// The default lease TTL used by the cases.
     pub fn ttl(&self) -> Duration {
+        self.relies_on(4);
         self.tick * 4
     }
 
-    /// `n` ticks.
+    /// `n` ticks. Whatever `n` is, a case that uses it may be one tick away from failing: it waits 4 ticks and asserts
+    /// that what ends after 5 is still there.
     pub fn ticks(&self, n: u32) -> Duration {
+        self.relies_on(1);
         self.tick * n
     }
 
@@ -116,17 +196,18 @@ impl<F: StoreFixture> Env<F> {
 
     /// Advances store time by `n` ticks.
     pub async fn advance_ticks(&self, n: u32) {
-        self.fixture.advance(self.ticks(n)).await
+        self.advance(self.ticks(n)).await
     }
 
     /// Advances store time by `duration`.
     pub async fn advance(&self, duration: Duration) {
-        self.fixture.advance(duration).await
+        self.fixture.advance(duration).await;
+        *self.waited.lock().unwrap_or_else(|e| e.into_inner()) += duration;
     }
 
     /// Advances store time past the expiry of a lease taken with [`Self::ttl`].
     pub async fn expire_lease(&self) {
-        self.fixture.advance(self.ttl() + self.tick).await
+        self.advance(self.ttl() + self.ticks(1)).await
     }
 
     fn next(&self) -> u64 {
@@ -230,10 +311,19 @@ impl<F: StoreFixture> Env<F> {
         single(self.claim_with(&[&TYPE], node, LONG_LEASE, 10).await)
     }
 
+    /// Claims one turn for `node` with the default TTL and waits until the lease has run out. The case does not depend on
+    /// the clock for it: when it runs late, the lease ended longer ago.
+    pub async fn claim_one_expired(&self, node: &NodeId) -> Claim {
+        let ttl = self.tick * 4;
+        let claim = single(self.claim_with(&[&TYPE], node, ttl, 10).await);
+        self.advance(ttl + self.tick).await;
+        claim
+    }
+
     /// Advances a virtual store clock past the expiry of a lease taken with [`LONG_LEASE`]; a real one would wait.
     pub async fn expire_long_lease(&self) {
         assert!(self.fixture.is_virtual_time(), "only a virtual clock ends a long lease in a case");
-        self.fixture.advance(LONG_LEASE + self.tick).await
+        self.advance(LONG_LEASE + self.tick).await
     }
 
     /// Commits; a store error fails the case.
@@ -294,7 +384,7 @@ impl<F: StoreFixture> Env<F> {
             match handle.await {
                 Ok(value) => out.push(value),
                 Err(e) => match e.try_into_panic() {
-                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Ok(panic) => resume_unwind(panic),
                     Err(e) => panic!("concurrent task failed: {e}"),
                 },
             }
@@ -430,4 +520,123 @@ pub fn assert_delivery_order(list: &[Message]) {
         "not in (deliverAt, seq) order: {:?}",
         list.iter().map(|m| (m.deliver_at, m.seq)).collect::<Vec<_>>()
     );
+}
+
+/// When a case on the real clock gets another attempt. A slow machine is a sleep that the case did not ask for with
+/// [`Env::advance`]; the time of tokio is paused, so nothing waits.
+mod reruns {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::tests::conformance::in_memory::InMemory;
+    use crate::tests::conformance::in_memory_real_time::InMemoryRealTime;
+
+    const TICK: Duration = Duration::from_millis(50);
+
+    /// Runs `block` as a case that keeps outcomes for `retention`; returns the tick of every attempt, and whether the
+    /// case passed.
+    async fn attempts<B: FixtureFactory>(
+        backend: &B,
+        retention: Duration,
+        block: impl AsyncFn(&mut Env<B::Fixture>),
+    ) -> (Vec<Duration>, bool) {
+        let ticks = Mutex::new(Vec::new());
+        let case = store_test_with(backend, retention, DEFAULT_TIMEOUT, async |t| {
+            ticks.lock().unwrap().push(t.tick);
+            block(t).await
+        });
+        let passed = AssertUnwindSafe(case).catch_unwind().await.is_ok();
+        (ticks.into_inner().unwrap(), passed)
+    }
+
+    async fn slow(duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_case_that_ran_late_runs_again_with_a_longer_tick() {
+        let long = InMemoryRealTime.long_retention();
+        let case = async |t: &mut Env<_>| {
+            let due = tokio::time::Instant::now() + t.ticks(2);
+            slow(TICK * 3).await;
+            assert!(tokio::time::Instant::now() < due, "due too early");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, case).await, (vec![TICK, TICK * 4], true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_in_time_is_final_and_waits_do_not_count_as_late() {
+        let long = InMemoryRealTime.long_retention();
+        let case = async |t: &mut Env<_>| {
+            t.advance_ticks(100).await;
+            slow(TICK / 2).await;
+            panic!("the store is wrong");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, case).await, (vec![TICK], false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_that_is_late_every_time_fails_the_case() {
+        let long = InMemoryRealTime.long_retention();
+        let case = async |t: &mut Env<_>| {
+            slow(t.ticks(2)).await;
+            panic!("the store is wrong");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, case).await, (vec![TICK, TICK * 4, TICK * 16], false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_case_with_the_default_lease_may_run_four_ticks_late_and_one_without_a_clock_any_time() {
+        let long = InMemoryRealTime.long_retention();
+        let leased = async |t: &mut Env<_>, late: Duration| {
+            t.ttl();
+            slow(late).await;
+            panic!("the store is wrong");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, async |t| leased(t, TICK * 4).await).await.0.len(), 1);
+        assert_eq!(attempts(&InMemoryRealTime, long, async |t| leased(t, TICK * 5).await).await.0.len(), 2);
+        let timeless = async |_: &mut Env<_>| {
+            slow(TICK * 1000).await;
+            panic!("the store is wrong");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, timeless).await, (vec![TICK], false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_retention_depends_on_the_clock() {
+        let case = async |_: &mut Env<_>| {
+            slow(TICK * 2).await;
+            panic!("the outcome is gone");
+        };
+        assert_eq!(attempts(&InMemoryRealTime, TICK * 10, case).await, (vec![TICK, TICK * 4], false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_and_a_failure_on_virtual_time_are_final() {
+        let hangs = async |t: &mut Env<_>| {
+            t.ticks(1);
+            slow(DEFAULT_TIMEOUT * 2).await;
+        };
+        let long = InMemoryRealTime.long_retention();
+        assert_eq!(attempts(&InMemoryRealTime, long, hangs).await, (vec![TICK], false));
+        let fails = async |t: &mut Env<_>| {
+            slow(t.ticks(100)).await;
+            panic!("the store is wrong");
+        };
+        assert_eq!(attempts(&InMemory, long, fails).await, (vec![InMemory.tick()], false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_case_that_races_calls_and_depends_on_the_clock_is_refused() {
+        let long = InMemoryRealTime.long_retention();
+        let race = async |t: &mut Env<_>| {
+            t.concurrently(2, |_, _| async {}).await;
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, race).await, (vec![TICK], true));
+        let timed = async |t: &mut Env<_>| {
+            t.ttl();
+            race(t).await;
+        };
+        assert_eq!(attempts(&InMemoryRealTime, long, timed).await, (vec![TICK], false));
+    }
 }

@@ -31,7 +31,7 @@ fn independent(address: &ActorAddress, state: Value) -> ActorCreate {
 /// `parent` must be the only instance of [`TYPE`] with a due message.
 async fn with_children<F: StoreFixture>(t: &Env<F>, parent: &ActorAddress, keys: &[&str]) -> Vec<ActorAddress> {
     t.send(parent).await;
-    let c = t.claim_one().await;
+    let c = t.claim_one_long().await;
     assert_eq!(&c.actor, parent);
     let children: Vec<ActorAddress> = keys.iter().map(|k| at(k)).collect();
     t.commit_ok(CommitRequest { creates: children.iter().map(|a| child(a, json!({}))).collect(), ..done(&c) }).await;
@@ -326,7 +326,7 @@ pub async fn children_a_delete_racing_commits_that_create_children_leaves_no_orp
             let mut claims = Vec::new();
             for a in std::iter::once(&root).chain(&kids) {
                 t.send(a).await;
-                claims.push(t.claim_one().await);
+                claims.push(t.claim_one_long().await);
             }
             let results = t
                 .concurrently(claims.len() + 1, |i, peer| {
@@ -376,7 +376,7 @@ pub async fn children_a_delete_racing_a_send_up_the_tree_from_a_child_that_sorts
             let kid = with_children(t, &parent, &[&format!("a{round}")]).await.remove(0);
             assert!(kid < parent, "the child sorts first");
             t.send(&kid).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let results = t
                 .concurrently(2, |i, peer| {
                     let (c, parent) = (c.clone(), parent.clone());

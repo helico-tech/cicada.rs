@@ -107,8 +107,8 @@ pub async fn time_store_time_stays_monotonic_when_the_underlying_clock_steps_bac
         assert!(store.now().await.unwrap() >= t1, "now() went backwards");
         let second = t.send(&a).await;
         assert!(second.deliver_at >= first.deliver_at, "a new message jumped ahead of a due one");
-        let delayed = t.send_at(&a, Delivery::After(t.tick)).await;
-        assert!(delayed.deliver_at >= plus(t1, t.tick), "a delay is measured from monotonic store time");
+        let delayed = t.send_at(&a, Delivery::After(t.ticks(1))).await;
+        assert!(delayed.deliver_at >= plus(t1, t.ticks(1)), "a delay is measured from monotonic store time");
         let c1 = t.claim_one().await;
         assert!(c1.claimed_at >= t1);
         assert!(c1.lease_until >= plus(t1, t.ttl()));
@@ -175,7 +175,7 @@ pub async fn s5_renew_and_commit_still_work_after_expiry_as_long_as_nobody_re_cl
         let retained =
             expect_matches!(store.renew(&a, c.epoch, t.ttl()).await.unwrap(), RenewResult::Renewed(until) => until);
         assert_eq!(retained, renewed, "a shorter renewal keeps the held expiry");
-        t.advance(time::between(store.now().await.unwrap(), retained) + t.tick).await;
+        t.advance(time::between(store.now().await.unwrap(), retained) + t.ticks(1)).await;
         assert_matches!(
             store.status(&m.id).await.unwrap(),
             Some(MessageStatus::Pending(_)),
@@ -249,16 +249,16 @@ pub async fn s5_concurrent_shorter_and_longer_renewals_never_shorten_the_lease<B
         let store = t.store();
         let a = t.new_actor(&TYPE, json!({})).await;
         t.send(&a).await;
-        let c = t.claim_one_ttl(t.ticks(12)).await;
+        let unit = LONG_LEASE / 12;
+        let c = t.claim_one_long().await;
         let mut floor = c.lease_until;
         let epoch = c.epoch;
         for round in 0..4u32 {
-            let tick = t.tick;
             let results = t
                 .concurrently(8, |i, peer| {
                     let a = a.clone();
                     // Every other renewal is shorter than the lease it finds; the longer ones grow per round.
-                    let ttl = if i % 2 == 0 { tick } else { tick * (13 + round * 4 + i as u32) };
+                    let ttl = if i % 2 == 0 { unit } else { unit * (13 + round * 4 + i as u32) };
                     async move { peer.renew(&a, epoch, ttl).await.unwrap() }
                 })
                 .await;
@@ -271,7 +271,7 @@ pub async fn s5_concurrent_shorter_and_longer_renewals_never_shorten_the_lease<B
             assert_eq!(Some(&stored), untils.iter().max(), "the stored expiry is the latest any renewal returned");
             floor = stored;
         }
-        assert!(t.claim_node(&NODE_B).await.is_empty(), "the lease stays exclusive");
+        assert!(t.claim_with(&[&TYPE], &NODE_B, LONG_LEASE, 10).await.is_empty(), "the lease stays exclusive");
     })
     .await
 }
@@ -389,7 +389,7 @@ pub async fn g5_a_message_is_never_claimed_before_its_deliver_at_on_any_clock<B:
                 handled.push(c.message.id.clone());
                 t.commit_ok(done(&c)).await;
             }
-            t.advance(t.tick / 4).await;
+            t.advance(t.ticks(1) / 4).await;
         }
         assert_eq!(handled, ids(&msgs));
     })
@@ -411,7 +411,7 @@ pub async fn s7_a_commit_and_a_concurrent_enqueue_racing_for_one_id_accept_exact
             let a = t.new_actor(&TYPE, json!({})).await;
             let b = t.new_actor(&OTHER, json!({})).await;
             t.send(&a).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let id = MessageId::random();
             let results = t
                 .concurrently(2, |i, peer| {
@@ -455,7 +455,7 @@ pub async fn s7_two_commits_racing_for_one_send_id_accept_exactly_one<B: Fixture
             let b = t.new_actor(&OTHER, json!({})).await;
             t.send(&a1).await;
             t.send(&a2).await;
-            let claims = t.claim_limit(2).await;
+            let claims = t.claim_with(&[&TYPE], &NODE_A, LONG_LEASE, 2).await;
             assert_eq!(claims.len(), 2);
             let id = MessageId::random();
             let results = t
@@ -485,7 +485,7 @@ pub async fn s7_cancel_racing_a_commit_that_sends_the_same_id_never_loses_the_me
             let a = t.new_actor(&TYPE, json!({})).await;
             let b = t.new_actor(&OTHER, json!({})).await;
             t.send(&a).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let id = MessageId::random();
             let results = t
                 .concurrently(2, |i, peer| {
@@ -526,7 +526,7 @@ pub async fn s3_a_commit_that_creates_and_sends_to_a_child_is_serialised_with_co
         for round in 0..8 {
             let parent = t.new_actor(&TYPE, json!({})).await;
             t.send(&parent).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let child = address(&format!("other/race-{round}"));
             t.concurrently(2, |i, peer| {
                 let (c, child) = (c.clone(), child.clone());

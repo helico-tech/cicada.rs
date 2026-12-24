@@ -42,7 +42,7 @@ async fn write(store: &dyn Backend, version: u32, actor: &ActorAddress, rows: Ve
 /// Commits a turn of `actor` that writes a new state, so its version goes up by 1.
 async fn bump<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) {
     t.send(actor).await;
-    let c = t.claim_one_types(&[actor.type_name()]).await;
+    let c = single(t.claim_with(&[actor.type_name()], &NODE_A, LONG_LEASE, 10).await);
     assert_eq!(&c.actor, actor);
     t.commit_ok(CommitRequest { state: StateChange::NewState(json!({"n": c.epoch})), ..done(&c) }).await;
 }

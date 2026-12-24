@@ -23,9 +23,9 @@ impl Clock for SteppingClock {
     }
 }
 
-struct InMemory;
+pub(super) struct InMemory;
 
-struct InMemoryFixture {
+pub(super) struct InMemoryFixture {
     clock: Arc<SteppingClock>,
     store: Arc<InMemoryStore>,
 }

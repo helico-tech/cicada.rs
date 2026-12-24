@@ -21,6 +21,11 @@
 //! so the concurrency cases run their peers in parallel. Every case is also an `async fn` in [`cases`], generic over
 //! the factory, for running a single case by hand. Cases that need a capability the fixture lacks (a virtual clock,
 //! reopening, stepping the clock back) print `skipped: <reason>` and pass.
+//!
+//! On the real clock a case waits in ticks and assumes that its calls take less than one. A case that fails after they
+//! took more runs again with a longer tick, on a fresh fixture ([`store_test_with`]); any other failure is final. So a
+//! case takes every duration that depends on the clock from [`Env::ticks`] and [`Env::ttl`], and waits only with
+//! [`Env::advance`] and its like. A lease that must only hold is a [`LONG_LEASE`].
 
 #![allow(dead_code)]
 

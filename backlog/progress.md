@@ -326,3 +326,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   a batch of turns was wrong.
 - 2026-12-24, A27. Small repairs for containers and agent runs: a trust file that cannot be written counts as the
   runner's own failure, and the hint for a moved catalog key names only keys that are valid.
+- 2026-12-24, A23. For who works on Cicada: the conformance suite on the real clock holds on a busy machine, as a case
+  that ran later than it may runs again with a longer tick; a case that races never does.

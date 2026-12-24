@@ -88,7 +88,7 @@ pub async fn registry_removing_a_type_racing_a_commit_that_creates_an_instance_o
             t.register_type(&name).await;
             let a = t.new_actor(&TYPE, json!({})).await;
             t.send(&a).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let results = t
                 .concurrently(2, |i, peer| {
                     let (c, name, child) = (c.clone(), name.clone(), child.clone());

@@ -865,7 +865,7 @@ pub async fn s3_a_page_of_records_sees_each_commit_whole_with_its_state_version_
         let main = t.new_actor_named(&TYPE, "main", json!({"n": 0})).await;
         for round in 0..12i64 {
             t.send(&main).await;
-            let c = t.claim_one().await;
+            let c = t.claim_one_long().await;
             let seen = t
                 .concurrently(4, |i, peer| {
                     let (c, main) = (c.clone(), main.clone());
@@ -1181,9 +1181,8 @@ pub async fn s5_racing_stale_and_current_commits_produce_exactly_one_outcome<B: 
         for round in 0..5 {
             let a = t.new_actor(&TYPE, json!({"n": 0})).await;
             let m = t.send(&a).await;
-            let stale = t.claim_one_node(&NODE_A).await;
-            t.expire_lease().await;
-            let current = t.claim_one_node(&NODE_B).await;
+            let stale = t.claim_one_expired(&NODE_A).await;
+            let current = t.claim_one_long_node(&NODE_B).await;
             let results = t
                 .concurrently(2, |i, peer| {
                     let c = if i == 0 { stale.clone() } else { current.clone() };
@@ -1287,7 +1286,7 @@ pub async fn s6_sends_from_one_turn_with_equal_deliver_at_keep_send_order<B: Fix
         t.send(&a).await;
         let sends = (1..=5)
             .map(|i| OutgoingMessage {
-                delivery: Delivery::After(t.tick),
+                delivery: Delivery::After(t.ticks(1)),
                 ..OutgoingMessage::new(b.clone(), format!("T{i}"), json!(i))
             })
             .collect();
@@ -1452,7 +1451,7 @@ pub async fn s6_pending_of_all_instances_by_prefix_instance_by_instance_in_deliv
         let b_now = t.send(&b).await;
         let a_later = t.send_at(&a, Delivery::After(t.ticks(3))).await;
         let a_now = t.send(&a).await;
-        let a_soon = t.send_at(&a, Delivery::After(t.tick)).await;
+        let a_soon = t.send_at(&a, Delivery::After(t.ticks(1))).await;
         let other_now = t.send(&other).await;
         t.new_actor_named(&TYPE, "empty", json!({})).await;
 
@@ -1645,7 +1644,7 @@ struct Workers {
 pub async fn s7_concurrent_workers_process_every_message_exactly_once_serially_and_in_order<B: FixtureFactory>(
     backend: &B,
 ) {
-    store_test_with(backend, backend.long_retention(), Duration::from_secs(180), async |t| {
+    store_test(backend, async |t| {
         let store = t.store();
         let mut actors = Vec::new();
         for _ in 0..6 {
@@ -1668,13 +1667,12 @@ pub async fn s7_concurrent_workers_process_every_message_exactly_once_serially_a
             .await;
         let expected: HashSet<MessageId> = sent.iter().flatten().map(|m| m.id.clone()).collect();
         let workers = Arc::new(Workers { remaining: AtomicI64::new(expected.len() as i64), ..Workers::default() });
-        let ttl = t.ttl() * 10;
         t.concurrently(6, |w, peer| {
             let workers = workers.clone();
             async move {
                 let node = node(&format!("worker-{w}"));
                 while workers.remaining.load(Ordering::SeqCst) > 0 {
-                    let claims = claim_on(&*peer, &[&TYPE], &node, ttl, 2).await;
+                    let claims = claim_on(&*peer, &[&TYPE], &node, LONG_LEASE, 2).await;
                     if claims.is_empty() {
                         tokio::task::yield_now().await;
                         continue;

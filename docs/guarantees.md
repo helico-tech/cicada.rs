@@ -5,7 +5,8 @@ tests that prove it. One line says what the guarantee holds; the architecture ha
 `path::function`, the path of its file from the root of the repository.
 
 The store requirements are proved by the conformance suite (`crates/cicada/src/tests/conformance`), which runs every
-case on each store: the in-memory store, SQLite and PostgreSQL. A row names the case, not the copy of each store. The
+case on each store: the in-memory store, SQLite and PostgreSQL. A row names the case, not the copy of each store. On the
+real clock, a case that fails because the machine was too slow for its waits runs again with longer ones. The
 randomised node simulation (`guarantees_hold_under_faults`) checks G1, G3, G4, G5, G6 and S8 on the history of runs
 under injected faults.
 

@@ -46,7 +46,7 @@ async fn turn<F: StoreFixture>(t: &Env<F>, key: &str) -> Claim {
 async fn again<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) -> Claim {
     t.send(actor).await;
     let ty: &TypeName = actor.type_name();
-    let c = t.claim_one_types(&[ty]).await;
+    let c = single(t.claim_with(&[ty], &NODE_A, LONG_LEASE, 10).await);
     assert_eq!(&c.actor, actor);
     c
 }

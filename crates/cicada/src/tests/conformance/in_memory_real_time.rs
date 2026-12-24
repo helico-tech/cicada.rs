@@ -11,9 +11,9 @@ use crate::testing::InMemoryStore;
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use async_trait::async_trait;
 
-struct InMemoryRealTime;
+pub(super) struct InMemoryRealTime;
 
-struct RealTimeFixture {
+pub(super) struct RealTimeFixture {
     store: Arc<InMemoryStore>,
 }
 
