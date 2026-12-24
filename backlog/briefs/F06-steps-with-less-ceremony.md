@@ -32,6 +32,10 @@ let hook = step
   return a policy, not a `Result`. The design decides what out-of-range values do and says it in the doc. The
   fallible constructors stay.
 - With F03: a step's own retries are used up before its error reaches the flow's code.
+- From F03: a step's error with context must still end the run at once. F03 finds it along the `source()` chain, but
+  `HandlerError` (`crates/cicada/src/turn.rs:37`) has no `context` method and is no `std::error::Error`, so a flow has
+  to write an error type of its own for it. Give `HandlerError` a way to add text that keeps the error inside and its
+  permanence: `step.run(…).await.map_err(|e| e.context("charging order 7"))?`.
 
 ## Done when
 
