@@ -69,13 +69,18 @@ Small code:
 32. `skills/cicada/SKILL.md:112`: route to the TypeScript guide's `#typed-actors`.
 33. `e2e/README.md:136`: a run removes leftovers before it builds the images, not after; `:143`: a run takes about 8
     minutes here, not 3 (AGENTS.md says 3 min 20 s too). Wrap `:136` and `e2e/src/lib.rs:6` again.
+34. `docs/guide/actors.md`, end of "When a step fails", and ADR 0113: `Step::take_place` with invalid needs returns a
+    permanent error to the flow too. In the paragraph on `cleanup.failure()` "It is the same in every turn" now reads as
+    if it meant the handled error.
+35. A test: a step's error with a NUL or over 1,000 characters is cleaned and cut in the journal.
+36. The changelog entry of A03: on SQLite a `failed` listing still goes by status across all actors.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
 ## Done when
 
 - [ ] Each point is done, or the report says why not.
-- [ ] A test for 20; the others change no behaviour.
+- [ ] A test for 20 and 35; the others change no behaviour.
 
 ## Check
 
