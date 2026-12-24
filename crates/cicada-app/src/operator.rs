@@ -3,20 +3,20 @@
 use std::io::Write;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
-use cicada::api::{BulkRequest, PageView, ProjectedRowView, problem_types};
+use anyhow::{Context as _, anyhow, bail};
+use cicada::api::{BulkRequest, MessageState, MessageStatusView, PageView, ProjectedRowView, problem_types};
 use cicada::projection::RemoveProjectionResult;
-use cicada::store::RemoveTypeResult;
+use cicada::store::{MessageId, RemoveTypeResult};
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, SendOptions};
-use cicada_client::{ActorClient, CancelOutcome, RowsQuery};
+use cicada_client::{ActorClient, CancelOutcome, ClientError, RowsQuery};
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Get, Page, Retry, Selection, WatchArgs,
+    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Get, Page, Retry, Selection, SendArgs, WatchArgs,
 };
-use crate::config::{self, Config, Overrides};
+use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, list, one, structured};
 
 /// `error` and its causes, each cause only when the text so far does not already hold it (a `ClientError` repeats
@@ -34,25 +34,77 @@ pub(crate) fn error_text(error: &anyhow::Error) -> String {
 /// How long a CLI request may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The pause between two reads of `send --wait`.
+const POLL: Duration = Duration::from_millis(100);
+
 /// Runs `cli` with the environment `env`, writing results to `out`; `name` is the binary as it was called, for the
 /// hints. Any error means exit code 1.
 pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + Send)) -> anyhow::Result<()> {
+    run_or_at(cli, name, env, out, config::LOCAL_NODE).await
+}
+
+/// [`run`], with `local` as the server when no flag, variable or context gives one.
+async fn run_or_at(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + Send), local: &str) -> anyhow::Result<()> {
     if let Command::Config(command) = cli.command {
         return config_command(command, cli.server, cli.token, name, env, out);
     }
     let flags = Overrides { context: cli.context, server: cli.server, token: cli.token };
-    let target = config::resolve(&flags, env, &Config::load(&config::path(env)?)?, name)?;
+    let file = Config::load(&config::path(env)?)?;
+    let mut target = config::resolve_or(&flags, env, &file, name, Some(local))?;
+    if config::resolve(&flags, env, &file, name).is_ok() {
+        return run_on(target, cli.command, cli.output, name, out).await;
+    }
+    // Nobody named the local node, and any program can listen there: it gets only a token given for this command.
+    target.token = config::trimmed(flags.token.as_deref());
+    let with_token = target.token.is_some();
+    // Asked first, as the terminal UI shows its errors on its own screen.
+    match target.client(TIMEOUT)?.health().await {
+        Ok(_) => {}
+        Err(ClientError::Http(_)) => {
+            bail!(
+                "no server is named and {local} does not answer: start a node with your app's `serve`, or pass --server"
+            )
+        }
+        Err(e) => return Err(unnamed(e.into(), local, with_token)),
+    }
+    run_on(target, cli.command, cli.output, name, out).await.map_err(|e| unnamed(e, local, with_token))
+}
+
+/// `error` of a command that went to `local` because nothing named a server. An answer that is not one of Cicada's own
+/// problems may come from another program on that port, so the error says where it came from; a `401` without a token
+/// also says how to give one. Any other error stays as it is.
+fn unnamed(error: anyhow::Error, local: &str, with_token: bool) -> anyhow::Error {
+    let foreign = match error.chain().find_map(|cause| cause.downcast_ref::<ClientError>()) {
+        Some(ClientError::Api(p)) if p.status == 401 && !with_token => {
+            return anyhow!(
+                "no server is named and {local} wants a token: name the server with --server or CICADA_SERVER to send it \
+                 CICADA_TOKEN, or pass --token"
+            );
+        }
+        Some(ClientError::Api(p)) => !p.problem_type.starts_with("urn:cicada:problem:"),
+        Some(ClientError::Body(_)) => true,
+        _ => false,
+    };
+    if foreign { error.context(format!("no server is named, so the command went to {local}")) } else { error }
+}
+
+/// Runs `command`, any but `config`, against `target`.
+async fn run_on(
+    target: Target,
+    command: Command,
+    output: Option<Format>,
+    name: &str,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
     #[cfg(feature = "tui")]
-    if let Command::Tui = cli.command {
+    if let Command::Tui = command {
         return crate::tui::run(target).await;
     }
     let client = target.client(TIMEOUT)?;
-    let format = cli.output.unwrap_or(Format::Table);
-    match cli.command {
+    let format = output.unwrap_or(Format::Table);
+    match command {
         Command::Get(get) => get_command(&client, get, format, out).await,
-        Command::Describe(describe) => {
-            describe_command(&client, describe, cli.output.unwrap_or(Format::Yaml), out).await
-        }
+        Command::Describe(describe) => describe_command(&client, describe, output.unwrap_or(Format::Yaml), out).await,
         Command::Create(Create::Actor { actor, state, pinned_to, labels }) => {
             let mut options = CreateOptions::new();
             options.pinned_to = pinned_to;
@@ -93,26 +145,7 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
                 bail!("projection {name} is declared by the server; remove it from the app on every node first")
             }
         },
-        Command::Send(args) => {
-            let mut options = SendOptions::new();
-            options.id = args.id;
-            options.correlation_id = args.correlation_id;
-            options.headers = args.headers.into_iter().collect();
-            if let Some(delay) = args.delay {
-                options = options.delay(delay);
-            }
-            if let Some(at) = args.at {
-                options = options.at(at);
-            }
-            let receipt = client.send_message(&args.actor, &args.message_type, args.payload, options).await?;
-            let due = receipt.deliver_at.map(format_instant);
-            let text = match (&due, receipt.duplicate) {
-                (_, true) => format!("message {} already accepted", receipt.id),
-                (Some(due), false) => format!("message {} sent, due {due}", receipt.id),
-                (None, false) => format!("message {} sent", receipt.id),
-            };
-            done(out, format, &text, json!({"id": receipt.id, "deliverAt": due, "duplicate": receipt.duplicate}))
-        }
+        Command::Send(args) => send_command(&client, args, format, out).await,
         Command::Cancel(Cancel::Message { id }) => match client.cancel(&id).await? {
             CancelOutcome::Cancelled => say(out, &format!("message {id} cancelled")),
             CancelOutcome::Running => bail!("message {id} is running; stop its turn with `{name} cancel turn`"),
@@ -171,6 +204,121 @@ pub(crate) async fn run(cli: Cli, name: &str, env: &Env, out: &mut (dyn Write + 
         Command::Config(_) => unreachable!("handled above"),
         #[cfg(feature = "tui")]
         Command::Tui => unreachable!("handled above"),
+    }
+}
+
+/// `send`: creates the actor first when `--create` asks for it and it does not exist, and with `--wait` ends with the
+/// outcome of the message. A table gives a line as each step is done; JSON and YAML give one object at the end.
+async fn send_command(
+    client: &ActorClient,
+    args: SendArgs,
+    format: Format,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
+    let SendArgs { actor, message_type, payload, .. } = args;
+    let mut options = SendOptions::new();
+    options.id = args.id;
+    options.correlation_id = args.correlation_id;
+    options.headers = args.headers.into_iter().collect();
+    if let Some(delay) = args.delay {
+        options = options.delay(delay);
+    }
+    if let Some(at) = args.at {
+        options = options.at(at);
+    }
+    let lines = matches!(format, Format::Table | Format::Wide);
+    let mut result = json!({});
+
+    // The send comes before the create: it finds out whether the actor exists, and a message that the server refuses
+    // creates nothing.
+    let mut sent = client.send_message(&actor, &message_type, payload.clone(), options.clone()).await;
+    if let Some(state) = args.create {
+        let absent = |e: &ClientError| e.problem().is_some_and(|p| p.problem_type == problem_types::NO_SUCH_INSTANCE);
+        let mut created = false;
+        if sent.as_ref().is_err_and(absent) {
+            created = client.create_actor(&actor, state).await?.created;
+            if created && lines {
+                say(out, &format!("actor {actor} created"))?;
+            }
+            sent = client.send_message(&actor, &message_type, payload, options).await;
+        }
+        result["created"] = json!(created);
+    }
+    let receipt = sent?;
+    let id = receipt.id;
+    let due = receipt.deliver_at.map(format_instant);
+    if lines {
+        let text = match (&due, receipt.duplicate) {
+            (_, true) => format!("message {id} already accepted"),
+            (Some(due), false) => format!("message {id} sent, due {due}"),
+            (None, false) => format!("message {id} sent"),
+        };
+        say(out, &text)?;
+    }
+    result["id"] = json!(id);
+    result["deliverAt"] = json!(due);
+    result["duplicate"] = json!(receipt.duplicate);
+
+    let mut ended = Ok(());
+    if let Some(wait) = args.wait {
+        let last = last_status(client, &id, wait).await?;
+        result["status"] = json!(last.as_ref().map(|m| m.status));
+        result["error"] = json!(last.as_ref().and_then(|m| m.error.as_ref()));
+        ended = outcome(&id, last.as_ref(), wait);
+        if ended.is_ok() && lines {
+            say(out, &format!("message {id} done"))?;
+        }
+    }
+    if !lines {
+        structured(out, format, &result)?;
+    }
+    ended
+}
+
+/// The status of message `id` once it is finished, or the last one read when `wait` is over; `None` when no read came
+/// back in time.
+async fn last_status(
+    client: &ActorClient,
+    id: &MessageId,
+    wait: Duration,
+) -> anyhow::Result<Option<MessageStatusView>> {
+    let mut last = None;
+    let reads = async {
+        loop {
+            let read = client.status(id).await;
+            let read = read.with_context(|| format!("message {id} is sent, but its outcome could not be read"))?;
+            let status = read.with_context(|| format!("message {id} is sent, but its record is gone"))?;
+            let finished = status.status.is_finished();
+            last = Some(status);
+            if finished {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    if let Ok(read) = tokio::time::timeout(wait, reads).await {
+        read?;
+    }
+    Ok(last)
+}
+
+/// What `send --wait` makes of the `last` status it read of message `id`: only a message that ended `done` is a success.
+fn outcome(id: &MessageId, last: Option<&MessageStatusView>, wait: Duration) -> anyhow::Result<()> {
+    let Some(last) = last else {
+        bail!("timed out after {wait:?}: the server did not give the status of message {id}")
+    };
+    match last.status {
+        MessageState::Done => Ok(()),
+        MessageState::Failed => {
+            bail!("message {id} failed: {}", last.error.as_deref().unwrap_or("no reason is stored"))
+        }
+        MessageState::Cancelled => bail!("message {id} was cancelled"),
+        MessageState::Purged => bail!("message {id} was purged"),
+        MessageState::Pending | MessageState::Running => {
+            let state = if last.status == MessageState::Running { "running" } else { "pending" };
+            let failure = last.last_error.as_ref().map(|e| format!("; its last attempt failed: {e}"));
+            bail!("timed out after {wait:?}: message {id} is still {state}{}", failure.unwrap_or_default())
+        }
     }
 }
 
@@ -414,7 +562,120 @@ fn bulk(selection: Selection) -> BulkRequest {
 
 #[cfg(test)]
 mod tests {
+    use axum::Router;
+    use axum::extract::Request;
+    use axum::http::{StatusCode, header};
+    use axum::middleware::{self, Next};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use cicada::prelude::*;
+    use clap::Parser as _;
+    use tokio::net::TcpListener;
+
     use super::*;
+
+    /// Runs `myapp <args>` where `local` stands for [`config::LOCAL_NODE`], with no config file; its output, or the
+    /// error as the binary prints it after `error: `.
+    async fn myapp(local: &str, env: &[(&str, &str)], args: &[&str]) -> Result<String, String> {
+        let mut all = Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/cicada/config.toml".to_owned())]);
+        all.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+        let cli = Cli::try_parse_from(["myapp"].iter().chain(args)).unwrap();
+        let mut out = Vec::new();
+        run_or_at(cli, "myapp", &all, &mut out, local).await.map_err(|e| error_text(&e))?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    /// Serves `router` on a free local port; its base URL.
+    async fn served(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        local
+    }
+
+    /// The API of a started node without types.
+    async fn node() -> Router {
+        let system = ActorSystem::builder(cicada::Store::memory()).build();
+        system.start().await.unwrap();
+        cicada_axum::actor_api(system)
+    }
+
+    #[tokio::test]
+    async fn without_a_server_the_commands_use_the_local_node() {
+        let local = served(node().await).await;
+
+        assert_eq!(myapp(&local, &[], &["get", "actors"]).await.unwrap(), "ADDRESS  TYPE  KEY\n");
+        assert_eq!(myapp(&local, &[], &["health"]).await.unwrap(), format!("{local} is healthy\n"));
+    }
+
+    /// A node that takes only the token `t1`.
+    async fn node_with_a_token() -> String {
+        let check = middleware::from_fn(|request: Request, next: Next| async move {
+            match request.headers().get(header::AUTHORIZATION) {
+                Some(value) if value == "Bearer t1" => next.run(request).await,
+                _ => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        });
+        served(node().await.layer(check)).await
+    }
+
+    #[tokio::test]
+    async fn the_token_of_the_environment_does_not_go_to_a_server_that_nobody_named() {
+        let local = node_with_a_token().await;
+        let token = [("CICADA_TOKEN", "t1")];
+        assert_eq!(
+            myapp(&local, &token, &["get", "actors"]).await.unwrap_err(),
+            format!(
+                "no server is named and {local} wants a token: name the server with --server or CICADA_SERVER to send it \
+                 CICADA_TOKEN, or pass --token"
+            )
+        );
+        let named = myapp("http://127.0.0.1:1", &token, &["--server", &local, "get", "actors"]).await;
+        assert_eq!(named.unwrap(), "ADDRESS  TYPE  KEY\n");
+    }
+
+    #[tokio::test]
+    async fn a_token_on_the_command_line_goes_to_the_local_node() {
+        let local = node_with_a_token().await;
+        let env = [("CICADA_TOKEN", "other")];
+        assert_eq!(myapp(&local, &env, &["--token", "t1", "get", "actors"]).await.unwrap(), "ADDRESS  TYPE  KEY\n");
+        let refused = myapp(&local, &env, &["--token", "wrong", "get", "actors"]).await.unwrap_err();
+        assert_eq!(refused, format!("no server is named, so the command went to {local}: 401 Unauthorized"));
+    }
+
+    /// The second program answers `GET /health`, as many do, so only the command itself finds out.
+    #[tokio::test]
+    async fn another_program_at_the_local_address_is_named_in_the_error() {
+        for router in [Router::new(), Router::new().route("/health", get(|| async { "fine" }))] {
+            let local = served(router).await;
+            let error = myapp(&local, &[], &["get", "actors"]).await.unwrap_err();
+            assert_eq!(error, format!("no server is named, so the command went to {local}: 404 Not Found"));
+        }
+        let local = served(node().await).await;
+        let own = myapp(&local, &[], &["get", "actor", "counter/a"]).await.unwrap_err();
+        assert_eq!(own, "actor counter/a not found", "an answer of a node stays as it is");
+        let own = myapp(&local, &[], &["create", "actor", "counter/a", "--state", "{}"]).await.unwrap_err();
+        assert!(own.starts_with("404 No such actor type"), "{own}");
+    }
+
+    /// Port 1 of the loopback address refuses every connection.
+    #[tokio::test]
+    async fn without_a_server_and_a_local_node_the_error_names_serve_and_the_flag() {
+        let nobody = "http://127.0.0.1:1";
+        let error = myapp(nobody, &[], &["get", "actors"]).await.unwrap_err();
+        assert_eq!(
+            error,
+            "no server is named and http://127.0.0.1:1 does not answer: start a node with your app's `serve`, or pass \
+             --server"
+        );
+
+        for (env, args) in
+            [(&[][..], &["--server", nobody, "get", "actors"][..]), (&[("CICADA_SERVER", nobody)], &["get", "actors"])]
+        {
+            let error = myapp("http://127.0.0.1:2", env, args).await.unwrap_err();
+            assert!(error.starts_with("HTTP request failed"), "a server that somebody named: {error}");
+        }
+    }
 
     /// Decision 3: the line on standard error for a page of a version still being built.
     #[test]

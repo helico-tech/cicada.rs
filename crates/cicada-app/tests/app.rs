@@ -567,7 +567,8 @@ async fn an_observer_is_told_the_turns_of_the_node() {
     node.stop().await.unwrap();
 }
 
-/// Scenario: A command of the host's binary. Scenario: No server.
+/// Scenario: A command of the host's binary. Without a server: the tests of `operator.rs`, as a test cannot own the
+/// default address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_hosts_binary_has_the_operator_commands_over_http() {
     let db = TempDb::new();
@@ -576,10 +577,6 @@ async fn the_hosts_binary_has_the_operator_commands_over_http() {
     let listed = run(counter_app(), &no_config(), &["myapp", "get", "actors", "--server", &base]).await.unwrap();
     assert!(listed.starts_with("ADDRESS") && listed.contains("counter/c"), "{listed}");
     node.stop().await.unwrap();
-
-    let error = run(counter_app(), &no_config(), &["myapp", "get", "actors"]).await.unwrap_err();
-    assert_eq!(error.exit_code(), 1);
-    assert!(error.to_string().contains("no server") && error.to_string().contains("`myapp config set-context`"));
 }
 
 /// Scenario: An operator flag on `serve`.

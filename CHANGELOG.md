@@ -28,6 +28,10 @@ moves: a correction is a new version.
   when workers over HTTP report large turns: a report over the limit gets a 413, and its message fails after five tries.
 - `cicada-app` — `HttpContext::refuse_web_pages(router)` keeps web pages out of the routes a host merges on a node with
   tokens. Put a dashboard without a login behind it: listening on loopback alone does not keep a web page out.
+- `cicada-app` — `send --wait[=5s]` waits for the message's outcome, 30 s by default. It prints `message ID done`, or
+  exits 1 with the reason of a failed message or because the time ran out.
+- `cicada-app` — `send --create[=STATE]` creates the actor first when it does not exist, with the state `{}` by default.
+  An actor that exists is left alone.
 
 ### Changed
 
@@ -36,6 +40,10 @@ moves: a correction is a new version.
   addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass
   `--allowed-hosts node.example.com` or set `CICADA_ALLOWED_HOSTS`
   ([ADR 0112](docs/adr/0112-a-node-without-tokens-refuses-web-pages.md)).
+- `cicada-app` — The operator commands use `http://127.0.0.1:8080` when no `--server`, `CICADA_SERVER` or context names
+  a server. They used to stop with `no server: …`; a script that relied on that names its server. `CICADA_TOKEN` is not
+  sent there: pass `--token` or name the server. The commands of a host still need a server, and `worker` a store or a
+  server.
 - **BREAKING** `cicada-actors` — An `Update` of a scheduler with the schedule it already has leaves the armed tick
   alone. It no longer repairs a chain whose tick was purged or cancelled, and the deliveries keep their correlation id.
   Send `Start` for either; `Scheduler::ensure` does.

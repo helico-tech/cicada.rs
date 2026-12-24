@@ -190,6 +190,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, T03. A JSON Schema `number` becomes `number`, but the client reads a whole number beyond 2^53 as a
   `bigint`. PostgreSQL writes an `f64` of 1e17 without an exponent, so a very large float can come back as a `bigint`
   against its type. The parser half was run, the PostgreSQL half not.
+- 2026-12-24, D03. `send --wait -o json` that times out after a failed attempt gives `"error": null`; the error of
+  that attempt is only in the `error:` line.
 
 ## Log
 
@@ -249,3 +251,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   the batch is not at fault. The next gate waits for A17.
 - 2026-12-24, T03. `cicada-ts gen` writes TypeScript types from a node's contracts or a folder of snapshots, so the
   client checks an actor's messages and state as you type.
+- 2026-12-24, D03. Without a named server the operator commands use the node on `127.0.0.1:8080`; `send --wait` prints
+  how the message ended, and `send --create` creates the actor first.

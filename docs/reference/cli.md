@@ -46,7 +46,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -101,7 +101,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -151,7 +151,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -189,7 +189,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -235,7 +235,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -283,7 +283,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -329,7 +329,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -376,7 +376,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -414,7 +414,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -460,7 +460,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -513,7 +513,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -563,7 +563,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -601,7 +601,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -635,7 +635,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -673,7 +673,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -707,7 +707,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -745,7 +745,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -779,7 +779,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -833,7 +833,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -881,7 +881,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -922,7 +922,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -960,7 +960,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -998,7 +998,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1036,7 +1036,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1074,7 +1074,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1113,7 +1113,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1160,7 +1160,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1200,7 +1200,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1241,7 +1241,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1279,7 +1279,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1317,7 +1317,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1357,7 +1357,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1397,7 +1397,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1447,6 +1447,12 @@ Options:
       --header <HEADERS>
           A header `name=value`, passed through; repeatable
 
+      --create[=<STATE>]
+          Create the actor with this state as JSON when it does not exist, `{}` without a value. An existing actor is left untouched
+
+      --wait[=<DURATION>]
+          Wait until the message is handled and print its outcome, for at most this long, e.g. 5s or PT5S; 30s without a value. Exits 1 when the message does not end done, or not in time
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -1458,7 +1464,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1498,7 +1504,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1536,7 +1542,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1579,7 +1585,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1617,7 +1623,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1656,7 +1662,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1694,7 +1700,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1737,7 +1743,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1775,7 +1781,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1813,7 +1819,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1851,7 +1857,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1889,7 +1895,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1928,7 +1934,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -1962,7 +1968,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2003,7 +2009,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2037,7 +2043,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2071,7 +2077,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2109,7 +2115,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2150,7 +2156,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context
@@ -2184,7 +2190,7 @@ Global options:
           The context of the config file to use
 
       --server <SERVER>
-          Base URL of the API; wins over CICADA_SERVER and the context
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
 
       --token <TOKEN>
           Bearer token; wins over CICADA_TOKEN and the context

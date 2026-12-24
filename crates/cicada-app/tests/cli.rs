@@ -230,6 +230,14 @@ async fn eventually_status(server: &str, id: &str, status: &str) {
     panic!("message {id} never reached {status}");
 }
 
+/// Waits until the server knows message `id`.
+async fn eventually_known(server: &str, id: &str) {
+    common::eventually("the message", || async {
+        cicada_in(&no_config(), &["--server", server, "get", "message", id]).await.is_ok()
+    })
+    .await;
+}
+
 /// Data lines of a table (without the header).
 fn rows(table: &str) -> Vec<&str> {
     table.lines().skip(1).collect()
@@ -318,6 +326,79 @@ async fn create_send_and_read_back() {
         (later["message"]["headers"]["k"].as_str(), later["message"]["correlationId"].as_str()),
         (Some("v"), Some("c1"))
     );
+}
+
+/// Runs `cicada --server <server> <args>`, which fails with exit code 1; what it wrote before that, and the error.
+async fn cicada_fails_after(server: &str, args: &[&str]) -> (String, String) {
+    let out = common::Out::default();
+    let all = [&["cicada", "--server", server], args].concat();
+    let app = App::new().run_with(common::args(&all), no_config(), out.clone(), std::future::pending());
+    let error = app.await.expect_err("the command fails");
+    assert_eq!(error.exit_code(), 1, "{error}");
+    (out.text(), error.to_string())
+}
+
+#[tokio::test]
+async fn a_send_that_waits_prints_the_outcome_and_fails_with_the_message() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/acme:7", "--state", "{}"]).await;
+    let deposit = ["send", "account/acme:7", "--type", "Deposit", "--payload", r#"{"amount":5}"#, "--wait", "--id"];
+    let done = cicada(&s, &[&deposit[..], &["m1"]].concat()).await;
+    let lines: Vec<&str> = done.lines().collect();
+    assert!(lines[0].starts_with("message m1 sent") && lines[1..] == ["message m1 done"], "{done}");
+    assert_eq!(json(&s, &["get", "actor", "account/acme:7"]).await["state"]["balance"], 5, "it is handled");
+    let done = json(&s, &[&deposit[..], &["m2"]].concat()).await;
+    assert_eq!((&done["id"], &done["status"], &done["error"]), (&"m2".into(), &"done".into(), &Value::Null));
+
+    let explode = ["send", "account/acme:7", "--type", "Explode", "--wait", "--id"];
+    let (output, error) = cicada_fails_after(&s, &[&explode[..], &["m3"]].concat()).await;
+    assert!(output.starts_with("message m3 sent") && output.lines().count() == 1, "{output}");
+    assert!(error.starts_with("message m3 failed: ") && error.contains("boom"), "{error}");
+    let (output, error) = cicada_fails_after(&s, &[&explode[..], &["m4", "-o", "json"]].concat()).await;
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["status"], "failed");
+    assert!(output["error"].as_str().unwrap().contains("boom") && error.contains("boom"), "{output} {error}");
+}
+
+#[tokio::test]
+async fn a_send_that_waits_for_a_message_nobody_handles_times_out_or_tells_how_it_left() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/acme:7", "--state", "{}"]).await;
+    cicada(&s, &["pause", "account/acme:7"]).await;
+    let send = |id: &'static str, wait: &'static str| ["send", "account/acme:7", "--type", "Hold", "--id", id, wait];
+    let (output, error) = cicada_fails_after(&s, &send("m1", "--wait=1s")).await;
+    assert!(output.starts_with("message m1 sent"), "{output}");
+    assert_eq!(error, "timed out after 1s: message m1 is still pending");
+
+    let args = send("m2", "--wait");
+    let (waiting, ()) = tokio::join!(cicada_fails_after(&s, &args), async {
+        eventually_known(&s, "m2").await;
+        cicada(&s, &["cancel", "message", "m2"]).await;
+    });
+    assert_eq!(waiting.1, "message m2 was cancelled");
+}
+
+#[tokio::test]
+async fn a_send_that_creates_leaves_an_existing_actor_alone() {
+    let s = server().await;
+    let deposit = ["send", "account/new", "--type", "Deposit", "--payload", r#"{"amount":5}"#, "--wait"];
+    let absent = cicada_fails(&s, &deposit).await;
+    assert!(absent.starts_with("404 "), "without --create: {absent}");
+    let refused = cicada_fails(&s, &["send", "account/new", "--type", "Nope", "--create"]).await;
+    assert!(refused.starts_with("422 "), "{refused}");
+    assert_eq!(cicada_fails(&s, &["get", "actor", "account/new"]).await, "actor account/new not found");
+
+    let create = [&deposit[..], &[r#"--create={"balance":1}"#]].concat();
+    let first = cicada(&s, &create).await;
+    assert!(first.starts_with("actor account/new created\nmessage "), "{first}");
+    assert_eq!(json(&s, &["get", "actor", "account/new"]).await["state"]["balance"], 6);
+    let second = cicada(&s, &create).await;
+    assert!(second.starts_with("message "), "{second}");
+    assert_eq!(json(&s, &["get", "actor", "account/new"]).await["state"]["balance"], 11, "the state is left alone");
+
+    let empty = json(&s, &["send", "account/other", "--type", "Deposit", "--payload", r#"{"amount":5}"#, "--create"]);
+    assert_eq!(empty.await["created"], true);
+    assert_eq!(json(&s, &create).await["created"], false);
 }
 
 /// A message id may hold any character but NUL. Human output shows its control characters escaped, so that the id
@@ -1057,8 +1138,6 @@ async fn contexts_come_from_the_config_file_and_carry_the_token() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::from([("CICADA_CONFIG".to_owned(), dir.path().join("config.toml").display().to_string())]);
 
-    let error = cicada_in(&env, &["health"]).await.unwrap_err();
-    assert!(error.contains("no server"), "{error}");
     assert!(cicada_in(&env, &["config", "set-context", "x"]).await.unwrap_err().contains("--server"));
 
     cicada_in(&env, &["config", "set-context", "local", "--server", &s, "--token", "t1"]).await.unwrap();
@@ -1103,11 +1182,6 @@ async fn a_blank_token_is_stored_as_none_and_a_blank_variable_gives_way_to_the_c
 /// Scenario: The name in a hint. The help and the usage errors name it too.
 #[tokio::test]
 async fn the_hints_the_help_and_the_usage_errors_name_the_binary_as_it_was_called() {
-    let error = run(App::new(), &no_config(), &["/usr/local/bin/myapp", "get", "actors"]).await.unwrap_err();
-    assert_eq!(error.exit_code(), 1, "{error}");
-    assert!(error.to_string().contains("`myapp config set-context`"), "{error}");
-    assert!(!error.to_string().contains("cicada config"), "{error}");
-
     let help = run(App::new(), &no_config(), &["myapp", "--help"]).await.unwrap();
     assert!(help.contains("Usage: myapp [OPTIONS] <COMMAND>"), "{help}");
     let Err(AppError::Usage(usage)) = run(App::new(), &no_config(), &["myapp", "nope"]).await else {
@@ -1123,8 +1197,10 @@ async fn the_hints_the_help_and_the_usage_errors_name_the_binary_as_it_was_calle
     assert!(!usage.contains("cicada"), "{usage}");
 
     let env = Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/c.toml".to_owned())]);
-    let current = run(App::new(), &env, &["myapp", "config", "current-context"]).await.unwrap_err().to_string();
-    assert!(current.contains("`myapp config use-context`"), "{current}");
+    let error = run(App::new(), &env, &["/usr/local/bin/myapp", "config", "current-context"]).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(error.to_string().contains("`myapp config use-context`"), "{error}");
+    assert!(!error.to_string().contains("cicada config"), "{error}");
 }
 
 /// Scenario: The version.

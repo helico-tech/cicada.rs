@@ -19,7 +19,8 @@ pub struct Cli {
     /// The context of the config file to use.
     #[arg(long, global = true, help_heading = "Global options")]
     pub context: Option<String>,
-    /// Base URL of the API; wins over CICADA_SERVER and the context.
+    /// Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use
+    /// http://127.0.0.1:8080, and send it no CICADA_TOKEN.
     #[arg(long, global = true, help_heading = "Global options")]
     pub server: Option<String>,
     /// Bearer token; wins over CICADA_TOKEN and the context.
@@ -394,6 +395,28 @@ pub struct SendArgs {
     /// A header `name=value`, passed through; repeatable.
     #[arg(long = "header", value_parser = pair)]
     pub headers: Vec<(String, String)>,
+    /// Create the actor with this state as JSON when it does not exist, `{}` without a value. An existing actor is left
+    /// untouched.
+    #[arg(
+        long,
+        value_name = "STATE",
+        value_parser = json,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "{}"
+    )]
+    pub create: Option<serde_json::Value>,
+    /// Wait until the message is handled and print its outcome, for at most this long, e.g. 5s or PT5S; 30s without a
+    /// value. Exits 1 when the message does not end done, or not in time.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = crate::settings::duration,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "30s"
+    )]
+    pub wait: Option<std::time::Duration>,
 }
 
 /// Which messages a bulk action takes: ids, or a filter.
@@ -704,6 +727,25 @@ mod tests {
         let delete = cli.find_subcommand_mut("delete").unwrap();
         let help = delete.find_subcommand_mut("actor").unwrap().render_long_help().to_string();
         assert!(help.contains("every descendant"), "{help}");
+    }
+
+    #[test]
+    fn wait_and_create_take_a_value_only_after_an_equals_sign() {
+        let parse = |args: &[&str]| {
+            let args = ["cicada", "send"].iter().chain(args).chain(&["--type", "T"]);
+            Cli::try_parse_from(args).map(|cli| match cli.command {
+                Command::Send(args) => (args.wait, args.create),
+                other => panic!("{other:?}"),
+            })
+        };
+        let seconds = std::time::Duration::from_secs;
+        assert_eq!(parse(&["a/b"]).unwrap(), (None, None));
+        assert_eq!(parse(&["--wait", "--create", "a/b"]).unwrap(), (Some(seconds(30)), Some(serde_json::json!({}))));
+        let given = parse(&["a/b", "--wait=PT5S", r#"--create={"total":0}"#]).unwrap();
+        assert_eq!(given, (Some(seconds(5)), Some(serde_json::json!({"total": 0}))));
+        for bad in ["--wait=soon", "--create={"] {
+            assert_eq!(parse(&["a/b", bad]).unwrap_err().exit_code(), 2, "{bad}");
+        }
     }
 
     #[test]

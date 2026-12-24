@@ -2,7 +2,8 @@
 //!
 //! The file holds named contexts (`[contexts.<name>]`: `server`, optional `token` and `headers`) and the
 //! `current-context`. A command's target comes from its flags, else the environment, else the file; [`resolve`] is a
-//! pure function of the three, so it is tested without touching the real environment.
+//! pure function of the three, so it is tested without touching the real environment. An operator command that none of
+//! them gives a server uses [`LOCAL_NODE`].
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -15,6 +16,9 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::Env;
+
+/// The server of an operator command when no flag, variable or context gives one: where `serve` listens by default.
+pub(crate) const LOCAL_NODE: &str = "http://127.0.0.1:8080";
 
 /// The config file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -234,7 +238,8 @@ fn redacted_url(url: &str) -> String {
 /// the one after it wins), else `CICADA_SERVER`, `CICADA_CONTEXT` or `CICADA_TOKEN`, else the config file, with the
 /// headers of the context; the host's [`Self::default_server`] comes last, only when none of them gives a server, and
 /// its [`Self::default_token`] only when none of them gives a token. Every token is trimmed, and a blank one counts as
-/// none, so that the next source applies; a blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset.
+/// none, so that the next source applies; a blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset. Unlike the
+/// operator commands, it does not use `http://127.0.0.1:8080` when nothing gives a server.
 ///
 /// [`Self::server`] and [`Self::client`] resolve on each call, so a command that never calls them never fails for want
 /// of a server. Its `Debug` shows neither the token nor the variables.
@@ -279,8 +284,8 @@ impl CommandContext {
     ///
     /// # Errors
     ///
-    /// No server from a flag, a variable, a context or the default, with the hint of the operator commands on how to
-    /// name one; a context that the config file does not have; a config file that cannot be read.
+    /// No server from a flag, a variable, a context or the default, with a hint on how to name one; a context that the
+    /// config file does not have; a config file that cannot be read.
     pub fn server(&self) -> anyhow::Result<String> {
         Ok(self.target()?.server)
     }
@@ -469,6 +474,11 @@ mod tests {
         let flags = Overrides { context: Some("nope".into()), ..Overrides::default() };
         let error = resolve(&flags, &Env::new(), &config(), "cicada").unwrap_err().to_string();
         assert!(error.contains("'nope'"), "{error}");
+    }
+
+    #[test]
+    fn the_local_node_is_where_serve_listens_by_default() {
+        assert_eq!(LOCAL_NODE, format!("http://{}", crate::settings::DEFAULT_LISTEN));
     }
 
     #[test]

@@ -20,13 +20,11 @@ of web pages are refused.
 In another terminal, create a counter and send it a message:
 
 ```sh
-export CICADA_SERVER=http://127.0.0.1:8080
-cargo run -p cicada-app -- create actor e2e.counter/demo --state '{}'
-cargo run -p cicada-app -- send e2e.counter/demo --type Step --payload '{"seq":1}'
+cargo run -p cicada-app -- send e2e.counter/demo --type Step --payload '{"seq":1}' --create --wait
 cargo run -p cicada-app -- get actor e2e.counter/demo -o json
 ```
 
-The state’s `count` becomes 1 after the message runs. Before you run a node anywhere else, give it tokens with
+The state’s `count` is 1 once the send prints `done`. Before you run a node anywhere else, give it tokens with
 [`App::tokens`](docs/guide/app.md#authentication).
 
 Inspect actors and their mailboxes with the [terminal UI](docs/guide/app.md#command-line-and-terminal-ui):

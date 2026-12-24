@@ -24,7 +24,8 @@ fn main() -> std::process::ExitCode {
 | `myapp serve --store actors.db --types none` | Serve the API without running actors |
 | `myapp worker --store actors.db --types reports` | Run selected actors; serve no HTTP |
 | `myapp worker --server https://actors.internal` | Run through the HTTP API, with no database access |
-| `myapp get actors --server http://127.0.0.1:8080` | Run an operator command against a server |
+| `myapp get actors` | Run an operator command against the node on this machine |
+| `myapp get actors --server https://actors.internal` | Run an operator command against another server |
 
 `--types` accepts `all` (default), comma-separated type names, or `none` for serve only.
 A binary without hosted types, including the standalone `cicada`, has neither serve nor worker.
@@ -149,8 +150,9 @@ fn main() -> std::process::ExitCode {
   it wins) and refuses `-o`. `ctx.server()` and `ctx.client(timeout)` resolve them as in [server and
   credentials](#server-and-credentials), with `default_server` last; the client sends the token as `Authorization:
   Bearer <token>` and the context's headers, with the timeout on each request. They resolve on each call, so a command
-  that never calls them never fails for want of a server. With no server at all they fail with the operator commands'
-  hint. The context's `Debug` shows no token and no variable.
+  that never calls them never fails for want of a server. With no server at all they fail with a hint: unlike the
+  operator commands, they do not try `http://127.0.0.1:8080` on their own. The context's `Debug` shows no token and no
+  variable.
 - **Default token.** `ctx.default_token(token)` gives the token when no `--token`, `CICADA_TOKEN` or
   context gives one, such as the token of a local node. A context with a server and no token takes it; a context whose
   headers hold `Authorization` keeps that header. It does not change the server. A blank token counts as none, so the
@@ -519,10 +521,12 @@ Install the operator from the checkout:
 
 ```sh
 cargo install --path crates/cicada-app --features tui
-cicada config set-context local --server http://127.0.0.1:8080
 cicada get actors
 cicada tui
 ```
+
+Without a server the commands use `http://127.0.0.1:8080`, where `serve` listens by default. For another one, pass
+`--server`, set `CICADA_SERVER` or [add a context](#server-and-credentials).
 
 ![Cicada TUI showing sync/acme, its persisted state, and a paused mailbox with three pending messages](../assets/tui.png)
 
@@ -536,10 +540,36 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | --- | --- |
 | Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
-| Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON` |
+| Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
 | Diagnose | `get outcomes --status failed`, `get turns`, `get nodes`, `stats`, `health` |
+
+Create an actor, send it a message and see what its handler did, in one command:
+
+```sh
+cicada send counter/a --type Add --payload '{"amount":5}' --create='{"total":0}' --wait
+```
+
+```text
+actor counter/a created
+message 0b6f… sent, due 2026-01-05T09:00:00Z
+message 0b6f… done
+```
+
+- **`--create[=STATE]`** creates the actor when it does not exist, with the state `{}` unless you give one. An actor
+  that exists keeps its state. A message that the server refuses, such as one of an unknown type, creates nothing.
+- **`--wait[=DURATION]`** waits until the message has an outcome, for at most 30 s unless you give a time (`5s`,
+  `PT5S`). A message that ends `done` exits 0. One that ends otherwise exits 1 with the reason:
+  `error: message ID failed: …`. So does one that is not finished in time: `error: timed out after 5s: message ID is
+  still pending`. It then stays in the mailbox and may still run. A failed attempt that will be tried again is not
+  an outcome; the line of the timeout shows its error. The wait also ends, with exit code 1, at the first read of the
+  status that fails: `error: message ID is sent, but its outcome could not be read: …`. The message is not lost: look
+  it up with `get message ID`.
+- **`-o json`** prints one object at the end, also when the message failed: `id`, `deliverAt` and `duplicate`, with
+  `created` for `--create`, and `status` and `error` for `--wait`.
+
+Write the value after an `=`: `--wait 5s` reads `5s` as an argument of its own.
 
 Stored text cannot drive your terminal. A message id or an error may hold control characters: tables, the lines a
 command prints and its `error:` line show them as `\n`, `\r`, `\t` or `\u{hex}`, such as `\u{1b}[2J`, and YAML quotes
@@ -646,7 +676,7 @@ Resolve each field independently:
 
 | Field | Precedence |
 | --- | --- |
-| Server | `--server`, `CICADA_SERVER`, context server |
+| Server | `--server`, `CICADA_SERVER`, context server, `http://127.0.0.1:8080` |
 | Context | `--context`, `CICADA_CONTEXT`, config current context |
 | Token | `--token`, `CICADA_TOKEN`, context token |
 | Config path | `CICADA_CONFIG`, `$XDG_CONFIG_HOME/cicada/config.toml`, `~/.config/cicada/config.toml` |
@@ -662,8 +692,17 @@ In a [command of the host](#commands-of-the-host), `CommandContext::default_serv
 server: it applies only when neither `--server`, `CICADA_SERVER` nor a context (named, or the config's current one)
 gives one. `CommandContext::default_token(token)` likewise adds a last source for the token: it applies
 only when neither `--token`, `CICADA_TOKEN` nor the context gives one, and an `Authorization` header of the context
-counts as one. The operator commands have neither default. With no server at all, the context fails with the operator
-commands' hint: ``no server: pass --server, set CICADA_SERVER, or add a context with `myapp config set-context` ``.
+counts as one. The operator commands have no default token.
+
+When nothing names a server, the operator commands use `http://127.0.0.1:8080`. Any program can listen there, so they
+do not send it `CICADA_TOKEN`: for a local node with tokens, pass `--token` or name the server with `--server` or
+`CICADA_SERVER`. When no node answers there, a command fails with ``no server is named and http://127.0.0.1:8080 does
+not answer: start a node with your app's `serve`, or pass --server``. When another program answers, its answer follows
+`no server is named, so the command went to http://127.0.0.1:8080`.
+
+A command of the host does not try the local address on its own: without a server it fails with ``no server: pass
+--server, set CICADA_SERVER, or add a context with `myapp config set-context` ``. `worker` never tries it either: it
+needs a store or a server that you name, see [a worker over HTTP](#a-worker-over-http).
 
 Context headers/token still apply when its URL is overridden. A missing file is empty; an unreadable file or unknown
 context fails. `config set-context` replaces a context; `config use-context` switches it. Writes replace the file’s

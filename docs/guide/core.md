@@ -55,18 +55,18 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-Start the node, then create and use an instance from another terminal:
+Start the node, then create an instance, send to it and read it from another terminal:
 
 ```sh
 cargo run -- serve --store actors.db --no-auth
 # In another terminal:
-export CICADA_SERVER=http://127.0.0.1:8080
-cargo run -- create actor counter/a --state '{}'
-cargo run -- send counter/a --type Add --payload '{"amount":5}'
+cargo run -- send counter/a --type Add --payload '{"amount":5}' --create --wait
 cargo run -- get actor counter/a -o json
 ```
 
-After the message runs, `state.total` is 5. The create initializes it to 0 through `#[serde(default)]`.
+`--create` creates the actor with the state `{}`, so `total` starts at 0 through `#[serde(default)]`. `--wait` prints
+whether the handler succeeded; then `state.total` is 5. The commands find the node on their own, as it runs on this
+machine; see [the command line](app.md#command-line-and-terminal-ui).
 `--no-auth` runs the API open, for a first run on your own machine: `serve` requires auth. Before the node
 runs anywhere else, give it tokens with [`App::tokens`](app.md#authentication).
 

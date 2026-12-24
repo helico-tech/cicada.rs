@@ -990,8 +990,8 @@ dedicated `cicada placement` command: the app layer does not depend on the ready
 this way.
 
 - `cicada send` answers once the message is accepted, not handled: a `Gone` of a live node, a `Drain` of an unknown
-  node or an empty `Configure` is refused later, as a failed message of the pool (`cicada get outcomes --status
-  failed`).
+  node or an empty `Configure` is refused later, as a failed message of the pool. Add `--wait` to see that at once, or
+  read `cicada get outcomes --status failed`.
 - A payload that does not match the type's schema is refused at once with `422`, such as a `silence` given as a number
   rather than an ISO-8601 duration (`"PT2M"`).
 - An operator's `Release` frees a place the holder may still use: release only a grant whose work you know has ended.

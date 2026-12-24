@@ -38,9 +38,10 @@
 //!   until the stop or until the worker stops by itself.
 //! - The operator commands of `cicada` (`get`, `send`, `create`, …), which talk to a node only over HTTP, through
 //!   [`cicada_client::ActorClient`], also in a binary that serves. The server comes from `--server`, `CICADA_SERVER` or
-//!   a context of the config file.
+//!   a context of the config file, else it is `http://127.0.0.1:8080`, which gets a token only from `--token`.
 //! - The host's own commands of [`App::command`], with the arguments of a `clap` type and a [`CommandContext`] that
-//!   finds the server as the operator commands do.
+//!   finds the server as the operator commands do, but for that last address: without a server it fails, unless the
+//!   host gives a [`CommandContext::default_server`].
 //!
 //! The store comes from `--store` or `CICADA_STORE` (a `postgres://` address, `sqlite:FILE` or the path of a SQLite
 //! file), the types from `--types` or `CICADA_TYPES`, and each setting of the node from its flag or its variable
@@ -439,7 +440,8 @@ impl App {
     /// Adds a command of the host named `name`, next to the built-in ones, also in a binary without types: Factory's
     /// `run`, which starts a run and follows it, for example. The type of the closure's arguments, a `clap::Args`,
     /// parses the arguments of the command; `run` gets them and a [`CommandContext`], which finds the server, the token
-    /// and the headers as the operator commands do.
+    /// and the headers as the operator commands do. When nothing names a server it fails, where the operator commands
+    /// use `http://127.0.0.1:8080`; [`CommandContext::default_server`] gives it one.
     ///
     /// `Ok` gives exit code 0; `Err` gives 1, printed as `error: …`, unless the error is an [`Exit`] returned as it is,
     /// which gives its own code and prints nothing; arguments that the type refuses are a usage error, 2, and `run` is

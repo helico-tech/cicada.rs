@@ -23,14 +23,16 @@ Source: developer-experience review, 2026-12-24.
 
 ## Done when
 
-- [ ] A test: with no server configured and a node on the default address, `get actors` works.
-- [ ] A test: with no server configured and nothing listening, the error names `dev` and `--server`.
-- [ ] A test: `send --wait` prints the outcome of a message that ends done, and exits non-zero with the reason for
+- [x] A test: with no server configured and a node on the default address, `get actors` works.
+- [x] A test: with no server configured and nothing listening, the error names `dev` and `--server`.
+      Decided in review: there is no `dev` before D02, so the error names the app's `serve`; D02 changes it to `dev`
+      (`run_or_at` in `src/operator.rs`, its test, and `docs/guide/app.md`, Server and credentials).
+- [x] A test: `send --wait` prints the outcome of a message that ends done, and exits non-zero with the reason for
       one whose handler fails.
-- [ ] A test: `send --wait=1s` to an actor whose mailbox is paused exits non-zero and says it timed out.
-- [ ] A test: `send --create='{"total":0}'` to an absent actor creates it and delivers the message; a second call
+- [x] A test: `send --wait=1s` to an actor whose mailbox is paused exits non-zero and says it timed out.
+- [x] A test: `send --create='{"total":0}'` to an absent actor creates it and delivers the message; a second call
       leaves the state alone.
-- [ ] `docs/reference/cli.md` is regenerated, and `docs/guide/app.md` shows the short form.
+- [x] `docs/reference/cli.md` is regenerated, and `docs/guide/app.md` shows the short form.
 
 ## Check
 
