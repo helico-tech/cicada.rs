@@ -120,6 +120,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - D04 design: go. `GET /types` says `replacesContracts` on a `dev` node, and a worker, in Rust or TypeScript, then
   registers its changed contract without a raise of the version. A type that the node hosts itself keeps the version rule,
   as its old decoder would still check the messages.
+- K01 design: go. A type names its first state in `create_on_send()`; it is kept in the contract, so every sender reaches
+  it, and it counts in the hash only when it is there. The create and the message are one transaction. That
+  `ActorSystem::send` gives a dropped message as an `Ok` for the other types is K07, after it.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and

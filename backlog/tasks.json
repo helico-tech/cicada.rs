@@ -63,6 +63,7 @@
     {"id": "K03", "status": "todo", "phase": 5, "touches": ["cicada"], "after": [], "title": "A type's default retry policy", "brief": "K03-default-retry-per-type.md", "design": true},
     {"id": "K04", "status": "todo", "phase": 5, "touches": ["cicada", "cicada-macros"], "after": [], "title": "Macros for references, messages and state", "brief": "K04-macros.md", "design": true},
     {"id": "K06", "status": "todo", "phase": 5, "touches": ["cicada", "cicada-axum"], "after": [], "title": "A node takes the durations its schema promises", "brief": "K06-durations-as-the-schema-says.md"},
+    {"id": "K07", "status": "todo", "phase": 5, "touches": ["cicada", "cicada-actors", "cicada-app", "cicada-axum", "cicada-containers", "examples"], "after": ["K01"], "title": "A send that was dropped is an error", "brief": "K07-a-dropped-send-is-an-error.md", "design": true},
     {"id": "S01", "status": "todo", "phase": 6, "touches": ["cicada-server", "cicada-app", "e2e", "scripts"], "after": ["C02", "F02", "F08", "D02"], "title": "The stock server: a node that needs no Rust, as a binary and an image", "brief": "S01-stock-server.md", "design": true},
     {"id": "T06", "status": "todo", "phase": 6, "touches": ["ts"], "after": ["T05", "F09"], "title": "Flows in TypeScript: the engine", "brief": "T06-flows-in-typescript.md", "design": true},
     {"id": "T08", "status": "todo", "phase": 6, "touches": ["ts"], "after": ["T02", "F02"], "title": "Flow runs from the client", "brief": "T08-flow-runs-from-the-client.md"},
