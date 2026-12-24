@@ -295,3 +295,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   instead of failing at PostgreSQL's 30 s limit, and commits get their turn between the parts.
 - 2026-12-24, F05. A flow runs steps side by side: `step.all` for a list of calls and `step.both` for two of different
   types; what succeeded is saved and only the rest is tried again.
+- 2026-12-24, T04. Actors can be written in TypeScript: `defineActor` and a `Worker` that leases their turns from a
+  node over HTTP; the referee passes it on W1 to W12.

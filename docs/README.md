@@ -34,6 +34,7 @@ The guides assume you know Rust, serde and async functions.
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
 | Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [change a type](guide/core.md#change-a-type), [contract changes](operations.md#changing-a-contract) |
 | Use the HTTP API from TypeScript | [TypeScript](guide/typescript.md) |
+| Write actors in TypeScript | [An actor in TypeScript](guide/typescript.md#write-an-actor-in-typescript) |
 | Publish a release | [Release procedure](how-to/releasing.md) |
 | Write a worker over HTTP in another language | [Worker rules](worker-rules.md), [test a worker](how-to/test-a-worker.md) |
 

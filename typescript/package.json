@@ -1,7 +1,7 @@
 {
   "name": "@helico-tech/cicada",
   "version": "0.41.0",
-  "description": "Cicada for TypeScript: talk to a Cicada node over HTTP",
+  "description": "Cicada for TypeScript: talk to a Cicada node over HTTP, and host actors on it",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/index.d.ts",
+      "default": "./dist/worker/index.js"
     }
   },
   "bin": {

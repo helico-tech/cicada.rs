@@ -8,7 +8,8 @@ A release is a tag `vX.Y.Z` on `main` (ADR 0016). All crates share the version i
 Prerequisites: Python 3.11+, the Rust toolchain with fmt/clippy, local PostgreSQL, Docker for E2E, Node 26 or later
 as `node` on PATH, `jq`, and `gh` signed in with release rights. The full gate's `client-tests` check runs the example
 client's JavaScript tests with Node's built-in test runner, without npm packages. Its `typescript` check installs the
-locked packages of `typescript/` with `npm ci`, which needs the network, and runs that package's type check and tests.
+locked packages of `typescript/` with `npm ci`, which needs the network, runs that package's type check and tests, and
+runs its worker through the [referee](test-a-worker.md).
 Missing or older Node fails both. With nvm, select Node 26+ in the shell running the gate and pre-push hook; the gate
 preserves PATH.
 `CICADA_GATE_PG_URL` defaults to the compose database on port 55432. Only the
@@ -135,7 +136,8 @@ python3 scripts/gate.py run --e2e       # also the unfiltered Docker suite
 `run` uses the commit's [policy](../../scripts/gate-policy.json) and matching `gate.py`. Full checks cover all
 Python script tests, fmt, clippy with warnings denied, workspace tests with PostgreSQL, isolated core/app features
 with warnings denied, app-alone tests, driver/TLS/crypto-provider/terminal dependency checks, the example client's
-JavaScript tests, the type check and tests of the TypeScript package, and RustSec advisories in `Cargo.lock`.
+JavaScript tests, the type check and tests of the TypeScript package with its worker before the referee, and RustSec
+advisories in `Cargo.lock`.
 
 The full gate's `advisories` check runs `cargo deny check advisories` with the root [deny.toml](../../deny.toml).
 Install the version its configuration expects:

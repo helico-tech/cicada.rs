@@ -363,6 +363,19 @@ export class Cicada {
     return this.#list("/outcomes", { prefix, status, since: since && instant(since), limit });
   }
 
+  /**
+   * Has the actor `watcher` told when a message to `target` fails, and when that actor goes away. `target` is an actor,
+   * the start of type names such as `billing`, or `*`. False when it was watched already. The type of the watcher must
+   * have the messages `Failed` and `Stopped`; one that has not is an `InvalidError`.
+   */
+  async watch(watcher: ActorRef | string, target: ActorRef | string): Promise<boolean> {
+    const watched = typeof target === "string" && !target.includes("/") ? target : addressOf(target);
+    const body: wire.WatchRequest = { watcher: addressOf(watcher), target: watched };
+    const answer = await this.#http.request("PUT", "/watches", { body, expect: [201, 200] });
+    decode<wire.WatchView>(answer);
+    return answer.status === 201;
+  }
+
   // ---- waiting ----
 
   /**

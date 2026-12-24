@@ -13,8 +13,14 @@ moves: a correction is a new version.
 
 - `typescript/` — The npm package `@helico-tech/cicada`, a client of the HTTP API for Node 26 without dependencies:
   create, send, `sendAndWait`, read, list, wait for an outcome or a state, and follow changes. A send is safe to repeat,
-  errors have classes, and integers beyond a `number` are `bigint`. It is not attached to a release yet;
+  errors have classes, and integers beyond a `number` are `bigint`. A `NaN`, an infinity or half a surrogate pair in
+  what you send is a `TypeError`: `JSON.stringify` would make the first two `null`. It is not attached to a release yet;
   [the guide](docs/guide/typescript.md) says how to try it.
+- `typescript/` — `@helico-tech/cicada/worker` runs actors written in TypeScript on a node, over HTTP: `defineActor` with
+  a schema and a parse function for the state and each message, and `Worker`, which renews leases, retries reports and
+  stops on a signal. It passes every rule of the referee, which runs it in the gate
+  ([write an actor in TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript)).
+- `typescript/` — `cicada.watch(watcher, target)` sets a watch.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a
   wrong message name or payload does not compile
   ([typed actors](docs/guide/typescript.md#typed-actors)).

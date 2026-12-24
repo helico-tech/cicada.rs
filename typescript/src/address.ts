@@ -35,10 +35,15 @@ export function addressOf(actor: ActorRef | string): string {
 }
 
 function canonical(type: string, key: string): string {
-  if (typeof type !== "string" || !/^[a-z][a-z0-9._-]{0,99}$/.test(type)) {
-    throw new TypeError(`A type name is [a-z][a-z0-9._-]*, at most 100 characters: '${type}'`);
+  return `${typeName(type)}/${segment(key, `key of a ${type}`)}`;
+}
+
+/** `name`, which must be the name of an actor type. */
+export function typeName(name: unknown): string {
+  if (typeof name !== "string" || !/^[a-z][a-z0-9._-]{0,99}$/.test(name)) {
+    throw new TypeError(`A type name is [a-z][a-z0-9._-]*, at most 100 characters: '${name}'`);
   }
-  return `${type}/${segment(key, `key of a ${type}`)}`;
+  return name;
 }
 
 /** `text` as one segment of a path, encoded as the node writes keys: all but `A-Z a-z 0-9 . _ ~ - :`. */

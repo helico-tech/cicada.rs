@@ -344,6 +344,7 @@ test("addresses are encoded part by part, and a wrong one is refused before a re
   ];
   for (const actor of bad) await assert.rejects(cicada.get(actor), TypeError, inspect(actor));
   await assert.rejects(cicada.message(".."), TypeError);
+  await assert.rejects(cicada.send(counter, "Add", { amount: Number.NaN }), /JSON has no NaN: 'amount'/);
   assert.throws(() => cicada.rows(""), TypeError);
   assert.equal(seen.length, 0);
 });

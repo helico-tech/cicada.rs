@@ -38,11 +38,11 @@ state and each message): T05 puts the schema builder on top.
 
 ## Done when
 
-- [ ] Every case of the five fixture files passes as a test.
-- [ ] The referee's report shows W1 to W12 passed for the TypeScript worker. Put the summary in your report.
-- [ ] A worker written with the package runs against a real node: the counter of the prototype's `example/`, as a
+- [x] Every case of the five fixture files passes as a test.
+- [x] The referee's report shows W1 to W12 passed for the TypeScript worker. Put the summary in your report.
+- [x] A worker written with the package runs against a real node: the counter of the prototype's `example/`, as a
       live test that skips without `CICADA_SERVER`.
-- [ ] `bash scripts/ci/typescript.sh` passes, with the referee in it.
+- [x] `bash scripts/ci/typescript.sh` passes, with the referee in it.
 
 ## Check
 

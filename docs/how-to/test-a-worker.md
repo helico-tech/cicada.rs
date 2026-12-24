@@ -34,6 +34,16 @@ worker:
 cicada-conformance --command 'cicada-conformance-app worker --server "$CICADA_SERVER"'
 ```
 
+The worker of the TypeScript package passes too. [typescript/conformance/main.ts](../../typescript/conformance/main.ts)
+is a complete conformance app in about 60 lines, a good start for a port. In a checkout of this repository, with Node 26:
+
+```sh
+npm ci --prefix typescript
+cicada-conformance --command 'exec node typescript/conformance/main.ts'
+```
+
+The gate runs it so on every batch (`scripts/ci/typescript.sh`), and also refuses a rule that no scenario judged.
+
 The referee sets only `CICADA_SERVER`, `CICADA_TOKEN` and `CICADA_NODE_ID`; the worker inherits the rest of the
 environment. A worker under test should read no other settings from it, or the run depends on the shell it starts in.
 An `App` worker reads `CICADA_STORE`, which wins over the server, `CICADA_CONTEXT`, the user's config file,

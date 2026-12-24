@@ -16,3 +16,23 @@ export function isoDuration(duration: Duration): string {
   }
   return `PT${Math.round(millis) / 1_000}S`;
 }
+
+const NANOS_PER_SECOND = 1_000_000_000n;
+const LONGEST = (1n << 64n) * NANOS_PER_SECOND - 1n;
+const COUNT = "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))";
+const ISO = new RegExp(`^P(?=.)(?:${COUNT}D)?(?:T(?=.)(?:${COUNT}H)?(?:${COUNT}M)?(?:${COUNT}S)?)?$`, "i");
+
+/** The nanoseconds of a duration in ISO-8601, as a node reads it: units may have a sign and a fraction. */
+export function nanoseconds(iso: string): bigint {
+  const counts = ISO.exec(iso.trim())?.slice(1);
+  let total = 0n;
+  for (const [index, seconds] of [86_400n, 3_600n, 60n, 1n].entries()) {
+    const [, sign, whole = "", fraction = ""] = /^([+-]?)(\d*)\.?(\d*)$/.exec(counts?.[index] ?? "") ?? [];
+    const digits = fraction.slice(0, 18);
+    const unit = seconds * NANOS_PER_SECOND;
+    const nanos = BigInt(whole) * unit + (BigInt(digits) * unit) / 10n ** BigInt(digits.length);
+    total += sign === "-" ? -nanos : nanos;
+  }
+  if (!counts || total < 0n || total > LONGEST) throw new TypeError(`A duration in ISO-8601, not negative: '${iso}'`);
+  return total;
+}

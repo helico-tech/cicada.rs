@@ -29,7 +29,7 @@
     {"id": "T01", "status": "done", "phase": 6, "touches": ["ts", "scripts"], "after": [], "title": "The TypeScript package and its checks", "brief": "T01-typescript-package-and-checks.md"},
     {"id": "T02", "status": "done", "phase": 6, "touches": ["ts"], "after": ["T01"], "title": "The API client", "brief": "T02-api-client.md", "design": true},
     {"id": "T03", "status": "done", "phase": 6, "touches": ["ts"], "after": ["T02"], "title": "Typed actors from contracts: `cicada-ts gen`", "brief": "T03-typed-actors-from-contracts.md"},
-    {"id": "T04", "status": "doing", "phase": 6, "touches": ["ts", "scripts"], "after": ["T01"], "title": "The worker: protocol, loop and the referee", "brief": "T04-worker-protocol-and-loop.md"},
+    {"id": "T04", "status": "done", "phase": 6, "touches": ["ts", "scripts"], "after": ["T01"], "title": "The worker: protocol, loop and the referee", "brief": "T04-worker-protocol-and-loop.md"},
     {"id": "T12", "status": "todo", "phase": 6, "touches": ["ts"], "after": ["T04"], "title": "The TypeScript worker runs turns side by side and finishes them at a stop", "brief": "T12-worker-runs-turns-side-by-side.md"},
     {"id": "T05", "status": "todo", "phase": 6, "touches": ["ts"], "after": ["T04"], "title": "Actors in TypeScript: a schema builder, `defineActor` and a turn in a test", "brief": "T05-actors-in-typescript.md", "design": true},
     {"id": "T11", "status": "todo", "phase": 6, "touches": ["ts", "scripts"], "after": ["T04"], "title": "The TypeScript package in a release", "brief": "T11-typescript-in-a-release.md"},

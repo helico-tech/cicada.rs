@@ -11,7 +11,10 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     // What `cicada-ts gen` writes imports the package by its name.
-    "paths": { "@helico-tech/cicada": ["./src/index.ts"] }
+    "paths": {
+      "@helico-tech/cicada": ["./src/index.ts"],
+      "@helico-tech/cicada/worker": ["./src/worker/index.ts"]
+    }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "conformance"]
 }

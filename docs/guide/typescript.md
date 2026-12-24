@@ -1,7 +1,8 @@
 # TypeScript: use Cicada from Node
 
 The package `@helico-tech/cicada` is for services and scripts written in TypeScript. It talks to a Cicada node over
-HTTP. The node keeps the store; a TypeScript program never opens it.
+HTTP, and it can [run actors that you write in TypeScript](#write-an-actor-in-typescript). The node keeps the store; a
+TypeScript program never opens it.
 
 ## What it needs
 
@@ -71,6 +72,7 @@ type's schema is an `InvalidError`. To have your editor and the compiler check b
 | `deliverNow(id)` | Makes a waiting message due now |
 | `waitOutcome(id, …)`, `waitState(actor, until, …)` | See [Wait](#wait) |
 | `types()`, `type(name)` | The registered types with their JSON Schemas |
+| `watch(watcher, target)` | Has `watcher` told when `target` fails or goes away; see [watches](core.md#watches). `false` when it was set already |
 | `changes({ prefix, signal })` | See [Follow changes](#follow-changes) |
 | `health()` | `true` when the node runs and reaches its store |
 
@@ -176,7 +178,7 @@ try {
 }
 ```
 
-A wrong argument, such as an empty key or a malformed URL, is a `TypeError` before any request.
+A wrong argument, such as an empty key, a malformed URL or a `NaN` in a payload, is a `TypeError` before any request.
 
 ## Follow changes
 
@@ -274,4 +276,145 @@ To import the file by its `.ts` name, as Node runs it, set `allowImportingTsExte
 `rewriteRelativeImportExtensions` in your `tsconfig.json`. A project that is built first can import
 `./cicada.gen.js`.
 
-[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for the worker, flows and tests.
+## Write an actor in TypeScript
+
+A worker runs actors that you write in TypeScript. It asks a node for turns over HTTP, runs your handler and reports
+how it ended. The node keeps the states and the messages, and to every other program such an actor is like one in Rust.
+You need no Rust of your own: any node will do.
+
+An actor type has a name, a state, messages and a handler:
+
+```ts
+import { type Codec, defineActor, HttpTurnSource, PermanentFailure, Worker } from "@helico-tech/cicada/worker";
+
+/** An object with one whole number, in the field `name`. */
+const whole = <Name extends string>(name: Name): Codec<Record<Name, number>> => ({
+  schema: { type: "object", properties: { [name]: { type: "integer" } }, required: [name], additionalProperties: false },
+  parse(input) {
+    const value = (input as Record<Name, unknown> | null)?.[name];
+    if (typeof value !== "number" || !Number.isInteger(value)) throw new Error(`${name} is a whole number`);
+    return { [name]: value } as Record<Name, number>;
+  },
+});
+
+const tally = defineActor({
+  name: "tally",
+  state: whole("count"),
+  messages: { Add: whole("amount"), Take: whole("amount") },
+  handle(turn, message) {
+    const change = message.type === "Add" ? message.payload.amount : -message.payload.amount;
+    if (turn.state.count + change < 0) throw new PermanentFailure("there is not enough");
+    turn.setState({ count: turn.state.count + change });
+  },
+});
+
+const shutdown = new AbortController();
+process.once("SIGTERM", () => shutdown.abort());
+
+const worker = new Worker({
+  source: new HttpTurnSource("http://127.0.0.1:8080", { token: process.env.CICADA_TOKEN }),
+  owner: "tally-1",
+  actors: [tally],
+});
+await worker.run(shutdown.signal);
+```
+
+The state and each message have a `schema` and a `parse`. The schema is JSON Schema: the node checks every create and
+every send with it. `parse` checks the same value in the worker and gives it its type, so `message.type` tells you what
+`message.payload` is.
+
+`owner` is the id of the worker. Keep it the same when the worker starts again, and give each machine its own. The token
+needs the [scope](app.md#authentication) `worker`; an `operator` token works too.
+
+To create actors when the program starts, call `worker.register()` first. The node knows the type from then on:
+
+```ts
+await worker.register();
+await cicada.create({ type: "tally", key: "shop" }, { count: 0 });
+```
+
+### What a turn can do
+
+| On `turn` | What it does |
+| --- | --- |
+| `state`, `setState(next)` | Read and replace the state. A change inside `state` itself is not saved |
+| `message` | The message: its `id`, `headers`, `attempt`, `from` and more |
+| `send(to, type, payload)` | Sends to another actor, as `{ type, key }` or an address, and gives the id |
+| `sendSelf(type, payload)` | Sends to this actor |
+| `stop()` | Deletes the actor when the turn ends |
+| `signal` | Aborts when the handler must end now |
+
+All of it happens together once the handler has returned, or not at all. After an error the state is as before and
+nothing is sent. The node then tries the message again when it has a [retry policy](core.md#retry). Throw a
+`PermanentFailure` when a retry has no use.
+
+`setState`, `send` and `sendSelf` copy the value you give, so you can change and use the object again. They throw a
+`PermanentFailure` at the call for a value that does not fit: one that `parse` refuses, a `NaN`, `undefined` or a wrong
+address. The message then fails without a retry, as a retry would meet the same value and repeat your calls to other
+services. Catch the error if the turn can go on without that value.
+
+A handler can run more than once for one message, for example when the worker is killed. So give `turn.message.id` to a
+service that must do something once.
+
+### Long turns, and stopping
+
+The worker holds a lease on the actor and renews it while your handler waits for something. JavaScript cannot stop a
+handler from outside, so a long one must look at `turn.signal`. Pass the signal on, and what waits throws when it aborts:
+
+```ts
+import { setTimeout as sleep } from "node:timers/promises";
+
+const report = defineActor({
+  name: "report",
+  state: whole("runs"),
+  messages: { Make: whole("year") },
+  async handle(turn, message) {
+    const { year } = message.payload;
+    await fetch(`https://reports.internal/${year}`, { method: "POST", signal: turn.signal });
+    await sleep(60_000, undefined, { signal: turn.signal });
+    turn.setState({ runs: turn.state.runs + 1 });
+  },
+});
+```
+
+| The signal aborts because | What happens to the message |
+| --- | --- |
+| The signal of `run` aborted: the worker stops | It runs again, on another worker or on this one when it is back. A handler that still returns is reported |
+| An operator cancelled it | It ends as `cancelled`, also when the worker stops or the time is over meanwhile |
+| The handler takes longer than `maxTurnMs` | It fails as a timeout. It is tried again by its retry policy, unless the handler returned |
+| The lease was lost, for example because the node was away too long | Nothing is reported, and it runs again |
+
+- After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again when
+  the lease is over.
+- A stop can take twice that time: once for the handler and once more to report how it ended. That is 10 seconds by
+  default, just as long as `docker stop` waits before it kills. A node that does not answer adds to it: the request for
+  a turn and the one that gives a turn back may each take the `timeoutMs` of the source, 10 seconds by default. So allow
+  30 seconds, for example with `docker stop -t 30`, or set shorter times.
+- Do not hold the thread for long. While your code computes, the lease is not renewed. A turn that holds the thread for
+  longer than its lease is thrown away, and runs again.
+- The worker reports the whole state in one request. A node takes 1 MiB at most; for larger states raise
+  `serve --max-body`.
+- A worker runs one turn at a time. To run more at once, start more workers. They can be in one process and share the
+  owner, the source and the actors.
+
+| Setting of `new Worker(…)` | Default | What it does |
+| --- | --- | --- |
+| `pollIntervalMs` | 500 | The pause before it asks again when there was no turn |
+| `maxTurnMs` | 900,000 | The longest time a handler may take |
+| `cancelTimeoutMs` | 5,000 | The time a handler has to end after its signal aborted |
+| `log` | `console.error` | Told of failed handlers, turns that are given up and a node that is away |
+
+`run` goes on while the node is away. It throws when going on has no use, for example for a refused token.
+
+### Change the state or the messages
+
+The first registration of a type fixes its contract: the schemas of its state and messages. A worker with other schemas
+does not start, and its error names the type. When your new handler still reads the old states and messages, raise the
+version: `defineActor({ name: "tally", version: 2, … })`. The new contract then replaces the old one, and workers with
+the old one get no more turns of that type. Otherwise use another name.
+[Changing a contract](../operations.md#changing-a-contract) has the rules.
+
+A floating-point number such as `1.0` reaches your handler as `1`, and an integer beyond a `number` as a `bigint`; see
+[Large integers](#large-integers).
+
+[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows and tests in TypeScript.

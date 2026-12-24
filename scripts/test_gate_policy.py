@@ -128,7 +128,7 @@ class PolicyTests(unittest.TestCase):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]
         checks = {
             "client-tests": ["node --test examples/tests/websocket_session_client.test.mjs"],
-            "typescript": ["npm ci", "npm run check", "npm test"],
+            "typescript": ["npm ci", "npm run check", "npm test", "cargo run --quiet -p cicada-conformance"],
         }
         for name, commands in checks.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temp:
@@ -159,7 +159,9 @@ class PolicyTests(unittest.TestCase):
             package = root / "typescript"
             package.mkdir(parents=True)
             bin_dir.mkdir()
-            for tool, body in {"node": "echo 26", "npm": 'mkdir -p node_modules dist; [ "$1" != "$FAIL" ]'}.items():
+            tools = {"node": "echo 26", "npm": 'mkdir -p node_modules dist; [ "$1" != "$FAIL" ]',
+                     "cargo": '[ cargo != "$FAIL" ]'}
+            for tool, body in tools.items():
                 (bin_dir / tool).write_text(f"#!/bin/sh\n{body}\n")
                 (bin_dir / tool).chmod(0o755)
 
@@ -169,7 +171,7 @@ class PolicyTests(unittest.TestCase):
                                       capture_output=True, text=True).returncode
 
             self.assertEqual((run(), list(package.iterdir())), (0, []))
-            for command in ("ci", "run", "test"):
+            for command in ("ci", "run", "test", "cargo"):
                 self.assertNotEqual(run(fail=command), 0, command)
                 self.assertEqual(list(package.iterdir()), [], command)
             (package / "node_modules").mkdir()

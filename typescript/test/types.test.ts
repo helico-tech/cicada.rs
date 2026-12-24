@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { type ActorRef, Cicada } from "../src/index.ts";
+import { type Codec, defineActor } from "../src/worker/index.ts";
 import { counter as generated, delete_ } from "./contracts.gen.ts";
 
 // Checked by `npm run check`: nothing here runs.
@@ -82,8 +83,33 @@ async function plain(cicada: Cicada, ref: ActorRef): Promise<void> {
   await cicada.send(ref, "Add", {}, { delay: "30" });
 }
 
+const text: Codec<{ text: string }> = { schema: {}, parse: input => input as { text: string } };
+const count: Codec<{ count: number }> = { schema: {}, parse: input => input as { count: number } };
+
+const actor = () =>
+  defineActor({
+    name: "typed",
+    state: count,
+    messages: { Say: text, Add: count },
+    handle(turn, message) {
+      if (message.type === "Say") message.payload.text.at(0);
+      else message.payload.count.toFixed();
+      // @ts-expect-error: only Say has a text
+      message.payload.text;
+      // @ts-expect-error: no such message
+      if (message.type === "Sya") return;
+      turn.setState({ count: turn.state.count + 1 });
+      // @ts-expect-error: not a state
+      turn.setState({ count: "1" });
+      turn.sendSelf("Add", { count: 1 });
+      // @ts-expect-error: the payload of another message
+      turn.sendSelf("Say", { count: 1 });
+    },
+  });
+
 test("a reference with types is checked and a plain one is not", () => {
   void typed;
   void fromContracts;
   void plain;
+  void actor;
 });

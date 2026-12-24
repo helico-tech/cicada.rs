@@ -31,9 +31,10 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "schema",
       "version",
       "wire.gen",
+      ...["actor", "canonical", "index", "leases", "source", "worker"].map(name => `worker/${name}`),
     ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
     "package.json",
-  ]);
+  ].sort());
 
   const installed = join(project, "node_modules/@helico-tech/cicada");
   mkdirSync(installed, { recursive: true });
@@ -42,11 +43,13 @@ test("the packed package holds what a user needs, and a project can use it", t =
   writeFileSync(
     join(project, "use.ts"),
     `import { Cicada, version, type wire } from "@helico-tech/cicada";
+import { Worker } from "@helico-tech/cicada/worker";
 const send: wire.SendRequest["type"] = "Add";
 // @ts-expect-error: the types arrive, and are not \`any\`
 const wrong: wire.SendRequest["type"] = 1;
 // @ts-expect-error: the client's too
 new Cicada("http://127.0.0.1:8080").send({ type: "counter", key: 1 }, "Add").catch(() => {});
+if (!Worker) throw new Error("no worker");
 console.log(version);
 `,
   );

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
+import { type Codec, defineActor, HttpTurnSource, PermanentFailure, Worker } from "../src/worker/index.ts";
 
 // Against a node that hosts the sample service's types, such as
 // `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`.
@@ -122,4 +123,74 @@ test("the change stream says what to read again", live, async t => {
   }
   assert.equal(seen[0], "resync");
   assert.equal(seen.at(-1), "changed");
+});
+
+/** An object with one integer, `field`: the schema for the node and the parser for the worker. */
+const amount = <Field extends string>(field: Field): Codec<Record<Field, number>> => ({
+  schema: { type: "object", properties: { [field]: { type: "integer" } }, required: [field], additionalProperties: false },
+  parse(input) {
+    const value = (input as Record<Field, unknown> | null)?.[field];
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error(`${field} is a safe integer`);
+    return { [field]: value } as Record<Field, number>;
+  },
+});
+
+test("a worker written with the package runs a counter; a completion whose answer is lost counts once", live, async t => {
+  let runs = 0;
+  const counter = defineActor({
+    name: "ts.counter",
+    state: amount("count"),
+    messages: { Add: amount("amount"), AddTwice: amount("amount") },
+    handle(turn, { type, payload }) {
+      runs++;
+      const count = turn.state.count + payload.amount;
+      if (!Number.isSafeInteger(count)) throw new PermanentFailure("the counter is full");
+      turn.setState({ count });
+      if (type === "AddTwice") turn.sendSelf("Add", payload);
+    },
+  });
+  // The node takes the first report, and its answer gets lost.
+  const completions: string[] = [];
+  const lossy: typeof fetch = async (url, init) => {
+    const answer = await fetch(url, init);
+    if (!String(url).endsWith("/leases/complete")) return answer;
+    completions.push(String(init?.body));
+    if (completions.length > 1) return answer;
+    await answer.arrayBuffer();
+    throw new TypeError("fetch failed");
+  };
+  const owner = `ts-${randomUUID()}`;
+  const worker = new Worker({
+    source: new HttpTurnSource(server ?? "", { token, fetch: lossy }),
+    owner,
+    actors: [counter],
+    pollIntervalMs: 50,
+    log: () => {},
+  });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+
+  const cicada = new Cicada(server ?? "", { token });
+  const actor = { type: "ts.counter", key: randomUUID() };
+  // Pinned, so that a second run of this test on the same node does not take its turns.
+  await cicada.create(actor, { count: 2 }, { pinnedTo: owner });
+  t.after(() => cicada.delete(actor));
+  await assert.rejects(cicada.create({ ...actor, key: "bad" }, { count: "2" }), InvalidError);
+
+  assert.equal((await cicada.sendAndWait(actor, "Add", { amount: 3 }, { timeoutMs: 10_000 }))?.status, "done");
+  assert.deepEqual(await cicada.state(actor), { count: 5 });
+  assert.equal(runs, 1);
+
+  await cicada.send(actor, "AddTwice", { amount: 10 });
+  assert.deepEqual(await cicada.waitState<{ count: number }>(actor, s => s.count >= 25), { count: 25 });
+  assert.equal(completions[0], completions[1], "the same report again");
+
+  const retry = { maxAttempts: 3, backoff: { kind: "fixed", delay: "1s" } } as const;
+  const full = await cicada.sendAndWait(actor, "Add", { amount: Number.MAX_SAFE_INTEGER }, { retry, timeoutMs: 10_000 });
+  assert.deepEqual([full?.status, full?.error], ["failed", "the counter is full"]);
+  assert.deepEqual(await cicada.state(actor), { count: 25 });
+
+  stop.abort();
+  await running;
 });
