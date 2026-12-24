@@ -57,6 +57,11 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     entry on migration 17 says only "additive"; its neighbours also say that a 0.40.2 node cannot open the database after.
 63. After F06. `cargo doc -p cicada --all-features` with `RUSTDOCFLAGS="-D warnings"` fails on two links in
     `crates/cicada/src/store/model.rs`, near `:663` and `:666`.
+64. After A35. On SQLite a later page of the outcomes, oldest first, walks the index from `since`: `outcome_page_sql` in
+    `crates/cicada/src/store/sqlite/store.rs` gives the index no lower bound at the cursor. A page in the middle of
+    400,000 rows took about 1.4 million steps, against 100 newest first. Add `finished_at >=` the cursor's time, with a
+    plan test of a later page on both stores. `docs/adr/0117-outcomes-of-one-actor.md`, the third decision, then holds.
+    `crates/cicada/src/store/postgres/upgrade_tests.rs`, near `:252`: a line of 140 characters.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
