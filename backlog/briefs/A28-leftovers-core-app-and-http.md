@@ -66,6 +66,11 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     near `:36`, say that the first registration wins and a different one is a 409: a raised version (ADR 0100) and a
     `dev` node (ADR 0114) replace it. The 0.41.0 section of `docs/how-to/upgrading.md` lacks the breaking
     `TurnSource::list_types`.
+66. After K01. `crates/cicada/src/tests/postgres/runtime.rs`, near `:187`
+    (`two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nodes_turns`) runs on real time and fails on a
+    machine short of CPU, 10 of 36 runs with the CPU starved: `timed out after 20s waiting for: 40 hits and 5 ticks`, and
+    `left: 3, right: 2` on `attempt` near `:233` and `:250`. A gate runs beside three builders. Give it more room, or
+    let it accept one more attempt where the guarantee allows that, without a weaker check of the guarantee.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
