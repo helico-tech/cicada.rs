@@ -14,8 +14,8 @@ use cicada_actors::{
     FlowMsg, FlowRun, Permits, PermitsActor, PermitsState, Placement, PlacementActor, PlacementMsg, PlacementState,
 };
 use cicada_agents::{
-    AgentRun, AgentRuns, Author, Catalog, MAX_FOLLOWS, RunRequest, RunSpec, Runs, Transcript, TranscriptError,
-    TranscriptLine,
+    AgentRun, AgentRuns, Author, Catalog, MAX_FOLLOWS, MAX_TRANSCRIPT_BYTES, RunRequest, RunSpec, Runs, Transcript,
+    TranscriptError, TranscriptLine,
 };
 use cicada_containers::{
     ArchiveSettings, Call, ContainerRuntime, ContainerSettings, ContainerStatus, CopyFile, ErrorKind, FakeRuntime,
@@ -372,6 +372,87 @@ async fn an_ended_run_without_its_transcript_file_reads_the_stored_log() {
     node.store.store.remove(&name).await.unwrap();
     let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
     assert_eq!((seqs.len(), error.is_none()), (0, true), "both gone: nothing more");
+}
+
+/// A transcript file over the cap, such as one line the agent made huge, is never read: the events come from the stored
+/// log, also for a viewer that followed the run, and the stream says why.
+#[tokio::test(start_paused = true)]
+async fn a_transcript_file_over_the_cap_is_answered_from_the_stored_log() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    let mut live = node.transcript("r1", 1).await.unwrap();
+    assert_eq!(live.next().await.unwrap().unwrap().seq, 1);
+    assert_eq!(live.oversized_file(), None);
+    node.write(&name, &[event(2, "cut")]);
+    let (head, tail) = (r#"{"seq":3,"time":"2026-12-12T10:00:00.000Z","kind":"thought","text":""#, r#""}"#);
+    let huge = format!("{head}{}{tail}", "x".repeat(MAX_TRANSCRIPT_BYTES));
+    let size = huge.len() as u64;
+    node.finish(&name, Some(&[huge])).await;
+
+    // A read of the file would end the stream with this error.
+    node.store.files.fail(OutputErrorKind::Other, 1);
+    let mut late = node.transcript("r1", 1).await.unwrap();
+    for (transcript, expected) in [(&mut live, vec![2]), (&mut late, vec![1, 2])] {
+        let mut seqs = Vec::new();
+        while let Some(line) = transcript.next().await {
+            seqs.push(line.unwrap().seq);
+        }
+        assert_eq!(seqs, expected);
+        assert_eq!(transcript.oversized_file(), Some(size));
+    }
+    assert!(node.store.files.failure().is_err(), "the file was not read");
+}
+
+/// A file of exactly the cap is read. The store lists it with its size, so the edge is the file's own length.
+#[tokio::test(start_paused = true)]
+async fn a_transcript_file_of_the_cap_is_read() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let first = event(1, "thought");
+    let padding = " ".repeat(MAX_TRANSCRIPT_BYTES - first.len() - 1);
+    node.finish(&name, Some(&[first, padding])).await;
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 1);
+    assert!(transcript.next().await.is_none());
+    assert_eq!(transcript.oversized_file(), None);
+}
+
+/// A line nested deeper than a JSON value can be built is given as it is: the reader looks at its `seq` and `kind`
+/// alone. A `delta` in the file is dropped, however deep.
+#[tokio::test(start_paused = true)]
+async fn a_deeply_nested_line_is_given_without_building_its_value() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let nested = |seq: u64, kind: &str| {
+        let (open, close) = ("[".repeat(1_000_000), "]".repeat(1_000_000));
+        format!(r#"{{"seq":{seq},"time":"2026-12-12T10:00:00.000Z","kind":"{kind}","name":"x","input":{open}{close}}}"#)
+    };
+    let deep = nested(2, "toolCall");
+    assert!(serde_json::from_str::<Value>(&deep).is_err(), "too deep for a value");
+    let file = [event(1, "thought"), deep.clone(), nested(3, "delta"), event(4, "thought")];
+    node.finish(&name, Some(&file)).await;
+    let lines: Vec<_> = node.transcript("r1", 1).await.unwrap().map(Result::unwrap).collect().await;
+    assert_eq!(lines.iter().map(|line| line.seq).collect::<Vec<_>>(), [1, 2, 4]);
+    assert!(lines[1].line == deep, "as the agent wrote it");
+}
+
+/// Only a JSON object is an event: an array of a `seq` and a kind is skipped, in the file and in the stored log.
+#[tokio::test(start_paused = true)]
+async fn a_line_that_is_an_array_is_skipped() {
+    let node = Node::new(false).await;
+    let lines = [event(1, "thought"), r#"[2,"thought"]"#.into(), r#" [3,"thought"]"#.into(), event(4, "thought")];
+    for (key, file) in [("r1", Some(&lines[..])), ("r2", None)] {
+        node.start(key, "node-agent").await;
+        let name = node.name(key).await;
+        node.write(&name, &lines);
+        node.finish(&name, file).await;
+        let (seqs, error) = read_all(node.transcript(key, 1).await.unwrap()).await;
+        assert_eq!((seqs, error.is_none()), (vec![1, 4], true), "{key}");
+    }
 }
 
 /// Scenario: Absent and refused runs.
@@ -939,6 +1020,25 @@ async fn the_route_reports_the_fallback_log_failure_once() {
     let mut got = read_body(get(&router, &path("r1"), None).await).await;
     got.retain(|frame| frame.comment.is_none());
     assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
+}
+
+/// A transcript file over the cap: one `notice` without an id, before the stored log's events, and then `end`.
+#[tokio::test(start_paused = true)]
+async fn the_route_notices_a_transcript_file_over_the_cap() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "cut")]);
+    node.finish(&name, Some(&["x".repeat(MAX_TRANSCRIPT_BYTES + 1)])).await;
+    let router = node.runs.transcript_router(node.test.system());
+    let message = "the run's transcript file is 33554433 bytes, more than the 33554432 a node reads: from here on the \
+                   events come from the stored log, where a long event is cut";
+    let notice = || named("notice", &json!({ "message": message }).to_string());
+    let (first, second) = (sse_event(1, event(1, "thought")), sse_event(2, event(2, "cut")));
+    let got = read_body(get(&router, &path("r1"), None).await).await;
+    assert_eq!(got, [notice(), first, second, named("end", "{}")]);
+    let got = read_body(get(&router, &path("r1"), Some("2")).await).await;
+    assert_eq!(got, [notice(), named("end", "{}")], "also with no event left");
 }
 
 /// Scenario: A client that goes away. Its reader is dropped, and the viewer past the cap takes its follow place.

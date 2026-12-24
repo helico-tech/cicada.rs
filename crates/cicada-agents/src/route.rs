@@ -22,7 +22,7 @@ use futures::{Stream, StreamExt};
 use serde::Deserialize;
 
 use crate::run::{AgentRun, Runs};
-use crate::transcript::{self, Readers, Transcript, TranscriptError, TranscriptLine};
+use crate::transcript::{self, Item, Items, MAX_TRANSCRIPT_BYTES, Readers, TranscriptError, TranscriptLine};
 
 /// The longest time without output before a keep-alive comment, as on `GET /changes`.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -74,7 +74,7 @@ async fn transcript<R: Runs>(
         }
     };
     match transcript::read::<R>(route.readers.clone(), &route.system, address.clone(), from).await {
-        Ok(Some(lines)) => event_stream(events::<R>(address, lines)),
+        Ok(Some(lines)) => event_stream(events::<R>(address, lines.into_items())),
         Ok(None) => not_found(&instance, &format!("No run {} of {}", key, R::TYPE)),
         // The lookup failed: a `200` that ends at once, so `EventSource` connects again rather than give up.
         Err(error) => event_stream(futures::stream::once(async move { failed::<R>(&address, &error) })),
@@ -95,13 +95,15 @@ fn from_seq(uri: &Uri, headers: &HeaderMap) -> Result<u64, &'static str> {
     }
 }
 
-/// The events of `lines`: each line as an `event` with its `seq` as `id`, then `end` at its end, or `failed` for its
-/// error, logged with the run's `address`; the transcript is dropped with the last one.
-fn events<R: Runs>(address: ActorAddress, lines: Transcript) -> impl Stream<Item = Result<Event, Infallible>> + Send {
-    futures::stream::unfold(Some((address, lines)), |state| async move {
-        let (address, mut lines) = state?;
-        match lines.next().await {
-            Some(Ok(line)) => Some((event(&line), Some((address, lines)))),
+/// The events of `items`: each line as an `event` with its `seq` as `id`, an oversized transcript file as a `notice`,
+/// then `end` at its end, or `failed` for its error, logged with the run's `address`; the transcript is dropped with
+/// the last one.
+fn events<R: Runs>(address: ActorAddress, items: Items) -> impl Stream<Item = Result<Event, Infallible>> + Send {
+    futures::stream::unfold(Some((address, items)), |state| async move {
+        let (address, mut items) = state?;
+        match items.next().await {
+            Some(Ok(Item::Line(line))) => Some((event(&line), Some((address, items)))),
+            Some(Ok(Item::Oversized(size))) => Some((notice(size), Some((address, items)))),
             Some(Err(error)) => Some((failed::<R>(&address, &error), None)),
             None => Some((Ok(Event::default().event("end").data("{}")), None)),
         }
@@ -111,6 +113,16 @@ fn events<R: Runs>(address: ActorAddress, lines: Transcript) -> impl Stream<Item
 /// The `event` of one line.
 fn event(line: &TranscriptLine) -> Result<Event, Infallible> {
     Ok(Event::default().id(line.seq.to_string()).event("event").data(&line.line))
+}
+
+/// The `notice` that the transcript file of `size` bytes is over the cap, for a person reading the page. It has no
+/// `id`, so `EventSource` keeps the last event's.
+fn notice(size: u64) -> Result<Event, Infallible> {
+    let message = format!(
+        "the run's transcript file is {size} bytes, more than the {MAX_TRANSCRIPT_BYTES} a node reads: from here on \
+         the events come from the stored log, where a long event is cut"
+    );
+    Ok(Event::default().event("notice").data(serde_json::json!({ "message": message }).to_string()))
 }
 
 /// The `failed` event of `error` (not `error`, which `EventSource` fires itself): only the kind of failure, as the

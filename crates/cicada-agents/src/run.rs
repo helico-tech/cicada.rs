@@ -334,7 +334,9 @@ impl<R: Runs> AgentRuns<R> {
     /// order; a line that is not an event is skipped. The stream ends after the run's last event (ADR 0103):
     ///
     /// - **Ended** (the run is done, cancelled or failed): the events of `/out/transcript.jsonl` in the output store,
-    ///   whole and without `delta`; without that file, the events of the stored log; then the end.
+    ///   whole and without `delta`; without that file, the events of the stored log; then the end. The agent can write
+    ///   that file: one over [`MAX_TRANSCRIPT_BYTES`](crate::MAX_TRANSCRIPT_BYTES) (32 MiB) is not read, the events
+    ///   come from the stored log, and [`Transcript::oversized_file`] gives the file's size.
     /// - **Running on this node** (its container is pinned here, or not pinned): the stored events up to the store's
     ///   cursor, then a follow of the container from that cursor, `delta`s included, each event within a moment of
     ///   its line. A follow that ends is followed again from its last cursor while the container runs; a container
@@ -384,6 +386,9 @@ impl<R: Runs> AgentRuns<R> {
     /// - Each event is `event: event` with `id: <seq>` and the event's line as its `data`, in `seq` order.
     /// - It starts at `?from=<seq>` (1 without it); a `Last-Event-ID` header, which `EventSource` sends when it
     ///   connects again, wins: the stream starts after it.
+    /// - When the run's transcript file is over [`MAX_TRANSCRIPT_BYTES`](crate::MAX_TRANSCRIPT_BYTES), one `event:
+    ///   notice` with `{"message": …}` and no `id` comes before the events of the stored log. The message is for people
+    ///   and may change.
     /// - At the transcript's end comes `event: end` with `{}`, and the response ends. A page closes its `EventSource`
     ///   on it; one that does not connects again about every 3 seconds, reads the transcript again each time, and gets
     ///   `end` at once.

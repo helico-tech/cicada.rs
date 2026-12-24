@@ -310,6 +310,37 @@ egress profile, whose door is only a proxy.
 - **Images.** Rebuild the door and agent images together at each release
   ([build an agent image](guide/agents.md#build-an-agent-image)).
 
+#### The disk of agent runs
+
+An agent run can write until the disk that holds Docker's data is full. Its limits cover time, CPU, memory and what is
+copied from `/out`; the files it writes in its container have no limit. Docker can enforce one only on some storage
+drivers, so Cicada has no setting for it. On a full disk every container of that Docker fails to write and image pulls
+fail. A database or a `FolderOutputStore` on the same disk fails too.
+
+- **Give Docker's data a volume of its own** on each node for agent runs, apart from the system, the node's database
+  and its outputs. A run that fills it then stops only the containers of that Docker. The folder is `data-root` in the
+  daemon's `daemon.json`, `/var/lib/docker` by default. With Docker's containerd image store, images and the files of
+  containers are under containerd's `root` instead, `/var/lib/containerd` by default: put that on the volume too.
+- **Watch the volume's free space**, and alert well before it is full: one run can fill it within minutes.
+
+  ```sh
+  df -h "$(docker info --format '{{.DockerRootDir}}')"   # on the Docker host; also /var/lib/containerd
+  docker ps --size --filter label=cicada.container.prefix=agent-   # what each agent container wrote; your own prefix
+  docker system df                                       # images, containers and build cache together
+  ```
+
+- **When it fills up**, find the container with `docker ps --size`. Its name is a random id, not the run's key; the
+  run's address is the label `cicada.agent-run` of the container's network, `<container>-net`:
+
+  ```sh
+  docker network inspect --format '{{index .Labels "cicada.agent-run"}}' agent-3f2a…-net
+  ```
+
+  [Cancel that run](guide/actors.md#cancelling-a-run). Its files go when its container is removed.
+- **Old images** take space too. `docker image prune` removes only dangling images, those without a tag, so an old
+  tagged agent image stays. `docker image prune -a` removes every image no container uses at that moment, the agent and
+  door images included: a run whose image has the pull policy `never` then cannot start until the image is back.
+
 ### Projections
 
 `cicada get projections` shows each [projection](guide/core.md#projections-lists-for-a-screen) the node declares:

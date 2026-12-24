@@ -1,12 +1,14 @@
 //! A run's transcript (ADR 0103): its agent container's log, kept in the output store without `delta` events by
 //! [`EventsOnly`], and read from a `seq` by [`AgentRuns::transcript`](crate::AgentRuns::transcript): from the store and
-//! a follow of the container while the run works, and from `/out/transcript.jsonl` once it ended.
+//! a follow of the container while the run works, and from `/out/transcript.jsonl` once it ended, unless the agent made
+//! that file larger than [`MAX_TRANSCRIPT_BYTES`].
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,15 +21,21 @@ use cicada_containers::{
 };
 use cicada_sandbox::AgentEvent;
 use futures::{Stream, StreamExt};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::container::AgentContainer;
+use crate::end::{Stored, read_capped};
 use crate::run::{Runs, SETUP, Setup};
 
 /// The most follows of containers' logs one [`AgentRuns`](crate::AgentRuns) holds at once for its transcript readers:
 /// a reader past them reads the store, as on another node.
 pub const MAX_FOLLOWS: usize = 32;
+
+/// The most bytes of a run's `/out/transcript.jsonl` a reader reads, 32 MiB: the agent can write that file, so a larger
+/// one is left unread, and the events come from the stored log ([`Transcript::oversized_file`]).
+pub const MAX_TRANSCRIPT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The file of every stored event of a run, whole, in its `/out`.
 const TRANSCRIPT_FILE: &str = "/out/transcript.jsonl";
@@ -133,7 +141,58 @@ pub enum TranscriptError {
 
 /// The stream of a run's transcript, from [`AgentRuns::transcript`](crate::AgentRuns::transcript): each event once, in
 /// `seq` order, until the run has ended and its last event was given, or an error as its last item.
-pub type Transcript = Pin<Box<dyn Stream<Item = Result<TranscriptLine, TranscriptError>> + Send>>;
+pub struct Transcript {
+    items: Items,
+    oversized: Option<u64>,
+}
+
+impl Transcript {
+    /// The size in bytes of the run's `/out/transcript.jsonl` when it is over [`MAX_TRANSCRIPT_BYTES`], so the reader
+    /// left it unread and gives the events of the stored log, where a long event is cut. `None` until the stream came
+    /// to the file, which is after the run's end: ask again at the stream's end.
+    pub fn oversized_file(&self) -> Option<u64> {
+        self.oversized
+    }
+
+    /// What the reader gives, the notice of an oversized file in its place among the lines.
+    pub(crate) fn into_items(self) -> Items {
+        self.items
+    }
+}
+
+impl Stream for Transcript {
+    type Item = Result<TranscriptLine, TranscriptError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match ready!(self.items.as_mut().poll_next(cx)) {
+                Some(Ok(Item::Line(line))) => return Poll::Ready(Some(Ok(line))),
+                Some(Ok(Item::Oversized(size))) => self.oversized = Some(size),
+                Some(Err(error)) => return Poll::Ready(Some(Err(error))),
+                None => return Poll::Ready(None),
+            }
+        }
+    }
+}
+
+/// The stream of what a reader gives.
+pub(crate) type Items = Pin<Box<dyn Stream<Item = Result<Item, TranscriptError>> + Send>>;
+
+/// What a reader gives.
+pub(crate) enum Item {
+    /// The next event.
+    Line(TranscriptLine),
+    /// The transcript file, of so many bytes, is over the cap: the events after this come from the stored log. Once.
+    Oversized(u64),
+}
+
+/// What a reader looks at in an event's line. Its other fields, which the agent can make large and deeply nested, are
+/// skipped without building them.
+#[derive(Deserialize)]
+struct Head {
+    seq: u64,
+    kind: String,
+}
 
 /// What a reader shares with its [`AgentRuns`](crate::AgentRuns).
 #[derive(Clone)]
@@ -167,6 +226,7 @@ pub(crate) async fn read<R: Runs>(
         permit: None,
         no_follow: false,
         errors: 0,
+        oversized: false,
         ready: VecDeque::new(),
         state: State::Look,
         runs: PhantomData,
@@ -175,7 +235,7 @@ pub(crate) async fn read<R: Runs>(
         let item = reader.next().await?;
         Some((item, reader))
     });
-    Ok(Some(Box::pin(stream)))
+    Ok(Some(Transcript { items: Box::pin(stream), oversized: None }))
 }
 
 /// Where a reader is.
@@ -190,6 +250,8 @@ enum State {
     Follow { follow: LogFollow, gave: bool },
     /// The run ended: read the end's sources.
     Ended,
+    /// Give the lines of the transcript file from the byte `at` on.
+    File { contents: Vec<u8>, at: usize },
     /// The stream has ended.
     Done,
 }
@@ -256,18 +318,20 @@ struct Reader<R> {
     no_follow: bool,
     /// Failures since a stored or followed line or a completed poll of the store alone.
     errors: u32,
-    /// The lines read and not yet given.
-    ready: VecDeque<TranscriptLine>,
+    /// The notice of an oversized transcript file was given.
+    oversized: bool,
+    /// The items read and not yet given.
+    ready: VecDeque<Item>,
     state: State,
     runs: PhantomData<fn() -> R>,
 }
 
 impl<R: Runs> Reader<R> {
-    /// The next line, or the stream's last error, or `None` at its end.
-    async fn next(&mut self) -> Option<Result<TranscriptLine, TranscriptError>> {
+    /// The next item, or the stream's last error, or `None` at its end.
+    async fn next(&mut self) -> Option<Result<Item, TranscriptError>> {
         loop {
-            if let Some(line) = self.ready.pop_front() {
-                return Some(Ok(line));
+            if let Some(item) = self.ready.pop_front() {
+                return Some(Ok(item));
             }
             let result = match std::mem::replace(&mut self.state, State::Done) {
                 State::Done => return None,
@@ -280,6 +344,10 @@ impl<R: Runs> Reader<R> {
                 State::Stored { until, then } => self.stored(until, then).await,
                 State::Follow { follow, gave } => self.follow(follow, gave).await,
                 State::Ended => self.ended().await,
+                State::File { contents, at } => {
+                    self.file(contents, at);
+                    Ok(())
+                }
             };
             if let Err(failure) = result {
                 self.errors += 1;
@@ -424,29 +492,51 @@ impl<R: Runs> Reader<R> {
         self.state = State::Look;
     }
 
-    /// The run ended: the events of `/out/transcript.jsonl` after the last `seq`, else the stored log's.
+    /// The run ended: the events of `/out/transcript.jsonl` after the last `seq`, else the stored log's. The store's
+    /// listing comes first, so a file over the cap is never read.
     async fn ended(&mut self) -> Result<(), Failure> {
         self.permit = None;
         let name = self.name.as_deref().unwrap_or_default();
-        let file = self.readers.store.read_file(name, TRANSCRIPT_FILE).await.map_err(Failure::outputs)?;
-        match file {
-            Some(file) => {
-                for line in String::from_utf8_lossy(&file.contents).lines() {
-                    self.take(line, false);
+        let store = &*self.readers.store;
+        let listed = store.files(name).await.map_err(Failure::outputs)?;
+        let file = read_capped(store, name, &listed, TRANSCRIPT_FILE, MAX_TRANSCRIPT_BYTES).await;
+        self.state = match file.map_err(Failure::outputs)? {
+            Stored::Read(contents) => State::File { contents, at: 0 },
+            Stored::Missing => State::Stored { until: None, then: Then::End },
+            Stored::TooLarge(size) => {
+                // Once, also when the stored log then fails and the reader comes here again.
+                if !std::mem::replace(&mut self.oversized, true) {
+                    self.ready.push_back(Item::Oversized(size));
                 }
-                self.state = State::Done;
+                State::Stored { until: None, then: Then::End }
             }
-            None => self.state = State::Stored { until: None, then: Then::End },
-        }
+        };
         Ok(())
+    }
+
+    /// Takes the next event of the transcript file `contents` from the byte `at` on: one at a time, so the reader holds
+    /// the file once and not every line of it again.
+    fn file(&mut self, contents: Vec<u8>, mut at: usize) {
+        while at < contents.len() && self.ready.is_empty() {
+            let rest = &contents[at..];
+            let end = rest.iter().position(|byte| *byte == b'\n').unwrap_or(rest.len());
+            let line = rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]);
+            at += end + 1;
+            self.take(&String::from_utf8_lossy(line), false);
+        }
+        self.state = if at < contents.len() { State::File { contents, at } } else { State::Done };
     }
 
     /// Takes the stdout line `text` when it is an event after the last `seq` given: a `delta` only when `live`.
     fn take(&mut self, text: &str, live: bool) {
-        let Ok(event) = serde_json::from_str::<AgentEvent>(text) else { return };
-        if event.seq > self.last && (live || event.body.is_stored()) {
-            self.last = event.seq;
-            self.ready.push_back(TranscriptLine::new(event.seq, text));
+        // An event is an object; serde would read `Head` from an array too.
+        if !text.trim_start().starts_with('{') {
+            return;
+        }
+        let Ok(head) = serde_json::from_str::<Head>(text) else { return };
+        if head.seq > self.last && (live || head.kind != "delta") {
+            self.last = head.seq;
+            self.ready.push_back(Item::Line(TranscriptLine::new(head.seq, text)));
         }
     }
 }

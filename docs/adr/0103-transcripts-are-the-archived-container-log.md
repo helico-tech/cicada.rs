@@ -22,6 +22,11 @@ log, which the container actor and a `LogArchiver` keep in the output store with
   follow per viewer, at most 32 per `AgentRuns` (one per host type on a node); there is no follower task and no hub. A
   viewer elsewhere, or past the 32, reads the store again at the archiver's interval.
 
+- The agent can write `/out/transcript.jsonl`, so a reader bounds it (added 2026-12-24): a file over 32 MiB is not read,
+  and the events come from the stored log, as for a run without the file. The answer says so:
+  `Transcript::oversized_file` in Rust, and over HTTP one `notice` event without an `id` before those events. Of each
+  line the reader looks only at `seq` and `kind`.
+
 ## Consequences
 
 - No new store and no lines kept twice; a restart loses nothing, as the archiver's cursor is stored.

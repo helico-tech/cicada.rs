@@ -29,17 +29,18 @@ watch it.
 
 ## Done when
 
-- [ ] A test: a transcript file with one line far larger than the cap is answered from the stored log, within
+- [x] A test: a transcript file with one line far larger than the cap is answered from the stored log, within
       bounded memory, and the answer says why.
-- [ ] A test: a file with a deeply nested line under the cap is read without building the nested value.
-- [ ] The existing tests of `crates/cicada-agents/tests/transcript.rs` pass unchanged.
-- [ ] Both guides carry the paragraph on the disk.
+- [x] A test: a file with a deeply nested line under the cap is read without building the nested value.
+- [x] The existing tests of `crates/cicada-agents/tests/transcript.rs` pass unchanged.
+- [x] Both guides carry the paragraph on the disk.
 
 ## Check
 
 ```sh
 cargo test -p cicada-agents --all-features --test transcript
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

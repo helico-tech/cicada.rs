@@ -631,6 +631,11 @@ Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `comm
   and its container leaves only the door's. After a `noEnd` end, or a door whose end did not come within 2 minutes of
   its stop, the door's container actor may still write under `doorOutputs`: delete later, or rely on
   `output_retention`.
+- **An agent can fill the disk.** The limits cover time, CPU, memory and what is copied from `/out`, not what the agent
+  writes inside its container: it can write until the disk that holds Docker's data is full. Then every container on
+  that Docker fails to write, and so does the node when its database or outputs are on the same disk. There is no
+  setting for it, as Docker can limit a container's disk only on some storage drivers. Keep Docker's data on a volume
+  of its own on a node for agent runs, and watch it ([operations](../operations.md#the-disk-of-agent-runs)).
 - Without pools the container is not pinned. Use one node, or nodes that reach one Docker, as for any container job
   ([containers and Docker placement](../operations.md#containers-and-docker-placement)).
 - The policy is asked once, in the run's first steps. A host can also call it when an author saves an automation, so
@@ -1171,6 +1176,10 @@ Where the events come from:
 - **After the end** (the run is `done`, `cancelled` or `failed`): `/out/transcript.jsonl` from the output store, every
   stored event whole. When that file is missing (the copy skipped it, the run ended `noEnd` or `notStarted`, or
   `output_retention` removed the outputs), the stored log. Then the stream ends.
+- **After the end, with a file over 32 MiB** (`MAX_TRANSCRIPT_BYTES`): the stored log too. The agent can write the
+  file, so the node does not load one of any size. `transcript.oversized_file()` then gives the file's size in bytes;
+  ask at the end of the stream, as it is `None` until the reader came to the file. In the stored log a long event is
+  cut. The whole file stays in the output store.
 - **On the run's node** (its container pinned to this node, or not pinned at all, as without placement): the stored
   lines up to the store's cursor, then a follow of the container from that cursor. An event comes well under a second
   after the agent writes it, and `delta` events come too.
@@ -1184,7 +1193,9 @@ A viewer that connects again passes the last `seq` it got plus one.
 - `delta` events are never stored: only a live viewer on the run's node sees them. An older stored log can hold them,
   and stderr lines; the reader never gives those from the store.
 - A line on stdout may be cut (`cut: true`, the runner's 15 KiB line cap). A live viewer gets it cut; only a reader that
-  starts after the end gets the whole event from `/out/transcript.jsonl`, which it reads whole into memory.
+  starts after the end gets the whole event from `/out/transcript.jsonl`, which it holds in memory while it reads.
+- The reader looks only at the `seq` and `kind` of a line. The rest is as the agent wrote it, at any size and depth
+  within the file's cap: a viewer that parses a line handles one that does not parse.
 - At most 32 follows at once per `AgentRuns` (`MAX_FOLLOWS`): a viewer past them reads as on another node. Each follow
   holds a Docker log stream while it watches. A runtime that cannot follow a log (`Unsupported`, such as Docker's log
   driver `none`) also reads as on another node.
@@ -1269,6 +1280,8 @@ before it merges this router. A route of the host's own that calls `transcript` 
   `seq` order.
 - The start: `?from=<seq>`, 1 without it. A `Last-Event-ID` header, which `EventSource` sends when it connects again,
   wins: the stream starts after it.
+- A transcript file over 32 MiB: one `event: notice` with `{"message": "…"}` and no `id`, then the events of the stored
+  log. The message says that the file was too large and gives its size; it is for people and may change.
 - At the transcript's end: `event: end` with `data: {}`, and the response ends. A page closes its `EventSource` on it.
 - The reader's error: `event: failed` with `{"message": "…"}` (not `error`, which `EventSource` fires itself), and the
   response ends; `EventSource` connects again from its last `id`. The message names only the kind of
@@ -1294,6 +1307,7 @@ A page in a browser:
 ```js
 const source = new EventSource(`/agent-runs/factory.agent-run/${encodeURIComponent(key)}/transcript`);
 source.addEventListener("event", (e) => show(JSON.parse(e.data)));   // e.lastEventId is the seq
+source.addEventListener("notice", (e) => note(JSON.parse(e.data).message));   // the events are from the stored log
 source.addEventListener("end", () => source.close());
 source.addEventListener("failed", (e) => note(JSON.parse(e.data).message));   // EventSource connects again
 ```

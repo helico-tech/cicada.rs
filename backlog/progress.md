@@ -99,6 +99,11 @@ Problems seen outside the task at hand that did not become a task.
   `docs/guide/agents.md:162` does not say.
 - 2026-12-24, A13. `docs/how-to/upgrading.md` has no 0.41.0 section yet; the release needs one that names the rebuild
   of the agent images.
+- 2026-12-24, A09. The 32 MiB cap of a transcript is per viewer, and nothing limits how many read ended runs at once.
+  `docs/operations.md:341` names only the pull policy `never` for `docker image prune -a`; an image built on the host
+  alone cannot start with `ifMissing` either.
+- 2026-12-24, A09. `FolderOutputStore::read_logs` (`crates/cicada-containers/src/outputs/folder.rs`) reads the whole
+  log again for every page of 500 lines.
 
 ## Log
 
@@ -114,3 +119,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   length counts its restarts.
 - 2026-12-24, A13. An agent run checks out of a mounted repository that another user owns, as on Colima; users rebuild
   their agent images.
+- 2026-12-24, A09. Opening the transcript of an ended run reads at most 32 MiB and says when the file is larger; the
+  guides name the disk an agent run can fill.

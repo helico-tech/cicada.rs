@@ -11,11 +11,17 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
+  stored log because its file was too large. Over HTTP a `notice` event says it.
+
 ### Changed
 
 - **BREAKING** `cicada-actors` — An `Update` of a scheduler with the schedule it already has leaves the armed tick
   alone. It no longer repairs a chain whose tick was purged or cancelled, and the deliveries keep their correlation id.
   Send `Start` for either; `Scheduler::ensure` does.
+- **BREAKING** `cicada-agents`: `Transcript` is a struct that implements `Stream`, not an alias of a boxed stream.
+  Reading it is unchanged. Code that names `Pin<Box<dyn Stream<…>>>` for it writes `Transcript`, or boxes it with
+  `Box::pin`; code that made a `Transcript` of its own, as in a test, takes any `Stream` of the same items instead.
 
 ### Fixed
 
@@ -28,6 +34,10 @@ moves: a correction is a new version.
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild
   your agent images to get the fix, as the runner is in them.
+- `cicada-agents` — Opening the transcript of an ended run could take the node down: the agent writes
+  `/out/transcript.jsonl`, and the node loaded it whole and built every line's JSON. A file over 32 MiB is now left
+  unread and the events come from the stored log. Of each line only `seq` and `kind` are read, so an event nested too
+  deeply for a JSON value, and one without a valid `time`, are now given instead of skipped.
 
 ## 0.40.2 — 2026-12-14
 
