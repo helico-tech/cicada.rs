@@ -54,6 +54,12 @@ Small code:
     machine; 2,900 still catches a missing limit.
 24. `docs/guide/typescript.md` and the doc comment of `sendAndWait`: `signal` does not end a send under way, and an abort
     after it throws without the message id. The settings table gives the bounds of `timeoutMs`.
+25. `crates/cicada-agents/src/llm.rs:198`: the hint of an unknown key under `llm` lists the moved keys (`doorLimits`,
+    `egressNetwork`, `image`) as valid. `:725`: `LlmError` says "the LLM section" for a door without one.
+26. Prose of L03 to wrap again: `crates/cicada-agents/src/catalog.rs:251` and `:269`, `run.rs:557`,
+    `docs/operations.md:294`, `e2e/tests/suite/agent_run_docker.rs:101` and `:517`.
+27. Two warnings of cargo: `cicada-agents` belongs under `dev-dependencies` in `e2e/Cargo.toml:22`, and
+    `workspace.package.repository` (`Cargo.toml:26`) is used by no crate.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
