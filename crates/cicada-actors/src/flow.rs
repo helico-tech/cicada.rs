@@ -9,15 +9,20 @@
 //! same helpers, and only its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns,
 //! cancelled, or failed (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its
 //! `Continue`, stops the main code as a `Cancel` does, and the cleanup that follows ends the run failed with the
-//! reason. A run started with `Start` and a reply route sends its caller one [`FlowOutcome`] after it ends, in a turn
-//! of its own (ADR 0081).
+//! reason. The final error of a step is saved and given to the flow, which handles it or ends with it (ADR 0113). A run
+//! started with `Start` and a reply route sends its caller one [`FlowOutcome`] after it ends, in a turn of its own (ADR
+//! 0081).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, pending, poll_fn};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use cicada::prelude::*;
@@ -55,8 +60,9 @@ const MAX_REASON: usize = 1_000;
 /// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
-/// added [`FlowState::ended_at`] (ADR 0106). Each raise reads every flow state saved since 0.17.
-pub const FLOW_VERSION: u32 = 2;
+/// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`] (ADR 0113). Each
+/// raise reads every flow state saved since 0.17.
+pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
@@ -170,13 +176,17 @@ pub trait Flow: Send + Sync + 'static {
     /// done. The output is saved with the run, which is then done; one that does not encode, holds a NUL or is more
     /// than 60 levels deep fails the turn for good and leaves the run running.
     ///
-    /// An error of this code, returned or a step closure's (the first one decides, also when the flow catches it),
-    /// fails the turn while the `Continue`'s retry policy allows another attempt. When it is permanent, or on the last
-    /// attempt (`failures + 1` reaching the policy's attempts, or at once for a `Continue` without a policy), that turn
-    /// succeeds instead: it keeps the error's text as the run's `failure`, marks the run cancelling and arms the
-    /// cleanup, as a `Cancel` does, and the cleanup that follows ends the run failed. The runner's own refusals (a
-    /// replay that does not match, a value that cannot be saved, misuse), a failure to apply an entry, a killed turn
-    /// and a panic fail the turn as before and leave the run in its phase, for a public `Continue` after the fix.
+    /// An error this code returns fails the turn while the `Continue`'s retry policy allows another attempt. When it is
+    /// permanent, or on the last attempt (`failures + 1` reaching the policy's attempts, or at once for a `Continue`
+    /// without a policy), that turn succeeds instead: it keeps the error's text as the run's `failure`, marks the run
+    /// cancelling and arms the cleanup, as a `Cancel` does, and the cleanup that follows ends the run failed. So does,
+    /// at once, the final error of a step ([`Step::run`]) that this code passes on, as it is or as a cause
+    /// ([`std::error::Error::source`]) of an error of its own. The runner's own refusals (a replay that does not match,
+    /// a value that cannot be saved, misuse), a failure to apply an entry, a killed turn and a panic fail the turn,
+    /// never reach this code and leave the run in its phase, for a public `Continue` after the fix.
+    ///
+    /// Where a helper starts something new or has to wait, this future is dropped at that `await`: what follows runs in
+    /// a later turn, which replays this code from the top.
     fn run(
         &self,
         step: &mut Step,
@@ -196,9 +206,10 @@ pub trait Flow: Send + Sync + 'static {
     /// [`Cleanup::main_request`], [`Cleanup::main_reply`], [`Cleanup::main_key`], [`Cleanup::main_journal`]) read the
     /// main journal, which stays as it was; its waits may also name a main request that no closed main wait names. An
     /// error of this code keeps the run cancelling with its cleanup progress while the `Continue`'s retry policy allows
-    /// another attempt; when it is permanent or on the last attempt, the run ends failed at once, with `cleanup: ` and
-    /// the error's text as its reason, after the main code's reason and `; ` when that failed first. A refusal of the
-    /// runner keeps the run cancelling: a public `Continue` recovers it; a second `Cancel` does not.
+    /// another attempt; when it is permanent, on the last attempt or a step's final error, which this code may handle
+    /// as main code does, the run ends failed at once, with `cleanup: ` and the error's text as its reason, after the
+    /// main code's reason and `; ` when that failed first. A refusal of the runner keeps the run cancelling: a public
+    /// `Continue` recovers it; a second `Cancel` does not.
     ///
     /// A missing main result does not prove that its effect did not happen: a step can act and fail before its result
     /// is saved. Release what a step may have made by its stable key ([`Cleanup::main_key`]), with an owner that
@@ -703,6 +714,21 @@ pub enum JournalEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Timestamp>,
     },
+    /// A step whose closure failed for good (ADR 0113): with a permanent error, or on its last attempt. Replay returns
+    /// the error to the flow without calling the closure.
+    StepFailed {
+        /// The step id, from the same namespace as the ids of the steps that succeeded.
+        #[schemars(length(min = 1, max = 100), regex(pattern = r"^[A-Za-z0-9._~:-]+$"))]
+        id: String,
+        /// The text of the closure's last error, without NUL and cut at 1000 characters.
+        #[schemars(length(max = 1000))]
+        error: String,
+        /// Whether that error was permanent; false: an ordinary error on the last attempt.
+        permanent: bool,
+        /// The store time at the claim of the turn that saved this entry (ADR 0093); absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+    },
     /// A durable sleep of [`Step::sleep`] until a store time: the flow goes on in the first turn at or after it.
     Sleep {
         /// The sleep id, from the same namespace as the step ids.
@@ -771,6 +797,7 @@ impl JournalEntry {
     pub fn id(&self) -> &str {
         match self {
             JournalEntry::Step { id, .. }
+            | JournalEntry::StepFailed { id, .. }
             | JournalEntry::Sleep { id, .. }
             | JournalEntry::Send { id, .. }
             | JournalEntry::Wait { id, .. } => id,
@@ -782,6 +809,7 @@ impl JournalEntry {
     pub fn at(&self) -> Option<Timestamp> {
         match self {
             JournalEntry::Step { at, .. }
+            | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
             | JournalEntry::Wait { at, .. } => *at,
@@ -792,16 +820,17 @@ impl JournalEntry {
     fn stamp(&mut self, time: Timestamp) {
         match self {
             JournalEntry::Step { at, .. }
+            | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
             | JournalEntry::Wait { at, .. } => *at = Some(time),
         }
     }
 
-    /// The kind in messages: a send that awaits a reply is a request.
+    /// The kind in messages: a send that awaits a reply is a request, and a failed step is a step.
     fn kind(&self) -> &'static str {
         match self {
-            JournalEntry::Step { .. } => "step",
+            JournalEntry::Step { .. } | JournalEntry::StepFailed { .. } => "step",
             JournalEntry::Sleep { .. } => "sleep",
             JournalEntry::Send { reply: false, .. } => "send",
             JournalEntry::Send { reply: true, .. } => "request",
@@ -1001,8 +1030,9 @@ impl<I, O> FlowState<I, O> {
         }
     }
 
-    /// The saved result of the step `id` of the main journal as a `T`: `None` when no step of that id is saved (a
-    /// sleep or a send is no step), and `Some(Err(..))` when it does not decode as a `T`.
+    /// The saved result of the step `id` of the main journal as a `T`: `None` when no step of that id is saved (a sleep
+    /// or a send is no step) or when it failed ([`JournalEntry::StepFailed`]), and `Some(Err(..))` when it does not
+    /// decode as a `T`.
     ///
     /// ```
     /// use cicada_actors::FlowState;
@@ -1673,26 +1703,58 @@ enum Latch {
     Close(usize, WaitOutcome, Vec<MessageId>),
     /// A saved open wait without a deadline whose replies have not come: no continuation is armed, and nothing is saved.
     Parked,
-    /// The closure's own error, with its retryability.
-    Failed(HandlerError),
+    /// The error of the closure of the step with this id, with its retryability.
+    Failed(String, HandlerError),
     /// A replay or result that cannot be saved; refused for good.
     Permanent(String),
 }
 
-/// The private error by which the helpers of [`Step`] suspend a flow: passed on with `?`, it ends the execution.
+/// The error of an execution whose latch decides the turn: what the runner uses in place of what a dropped flow would
+/// have returned, and what a lookup of [`Cleanup`], which cannot wait, returns once something was latched.
 #[derive(Debug)]
 struct Suspend;
 
 impl fmt::Display for Suspend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "the flow is suspended after a new step, send, request or wait, at a sleep or an open wait, or after a \
-             wait's decision; pass this error on with `?`",
-        )
+        f.write_str("this turn of the flow is decided already; pass this error on with `?`")
     }
 }
 
 impl std::error::Error for Suspend {}
+
+/// The saved error of a failed step, as [`Step::run`] returns it inside a [`HandlerError`]: the runner finds it along
+/// the causes of what the flow returns, and does not try the turn again for it.
+#[derive(Debug)]
+struct StepError(String);
+
+impl StepError {
+    /// Whether the chain of causes of `error` holds the error of a failed step.
+    fn is_in(error: &HandlerError) -> bool {
+        error.error().chain().any(|cause| cause.is::<Self>())
+    }
+}
+
+impl fmt::Display for StepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StepError {}
+
+/// Runs `flow` until it returns, or until a helper of its [`Step`] set `decided`: then the turn is decided, and `flow`
+/// is dropped where it stands, so its code never sees a suspension.
+async fn drive<T>(
+    decided: Arc<AtomicBool>,
+    flow: impl Future<Output = Result<T, HandlerError>>,
+) -> Result<T, HandlerError> {
+    let mut flow = pin!(flow);
+    poll_fn(|cx| match flow.as_mut().poll(cx) {
+        Poll::Pending if decided.load(Ordering::Relaxed) => Poll::Ready(Err(HandlerError::new(Suspend))),
+        polled => polled,
+    })
+    .await
+}
 
 /// The steps of one execution of a flow: it replays saved results, elapsed sleeps, saved sends and requests and closed
 /// waits in journal order and executes at most one new step, sleep, send, request or wait. A flow sees it only through
@@ -1715,6 +1777,8 @@ pub struct Step {
     /// Whether this execution's new step may have run before: see [`Step::may_have_run`].
     may_have_run: bool,
     latch: Option<Latch>,
+    /// Set by a helper that has nothing more to give the flow: the latch decides the turn. See [`drive`].
+    decided: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Step {
@@ -1740,6 +1804,7 @@ impl Step {
             now,
             may_have_run: false,
             latch: None,
+            decided: Arc::default(),
         }
     }
 
@@ -1749,9 +1814,8 @@ impl Step {
     }
 
     /// Whether this point of the flow was reached before: true while the journal holds saved entries ahead of it, or
-    /// once a helper of this execution suspended it (a new entry, a sleep not over, a parked wait, a wait's decision, a
-    /// failed step or a misuse), so that nothing after it is committed in this turn. Over a [`Cleanup`] it reads the
-    /// cleanup journal.
+    /// once a refused lookup of a [`Cleanup`] decided this turn, so that nothing after it is committed. Over a
+    /// [`Cleanup`] it reads the cleanup journal.
     ///
     /// Code guarded by `!step.replaying()` runs once per point of a run, in the turn that first reaches it: a log line
     /// such as "run started" that should not repeat on every replay. Two rules:
@@ -1875,19 +1939,45 @@ impl Step {
         ReplyTo::new(self.address.clone(), request.id.clone())
     }
 
+    /// Ends this execution: the latch decides the turn, and the runner drops the flow here. Never returns.
+    async fn suspend<T>(&self) -> T {
+        self.decided.store(true, Ordering::Relaxed);
+        pending().await
+    }
+
+    /// Latches `latch` and ends this execution.
+    async fn decided<T>(&mut self, latch: Latch) -> T {
+        self.latch = Some(latch);
+        self.suspend().await
+    }
+
+    /// The value of a lookup that cannot wait; an error of it was latched, and ends this execution.
+    async fn looked_up<T>(&self, found: Result<T, HandlerError>) -> T {
+        match found {
+            Ok(value) => value,
+            Err(_) => self.suspend().await,
+        }
+    }
+
     /// The step `id`. When the journal holds its result, returns it decoded as a `T` without calling `call`.
     /// Otherwise calls `call` with the idempotency key `<run address>/<id>`, or `<run address>/cancel/<id>` in the
-    /// cleanup, saves its result and the next continuation in this turn's commit, and returns an error that suspends
-    /// the flow: pass it on with `?`.
+    /// cleanup, and saves its result and the next continuation in this turn's commit; that turn runs nothing after the
+    /// step, and the next one returns the saved result here.
     ///
-    /// The first new step of an execution, or its first misuse, decides the turn: a later step invokes nothing, and
-    /// catching the error changes nothing. A closure's error fails the turn with its own retryability, or ends the main
-    /// code when it is permanent or on the last attempt (see [`Flow::run`]); a result that does not encode, holds a NUL
-    /// or is more than 61 levels deep, a step id that is invalid or repeated, a step that does not match the saved
-    /// entry at its place, a saved result that does not decode as a `T`, and a new step after 1000 entries fail it for
-    /// good. A future of this call dropped while its closure runs (a timeout around it, a `select!`), or a panic caught
-    /// around it, fails the turn for good: put a timeout inside the closure. A business outcome to branch on is a
-    /// successful `T`, such as a `Result<T, String>`.
+    /// **An `Err` is the step's final error** (ADR 0113). A closure's error fails the turn, and the closure is tried
+    /// again, while the flow's retry policy allows another attempt; every step has the attempts of [`Flow::retry`] for
+    /// itself. A permanent error, or the one of the last attempt, is saved in place of a result and returned here, now
+    /// and on every replay: [`HandlerError::is_permanent`] says which it was, and its text is that of the closure's
+    /// error, cut at 1000 characters. Only the text is saved, not the error's type: a business outcome to branch on is
+    /// better a successful `T`, such as a `Result<T, String>`. Handle the error and go on, or pass it on with `?`,
+    /// which ends the main code (see [`Flow::run`]). A failed step may still have acted: a charge that timed out may
+    /// have gone through.
+    ///
+    /// A result that does not encode, holds a NUL or is more than 61 levels deep, a step id that is invalid or
+    /// repeated, a step that does not match the saved entry at its place, a saved result that does not decode as a `T`,
+    /// and a new step after 1000 entries fail the turn for good, and the flow never sees them. A future of this call
+    /// dropped while its closure runs (a timeout around it, a `select!`), or a panic caught around it, fails the turn
+    /// for good too: put a timeout inside the closure.
     ///
     /// The closure runs at least once per point of a run: again after a turn that did not commit. An effect that
     /// finds or creates something in another system reads [`Step::may_have_run`] before this call and moves it into
@@ -1905,14 +1995,18 @@ impl Step {
     ///     type Output = ();
     ///
     ///     async fn run(&self, step: &mut Step, cents: u64) -> HandlerResult {
-    ///         // A declined card is data to branch on; an outage is an error, retried by the flow's policy.
-    ///         let charged: Result<String, String> = step.run("charge", |key| async move {
-    ///             if cents == 0 { Err(HandlerError::msg("the payment service is down")) } else { Ok(Ok(key)) }
-    ///         }).await?;
-    ///         if charged.is_err() {
-    ///             step.run("notify-declined", |_key| async { Ok(()) }).await?;
+    ///         // An outage is retried by the flow's policy; a declined card is permanent, and comes at once.
+    ///         let charged: Result<String, HandlerError> = step.run("charge", |key| async move {
+    ///             if cents == 0 { Err(HandlerError::permanent("card declined")) } else { Ok(key) }
+    ///         }).await;
+    ///         match charged {
+    ///             Ok(_receipt) => Ok(()),
+    ///             Err(e) if e.is_permanent() => step.run("notify-declined", |_key| async move {
+    ///                 tracing::info!(why = %e, "no charge"); // "card declined"
+    ///                 Ok(())
+    ///             }).await,
+    ///             Err(e) => Err(e), // still down after the last attempt: the run fails
     ///         }
-    ///         Ok(())
     ///     }
     /// }
     /// ```
@@ -1923,36 +2017,44 @@ impl Step {
         Fut: Future<Output = Result<T, HandlerError>> + Send,
     {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         match self.replay(id, "step") {
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(Some(JournalEntry::Step { result, .. })) => {
-                return T::deserialize(&result).map_err(|e| {
-                    self.refuse(format!("the saved result of step `{id}` does not decode as the type asked for: {e}"))
-                });
+                return match T::deserialize(&result) {
+                    Ok(value) => Ok(value),
+                    Err(e) => {
+                        let reason =
+                            format!("the saved result of step `{id}` does not decode as the type asked for: {e}");
+                        self.decided(Latch::Permanent(reason)).await
+                    }
+                };
+            }
+            Ok(Some(JournalEntry::StepFailed { error, permanent, .. })) => {
+                let error = StepError(error);
+                return Err(if permanent { HandlerError::permanent_from(error) } else { HandlerError::new(error) });
             }
             Ok(Some(_)) => unreachable!("replay matches the kind"),
             Ok(None) => {}
         }
         if let Err(reason) = self.room(id, "step") {
-            return Err(self.refuse(reason));
+            return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("step", id.to_owned()));
         let outcome = call(format!("{}/{id}", self.prefix)).await;
         let latch = match outcome {
-            Err(e) => Latch::Failed(e),
+            Err(e) => Latch::Failed(id.to_owned(), e),
             Ok(value) => match encode(id, &value) {
                 Ok(result) => Latch::New(JournalEntry::Step { id: id.to_owned(), result, at: None }, None),
                 Err(reason) => Latch::Permanent(reason),
             },
         };
-        self.latch = Some(latch);
-        Err(HandlerError::new(Suspend))
+        self.decided(latch).await
     }
 
     /// The durable sleep `id`: the flow continues once store time reaches a wake time saved in the journal, and no
-    /// handler stays open meanwhile. Pass its error on with `?`.
+    /// handler stays open meanwhile.
     ///
     /// The first time, it saves the wake time, the claim's store time plus `duration` rounded up to microseconds, and
     /// suspends the flow: the commit arms the next `Continue` due then. A zero duration saves and suspends as well, so
@@ -1965,8 +2067,8 @@ impl Step {
     ///
     /// Sleep ids share the namespace and the limit of 1000 entries of the step ids. A new sleep longer than
     /// [`MAX_DELAY`], or that would end after [`MAX_INSTANT`], an invalid or repeated id, a saved entry at its place that
-    /// is not this sleep, and a new sleep after 1000 entries fail the turn for good. Like [`Step::run`], after the first
-    /// new step or sleep of an execution, or its first misuse, it does nothing.
+    /// is not this sleep, and a new sleep after 1000 entries fail the turn for good. These
+    /// never reach the flow's code.
     ///
     /// ```
     /// use std::time::Duration;
@@ -1990,7 +2092,7 @@ impl Step {
     /// ```
     pub async fn sleep(&mut self, id: &str, duration: Duration) -> HandlerResult {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         let latch = match self.replay(id, "sleep") {
             Err(reason) => Latch::Permanent(reason),
@@ -2002,14 +2104,12 @@ impl Step {
                 Err(reason) => Latch::Permanent(reason),
             },
         };
-        self.latch = Some(latch);
-        Err(HandlerError::new(Suspend))
+        self.decided(latch).await
     }
 
     /// The send `id`: `message` for `to`, with an optional create of the target first. When the journal holds this
     /// send, returns `Ok(())` and does nothing else. Otherwise it prepares the send, and the runner commits the create,
-    /// the message, the send entry and the next continuation together; it returns an error that suspends the flow: pass
-    /// it on with `?`.
+    /// the message, the send entry and the next continuation together; what follows runs in the next turn.
     ///
     /// `to` is a `&ref` of an actor that exists, or a [`Target::create`] or [`Target::child`]. The message is due now,
     /// carries the correlation id of the executing `Continue` and has no retry policy: a failure of the target's
@@ -2029,8 +2129,7 @@ impl Step {
     /// for good, also when the target exists already; a failed read of the type registry is an ordinary failure of
     /// cause `node`, retried by the flow's policy; a target that does not exist, or a child create of an actor owned
     /// elsewhere, rejects the commit, and the run waits for a public `Continue`. A panic while the arguments are
-    /// converted or encoded, if caught, fails the turn for good. Like [`Step::run`], after the first new step, sleep or
-    /// send of an execution, or its first misuse, it does nothing.
+    /// converted or encoded, if caught, fails the turn for good.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -2085,30 +2184,29 @@ impl Step {
         S: Serialize + Sync + ?Sized + 'a,
     {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         match self.replay(id, "send") {
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
         }
         if let Err(reason) = self.room(id, "send") {
-            return Err(self.refuse(reason));
+            return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("send", id.to_owned()));
         let latch = match self.prepare(id, "send", to, |_| message.into()) {
             Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(outbox))),
             Err(reason) => Latch::Permanent(reason),
         };
-        self.latch = Some(latch);
-        Err(HandlerError::new(Suspend))
+        self.decided(latch).await
     }
 
-    /// The request `id`: a send whose message `build` makes from a [`ReplyTo`] route, so that its target can reply
-    /// with a `T`, which [`Step::wait`] returns. When the journal holds this request, returns its [`Request`] and does
+    /// The request `id`: a send whose message `build` makes from a [`ReplyTo`] route, so that its target can reply with
+    /// a `T`, which [`Step::wait`] returns. When the journal holds this request, returns its [`Request`] and does
     /// nothing else. Otherwise it prepares the send like [`Step::send`], with a fresh message id that the route names,
-    /// and the runner commits the create, the message, the request entry and the next continuation together; it returns
-    /// an error that suspends the flow: pass it on with `?`.
+    /// and the runner commits the create, the message, the request entry and the next continuation together; what
+    /// follows runs in the next turn.
     ///
     /// The route is `{run, request}`: the run's address and the id of the request's message. The run keeps the first
     /// reply that comes from the request's target, also before the flow waits for it, and ignores every other `Reply`.
@@ -2186,16 +2284,16 @@ impl Step {
         B: FnOnce(ReplyTo<T>) -> R::Message + Send,
     {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         match self.replay(id, "request") {
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(Some(JournalEntry::Send { message, .. })) => return Ok(Request::new(message)),
             Ok(Some(_)) => unreachable!("replay matches the kind"),
             Ok(None) => {}
         }
         if let Err(reason) = self.room(id, "request") {
-            return Err(self.refuse(reason));
+            return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("request", id.to_owned()));
         let run = self.address.clone();
@@ -2203,8 +2301,7 @@ impl Step {
             Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(Outbox { retry, ..outbox }))),
             Err(reason) => Latch::Permanent(reason),
         };
-        self.latch = Some(latch);
-        Err(HandlerError::new(Suspend))
+        self.decided(latch).await
     }
 
     /// The request `id` that starts the run of the flow `F` at `to` with [`FlowMsg::Start`] and this request as its
@@ -2259,8 +2356,7 @@ impl Step {
     }
 
     /// The wait `id` for the reply to `request`: returns the reply decoded as a `T` once the journal holds this wait
-    /// closed with it. Otherwise it saves the wait and suspends the flow, and no handler stays open meanwhile: pass its
-    /// error on with `?`.
+    /// closed with it. Otherwise it saves the wait and suspends the flow, and no handler stays open meanwhile.
     ///
     /// A new wait whose reply the run keeps already (it came early) saves the wait closed and arms the next `Continue`,
     /// which returns the value; one whose reply has not come saves the wait open and arms nothing, and the run is
@@ -2276,8 +2372,7 @@ impl Step {
     /// place that is not this wait (a wait for other requests or of mode first, or a wait with a deadline, which only
     /// the timed helpers replay, included), and a new wait after 1000 entries fail the turn for good. A saved reply that
     /// does not decode as a `T` fails it for good and keeps the outcome: fix the code and send a public `Continue`. A
-    /// panic in a custom `Deserialize`, if caught, fails it for good too. Like [`Step::run`], after the first new entry
-    /// of an execution, or its first misuse, it does nothing.
+    /// panic in a custom `Deserialize`, if caught, fails it for good too.
     ///
     /// A wait for one request is the [`Step::wait_all`] of that one request: the two save the same entry and replay
     /// each other's.
@@ -2286,16 +2381,16 @@ impl Step {
         id: &str,
         request: &Request<T>,
     ) -> Result<T, HandlerError> {
-        let closed = self.decide(id, "Step::wait", &[request.id()], WaitMode::All, None)?;
-        match self.decode::<T>(id, closed)? {
+        let closed = self.decide(id, "Step::wait", &[request.id()], WaitMode::All, None).await?;
+        match self.decode::<T>(id, closed).await? {
             (WaitOutcome::Received, mut values) if values.len() == 1 => Ok(values.remove(0).1),
-            _ => Err(self.refuse(format!("wait `{id}` is saved timed out without a deadline"))),
+            _ => self.decided(Latch::Permanent(format!("wait `{id}` is saved timed out without a deadline"))).await,
         }
     }
 
     /// The wait `id` for the reply to `request`, which gives up at a deadline: returns [`Waited::Received`] with the
     /// reply decoded as a `T`, or [`Waited::TimedOut`], once the journal holds this wait closed with that outcome.
-    /// Otherwise it saves the wait or its decision and suspends the flow: pass its error on with `?`. A timeout is
+    /// Otherwise it saves the wait or its decision and suspends the flow. A timeout is
     /// data to branch on, not an error.
     ///
     /// The deadline is saved with the new wait: the store time of the claim of the turn that creates the wait, plus
@@ -2369,8 +2464,8 @@ impl Step {
         request: &Request<T>,
         timeout: Duration,
     ) -> Result<Waited<T>, HandlerError> {
-        let closed = self.decide(id, "Step::wait_timeout", &[request.id()], WaitMode::All, Some(timeout))?;
-        Ok(match self.decode::<T>(id, closed)? {
+        let closed = self.decide(id, "Step::wait_timeout", &[request.id()], WaitMode::All, Some(timeout)).await?;
+        Ok(match self.decode::<T>(id, closed).await? {
             (WaitOutcome::Received, mut values) if values.len() == 1 => Waited::Received(values.remove(0).1),
             _ => Waited::TimedOut,
         })
@@ -2378,8 +2473,8 @@ impl Step {
 
     /// The join `id` that waits for the replies to every one of `requests`: returns them decoded as `T`s, in the order
     /// of `requests`, once the journal holds this wait closed with all of them. Otherwise it saves the wait or its
-    /// decision and suspends the flow: pass its error on with `?`. One wait entry holds the whole join, so 100
-    /// requests and their join take 101 entries of the journal.
+    /// decision and suspends the flow. One wait entry holds the whole join, so 100 requests and their join take 101
+    /// entries of the journal.
     ///
     /// `requests` is a borrowed slice of 1 through 100 distinct earlier requests of this run that no other wait names;
     /// a `Vec` or an array of handles works, cloned from named ones when need be, and an enum gives replies of several
@@ -2443,12 +2538,12 @@ impl Step {
         requests: &[Request<T>],
     ) -> Result<Vec<T>, HandlerError> {
         let asked: Vec<&MessageId> = requests.iter().map(Request::id).collect();
-        let closed = self.decide(id, "Step::wait_all", &asked, WaitMode::All, None)?;
-        match self.decode::<T>(id, closed)? {
+        let closed = self.decide(id, "Step::wait_all", &asked, WaitMode::All, None).await?;
+        match self.decode::<T>(id, closed).await? {
             (WaitOutcome::Received, values) if values.len() == asked.len() => {
                 Ok(values.into_iter().map(|(_, value)| value).collect())
             }
-            _ => Err(self.refuse(format!("wait `{id}` is saved timed out without a deadline"))),
+            _ => self.decided(Latch::Permanent(format!("wait `{id}` is saved timed out without a deadline"))).await,
         }
     }
 
@@ -2456,8 +2551,7 @@ impl Step {
     /// request, in the order of `requests`, once the journal holds this wait closed: [`Waited::Received`] with the
     /// decoded reply, or [`Waited::TimedOut`] for a request whose reply had not come when the join timed out. Every
     /// slot is `Received` when all replies came in time; at least one `TimedOut` means the join timed out, and the
-    /// other slots keep the replies that had come. Otherwise it saves the wait or its decision and suspends the flow:
-    /// pass its error on with `?`.
+    /// other slots keep the replies that had come. Otherwise it saves the wait or its decision and suspends the flow.
     ///
     /// The deadline is saved and replayed as for [`Step::wait_timeout`], checked before any early reply is used, and a
     /// reply that does not complete the join changes neither the deadline nor its `Continue`. The last missing reply
@@ -2511,8 +2605,8 @@ impl Step {
         timeout: Duration,
     ) -> Result<Vec<Waited<T>>, HandlerError> {
         let asked: Vec<&MessageId> = requests.iter().map(Request::id).collect();
-        let closed = self.decide(id, "Step::wait_all_timeout", &asked, WaitMode::All, Some(timeout))?;
-        let (_, values) = self.decode::<T>(id, closed)?;
+        let closed = self.decide(id, "Step::wait_all_timeout", &asked, WaitMode::All, Some(timeout)).await?;
+        let (_, values) = self.decode::<T>(id, closed).await?;
         let mut slots: Vec<Waited<T>> = asked.iter().map(|_| Waited::TimedOut).collect();
         for (at, value) in values {
             slots[at] = Waited::Received(value);
@@ -2522,7 +2616,7 @@ impl Step {
 
     /// The join `id` that waits for the first reply to any of `requests`: returns the position of the winning request
     /// in `requests` and its reply decoded as a `T`, once the journal holds this wait closed. Otherwise it saves the
-    /// wait or its decision and suspends the flow: pass its error on with `?`.
+    /// wait or its decision and suspends the flow.
     ///
     /// The winner is the listed request whose reply the run accepted first, in the order its replies are kept, also
     /// when several replies came before the wait: not the first in `requests`. A `Reply` turn that brings a reply to
@@ -2578,10 +2672,10 @@ impl Step {
         requests: &[Request<T>],
     ) -> Result<(usize, T), HandlerError> {
         let asked: Vec<&MessageId> = requests.iter().map(Request::id).collect();
-        let closed = self.decide(id, "Step::wait_first", &asked, WaitMode::First, None)?;
-        match self.decode::<T>(id, closed)? {
+        let closed = self.decide(id, "Step::wait_first", &asked, WaitMode::First, None).await?;
+        match self.decode::<T>(id, closed).await? {
             (WaitOutcome::Received, mut values) if values.len() == 1 => Ok(values.remove(0)),
-            _ => Err(self.refuse(format!("wait `{id}` is saved timed out without a deadline"))),
+            _ => self.decided(Latch::Permanent(format!("wait `{id}` is saved timed out without a deadline"))).await,
         }
     }
 
@@ -2597,8 +2691,8 @@ impl Step {
         timeout: Duration,
     ) -> Result<Waited<(usize, T)>, HandlerError> {
         let asked: Vec<&MessageId> = requests.iter().map(Request::id).collect();
-        let closed = self.decide(id, "Step::wait_first_timeout", &asked, WaitMode::First, Some(timeout))?;
-        Ok(match self.decode::<T>(id, closed)? {
+        let closed = self.decide(id, "Step::wait_first_timeout", &asked, WaitMode::First, Some(timeout)).await?;
+        Ok(match self.decode::<T>(id, closed).await? {
             (WaitOutcome::Received, mut values) if values.len() == 1 => Waited::Received(values.remove(0)),
             _ => Waited::TimedOut,
         })
@@ -2607,7 +2701,7 @@ impl Step {
     /// The wait engine of every wait helper (ADR 0044): replays the saved wait `id` of `mode` for the requests `asked`,
     /// with a deadline when it has a `timeout`, or latches its new entry, its decision, its re-armed deadline or its
     /// parking. Returns only a committed decision; `helper` names the caller in diagnostics.
-    fn decide(
+    async fn decide(
         &mut self,
         id: &str,
         helper: &str,
@@ -2616,10 +2710,10 @@ impl Step {
         timeout: Option<Duration>,
     ) -> Result<Closed, HandlerError> {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         let saved = match self.replay(id, "wait") {
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(saved) => saved,
         };
         let Some(JournalEntry::Wait { requests, mode: saved_mode, until, outcome, received, .. }) = saved else {
@@ -2627,29 +2721,32 @@ impl Step {
                 Ok(entry) => Latch::New(entry, None),
                 Err(reason) => Latch::Permanent(reason),
             };
-            self.latch = Some(latch);
-            return Err(HandlerError::new(Suspend));
+            return self.decided(latch).await;
         };
         if saved_mode != mode || requests.len() != asked.len() || requests.iter().zip(asked).any(|(s, a)| s != *a) {
             let saved: Vec<&MessageId> = requests.iter().collect();
-            return Err(self.refuse(format!(
-                "wait `{id}` is saved for {}, not for {}",
-                listed(&saved, saved_mode),
-                listed(asked, mode)
-            )));
+            return self
+                .decided(Latch::Permanent(format!(
+                    "wait `{id}` is saved for {}, not for {}",
+                    listed(&saved, saved_mode),
+                    listed(asked, mode)
+                )))
+                .await;
         }
         match (until, timeout) {
             (Some(_), None) => {
-                return Err(self.refuse(format!(
+                return self.decided(Latch::Permanent(format!(
                     "wait `{id}` is saved with a deadline, which {helper} cannot replay: the code called a wait with a \
                      timeout there"
-                )));
+                ))).await;
             }
             (None, Some(_)) => {
-                return Err(self.refuse(format!(
-                    "wait `{id}` is saved without a deadline, which {helper} cannot replay: the code called a wait \
+                return self
+                    .decided(Latch::Permanent(format!(
+                        "wait `{id}` is saved without a deadline, which {helper} cannot replay: the code called a wait \
                      without a timeout there"
-                )));
+                    )))
+                    .await;
             }
             _ => {}
         }
@@ -2657,7 +2754,11 @@ impl Step {
             let mut selected = Vec::with_capacity(received.len());
             for request in &received {
                 let (Some(at), Some(value)) = (requests.iter().position(|r| r == request), self.reply(request)) else {
-                    return Err(self.refuse(format!("wait `{id}` is saved closed without the reply to {request}")));
+                    return self
+                        .decided(Latch::Permanent(format!(
+                            "wait `{id}` is saved closed without the reply to {request}"
+                        )))
+                        .await;
                 };
                 selected.push((at, request.clone(), value.clone()));
             }
@@ -2675,14 +2776,13 @@ impl Step {
                 None => Latch::Parked,
             },
         };
-        self.latch = Some(latch);
-        Err(HandlerError::new(Suspend))
+        self.decided(latch).await
     }
 
     /// Decodes the selected replies of the committed decision of wait `id` as `T`s, in request order, under the
     /// in-progress marker, which stays if a decoder panics and is caught; returns the outcome and each value with its
     /// position in the request list.
-    fn decode<T: DeserializeOwned>(
+    async fn decode<T: DeserializeOwned>(
         &mut self,
         id: &str,
         closed: Closed,
@@ -2693,10 +2793,12 @@ impl Step {
             match T::deserialize(&value) {
                 Ok(value) => values.push((at, value)),
                 Err(e) => {
-                    return Err(self.refuse(format!(
-                        "the saved reply of wait `{id}` does not decode as the type asked for, at position {at} \
+                    return self
+                        .decided(Latch::Permanent(format!(
+                            "the saved reply of wait `{id}` does not decode as the type asked for, at position {at} \
                          (request {request}): {e}; the outcome stays saved: fix the code and send a public Continue"
-                    )));
+                        )))
+                        .await;
                 }
             }
         }
@@ -2886,18 +2988,20 @@ impl Step {
 
     /// Checks the id of a `helper` that saves its entries under the id with fixed suffixes: after the latch, a valid
     /// step id of at most `most` characters, so that every suffixed id fits; a refusal fails the turn for good.
-    fn check_helper_id(&mut self, helper: &str, id: &str, most: usize) -> Result<(), HandlerError> {
+    async fn check_helper_id(&mut self, helper: &str, id: &str, most: usize) -> Result<(), HandlerError> {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         if let Err(reason) = check_id(id) {
-            return Err(self.refuse(format!("{helper}: {reason}")));
+            return self.decided(Latch::Permanent(format!("{helper}: {reason}"))).await;
         }
         if id.len() > most {
-            return Err(self.refuse(format!(
-                "{helper} saves entries under `{id}` with suffixes, so its id is at most {most} characters, was {}",
-                id.len()
-            )));
+            return self
+                .decided(Latch::Permanent(format!(
+                    "{helper} saves entries under `{id}` with suffixes, so its id is at most {most} characters, was {}",
+                    id.len()
+                )))
+                .await;
         }
         Ok(())
     }
@@ -2906,7 +3010,7 @@ impl Step {
     /// [`Step::send`] by address, for a helper whose target comes from a saved entry. It replays as a send does and
     /// calls `make` only for a new entry; a target that is the run and a message that does not encode fail the turn
     /// for good. The message has the retry policy `retry`.
-    fn send_to(
+    async fn send_to(
         &mut self,
         id: &str,
         to: &ActorAddress,
@@ -2914,22 +3018,30 @@ impl Step {
         make: impl FnOnce() -> Result<cicada::message::EncodedMessage, String>,
     ) -> HandlerResult {
         if self.latch.is_some() {
-            return Err(HandlerError::new(Suspend));
+            return self.suspend().await;
         }
         match self.replay(id, "send") {
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
         }
         if let Err(reason) = self.room(id, "send") {
-            return Err(self.refuse(reason));
+            return self.decided(Latch::Permanent(reason)).await;
         }
         if *to == self.address {
-            return Err(self.refuse(format!("send `{id}` names the run itself, {to}; a flow sends nothing to itself")));
+            return self
+                .decided(Latch::Permanent(format!(
+                    "send `{id}` names the run itself, {to}; a flow sends nothing to itself"
+                )))
+                .await;
         }
         let encoded = match make() {
             Ok(encoded) => encoded,
-            Err(reason) => return Err(self.refuse(format!("the message of send `{id}` does not encode: {reason}"))),
+            Err(reason) => {
+                return self
+                    .decided(Latch::Permanent(format!("the message of send `{id}` does not encode: {reason}")))
+                    .await;
+            }
         };
         let entry = JournalEntry::Send {
             id: id.to_owned(),
@@ -2946,8 +3058,7 @@ impl Step {
             options: CreateOptions::new(),
             retry,
         };
-        self.latch = Some(Latch::New(entry, Some(Box::new(outbox))));
-        Err(HandlerError::new(Suspend))
+        self.decided(Latch::New(entry, Some(Box::new(outbox)))).await
     }
 }
 
@@ -2962,8 +3073,8 @@ impl Step {
 /// cleanup request. While the run is cancelling, a reply closes only a cleanup wait: the main journal never changes.
 ///
 /// The lookups consume no id and leave the replay where it was, so they may repeat, in any order. Like the helpers,
-/// after the first new entry, decision or misuse of an execution they do nothing and suspend; an invalid id, an entry
-/// of another kind and a decoding failure fail the turn for good, also when the error is caught.
+/// an invalid id, an entry of another kind and a decoding failure fail the turn for good, but a lookup returns that
+/// error: pass it on with `?`. When it is caught, the turn still fails, and later lookups and helpers do nothing.
 ///
 /// ```
 /// use cicada::prelude::*;
@@ -3058,8 +3169,9 @@ pub enum MainReply<T> {
 
 impl Cleanup {
     /// Why the cleanup runs: the run's failure reason when its main code failed for good (see [`Flow::run`]), and
-    /// `None` when a `Cancel` stopped it. The runner keeps the reason before the cleanup starts, so it is the same in
-    /// every turn of the cleanup; an error of the cleanup itself ends the run at once and is never seen here.
+    /// `None` when a `Cancel` stopped it; an error the main code handled is not one. The runner keeps the reason before
+    /// the cleanup starts, so it is the same in every turn of the cleanup; an error of the cleanup itself ends the run
+    /// at once and is never seen here.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -3098,18 +3210,23 @@ impl Cleanup {
     }
 
     /// The saved result of the main step `id` decoded as a `T`, or `None` when the main journal holds no entry of that
-    /// id. `None` does not prove that the step's effect did not happen: release by [`Cleanup::main_key`]. An entry of
+    /// id, or the step failed ([`JournalEntry::StepFailed`], whose error [`Cleanup::main_journal`] shows). `None` does
+    /// not prove that the step's effect did not happen: release by [`Cleanup::main_key`]. An entry of
     /// another kind (a sleep, a send, a request or a wait), an invalid id and a result that does not decode as a `T`
     /// fail the turn for good, as does a panic of a custom `Deserialize`, if caught.
     pub fn main_result<T: DeserializeOwned>(&mut self, id: &str) -> Result<Option<T>, HandlerError> {
         let Some(entry) = self.main_entry(id, "main_result")? else {
             return Ok(None);
         };
-        let JournalEntry::Step { result, .. } = entry else {
-            return Err(self.step.refuse(format!(
-                "main_result asks for the step `{id}`, but the main journal holds {} `{id}`",
-                entry.kind()
-            )));
+        let result = match entry {
+            JournalEntry::Step { result, .. } => result,
+            JournalEntry::StepFailed { .. } => return Ok(None),
+            entry => {
+                return Err(self.step.refuse(format!(
+                    "main_result asks for the step `{id}`, but the main journal holds {} `{id}`",
+                    entry.kind()
+                )));
+            }
         };
         self.step.latch = Some(Latch::InProgress("lookup", id.to_owned()));
         match T::deserialize(&result) {
@@ -3181,7 +3298,7 @@ impl Cleanup {
     }
 
     /// Cancels the child run that the main request `id` of [`Step::request_flow`] started, and waits up to `timeout`
-    /// for its end, deciding by the main journal alone. Pass its error on with `?`. It returns:
+    /// for its end, deciding by the main journal alone. It returns:
     ///
     /// - `None`, sending nothing, when the main journal holds no entry `id`: the run was cancelled before the request,
     ///   and no child run was asked for;
@@ -3252,35 +3369,41 @@ impl Cleanup {
         id: &str,
         timeout: Duration,
     ) -> Result<Option<Waited<FlowOutcome<O>>>, HandlerError> {
-        self.step.check_helper_id("cancel_flow", id, MAX_ID_LENGTH - ":cancel".len())?;
-        let Some(entry) = self.main_entry(id, "cancel_flow")? else {
+        self.step.check_helper_id("cancel_flow", id, MAX_ID_LENGTH - ":cancel".len()).await?;
+        let entry = self.main_entry(id, "cancel_flow");
+        let Some(entry) = self.step.looked_up(entry).await else {
             return Ok(None);
         };
-        let (to, message) = match entry {
-            JournalEntry::Send { to, message, reply: true, create: Some(CreateKind::Child), .. } => (to, message),
-            JournalEntry::Send { to, reply: true, .. } => {
-                return Err(self.step.refuse(format!(
-                    "cancel_flow `{id}` cancels only a run its request created as a child of this run, but the \
+        let (to, message) =
+            match entry {
+                JournalEntry::Send { to, message, reply: true, create: Some(CreateKind::Child), .. } => (to, message),
+                JournalEntry::Send { to, reply: true, .. } => {
+                    return self
+                        .step
+                        .decided(Latch::Permanent(format!(
+                            "cancel_flow `{id}` cancels only a run its request created as a child of this run, but the \
                      request `{id}` did not create {to} as one: it may have another caller"
-                )));
-            }
-            other => {
-                return Err(self.step.refuse(format!(
+                        )))
+                        .await;
+                }
+                other => {
+                    return self.step.decided(Latch::Permanent(format!(
                     "cancel_flow `{id}` cancels the run of a main request, but the main journal holds {} `{id}`",
                     other.kind()
-                )));
-            }
-        };
+                ))).await;
+                }
+            };
         let request = Request::<FlowOutcome<O>>::new(message);
         let cancel = || cicada::message::encode(&FlowMsg::Cancel).map_err(|e| e.to_string());
-        match self.main_reply(&request)? {
+        let reply = self.main_reply(&request);
+        match self.step.looked_up(reply).await {
             MainReply::Replied(outcome) => Ok(Some(Waited::Received(outcome))),
             MainReply::Open => {
-                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel)?;
+                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel).await?;
                 Ok(Some(self.step.wait_timeout(&format!("{id}:wait"), &request, timeout).await?))
             }
             MainReply::Closed => {
-                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel)?;
+                self.step.send_to(&format!("{id}:cancel"), &to, None, cancel).await?;
                 Ok(Some(Waited::TimedOut))
             }
         }
@@ -3420,7 +3543,10 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// removes itself. An execution that fails commits nothing; its message follows its retry policy, and its watchers are
 /// told as for any actor. The flow code's own error is the exception (ADR 0080): when it is permanent or on the last
 /// attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher
-/// is told and the run ends failed after its cleanup. The runner installs no watch.
+/// is told and the run ends failed after its cleanup. The error of a step's closure comes first (ADR 0113): when it is
+/// permanent or on the last attempt, the turn succeeds and saves the failed step with the next armed `Continue`, which
+/// gives the error to the flow code; when that passes it on, as it is or as a cause, the run ends without another
+/// attempt. The runner installs no watch.
 ///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of
 /// the run, comes from the address the request went to, and its request has no kept reply and no closed wait; only then
@@ -3530,14 +3656,17 @@ impl<F: Flow> Actor for FlowActor<F> {
                 let mut step = Step::new(state.journal.clone(), turn.self_address(), turn.now());
                 step.replies = replies;
                 step.may_have_run = may_have_run;
-                let returned = self.flow.run(&mut step, state.input.clone()).await.map(Some);
+                let returned =
+                    drive(step.decided.clone(), self.flow.run(&mut step, state.input.clone())).await.map(Some);
                 (step, returned)
             }
             Phase::Cleanup => {
                 let step = Step::cleanup(state.cleanup.clone(), state.journal.clone(), turn.self_address(), turn.now());
                 let failure = state.failure.clone();
                 let mut cleanup = Cleanup { step: Step { replies, may_have_run, ..step }, failure };
-                let returned = self.flow.on_cancel(&mut cleanup, state.input.clone()).await.map(|()| None);
+                let decided = cleanup.step.decided.clone();
+                let returned =
+                    drive(decided, self.flow.on_cancel(&mut cleanup, state.input.clone())).await.map(|()| None);
                 (cleanup.step, returned)
             }
         };
@@ -3580,7 +3709,18 @@ async fn settle<F: Flow>(
             "{kind} `{id}` panicked while its target, message or initial state was converted, built or encoded, \
              and the flow caught the panic"
         ))),
-        Some(Latch::Failed(e)) => fail(turn, phase, e, keep),
+        Some(Latch::Failed(id, e)) => {
+            if !ends(turn, &e) {
+                return Err(e);
+            }
+            // The next turn returns the saved error to the flow, which handles it or ends with it.
+            let error = reason(&e.reason());
+            let entry = JournalEntry::StepFailed { id, error, permanent: e.is_permanent(), at: Some(turn.now()) };
+            let state = turn.state_mut();
+            active(state, phase).push(entry);
+            state.rerun = false;
+            arm(turn, None)
+        }
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
         Some(Latch::New(mut entry, outbox)) => {
             entry.stamp(turn.now());
@@ -3766,9 +3906,17 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Durat
     }
 }
 
-/// Handles an error of the flow code in `phase` (ADR 0080): it fails the turn while the executing `Continue`'s retry
-/// policy allows another attempt, as the core counts (`failures + 1`). When the error is permanent, the `Continue` has
-/// no policy, or this is its last attempt, the turn succeeds instead: a main error is kept as the reason and starts the
+/// Whether `error` of this turn is final (ADR 0080): it is permanent, the executing `Continue` has no retry policy, or
+/// this is its last attempt, as the core counts (`failures + 1`).
+fn ends<F: Flow>(turn: &Turn<FlowActor<F>>, error: &HandlerError) -> bool {
+    let message = turn.message();
+    let retried = message.retry.as_ref().is_some_and(|policy| policy.retries_after(message.failures + 1));
+    error.is_permanent() || !retried
+}
+
+/// Handles an error that the flow code returned in `phase` (ADR 0080): it fails the turn while another attempt may
+/// follow (see [`ends`]). When none does, or when the error is or was caused by the saved error of a failed step, whose
+/// attempts are used up (ADR 0113), the turn succeeds instead: a main error is kept as the reason and starts the
 /// cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
 fn fail<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
@@ -3776,9 +3924,7 @@ fn fail<F: Flow>(
     error: HandlerError,
     keep: impl FnOnce() -> Option<Duration>,
 ) -> HandlerResult {
-    let message = turn.message();
-    let retried = message.retry.as_ref().is_some_and(|policy| policy.retries_after(message.failures + 1));
-    if retried && !error.is_permanent() {
+    if !ends(turn, &error) && !StepError::is_in(&error) {
         return Err(error);
     }
     let state = turn.state_mut();
@@ -3996,6 +4142,13 @@ fn arm<F: Flow>(turn: &mut Turn<FlowActor<F>>, wake: Option<Timestamp>) -> Handl
     let id = turn.send_self_with(FlowMsg::Continue, options).map_err(HandlerError::permanent_from)?;
     turn.state_mut().armed = Some(id);
     Ok(())
+}
+
+/// Polls a helper once: one that ends the execution never returns, and reads here as the error of a suspension.
+#[cfg(test)]
+fn block_on<T>(helper: impl Future<Output = Result<T, HandlerError>>) -> Result<T, HandlerError> {
+    use futures::FutureExt;
+    helper.now_or_never().unwrap_or_else(|| Err(HandlerError::new(Suspend)))
 }
 
 #[cfg(test)]
@@ -4614,8 +4767,8 @@ mod send_tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Arc, Mutex};
 
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
     use serde::{Deserializer, Serializer};
     use serde_json::json;
 
@@ -4772,7 +4925,7 @@ mod send_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5221,8 +5374,8 @@ mod send_tests {
 
 #[cfg(test)]
 mod sleep_tests {
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -5254,7 +5407,7 @@ mod sleep_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5420,8 +5573,8 @@ mod wait_tests {
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
     use serde::Deserializer;
     use serde_json::json;
 
@@ -5466,7 +5619,7 @@ mod wait_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5724,8 +5877,8 @@ mod wait_timeout_tests {
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
     use serde::Deserializer;
     use serde_json::json;
 
@@ -5785,7 +5938,7 @@ mod wait_timeout_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6088,8 +6241,8 @@ mod join_tests {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
     use serde::Deserializer;
     use serde_json::json;
 
@@ -6172,7 +6325,7 @@ mod join_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6672,8 +6825,8 @@ mod cleanup_tests {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use super::block_on;
     use super::*;
-    use futures::executor::block_on;
     use serde::Deserializer;
     use serde_json::json;
 
@@ -6758,7 +6911,7 @@ mod cleanup_tests {
             Some(Latch::Close(index, outcome, _)) => format!("close {index} {outcome:?}"),
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Waiting(_)) => "waiting".to_owned(),
-            Some(Latch::Failed(e)) => format!("failed {e}"),
+            Some(Latch::Failed(_, e)) => format!("failed {e}"),
         }
     }
 

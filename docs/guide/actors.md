@@ -1281,9 +1281,9 @@ step, sleep, send, request or wait runs per turn. **Code outside steps must be d
 effects**, except a log line under `!step.replaying()`. Put service calls, clocks and randomness inside steps.
 
 Because `run` replays from the top, a log line between steps repeats on every turn. `step.replaying()`
-tells a replay from the first time this point is reached: it is true while saved entries are ahead, or once a helper
-of this execution has suspended it. Guard a log line with it to write the line once per run. In a real flow the line
-is a `tracing` event, as in the rustdoc of `Step::replaying`:
+tells a replay from the first time this point is reached: it is true while saved entries are ahead. Guard
+a log line with it to write the line once per run. In a real flow the line is a `tracing` event, as in the rustdoc of
+`Step::replaying`:
 
 <!-- doctest
 # use cicada::HandlerResult;
@@ -1315,8 +1315,8 @@ create](#find-or-create-in-another-system).
 
 | Concern | Rule |
 | --- | --- |
-| Errors | `?` propagates the first new step’s suspension/error; catching it cannot continue the turn. A transient error fails the turn until the last attempt of the flow's retry policy; a permanent error, or the last attempt, ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
-| Business decisions | Save a successful value such as `Result<T, String>` and branch on it |
+| Errors | A step is tried again until the last attempt of the flow's retry policy; a permanent error ends it at once. Then `step.run` returns the error: [handle it](#when-a-step-fails), or pass it on with `?`, which ends the main code: the cleanup runs, then the run is `failed` with the error as its reason |
+| Business decisions | A yes or no: handle the step's permanent error. Data to branch on, such as a decline code: save a successful value such as `Result<T, Decline>` |
 | Timeouts | External call: timeout/select inside its step closure, never around `step.run`. Reply: `step.wait_timeout` |
 | Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step under the same rule; fail after a few rounds. Never branch flow code on `may_have_run` itself |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
@@ -1339,12 +1339,55 @@ A flow has `const VERSION: u32` (default 1), its type's [version](core.md#change
 the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
 that part changes; a host never does. Each raise changes every flow's hash once, and its contract
 replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow snapshots again
-after such an upgrade: they show `FLOW_VERSION` as `"baseVersion"`, now 2. The test flow `RaisedSignUpFlow` in
+after such an upgrade: they show `FLOW_VERSION` as `"baseVersion"`, now 3. The test flow `RaisedSignUpFlow` in
 [wire_formats.rs](../../crates/cicada-actors/tests/wire_formats.rs) sets `VERSION`. A version does not help a changed
 step order or id: running runs still fail their replay, so drain them or use a new type name.
 
 Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
 entry, killed turns and panics fail the turn: fix the cause and send a public Continue.
+
+### When a step fails
+
+A step that returns an error is tried again with the flow's retry policy, `Flow::retry()`, seven attempts by default.
+Each step starts its count from zero. A `HandlerError::permanent` is not tried again. After that, `step.run` returns
+the error to your code. Handle it, and the flow goes on:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# async fn charge(_order: &str, _key: &str) -> Result<String, HandlerError> { Ok("receipt-1".to_owned()) }
+# async fn ship(_receipt: &str, _key: &str) -> HandlerResult { Ok(()) }
+# async fn notify(_why: &str, _key: &str) -> HandlerResult { Ok(()) }
+# async fn run(step: &mut Step, order: &str) -> HandlerResult {
+@@9
+# }
+-->
+```rust
+// `charge` returns `HandlerError::permanent("card declined")` for a declined card.
+match step.run("charge", |key| async move { charge(order, &key).await }).await {
+    Ok(receipt) => step.run("ship", |key| async move { ship(&receipt, &key).await }).await,
+    Err(e) if e.is_permanent() => {
+        let why = e.to_string(); // "card declined"
+        step.run("notify-declined", |key| async move { notify(&why, &key).await }).await
+    }
+    Err(e) => Err(e), // the service is still down after the last attempt: the run fails
+}
+```
+
+The error is saved in the journal, so a replay gets the same error, takes the same branch and does not call `charge`
+again ([ADR 0113](../adr/0113-flows-caught-errors-signals-parallel-steps-step-retry-and-run-retry.md)). Only its text,
+cut at 1,000 characters, and `is_permanent()` are saved, not its type.
+
+**A failed step may still have acted.** A charge that timed out may have gone through. Before you do something else
+instead, look the charge up, or undo it with a call that accepts the same idempotency key.
+
+**Passing the error on ends the run at once**, with `?` or as the `source` of an error type of your own. An error made
+from its text alone, such as `HandlerError::msg(format!("charge: {e}"))`, is a new error of the flow's code: the turn
+is tried again with the flow's retry policy before the run fails. Use `HandlerError::permanent(format!("charge: {e}"))`
+to end the run at once with a text of your own.
+
+`step.run` returns an error only for a step that failed for good. The other helpers, such as `step.sleep` and
+`step.wait`, give your code no error to handle; pass theirs on with `?`. A step in a cleanup follows the same rules.
 
 ### Durable sleep
 
@@ -2156,8 +2199,8 @@ rules apply, one new entry per turn, with a separate 1000-entry limit and ids. S
 `<run address>/cancel/<id>`; request routes still name the run itself. Only `Ok` after replaying every cleanup entry,
 with no new entry, commits `cancelled` in a separate turn.
 
-`cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`.
-It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
+`cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`. An error
+that the main code [handled](#when-a-step-fails) is not a reason. It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
 through it.
 
 **Cancel a child run.** A parent's `Cancel` stops no child run, and deleting the parent deletes a `Target::child` run
@@ -2226,7 +2269,7 @@ cleanup:
 | Lookup | Returns |
 | --- | --- |
 | `main_key(id)` | The main step's `<run address>/<id>` key, even if its result was never saved |
-| `main_result::<T>(id)` | Saved main step result; `None` only if the id is absent |
+| `main_result::<T>(id)` | Saved main step result; `None` if the id is absent or the step [failed](#when-a-step-fails) |
 | `main_request::<T>(id)` | Main request handle; `None` only if its send never committed |
 | `main_reply(&request)` | `MainReply::Open` if no closed main wait names it; otherwise `Replied(value)` for a kept reply, or `Closed` without one |
 | `main_journal()` | Raw main entries, without typed lookup protection or replies |
@@ -2248,7 +2291,7 @@ decoding is ordinary replayed code without this protection; `main_key` checks on
 
 | Situation | Recovery or limit |
 | --- | --- |
-| Cleanup code fails for good (a permanent error, or on its last attempt) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing |
+| Cleanup code fails for good (a permanent error, on its last attempt, or a step's final error passed on) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing |
 | Cleanup refused by the runner, killed, panicking, or its Continue lost | Saved cleanup stays `cancelling`; fix the cause and send public Continue. Another Cancel does nothing |
 | Cleanup parks on a wait | Await its reply or saved deadline; Continue alone cannot supply a reply |
 | Timed cleanup wait | Deadline starts at its own creating turn's claim, independently of the interrupted main wait |

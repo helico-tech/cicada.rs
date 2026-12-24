@@ -263,3 +263,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, A03. A message kept with `Keep::Last` no longer slows its actor down over the week, one quiet actor's
   outcomes are listed from an index (migration 16), and a cancelled SQLite read ends its snapshot, so the write-ahead
   log stays small.
+- 2026-12-24, F03. A flow can catch a step's error: `step.run` returns it once the retries are used up or at once when
+  it is permanent, and a replay takes the same branch. The contract of every flow changes.

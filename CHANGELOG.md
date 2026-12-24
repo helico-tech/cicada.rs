@@ -35,6 +35,16 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada-actors` — A flow can handle the error of its own step. Once a step's attempts are used up, or at
+  once for a permanent error, `step.run` returns the error, and a flow that handles it goes on. `?` fails the run as
+  before. An `Err` now always means that the step failed; a step that has just run no longer returns one. Check code
+  that ignores a step's error, such as `let _ = step.run(…)`, `.ok()` or `unwrap_or`: the run failed there before and
+  goes on now ([when a step fails](docs/guide/actors.md#when-a-step-fails),
+  [ADR 0113](docs/adr/0113-flows-caught-errors-signals-parallel-steps-step-retry-and-run-retry.md)).
+- **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has a new entry, `stepFailed`, and
+  `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no turns of flows; saved runs replay. Record your
+  contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add an arm for `JournalEntry::StepFailed` to an
+  exhaustive `match`. See [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-app` — A node with `--no-auth` answers `403` to a request that may come from a web page: a `Host`
   such as `node.example.com`, an `Origin` that is not the node, or a cross-site `Sec-Fetch-Site`. `localhost`, IP
   addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass

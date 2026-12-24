@@ -194,12 +194,27 @@ fn flow_onboarding() {
         let time: Timestamp = time.parse().unwrap();
         match entry {
             JournalEntry::Step { at, .. }
+            | JournalEntry::StepFailed { at, .. }
             | JournalEntry::Sleep { at, .. }
             | JournalEntry::Send { at, .. }
             | JournalEntry::Wait { at, .. } => *at = Some(time),
         }
     }
     record_state_sample(&dir, "timed", &timed);
+    // The failed step of 0.41.0 (ADR 0113), handled by a step after it. `written-by-0.40.2.json` is what a node of that
+    // release stored for a run in its cool-off.
+    let mut caught = state.clone();
+    let at = Some("2026-12-24T10:00:00Z".parse().unwrap());
+    caught.journal.extend([
+        JournalEntry::StepFailed {
+            id: "provision-workspace".into(),
+            error: "no such account".into(),
+            permanent: true,
+            at,
+        },
+        JournalEntry::Step { id: "notify-support".into(), result: json!(null), at },
+    ]);
+    record_state_sample(&dir, "step-failed", &caught);
     assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
 }
 

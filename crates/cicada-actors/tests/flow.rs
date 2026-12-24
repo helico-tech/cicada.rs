@@ -33,7 +33,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cicada::FailureCause;
 use cicada::actor::contract_of;
 use cicada::address::TypeName;
 use cicada::contract::Contract;
@@ -46,12 +45,13 @@ use cicada::runtime::{
 use cicada::store::{DeliverNowResult, Message, NodeId, OutcomeStatus, TurnOutcome, TypeDef};
 use cicada::time::{self, MAX_DELAY, Timestamp};
 use cicada::turn::TurnError;
+use cicada::{FailureCause, Store};
 use cicada_actors::{
     Cleanup, CreateKind, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Flow, FlowActor, FlowMsg,
     FlowReply, FlowRun, FlowState, FlowStatus, JournalEntry, MainReply, ReplyTo, Request, Step, Target, WaitMode,
     WaitOutcome, Waited,
 };
-use cicada_test::TestActors;
+use cicada_test::{TestActors, TokioClock, default_start};
 use common::*;
 use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize, Serializer};
@@ -190,6 +190,16 @@ enum Op {
     Number { id: String },
     /// A step whose error the flow catches and ignores.
     Swallow { id: String },
+    /// A step whose error the flow handles: it notes `<id>` and `{"error": text, "permanent": bool}`, then runs the
+    /// step `notify-<id>`.
+    Handle { id: String },
+    /// A step whose error the flow passes on as the cause of an error of its own, [`Unpaid`], or, when `text`, as an
+    /// error made of its text alone.
+    Wrap {
+        id: String,
+        #[serde(default)]
+        text: bool,
+    },
     /// A step that the flow times out after a second.
     Abandon { id: String },
     /// A step that loses a `select!` against a one-second timer.
@@ -322,6 +332,22 @@ enum Op {
     MainJournal,
     /// Notes `id` in the probe's marks when the step is not replaying: a log line written once per run.
     Mark { id: String },
+}
+
+/// An error of the flow's own, caused by the error of a step.
+#[derive(Debug)]
+struct Unpaid(HandlerError);
+
+impl std::fmt::Display for Unpaid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unpaid")
+    }
+}
+
+impl std::error::Error for Unpaid {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.error().as_ref())
+    }
 }
 
 /// A request of [`Op::TypedJoin`]: `id` to `responder/<to>`, which answers as `answer`.
@@ -743,6 +769,18 @@ impl ScriptFlow {
             Op::Swallow { id } => {
                 let _ = step.run(&id, |key| p.call(key)).await;
             }
+            Op::Handle { id } => {
+                if let Err(e) = step.run(&id, |key| p.call(key)).await {
+                    p.note(&id, json!({"error": e.to_string(), "permanent": e.is_permanent()}));
+                    step.run(&format!("notify-{id}"), |key| p.call(key)).await?;
+                }
+            }
+            Op::Wrap { id, text } => {
+                step.run(&id, |key| p.call(key)).await.map_err(|e| match text {
+                    true => HandlerError::msg(format!("unpaid: {e}")),
+                    false => HandlerError::new(Unpaid(e)),
+                })?;
+            }
             Op::Abandon { id } => {
                 let _ = tokio::time::timeout(SECOND, step.run(&id, |key| p.call(key))).await;
             }
@@ -1135,10 +1173,15 @@ fn saved(id: &str, result: Value) -> JournalEntry {
     JournalEntry::Step { id: id.to_owned(), result, at: None }
 }
 
+fn saved_failure(id: &str, error: &str, permanent: bool) -> JournalEntry {
+    JournalEntry::StepFailed { id: id.to_owned(), error: error.to_owned(), permanent, at: None }
+}
+
 /// `entry` with the time `time`, as the runner saves it (ADR 0093).
 fn timed(mut entry: JournalEntry, time: Timestamp) -> JournalEntry {
     match &mut entry {
         JournalEntry::Step { at, .. }
+        | JournalEntry::StepFailed { at, .. }
         | JournalEntry::Sleep { at, .. }
         | JournalEntry::Send { at, .. }
         | JournalEntry::Wait { at, .. } => *at = Some(time),
@@ -1485,8 +1528,10 @@ async fn the_last_attempt_of_a_failing_step_starts_the_cleanup_and_the_run_ends_
             tokio::time::sleep(BACKOFF).await;
         }
     }
+    assert_eq!(journal(&test, "k").await, ["x", "y"], "the third attempt saved the failed step");
+    test.system().run_due_turns(1).await.unwrap(); // the flow passes the saved error on
     let cancelling = state(&test, "k").await;
-    assert_eq!(cancelling.status, FlowStatus::Cancelling, "the third attempt ended the main code");
+    assert_eq!(cancelling.status, FlowStatus::Cancelling, "the error of the third attempt ended the main code");
     assert_eq!(cancelling.failure.as_deref(), Some("the service failed"));
     let cleanup = armed(&test, "k").await;
     assert_ne!(cleanup.id, last.id, "a cleanup continuation is armed");
@@ -1494,7 +1539,8 @@ async fn the_last_attempt_of_a_failing_step_starts_the_cleanup_and_the_run_ends_
     test.run_until_idle().await;
     let failed = ended_failed(&test, "k", "the service failed").await;
     assert_eq!(failed.failure.as_deref(), Some("the service failed"), "the main code's reason");
-    assert_eq!(journal(&test, "k").await, ["x"], "earlier saved entries remain");
+    let y = saved_failure("y", "the service failed", false);
+    assert_eq!(failed.journal[1], timed(y, failed.journal[1].at().unwrap()), "the failed step is saved after x");
     assert!(failed.cleanup.is_empty() && failed.output.is_none());
     assert_eq!(probe.ids(), ["x", "y", "y", "y"]);
 }
@@ -1523,9 +1569,10 @@ async fn a_swallowed_suspension_commits_only_the_first_new_step() {
     }
 }
 
-/// Scenario: Swallowed step failure.
+/// Scenario: Swallowed step failure (ADR 0113). The turn of a transient error still fails with it while an attempt is
+/// left; a flow that ignores the step's final error, here a permanent one, goes on and ends done.
 #[tokio::test(start_paused = true)]
-async fn a_swallowed_step_failure_still_fails_the_turn_with_its_own_retryability() {
+async fn a_swallowed_step_failure_is_retried_first_and_then_ignored() {
     let probe = Probe::default();
     probe.plan("a", &[Act::Fail]);
     probe.plan("b", &[Act::Refuse]);
@@ -1536,9 +1583,127 @@ async fn a_swallowed_step_failure_still_fails_the_turn_with_its_own_retryability
     let retried = armed(&test, "transient").await;
     assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some("the service failed")));
     assert!(journal(&test, "transient").await.is_empty());
-    // A permanent one ends the main code (ADR 0080), and the default cleanup the run.
-    let failed = ended_failed(&test, "permanent", "the service refused").await;
-    assert!(failed.journal.is_empty());
+    let done = state(&test, "permanent").await;
+    assert_eq!((done.status, done.failure), (FlowStatus::Done, None));
+    assert_eq!(done.journal, [timed(saved_failure("b", "the service refused", true), test.now())]);
+}
+
+/// Scenario: A caught error (ADR 0113). A flow handles the error of `charge` once its attempts are used up, or at once
+/// when it is permanent: it sees the text and whether it was permanent, runs `notify-charge` and ends done. The error
+/// branch runs for a failed step only, never for a new step that succeeds.
+#[tokio::test(start_paused = true)]
+async fn a_flow_handles_the_final_error_of_a_step_and_goes_on() {
+    let cases: [(&[Act], usize, &str, bool); 2] = [
+        (&[Act::Fail, Act::Fail, Act::Fail], 3, "the service failed", false),
+        (&[Act::Refuse], 1, "the service refused", true),
+    ];
+    for (acts, calls, error, permanent) in cases {
+        let probe = Probe::default();
+        probe.plan("charge", acts);
+        let test = node(&probe).await;
+        start(&test, "k", script(vec![op(|id| Op::Handle { id }, "order"), op(|id| Op::Handle { id }, "charge")]))
+            .await;
+        test.run_until_idle().await;
+        for attempt in 1..calls {
+            assert_eq!(armed(&test, "k").await.failures, attempt as u32, "attempt {attempt} is retried");
+            assert!(probe.got().is_empty(), "attempt {attempt}: the flow sees no error yet");
+            test.advance_time_by(BACKOFF).await;
+        }
+        let done = state(&test, "k").await;
+        assert_eq!((done.status, done.failure.as_deref()), (FlowStatus::Done, None), "{error}");
+        assert_eq!(done.journal[1], timed(saved_failure("charge", error, permanent), test.now()));
+        assert!(done.result::<Value>("charge").is_none(), "a failed step has no result");
+        assert_eq!(probe.got(), [("charge".to_owned(), json!({"error": error, "permanent": permanent}))]);
+        let mut called = vec!["order"];
+        called.extend(vec!["charge"; calls]);
+        called.push("notify-charge");
+        assert_eq!(probe.ids(), called);
+        assert!(told(&test).await.is_empty(), "no watcher is told");
+    }
+}
+
+/// Scenario: A restart after a failure (ADR 0113). Another node on the same store, whose service works again, goes on
+/// from the saved failure: it calls `charge` no more and takes the same branch.
+#[tokio::test(start_paused = true)]
+async fn a_saved_failure_takes_the_same_branch_after_a_restart() {
+    let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
+    let host = |probe: &Probe| {
+        ActorSystem::builder(store.clone()).host(FlowActor::new(ScriptFlow { probe: probe.clone() })).build()
+    };
+    let (before, after) = (Probe::default(), Probe::default());
+    before.plan("charge", &[Act::Refuse]);
+    let first = host(&before);
+    first.initialize().await.unwrap();
+    first.create(&run("k"), &FlowState::<_>::new(script(vec![op(|id| Op::Handle { id }, "charge")]))).await.unwrap();
+    first.send(&run("k"), FlowMsg::Continue).await.unwrap();
+    first.run_due_turns(1).await.unwrap(); // the public Continue arms
+    first.run_due_turns(1).await.unwrap(); // charge fails, and is saved
+    drop(first);
+    assert_eq!((before.ids(), before.got()), (vec!["charge".to_owned()], vec![]));
+
+    let second = host(&after);
+    second.initialize().await.unwrap();
+    while second.run_due_turns(10).await.unwrap() > 0 {}
+    let snapshot = second.get_actor(&run("k").address().unwrap()).await.unwrap().unwrap();
+    let done: FlowState<Script> = serde_json::from_value(snapshot.state).unwrap();
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(after.ids(), ["notify-charge"], "charge is not called again");
+    assert_eq!(after.got(), [("charge".to_owned(), json!({"error": "the service refused", "permanent": true}))]);
+}
+
+/// Scenario: A step's error passed on (ADR 0113). With `?`, or as the cause of an error of the flow's own, it ends the
+/// run right after the last attempt; an error made of its text alone is one of the flow code, and is retried first.
+#[tokio::test(start_paused = true)]
+async fn a_step_error_passed_on_ends_the_run_at_once_also_as_the_cause_of_another() {
+    let wrap = |text| script(vec![Op::Wrap { id: "charge".into(), text }]);
+    let cases = [
+        ("plain", script(steps(&["charge"])), "the service failed", true),
+        ("cause", wrap(false), "unpaid: the service failed", true),
+        ("text", wrap(true), "unpaid: the service failed", false),
+    ];
+    for (key, code, reason, at_once) in cases {
+        let probe = Probe::default();
+        probe.plan("charge", &[Act::Fail, Act::Fail, Act::Fail]);
+        let test = node(&probe).await;
+        start(&test, key, Script { cleanup: steps(&["release"]), ..code }).await;
+        test.run_until_idle().await;
+        test.advance_time_by(BACKOFF * 2).await;
+        if !at_once {
+            let retried = armed(&test, key).await;
+            assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some(reason)), "{key}");
+            test.advance_time_by(BACKOFF * 2).await;
+        }
+        let failed = ended_failed(&test, key, reason).await;
+        assert_eq!(failed.failure.as_deref(), Some(reason), "{key}");
+        assert_eq!(probe.ids(), ["charge", "charge", "charge", "release"], "{key}");
+    }
+}
+
+/// Scenario: A caught failure and the cleanup (ADR 0113). A cleanup reads no result of a main step that failed, sees
+/// the error that ended the run and not the caught one, and may handle the error of a step of its own.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_sees_no_result_of_a_failed_step_and_handles_its_own() {
+    let probe = Probe::default();
+    probe.plan("charge", &[Act::Refuse]);
+    probe.plan("work", &[Act::Fail, Act::Fail, Act::Fail]);
+    probe.plan("release", &[Act::Refuse]);
+    let test = node(&probe).await;
+    let main = vec![op(|id| Op::Handle { id }, "charge"), op(|id| Op::Step { id }, "work")];
+    let cleanup = vec![
+        Op::MainResult { id: "charge".into(), number: true, catch: false },
+        Op::MainJournal,
+        op(|id| Op::Handle { id }, "release"),
+    ];
+    start(&test, "k", finalized(main, cleanup)).await;
+    test.run_until_idle().await;
+    test.advance_time_by(BACKOFF * 2).await;
+    let failed = ended_failed(&test, "k", "the service failed").await;
+    assert_eq!(failed.failure.as_deref(), Some("the service failed"), "of work: the others were handled");
+    assert_eq!(cleanup_journal(&test, "k").await, ["release", "notify-release"]);
+    let got: HashMap<String, Value> = probe.got().into_iter().collect();
+    assert_eq!(got["main_result:charge"], json!(null));
+    assert_eq!(got["main_journal"], json!(["charge", "notify-charge", "work"]));
+    assert_eq!(got["release"], json!({"error": "the service refused", "permanent": true}));
 }
 
 /// Scenario: Business error as data.
@@ -1556,16 +1721,20 @@ async fn a_business_error_is_saved_as_data_and_branches_on_replay() {
     assert_eq!(probe.ids(), ["charge", "notify"]);
 }
 
-/// Scenario: Misuse that never returns.
+/// Scenario: Misuse that never returns (ADR 0113). The turn of a new step ends at the step: code after it that ignores
+/// what the step returned does not run in that turn, so its hang or panic comes only once the step is saved.
 #[tokio::test(start_paused = true)]
-async fn a_swallowed_suspension_then_a_hang_or_panic_follows_core_rules_and_commits_nothing() {
+async fn code_after_an_ignored_new_step_runs_only_once_the_step_is_saved() {
     for (end, error) in [(End::Hang, "timeout"), (End::Panic, "panic: the flow panicked")] {
         let probe = Probe::default();
         let test = node(&probe).await;
         start(&test, "k", ending(vec![op(|id| Op::Swallow { id }, "a")], end)).await;
+        test.system().run_due_turns(1).await.unwrap();
+        test.system().run_due_turns(1).await.unwrap();
+        assert_eq!(journal(&test, "k").await, ["a"], "{end:?}: the step is saved");
+        assert_eq!(armed(&test, "k").await.failures, 0, "{end:?}");
         test.run_until_idle().await;
         assert_eq!(probe.ids(), ["a"], "{end:?}");
-        assert!(journal(&test, "k").await.is_empty(), "{end:?}: the latched result does not commit");
         let retried = armed(&test, "k").await;
         assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some(error)), "{end:?}");
     }
@@ -3489,9 +3658,9 @@ async fn a_paused_run_decides_by_mailbox_order_after_resume() {
     }
 }
 
-/// An aborted execution, beside the rejected decision below: the timer's execution latches the timeout, then the flow
-/// code panics before the runner handles the latch: nothing commits, no branch was returned and the wait stays open; a
-/// reply handled before the retry closes it as received.
+/// An aborted execution, beside the rejected decision below: the timer's execution panics in the flow code before the
+/// wait: nothing commits, no branch was returned and the wait stays open; a reply handled before the retry closes it as
+/// received.
 #[tokio::test(start_paused = true)]
 async fn a_decision_that_does_not_commit_lets_a_reply_win() {
     let probe = Probe::default();
@@ -3499,8 +3668,8 @@ async fn a_decision_that_does_not_commit_lets_a_reply_win() {
     test.create(&responder("r1"), &ResponderState::default()).await;
     let ops = vec![
         ask("ask", "r1", Answer::Later),
-        Op::SwallowTimed { id: "done".into(), request: "ask".into() },
         op(|id| Op::Crash { id }, "x"),
+        Op::SwallowTimed { id: "done".into(), request: "ask".into() },
         op(|id| Op::Step { id }, "after"),
     ];
     start(&test, "k", script(ops)).await;
@@ -3511,7 +3680,7 @@ async fn a_decision_that_does_not_commit_lets_a_reply_win() {
     let retried = armed(&test, "k").await;
     assert_eq!(retried.id, timer.id);
     assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some("panic: the flow crashed")));
-    assert_eq!(timed_entry(&test, "k", "done").await.1, None, "the latched timeout did not commit");
+    assert_eq!(timed_entry(&test, "k", "done").await.1, None, "no timeout committed");
     assert!(probe.got().is_empty() && probe.ids().is_empty());
 
     test.send(&responder("r1"), ResponderMsg::Answer { value: json!("v") }).await;
@@ -5850,7 +6019,7 @@ async fn cleanup_code_out_of_retries_ends_the_run_failed_at_once() {
         };
         let failed = ended_failed(&test, "k", expected).await;
         assert_eq!(failed.failure.as_deref(), Some(expected), "{after}");
-        assert_eq!(cleanup_journal(&test, "k").await, ["b"], "{after}: the saved cleanup entry stays");
+        assert_eq!(cleanup_journal(&test, "k").await, ["b", "c"], "{after}: b, and c as failed");
         let version = test.version(&run("k")).await;
         test.send(&run("k"), FlowMsg::Cancel).await;
         test.send(&run("k"), FlowMsg::Continue).await;
@@ -6204,7 +6373,8 @@ async fn a_failed_main_code_runs_the_cleanup_that_frees_its_resources() {
     test.system().run_due_turns(1).await.unwrap(); // the public Continue arms
     test.system().run_due_turns(1).await.unwrap(); // reserve
     let last = test.state::<_, FlowState<Ending, Value>>(&end_run("k")).await.armed.unwrap();
-    test.system().run_due_turns(1).await.unwrap(); // work, refused
+    test.system().run_due_turns(1).await.unwrap(); // work, refused and saved
+    test.system().run_due_turns(1).await.unwrap(); // the flow passes the error on
     let cancelling = end_state(&test, "k").await;
     assert_eq!(cancelling.status, FlowStatus::Cancelling, "the first attempt ended the main code");
     assert_eq!(cancelling.failure.as_deref(), Some("the service refused"));
@@ -6265,6 +6435,7 @@ async fn a_lost_claim_does_not_shorten_the_attempts() {
         assert_eq!(end_state(&test, "k").await.status, FlowStatus::Running, "failure {failure}");
         tokio::time::sleep(BACKOFF).await;
     }
+    test.system().run_due_turns(1).await.unwrap(); // the third failure is saved
     test.system().run_due_turns(1).await.unwrap();
     assert_eq!(end_state(&test, "k").await.status, FlowStatus::Cancelling, "the third failure ends the main code");
     test.run_until_idle().await;
@@ -6291,6 +6462,7 @@ async fn a_continue_without_a_retry_policy_ends_the_main_code_on_its_first_failu
     options.id = Some(id.clone());
     let sent = test.send_with(&end_run("k"), FlowMsg::Continue, options).await;
     assert_eq!(sent.retry, None);
+    test.system().run_due_turns(1).await.unwrap(); // the failure is saved
     test.system().run_due_turns(1).await.unwrap();
     let cancelling = end_state(&test, "k").await;
     assert_eq!(
@@ -7122,6 +7294,8 @@ async fn each_path_that_saves_closes_parks_fails_or_ends_clears_a_mark_given_at_
     // A final main failure.
     start_with(&test, "fail", marked(steps(&["x"]), vec![])).await;
     test.system().run_due_turns(1).await.unwrap();
+    test.system().run_due_turns(1).await.unwrap();
+    assert!(!rerun("fail").await, "a saved failure clears it");
     test.system().run_due_turns(1).await.unwrap();
     assert_eq!(state(&test, "fail").await.status, FlowStatus::Cancelling);
     assert!(!rerun("fail").await, "a final main failure clears it");

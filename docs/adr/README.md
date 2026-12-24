@@ -84,7 +84,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0077](0077-a-client-for-the-change-stream.md) | `ActorClient::changes` reads change hints with deadlines for opening, idleness and lifetime. Partly supersedes ADR 0035. |
 | [0078](0078-remove-the-inspector.md) | The inspector is removed before it shipped: no `cicada-inspector`, no tray feature `inspector`; the terminal UI and `ActorClient::changes` stay. The tray went later (0082). |
 | [0079](0079-one-reply-route-for-flow-and-actor-callers.md) | `ReplyRoute<T>`: one reply field for flow and actor callers; the flow form keeps `ReplyTo`'s wire, the actor form is `{"actor"}`. Adds to ADR 0044. |
-| [0080](0080-flow-runs-end-with-an-output-or-a-failure.md) | `Flow::Output` is saved when a run is done; the flow code's errors on the last attempt end a run as final `failed`; runner refusals do not. Partly supersedes ADR 0031 and ADR 0044. |
+| [0080](0080-flow-runs-end-with-an-output-or-a-failure.md) | `Flow::Output` is saved when a run is done; the flow code's errors on the last attempt end a run as final `failed`; runner refusals do not. Partly supersedes ADR 0031 and ADR 0044. Amended by 0113. |
 | [0081](0081-a-flow-run-as-the-target-of-a-request.md) | `FlowMsg::Start { reply }` starts a run with a reply route; its end is replied as `FlowDone`, `FlowCancelled` or `FlowFailed` in a turn of its own. |
 | [0082](0082-remove-the-tray.md) | The tray is removed before 0.26.0 with what existed only for it; no GUI and no GUI rules remain. Supersedes 0074. |
 | [0083](0083-one-gate-per-batch.md) | Builders run no gate; the change loop gates each batch once (release prepared before it), groups sibling changes and releases per batch. |
@@ -116,6 +116,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0109](0109-work-is-a-task-list-in-the-repository.md) | Work is a task list in `backlog/` built by one loop of builder and reviewer subagents, one commit per task; docs go with the change; OpenSpec, the docs session and the two-model change loop are retired. |
 | [0111](0111-a-flow-withdraws-its-request-from-a-pool.md) | `Withdraw` in the permit and the placement pool ends a flow's request by its reply route and always answers it, also one that waits in the pool's mailbox for its retry, so a cancelled run always ends; `give_back` sends it; both pools have version 2; adds to 0091. |
 | [0112](0112-a-node-without-tokens-refuses-web-pages.md) | A node with `--no-auth` answers `403` to what a web page sends: a `Host` that public DNS could hold, an `Origin` other than the `Host`, or a cross-site `Sec-Fetch-Site`; `--allowed-hosts` adds names, and `HttpContext::refuse_web_pages` puts the check on a host's routes of a node with tokens; amends 0090. |
+| [0113](0113-flows-caught-errors-signals-parallel-steps-step-retry-and-run-retry.md) | A step's final error (permanent, or on its last attempt) is saved as a `stepFailed` journal entry and returned to the flow, on every replay too: handling it goes on, passing it on, as it is or as a cause, ends the run at once; a helper that suspends no longer returns an error to the flow; `FLOW_VERSION` becomes 3. Amends 0080. |
 
 ## Design questions
 

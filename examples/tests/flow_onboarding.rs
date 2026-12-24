@@ -1,5 +1,5 @@
-//! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17, 0.34
-//! and 0.35 (ADR 0101, ADR 0106).
+//! Example 13: the onboarding as a durable flow; and an upgraded binary that takes over the registrations of 0.17,
+//! 0.34, 0.35 and 0.40 (ADR 0101, ADR 0106, ADR 0113).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -139,7 +139,7 @@ async fn a_step_that_fails_on_every_attempt_ends_the_run_failed_keeping_the_comm
     let state: State = test.state(&bob()).await;
     assert_eq!((state.status, state.armed.clone(), state.output.clone()), (FlowStatus::Failed, None, None));
     assert_eq!(state.failure.as_deref(), Some("workspace service unavailable"));
-    assert_eq!(state.journal.len(), 3, "the account, the welcome and the elapsed sleep stay saved");
+    assert_eq!(state.journal.len(), 4, "the account, the welcome, the elapsed sleep and the failed step stay saved");
     assert!(test.failures().await.is_empty(), "no message failed");
 
     services.workspace_down.store(false, Ordering::SeqCst);
@@ -174,12 +174,19 @@ fn contract_of_0_35() -> Contract {
     Contract::from_json(&json).unwrap()
 }
 
+/// The contract of `flows.onboarding` as 0.40 registered it, at base version 2: the snapshot of the sample service at
+/// 0.40.2, unchanged since 0.37.
+fn contract_of_0_40() -> Contract {
+    let json = serde_json::from_str(include_str!("fixtures/flows.onboarding-0.40.json")).unwrap();
+    Contract::from_json(&json).unwrap()
+}
+
 /// A store where an earlier release registered `flows.onboarding` with `old`, at Cicada's base version `base`, and
-/// saved bob's run as `saved`, after its first step: a binary of this release takes the registration over, as Cicada's
-/// base version of flows went up (ADR 0101, ADR 0106), and finishes the old run after a host `Continue`, without
-/// running its saved step again. The old contract is refused from then on, so a node that still has it claims no more
-/// turns of the type.
-async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_json::Value) {
+/// saved bob's run as `saved`, after its first step at least: a binary of this release takes the registration over, as
+/// Cicada's base version of flows went up (ADR 0101, ADR 0106, ADR 0113), and finishes the old run after a host
+/// `Continue`, calling only `called`, and no saved step again. The old contract is refused from then on, so a node that
+/// still has it claims no more turns of the type.
+async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_json::Value, called: &[&str]) {
     assert_eq!((old.version(), old.base_version()), (1, base), "a registration before base versions went up");
     assert!(base < cicada_actors::flow::FLOW_VERSION);
     let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
@@ -212,12 +219,11 @@ async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_js
     let done: State = serde_json::from_value(node.get_actor(&old_run).await.unwrap().unwrap().state).unwrap();
     assert_eq!((done.status, done.output.as_deref()), (FlowStatus::Done, Some("ws-1")));
     assert!(done.ended_at.is_some(), "it ended on this release, which saves the end time");
-    assert_eq!(
-        services.calls(),
-        ["welcome flows.onboarding/bob/send-welcome", "workspace flows.onboarding/bob/provision-workspace"],
-        "the saved account is not created again"
-    );
+    assert_eq!(services.calls(), called, "the saved steps are not called again");
 }
+
+const WELCOME: &str = "welcome flows.onboarding/bob/send-welcome";
+const WORKSPACE: &str = "workspace flows.onboarding/bob/provision-workspace";
 
 /// The flow wire changed in 0.18.0, and the registration of 0.17 stayed in the way of an upgraded binary of the same
 /// type name until Cicada's base version of flows went up in 0.35.0: since then a binary of this release takes it over
@@ -226,7 +232,7 @@ async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_js
 async fn an_upgraded_binary_takes_over_a_registration_of_0_17_and_finishes_its_run() {
     let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null,
         "journal": [{"kind": "step", "id": "create-account", "result": "acc-1"}]});
-    an_upgraded_binary_takes_over(contract_of_0_17(), 0, saved).await;
+    an_upgraded_binary_takes_over(contract_of_0_17(), 0, saved, &[WELCOME, WORKSPACE]).await;
 }
 
 /// Scenario: An upgrade. A registration of 0.34, at base version 0, is replaced by a binary of this release, and the
@@ -236,7 +242,7 @@ async fn an_upgraded_binary_replaces_a_registration_at_base_version_0() {
     let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null, "replies": [],
         "cleanup": [], "journal": [{"kind": "step", "id": "create-account", "result": "acc-1",
         "at": "2026-12-12T10:00:00Z"}]});
-    an_upgraded_binary_takes_over(contract_of_0_34(), 0, saved).await;
+    an_upgraded_binary_takes_over(contract_of_0_34(), 0, saved, &[WELCOME, WORKSPACE]).await;
 }
 
 /// Scenario: An upgrade from base version 1. A registration of 0.35, at base version 1, is replaced by a binary of this
@@ -246,5 +252,15 @@ async fn an_upgraded_binary_replaces_a_registration_at_base_version_1() {
     let saved = json!({"input": {"email": "bob@example.test"}, "status": "running", "armed": null, "replies": [],
         "cleanup": [], "journal": [{"kind": "step", "id": "create-account", "result": "acc-1",
         "at": "2026-12-12T10:00:00Z"}]});
-    an_upgraded_binary_takes_over(contract_of_0_35(), 1, saved).await;
+    an_upgraded_binary_takes_over(contract_of_0_35(), 1, saved, &[WELCOME, WORKSPACE]).await;
+}
+
+/// Scenario: An upgrade from base version 2 (ADR 0113). A registration of 0.40, at base version 2, is replaced by a
+/// binary of this release. The run is a state sample that 0.40.2 wrote, in its cool-off after two steps: its journal
+/// decodes, replays and goes on.
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_binary_replays_a_journal_written_by_0_40_2() {
+    let saved =
+        serde_json::from_str(include_str!("../../sample-service/tests/states/flow-onboarding/written-by-0.40.2.json"));
+    an_upgraded_binary_takes_over(contract_of_0_40(), 2, saved.unwrap(), &[WORKSPACE]).await;
 }

@@ -8,7 +8,7 @@ use cicada::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Cleanup, Flow, FlowActor, JournalEntry, MAX_ID_LENGTH, MainReply, Request, Step};
+use super::{Cleanup, Flow, FlowActor, JournalEntry, Latch, MAX_ID_LENGTH, MainReply, Request, Step};
 use crate::ReplyTo;
 use crate::permits::{PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
 use crate::placement::{Placement, PlacementAnswer, PlacementAnswerKind, PlacementMsg, check_needs};
@@ -104,7 +104,7 @@ impl Step {
     /// request ID is the id of the request's own message, then the wait `{id}:wait` for its answer, without a
     /// deadline. It returns the pool's one answer as is, data to branch on: `granted` with its grant number, `refused`
     /// when the queue is full, or `cancelled` when a `Withdraw` or a `Cancel` ended the request before its grant. It
-    /// never returns `queued` nor `check`. Pass its error on with `?`: the run parks until the answer comes.
+    /// never returns `queued` nor `check`: the run parks until the answer comes.
     ///
     /// The request, and the messages of [`Step::release`] and [`Cleanup::give_back`], have a retry policy: a turn of
     /// the pool that fails, such as on a read of the store, runs again, up to 7 attempts over 63 seconds.
@@ -144,7 +144,7 @@ impl Step {
     /// }
     /// ```
     pub async fn take_permit(&mut self, id: &str, pool: &Permits) -> Result<PermitNotice, HandlerError> {
-        self.check_helper_id("take_permit", id, MAX_POOL_ID)?;
+        self.check_helper_id("take_permit", id, MAX_POOL_ID).await?;
         let acquire =
             |reply: ReplyTo<PermitNotice>| PermitsMsg::AcquireWithReply { request: reply.request.to_string(), reply };
         let request = self.request_with(id, pool, Some(retry_policy()), acquire).await?;
@@ -196,7 +196,7 @@ impl Step {
         pool: &Placement,
         needs: impl IntoIterator<Item = L>,
     ) -> Result<PlacementAnswer, HandlerError> {
-        self.check_helper_id("take_place", id, MAX_POOL_ID)?;
+        self.check_helper_id("take_place", id, MAX_POOL_ID).await?;
         let needs = check_needs(needs.into_iter().map(Into::into).collect()).map_err(HandlerError::permanent)?;
         let ask = move |reply: ReplyTo<PlacementAnswer>| PlacementMsg::AskWithReply {
             holder: reply.request.to_string(),
@@ -209,7 +209,7 @@ impl Step {
 
     /// Gives back what the [`Step::take_permit`] or [`Step::take_place`] step `id` of this journal got: when its
     /// answer was `granted`, the send `{id}:release` of a `Release` with the answer's ID and grant number to the pool;
-    /// otherwise it saves nothing, so a flow may call it on every path. Pass its error on with `?`.
+    /// otherwise it saves nothing, so a flow may call it on every path.
     ///
     /// It decides from the journal alone: the request `id` names the pool, and the answer is the kept reply its closed
     /// wait `{id}:wait` selected. It pairs only with a `take_*` step of the same `id`. An `id` without a request to a
@@ -218,18 +218,20 @@ impl Step {
     /// second `release` of a granted `id` repeats the id `{id}:release` and fails for good too. The id it saves is
     /// stored in saved journals and never changes.
     pub async fn release(&mut self, id: &str) -> HandlerResult {
-        self.check_helper_id("release", id, MAX_POOL_ID)?;
+        self.check_helper_id("release", id, MAX_POOL_ID).await?;
         let (pool, to, answer) = match self.taken(id) {
             Ok(taken) => taken,
-            Err(reason) => return Err(self.refuse(reason)),
+            Err(reason) => return self.decided(Latch::Permanent(reason)).await,
         };
         let Some(answer) = answer else {
             return Ok(());
         };
         match pool.release(&answer) {
-            Err(reason) => Err(self.refuse(format!("release `{id}`: {reason}"))),
+            Err(reason) => self.decided(Latch::Permanent(format!("release `{id}`: {reason}"))).await,
             Ok(None) => Ok(()),
-            Ok(Some(message)) => self.send_to(&format!("{id}:release"), &to, Some(retry_policy()), || Ok(message)),
+            Ok(Some(message)) => {
+                self.send_to(&format!("{id}:release"), &to, Some(retry_policy()), || Ok(message)).await
+            }
         }
     }
 
@@ -267,8 +269,8 @@ impl Step {
 
 impl Cleanup {
     /// Gives back what the main code's [`Step::take_permit`] or [`Step::take_place`] step `id` took or asked for,
-    /// deciding by the main journal alone, which stays as it was when the run was cancelled. Pass its error on with
-    /// `?`. It returns `Ok(())` in every case below:
+    /// deciding by the main journal alone, which stays as it was when the run was cancelled. It returns
+    /// `Ok(())` in every case below:
     ///
     /// - no main entry `id` (the run was cancelled before the take): nothing;
     /// - a main request `id` to a pool and a main `{id}:release` (the main code released with [`Step::release`]):
@@ -286,8 +288,9 @@ impl Cleanup {
     /// placement pool, with or without a main `{id}:release`, and an invalid `id` or one over 92 characters, fail the
     /// turn for good. The cleanup ids it saves are stored in saved journals and never change.
     pub async fn give_back(&mut self, id: &str) -> HandlerResult {
-        self.step.check_helper_id("give_back", id, MAX_POOL_ID)?;
-        let Some(entry) = self.main_entry(id, "give_back")? else {
+        self.step.check_helper_id("give_back", id, MAX_POOL_ID).await?;
+        let entry = self.main_entry(id, "give_back");
+        let Some(entry) = self.step.looked_up(entry).await else {
             return Ok(());
         };
         let pool = match &entry {
@@ -300,7 +303,7 @@ impl Cleanup {
                  pool",
                 entry.kind()
             );
-            return Err(self.step.refuse(reason));
+            return self.step.decided(Latch::Permanent(reason)).await;
         };
         let released = format!("{id}:release");
         if self.main_journal().iter().any(|entry| entry.id() == released) {
@@ -308,20 +311,21 @@ impl Cleanup {
         }
         let (to, message) = (to.clone(), message.clone());
         let request = Request::<Value>::new(message.clone());
-        let answer = match self.main_reply(&request)? {
+        let reply = self.main_reply(&request);
+        let answer = match self.step.looked_up(reply).await {
             MainReply::Replied(answer) => answer,
             MainReply::Closed => return Ok(()),
             MainReply::Open => {
                 let run = self.step.address.clone();
                 let withdraw = || pool.withdraw(&run, &message);
-                self.step.send_to(&format!("{id}:cancel"), &to, Some(retry_policy()), withdraw)?;
+                self.step.send_to(&format!("{id}:cancel"), &to, Some(retry_policy()), withdraw).await?;
                 self.step.wait(&format!("{id}:wait"), &request).await?
             }
         };
         match pool.release(&answer) {
-            Err(reason) => Err(self.step.refuse(format!("give_back `{id}`: {reason}"))),
+            Err(reason) => self.step.decided(Latch::Permanent(format!("give_back `{id}`: {reason}"))).await,
             Ok(None) => Ok(()),
-            Ok(Some(message)) => self.step.send_to(&released, &to, Some(retry_policy()), || Ok(message)),
+            Ok(Some(message)) => self.step.send_to(&released, &to, Some(retry_policy()), || Ok(message)).await,
         }
     }
 }

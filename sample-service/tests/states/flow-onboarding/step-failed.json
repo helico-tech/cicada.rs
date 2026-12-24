@@ -1,0 +1,34 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc-1"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null
+    },
+    {
+      "kind": "stepFailed",
+      "id": "provision-workspace",
+      "error": "no such account",
+      "permanent": true,
+      "at": "2026-12-24T10:00:00Z"
+    },
+    {
+      "kind": "step",
+      "id": "notify-support",
+      "result": null,
+      "at": "2026-12-24T10:00:00Z"
+    }
+  ],
+  "status": "running",
+  "armed": "0b9f6a52-5c1e-4a55-9d0c-3f1f8f0f2a13",
+  "replies": [],
+  "cleanup": []
+}

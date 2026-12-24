@@ -1,0 +1,29 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc-1",
+      "at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null,
+      "at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "kind": "sleep",
+      "id": "cool-off",
+      "until": "2026-01-01T00:01:00Z",
+      "at": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "status": "running",
+  "armed": "76073884-a400-4afc-82ed-8c9c35a97fa4",
+  "replies": [],
+  "cleanup": []
+}

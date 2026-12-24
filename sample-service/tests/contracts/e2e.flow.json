@@ -1,5 +1,5 @@
 {
-  "baseVersion": 2,
+  "baseVersion": 3,
   "messages": {
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -24,7 +24,7 @@
     },
     "Reply": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it.",
+      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run\nat the same address, or that the pool answered `cancelled` before, is given back to the pool with a `Release`,\nalso by an ended run.",
       "properties": {
         "request": {
           "description": "The id of the request's message, saved with its send entry.",
@@ -220,6 +220,46 @@
               "kind",
               "id",
               "result"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A step whose closure failed for good (ADR 0113): with a permanent error, or on its last attempt. Replay returns\nthe error to the flow without calling the closure.",
+            "properties": {
+              "at": {
+                "description": "The store time at the claim of the turn that saved this entry (ADR 0093); absent: none.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "The text of the closure's last error, without NUL and cut at 1000 characters.",
+                "maxLength": 1000,
+                "type": "string"
+              },
+              "id": {
+                "description": "The step id, from the same namespace as the ids of the steps that succeeded.",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~:-]+$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "stepFailed",
+                "type": "string"
+              },
+              "permanent": {
+                "description": "Whether that error was permanent; false: an ordinary error on the last attempt.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "error",
+              "permanent"
             ],
             "type": "object"
           },

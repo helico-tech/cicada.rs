@@ -2011,41 +2011,44 @@ impl Flow for RaisedSignUpFlow {
 }
 
 /// Scenarios: A host raises a flow's version; and An upgrade (ADR 0101, ADR 0106). A flow without a `VERSION` has
-/// version 1 and Cicada's base version, 2 since 0.37.0; one with `VERSION = 2` has version 2 and the same base version.
+/// version 1 and Cicada's base version, 3 since 0.41.0; one with `VERSION = 2` has version 2 and the same base version.
 #[test]
 fn a_flow_has_its_version_and_cicadas_base_version() {
     let plain = contract_of::<FlowActor<SignUpFlow>>().unwrap();
-    assert_eq!((plain.version(), plain.base_version(), plain.hash()), (1, 2, FLOW_HASH_OF_0_37_0));
-    assert_ne!(plain.hash(), FLOW_HASH_OF_0_35_0, "the end time changed it");
-    assert_eq!(cicada_actors::flow::FLOW_VERSION, 2);
+    assert_eq!((plain.version(), plain.base_version(), plain.hash()), (1, 3, FLOW_HASH_OF_0_41_0));
+    assert_ne!(plain.hash(), FLOW_HASH_OF_0_37_0, "the failed step changed it");
+    assert_eq!(cicada_actors::flow::FLOW_VERSION, 3);
     let raised = contract_of::<FlowActor<RaisedSignUpFlow>>().unwrap();
-    assert_eq!((raised.version(), raised.base_version()), (2, 2));
+    assert_eq!((raised.version(), raised.base_version()), (2, 3));
     assert_eq!(raised.to_json()["version"], json!(2));
     assert_ne!(raised.hash(), plain.hash());
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
-/// The hash of the test flow's contract since 0.37.0: the field `endedAt` of the state and the base version 2 (ADR
-/// 0106) changed it from [`FLOW_HASH_OF_0_35_0`].
-const FLOW_HASH_OF_0_37_0: &str = "sha256:958295f1014770b3db6a8a46849eb428318d9055b4eba00c9e6b95769a1d0633";
+/// The hash of the test flow's contract since 0.41.0: the failed step of the journal and the base version 3 (ADR 0113)
+/// changed it from [`FLOW_HASH_OF_0_37_0`].
+const FLOW_HASH_OF_0_41_0: &str = "sha256:f55dc6cf0478142b5f1f91ad7bd037907564cf4b6ec9a9efb73d93b5da804599";
 
-/// The hash of the test flow's contract in 0.35.0 and 0.36: the message `Remove`, the field `removesAt` of the state
-/// and the base version 1 (ADR 0101) changed it from the hash of 0.32.0, `sha256:2b4dc7d8…`, which the field `rerun` of
-/// the state (ADR 0092) and the field `at` of each journal entry (ADR 0093) had changed from the hash of 0.27.0,
-/// `sha256:20fc99d2…`, which the status `failed`, the fields `output` and `failure` (ADR 0080), and the message `Start`
-/// and the fields `reply` and `replied` (ADR 0081) had changed from the hash of 0.18.0, `sha256:6ab4427f…`.
-const FLOW_HASH_OF_0_35_0: &str = "sha256:420fb5ec00108dfe7b905ccd0c0262c2ed5a3246c6f26430ad04dcccba2813eb";
+/// The hash of the test flow's contract from 0.37.0 through 0.40: the field `endedAt` of the state and the base version
+/// 2 (ADR 0106) changed it from the hash of 0.35.0, `sha256:420fb5ec…`, which the message `Remove`, the field
+/// `removesAt` of the state and the base version 1 (ADR 0101) changed it from the hash of 0.32.0, `sha256:2b4dc7d8…`,
+/// which the field `rerun` of the state (ADR 0092) and the field `at` of each journal entry (ADR 0093) had changed from
+/// the hash of 0.27.0, `sha256:20fc99d2…`, which the status `failed`, the fields `output` and `failure` (ADR 0080), and
+/// the message `Start` and the fields `reply` and `replied` (ADR 0081) had changed from the hash of 0.18.0,
+/// `sha256:6ab4427f…`.
+const FLOW_HASH_OF_0_37_0: &str = "sha256:958295f1014770b3db6a8a46849eb428318d9055b4eba00c9e6b95769a1d0633";
 
 /// A flow's contract is the host's: pinned with the actor tests, not in `docs/reference/contracts`. It holds the sleep
 /// entry of the journal, so a flow that sleeps, as this one does since sleeps were added, has the fixture of before.
 /// Its hash changed in 0.27.0, with the ends of a run (ADR 0080) and the start with a reply route (ADR 0081), in
 /// 0.32.0, with the mark of a step that may have run (ADR 0092) and the time of each journal entry (ADR 0093), in
-/// 0.35.0, with the removal after a keep (ADR 0101), and in 0.37.0, with the end time of a run (ADR 0106).
+/// 0.35.0, with the removal after a keep (ADR 0101), in 0.37.0, with the end time of a run (ADR 0106), and in 0.41.0,
+/// with the failed step of the journal (ADR 0113).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();
     assert_eq!(contract.type_name().as_str(), "test.sign-up");
-    assert_eq!(contract.hash(), FLOW_HASH_OF_0_37_0);
+    assert_eq!(contract.hash(), FLOW_HASH_OF_0_41_0);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     let update = std::env::var(UPDATE_CONTRACTS_ENV).is_ok_and(|v| v == "true");
     if let Err(e) = check_references(&fixtures, std::slice::from_ref(&contract), update) {
@@ -2072,6 +2075,8 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
         "replied",
         "removesAt",
         "endedAt",
+        "stepFailed",
+        "permanent",
     ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
@@ -2146,6 +2151,14 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
     let removing = json!({"input": input, "status": "cancelled", "removesAt": "2027-01-11T10:00:00Z"});
     assert_state_sample::<State>(&removing);
     assert_eq!(json_of(serde_json::from_value::<State>(removing.clone()).unwrap())["removesAt"], removing["removesAt"]);
+    let declined = json!({"kind": "stepFailed", "id": "charge", "error": "card declined", "permanent": true,
+        "at": "2026-12-24T10:00:00Z"});
+    let handled = json!({"input": input, "journal": [declined, notify]});
+    assert_state_sample::<State>(&handled);
+    let handled: State = serde_json::from_value(handled).unwrap();
+    assert_eq!(json_of(&handled)["journal"][0], declined, "the failed step round-trips");
+    assert!(handled.result::<Value>("charge").is_none(), "a failed step has no result");
+    assert_eq!(handled.at("charge"), Some("2026-12-24T10:00:00Z".parse().unwrap()));
     let sent = json!({"kind": "send", "id": "start", "to": "jobs/j1", "message": "m1", "create": "child"});
     let asked = json!({"kind": "send", "id": "ask", "to": "jobs/j1", "message": "m2", "create": null, "reply": true});
     let waited = json!({"kind": "wait", "id": "answer", "requests": ["m2"], "mode": "all", "until": null,
@@ -2169,6 +2182,9 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
         entry(json!({"kind": "step", "id": "", "result": 1})),
         entry(json!({"kind": "step", "id": "x".repeat(101), "result": 1})),
         entry(json!({"kind": "step", "id": "a"})),
+        entry(json!({"kind": "stepFailed", "id": "a", "error": "why"})),
+        entry(json!({"kind": "stepFailed", "id": "a", "permanent": true})),
+        json!({"input": input, "journal": [account, {"kind": "stepFailed", "id": "account", "error": "e", "permanent": false}]}),
         entry(json!({"kind": "wait", "id": "a"})),
         entry(json!({"kind": "sleep", "id": "a", "until": "soon"})),
         entry(json!({"kind": "sleep", "id": "a", "until": "+10000-01-01T00:00:00Z"})),
