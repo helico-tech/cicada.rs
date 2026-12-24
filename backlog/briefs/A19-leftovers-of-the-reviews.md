@@ -91,13 +91,19 @@ Small code:
     elsewhere in the file. `crates/cicada-app/tests/app.rs:270` and the same check in `a_failing_on_start_...` ask
     whether a port still answers after the node ended, and another test may have it by then. `ChildDoor::all_ready` in
     `crates/cicada-sandbox/tests/door.rs`: a door that dies between "listening on" and ready shows no exit code.
+43. TypeScript worker, after T12. `typescript/src/worker/actor.ts`, `reasonOf`: it throws for a thrown
+    `Object.create(null)` or an error whose `message` is no text, and that turn is given up without a report; it must
+    end `failed`. `worker.ts`: a test for a `concurrency` above 100, where one request still asks for 100 at most. On a
+    fatal error, such as a refused token, `run` says nothing until the running turns have ended, up to 45 s later: log it
+    at once, as the Rust worker does. The guide: a handler that ignores its signal after a lost lease can still run when
+    the same worker starts the actor's next turn.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
 ## Done when
 
 - [ ] Each point is done, or the report says why not.
-- [ ] A test for 20, 35 and 38; the others change no behaviour.
+- [ ] A test for 20, 35, 38 and 43; the others change no behaviour.
 
 ## Check
 
