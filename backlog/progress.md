@@ -41,6 +41,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-24, L03. The catalog's door keys move to a `door` section; they are not kept in both places.
 - 2026-12-24, A13. Added after the first E2E run on Colima and placed before the other crate tasks: until it lands,
   every gate on this machine is red on one test.
+- 2026-12-24, A14. Added after the first gate run on this machine, and placed with A13: until it lands, the gate
+  stops at the workspace tests.
 
 ## For the owner
 
@@ -62,15 +64,26 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   the first image builds. The one that fails is
   `AgentRunDockerTest::a_run_checks_out_of_a_reftable_mirror_on_both_images`; A13 has the cause. A gate before A13
   lands is red on that test alone: that is known, and not the batch's doing.
+- The gate's checks on `db81a1e2`: the script tests, the format check and clippy pass in the gate. The workspace
+  tests fail on one test, `launcher::tests::a_worker_the_shell_does_not_exec_has_ended_only_when_its_group_is_empty`,
+  because `sh` on the `PATH` is bash 5.3 from nix; A14 has the cause. Run by hand in the main checkout, every other
+  test and check passes: 171 of 173 test binaries, the feature builds, the app alone, the dependency trees, the
+  client tests and the advisories.
+- The gate's worktree was made anew on 2026-12-24: the old one carried the repository's former path, and its
+  build cache of 244 GB went with it on the owner's word.
 
 ## Found
 
 Problems seen outside the task at hand that did not become a task.
 
+- 2026-12-24. In the main checkout `cargo test -p cicada-examples --test docs` fails on 16 links from the owner's
+  local, ignored `reports/` folder into the removed `openspec/`. Worktrees and the gate do not have that folder. Ways
+  out: the owner edits or moves those notes, or the link check skips what git ignores.
+
 ## Log
 
 One line per landed task and per gate run: the date, the id, what users get.
 
-- 2026-12-24. The backlog was written: 50 tasks in 8 phases. Nothing is built yet.
+- 2026-12-24. The backlog was written: 51 tasks in 8 phases. Nothing is built yet.
 - 2026-12-24. On the owner's yes: the two hooks of the retired docs session were removed, the pre-push hook was
   installed again at the repository's new path, and the stale worktree entries were pruned.
