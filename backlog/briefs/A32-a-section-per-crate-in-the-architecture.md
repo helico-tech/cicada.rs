@@ -22,12 +22,12 @@ three times in one hour (C01 with F01, F04 with C01, C03 with F04), each time wi
 
 ## Done when
 
-- [ ] No line of the section Crates is over 120 columns, except a table row or a link that cannot be broken, and no row
+- [x] No line of the section Crates is over 120 columns, except a table row or a link that cannot be broken, and no row
       over 300.
-- [ ] Each fact of the old rows is in the new text or behind a link. The builder checks this row by row and says in the
+- [x] Each fact of the old rows is in the new text or behind a link. The builder checks this row by row and says in the
       report what became a link.
-- [ ] The links into `docs/architecture.md` from other files still resolve.
-- [ ] `docs/maintaining/writing.md` has one line on it: text that grows goes into a section, not into a table row.
+- [x] The links into `docs/architecture.md` from other files still resolve.
+- [x] `docs/maintaining/writing.md` has one line on it: text that grows goes into a section, not into a table row.
 
 ## Check
 

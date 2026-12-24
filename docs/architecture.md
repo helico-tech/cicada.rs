@@ -41,17 +41,17 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Node | A service running an `ActorSystem`. Sends messages, serves the HTTP API, and runs turns for the actor types it hosts. |
 | Store | The shared durable backend: mailbox, state store, type registry, the atomic commit, and the only clock. |
 | Actor type | A definition: a ref type with its type name and its message family, a state type, and a handler that takes the messages of that family. In Rust: an implementation of the `Actor` trait. A type that keeps no data has the state `NoState`, stored as `{}`. A message the type cannot decode fails; there is no policy for it (ADR 0018). |
-| Contract | The published description of a type: type name, message type names, and the JSON Schemas generated from its types, the state's always among them. It holds nothing of the ref (ADR 0021). Its hash leaves out the schemas' `description`s (doc comments), so a reworded comment keeps the hash (ADR 0017). It has a version (`Actor::VERSION`, 1 to 2³¹−1, default 1) and a base version (`Actor::BASE_VERSION`, the version of what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1, default 0); its JSON form holds `version` only when it is not 1 and `baseVersion` only when it is not 0, and the hash is taken over that form, so a contract at the defaults keeps its hash (ADR 0100). |
+| [Contract](#contract) | The published description of a type: type name, message type names, and the JSON Schemas generated from its types, the state's always among them. |
 | Actor instance | One name of a type, explicitly created with its initial state. Owns one state value, never absent and never JSON `null`, and one mailbox (ADR 0018). One life of an address, from its create to its removal: deleted and created again, the address holds a new instance (ADR 0024). |
 | Parent | The actor whose turn created an actor as a child (`turn.create_child`). Stored with the child and fixed for life; none for an independent actor (`turn.create`, or a create from outside a turn). Removing an actor, by a delete or by its own stop, removes its children, theirs, and so on: its descendants (ADR 0019). The address stays `type/key`. |
 | Claim owner | The node id or worker id a claim is made for. It is a routing identity, not an authenticated machine. |
 | Pin | An optional claim owner fixed for one life of an actor, chosen at creation and separate from its address and parent (ADR 0052). Only that owner may claim its turns; children do not inherit it. |
 | Label | A name and value pair on an actor, fixed at its create for its life (ADR 0098). A name matches `[a-z][a-z0-9._-]*`, at most 100 characters; a value has 1 to 100 characters and no control character; an actor has at most 16. A child has its parent's stored labels and its own, its own value winning, merged by the store at the commit; an independent create inherits none. A node's `label` (ADR 0048) is another thing: one display string of a node's configuration. |
-| Ref | An actor's address: a type name and a key, `type/key`. A typed ref in code (`ActorRef`); its address text (`sync/acme`) on the wire, in state and in messages. The key is one name (ADR 0021): serde writes the ref as one string (a struct with one string field, or a type written as a string itself), or the ref is a unit struct or a struct that declares no field to serde, a singleton with the key `_`; a ref that writes a unit and reads a string has no address. A name is any non-empty text; in the key it keeps `A-Z a-z 0-9 . _ ~ -` and `:` and percent-encodes the rest, so a `:` separates nothing. |
+| [Ref](#ref) | An actor's address: a type name and a key, `type/key`. |
 | Child key | A short, stable key for a child (`ActorAddress::child_key`, ADR 0099): 12 characters of lower-case base32 (`a-z2-7`) of the first 60 bits of SHA-256 over the parent's canonical address, a `0x00` byte and a name the parent chooses. The rule never changes, and `fixtures/canonical.json` holds its cases (`childKeys`). Cicada never chooses a key on its own. |
-| Watch | A stored pair of a target and a watcher (ADR 0018, ADR 0023). The target is one actor (`type/key`), the types under a prefix that ends at a dot (`billing` matches `billing` and `billing.invoices`, not `billings`), or every type (`*`); it need not exist, and the watch survives its delete and re-create. A turn sets and removes the watches of its own actor (`turn.watch`, `turn.unwatch`), or watches one actor that must exist (`turn.watch_existing`, ADR 0063): the commit sets the watch when the actor is there, and otherwise writes its `Stopped` and keeps no watch; `ActorSystem`, HTTP and the command line set and remove watches from outside. |
+| [Watch](#watch) | A stored pair of a target and a watcher (ADR 0018, ADR 0023). |
 | Watcher | The actor a watch tells. Its message family declares `Failed(cicada::Failed)` and `Stopped(cicada::Stopped)`, or a watch of it is refused. Removing a watcher removes its watches; the watches on it as a target stay. |
-| Notification | A `Failed` or a `Stopped` that the store writes into a watcher's mailbox in the transaction of the event, one per watcher and actor, marked (`notification`) and named after the event's id (`<event>.0`, `<event>.1`, …). A `Failed` says that a message to a watched actor ended `failed`, and its cause; a `Stopped`, that an actor watched by its address went away (`stopped`, `deleted`, or with its `parent`). The commit of a `watch_existing` whose actor is not there also writes a `Stopped` (`deleted`, `by` null, `causedBy` the turn's message). A notification that fails tells nobody. |
+| [Notification](#notification) | A `Failed` or a `Stopped` that the store writes into a watcher's mailbox in the transaction of the event. |
 | Cause | Why a message ended `failed`, in its `Failed` (ADR 0028): `handler`, `node`, `refused`, `timeout`, `message`, `state`, `commit` or `claim-limit`. The node decides it where it decides that the message fails and hands it to the store with the commit (see Turn semantics). A closed set: a new value changes the contract of every type that watches. An observer is not told it. |
 | Message | A typed envelope addressed to one instance, with a delivery time. The store counts its claims (`attempt`), its failed runs that were retried (`failures`) and its lost claims (`lostClaims`). |
 | Mailbox | An instance's pending messages, ordered by delivery time. |
@@ -65,6 +65,48 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Outcome | The terminal result of a message: `done`, `failed`, `cancelled` or `purged`. |
 | Observer | Code added to a node (`TurnObserver`) that is told when each of its turns starts and, once its commit succeeded, how it ended; a turn without a commit that the node saw succeed is dropped instead. It cannot refuse a turn or change what it commits, except that it may add headers to the turn's sends (ADR 0018): to all of them, to its timers or to the others (ADR 0032). The core uses none. |
 | Timer | A send of a turn to its own actor with a delivery `At` or `After`, whatever the time asked for: a zero delay or a past instant counts. The kind of send an observer's header picks (`Sends::Timers`); the send method and the actor's type do not matter, and the store keeps no mark of it (ADR 0032). |
+
+### Contract
+
+A contract holds nothing of the ref (ADR 0021). Its hash leaves out the schemas' `description`s (doc comments), so a
+reworded comment keeps the hash (ADR 0017).
+
+It has a version (`Actor::VERSION`, 1 to 2³¹−1, default 1) and a base version (`Actor::BASE_VERSION`, the version of
+what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1, default 0); its JSON form holds `version` only
+when it is not 1 and `baseVersion` only when it is not 0, and the hash is taken over that form, so a contract at the
+defaults keeps its hash (ADR 0100).
+
+### Ref
+
+A typed ref in code (`ActorRef`); its address text (`sync/acme`) on the wire, in state and in messages.
+
+The key is one name (ADR 0021): serde writes the ref as one string (a struct with one string field, or a type written as
+a string itself), or the ref is a unit struct or a struct that declares no field to serde, a singleton with the key `_`;
+a ref that writes a unit and reads a string has no address.
+
+A name is any non-empty text; in the key it keeps `A-Z a-z 0-9 . _ ~ -` and `:` and percent-encodes the rest, so a `:`
+separates nothing.
+
+### Watch
+
+The target is one actor (`type/key`), the types under a prefix that ends at a dot (`billing` matches `billing` and
+`billing.invoices`, not `billings`), or every type (`*`); it need not exist, and the watch survives its delete and
+re-create.
+
+A turn sets and removes the watches of its own actor (`turn.watch`, `turn.unwatch`), or watches one actor that must
+exist (`turn.watch_existing`, ADR 0063): the commit sets the watch when the actor is there, and otherwise writes its
+`Stopped` and keeps no watch; `ActorSystem`, HTTP and the command line set and remove watches from outside.
+
+### Notification
+
+There is one per watcher and actor, marked (`notification`) and named after the event's id (`<event>.0`, `<event>.1`,
+…).
+
+A `Failed` says that a message to a watched actor ended `failed`, and its cause; a `Stopped`, that an actor watched by
+its address went away (`stopped`, `deleted`, or with its `parent`). The commit of a `watch_existing` whose actor is not
+there also writes a `Stopped` (`deleted`, `by` null, `causedBy` the turn's message).
+
+A notification that fails tells nobody.
 
 ## Guarantees
 
@@ -490,22 +532,581 @@ impl Actor for SyncActor {
 
 ## Crates
 
+A linked crate has a section with its details below the table.
+
 | Crate | Contents |
 | --- | --- |
-| `cicada` | Addressing, definition API, runtime and dispatch loop with turn observers and the claim limit, watches, the store (`Store` and its model; the backend trait is private), contracts and schemas, retry and retention policies, the HTTP wire model (`api`, shared by server and client). Behind features: the SQLite store (`sqlite`; sqlx, one file, WAL, one writer), the PostgreSQL store (`postgres`; sqlx, `FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wake-ups) and the test support (`testing`: the in-memory store, clocks, `TestActors`, `claim_and_abandon`). Projections (`projection`, ADR 0102): a node's runners and the paged reads of rows. Its tests hold the S1–S10 conformance suite every backend runs and the randomised tests: parsers, backend comparison, and a node simulation under injected faults |
+| [`cicada`](#cicada) | The core: addressing, definition API, runtime, watches, store, contracts, policies, projections and the HTTP wire model |
 | `cicada-test` | Exports the test support of `cicada` (`TestActors`, clocks, `claim_and_abandon`) and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
-| `cicada-axum` | `actor_api()`, `actor_api_read()` and `actor_health()` as axum routers, the change hints as Server-Sent Events (`GET /changes`), the projections a node declares (`GET /projections`, their rows, schema and hints, and `DELETE` on the full router), the OpenAPI document, the schema check of the HTTP door (the JSON Schema validator `jsonschema`) and the sample checks |
-| `cicada-client` | Typed HTTP client (reqwest); `ActorClient::wait_state` polls an actor's state until a closure answers, asking again while the node is unavailable. It implements `ActorCalls` (create, send, watch, read), as `ActorSystem` does, so `ensure` and `FlowRun::start` run with either |
-| `cicada-app` | Layer 2 (ADR 0018, ADR 0027): `App` turns a set of actor types into a binary with `serve` (the node and the HTTP API at the root, with a public `/ready` outside the host's router), `worker` (the node only, or a `Worker` over a server's HTTP API, ADR 0042) and the operator commands, which go over HTTP through `cicada-client`, to `http://127.0.0.1:8080` and without `CICADA_TOKEN` when nothing names a server, plus the host's own commands (`App::command`, a `clap::Args` type and a `CommandContext` that resolves the server and token as the operator commands do, with the host's `default_server` and `default_token` last in place of the local address, so without them it fails when nothing names a server; an `Exit` error ends one with a code of its own); settings from flags and `CICADA_…` variables over the host's `NodeConfig`, with the host's text after the node help (`App::node_help`) and its default log filter (`App::log_default`), and the turn log on unless `App::quiet_turns` or `--turn-log off` says otherwise. It only composes `cicada`, `cicada-axum` and `cicada-client`, and builds the binary `cicada` (no hosted type, so neither `serve` nor `worker`). Features `sqlite`, `postgres` and `tui` (the terminal UI), none on by default |
+| [`cicada-axum`](#cicada-axum) | The HTTP API as axum routers |
+| [`cicada-client`](#cicada-client) | Typed HTTP client (reqwest) |
+| [`cicada-app`](#cicada-app) | Layer 2 (ADR 0018, ADR 0027): `App` turns a set of actor types into a binary |
 | `cicada-otel` | OpenTelemetry observer (`ActorTelemetry`) |
-| `cicada-actors` | Layer 3 (ADR 0018, ADR 0028): ready-made actors on the public API only, each under a fixed type name: a supervisor (`cicada.supervisor`) that restarts a child at fault once per incident and escalates by failing a message of its own, dead letters (`cicada.dead-letters`) told of failures by a watch, which keep a payload deeper than 61 levels as JSON text in `payloadJson` (ADR 0043), a topic (`cicada.topic`) that delivers to each subscriber in a turn of its own, a scheduler (`cicada.scheduler`) that sends a stored message to a target on each slot of a `Schedule`, in a turn of its own, with the slot in the `cicada-slot` header that `Scheduler::slot` reads, a rate limiter (`cicada.rate-limiter`) that sends each submitted message to its target at the next free slot of a shared rate, keeping one GCRA timestamp, a debouncer (`cicada.debouncer`) that keeps the latest submission of a burst and sends it once the burst is quiet, at the longest wait or on a public `Flush`, a batcher (`cicada.batcher`) that collects items in handling order and sends them to a fixed target as one message when the batch is full, at the longest wait or on a public `Flush`, a heartbeat watch (`cicada.heartbeat-watch`) that sends a stored alarm to a fixed target once when no `Beat` was handled within the allowed silence, measured from the last handled `Beat`, then waits for the next `Beat`; `Rearm` re-arms a lost timer at the unchanged deadline, and an event (`cicada.event`) that keeps a list of subscribed flow types and, for each publication, creates and starts one run of each in one commit, keyed by the publication's message id, a permit pool (`cicada.permits`, ADR 0058) that lets at most its capacity of requests hold a permit at once, queues the rest in FIFO order up to a bound, answers each `Acquire` in its commit, fences each grant with a number that only goes up, frees a delivered permit only on a `Release` of its number and frees a grant whose notice was refused or found its holder gone, while one that failed for another cause, such as a store error, is sent again; a flow run acquires with a reply route (`AcquireWithReply`, ADR 0091) and gets exactly one answer (`granted`, `refused` or `cancelled`), and its `Withdraw` (ADR 0111) is always answered in its own commit: `cancelled` for a waiting request and for one not in the books, whose message it also cancels in the pool's mailbox, `granted` for a holder, and the pool watches the run, whose deletion frees what it holds; `Permits::ensure` sets a pool up at every start (a create, else a `Resize` to the given capacity), a placement pool (`cicada.placement`, ADR 0067) to which nodes offer an instance, labels and places, renewed; its own self-only `Check`, armed at the earliest end of a live node's silence and kept by time and id (an early run re-arms at the same time; `Rearm` replaces a lost one), marks a quiet node silent, and each change (`silent` once per silence, `back` at the next offer, `conflict` once when another instance offers under a live node's id, whose offers are then ignored and the node marked until it goes silent or the other instance stops for one silence time, ADR 0069, or when its member reports another host name in the node's row, `Duplicate`, ADR 0071, which marks the node with that host and gives it no new places until one silence time after the last report) goes to the pool's alert target in an `Alert` turn of its own; one live node holds a resource key an offer names (ADR 0072), and another live node offering it is ignored, listed in `contested` and alerted once; a full pool ignores a new node's offer and marks itself `full` with one `full` alert per full period (ADR 0075); work asks with needs and gets `granted` (a grant number and a node: the live node with every need and the most free places, ties by id), `queued` or `refused` (`noNode`, `lineFull`, `poolFull`) in the ask's commit, the bounded line is served in order, skipping asks it cannot place now (ADR 0068), `Release` names its grant, a grant from the line is told in a `Notify` turn of its own and freed when that is refused or its target is gone, or told again after another failure, and the pool watches each holder's and waiting ask's target with `watch_existing`, so a deleted target frees its places and leaves the line, once; a flow run asks with a reply route (`AskWithReply`, ADR 0091) and gets exactly one answer (`granted`, `refused`, `cancelled`, or `gone` when its node is declared gone before it was told) and withdraws as from the permit pool; `Placement::ensure` sets a pool up at every start (a create, else a `Configure` of its four settings, then a `Rearm`); a flow takes and gives back a permit or a place with fixed steps (`Step::take_permit`, `Step::take_place`, `Step::release`, `Cleanup::give_back`) whose request ID is the request's own message id and whose messages have a retry policy, and a run that gets a grant for a request it did not make, or keeps `cancelled` for, releases it; `PlacementMember`, a loop outside turns run as an app task, offers the node's places while the host's probe answers (within an optional probe timeout, past which the round offers nothing), under a `NodeIdentity` kept in `placement-identity.json` across restarts, which locks its folder while it lives and, each round, compares its node row's host name with the one its node writes (`NodeConfig::hostname`, `ActorSystem::hostname()`); an operator drains a node (no new places, holders kept) and declares a silent node gone, which frees its places and tells each holder with a `gone` answer in a turn of its own; and a job graph (`cicada.job-graph`, ADR 0059, ADR 0060, ADR 0061), one actor per run of a graph of jobs given as data, which starts a job once every job it needs succeeded, up to an in-flight limit, takes only a result for a running job's current attempt, skips the dependents of a failed or cancelled job, fails a job whose message failed at its watched worker or whose worker went away, cancels and retries jobs, and reports each numbered end to a target in a turn of its own; durable flows (ADR 0031), the one exception to the fixed names: a host's `Flow` names its type and is hosted by `FlowActor`, each run an actor whose state holds the input, the caller's reply route, an ordered journal (at most 1,000 `step`, `stepFailed`, `sleep`, `send`, `wait` or `signal` entries), a status (running, cancelling, done, cancelled, failed), the armed `Continue`, up to 2,000 kept replies and a cleanup journal of at most 1,000 entries (ADR 0044; a run also executes requests, single waits and joins of up to 100 requests for all replies or the first, with optional deadlines, and `Cancel` with cleanup); each execution, only by the armed `Continue`, replays the journal and runs one new step, whose result commits with the next `Continue`, one new sleep, whose saved wake time commits with a delayed `Continue`, or one new send/request, whose optional create and message commit with its entry and the next `Continue`, enqueued once per committed entry and never converted again on replay, or one new wait, which commits closed if enough replies are already kept (all listed requests, or any for a first wait) and otherwise parks open, with a deadline `Continue` only for a timed wait; a reply turn runs no flow code and keeps only the first eligible reply from the recorded target; when its request completes the open wait, closing it with the selection (all in request order, or the listed request accepted first), cancelling any deadline timer and arming `Continue` commit with that value, even after the deadline; partial or unrelated replies keep only their values and leave the armed continuation unchanged; a `Continue` at or after the saved deadline with insufficient replies commits the timeout with any partial all selection and the next `Continue` before later flow code runs; mailbox order decides the race, a committed outcome never changes, and replay alone returns it; timeout does not stop the target; a signal from outside (`FlowMsg::Signal`, a name and a value; ADR 0113) runs no flow code: a running or cancelling run keeps it in `signals`, in order, at most 100 of at most 64 KiB of JSON each and 1 MiB together, and arms a `Continue` due now in place of a deadline's when its open wait is for that name, while a signal over a limit or to an ended run fails for good and changes nothing; `Step::signal` and `Step::signal_timeout`, in the main code or the cleanup, take the oldest kept signal of their name that decodes as the type asked for, also after the deadline, and move its value into a `signal` entry, which every replay returns; one that does not decode is dropped with a warning and its reason in `dropped` of the open entry, and the wait goes on; several signal entries may have one name, and an ended run keeps the signals no wait took; a step runs at least once with the key `<run address>/<step id>`; its error fails the turn while the flow's retry policy allows another attempt, and its final error, permanent or on the last attempt, is saved as a `stepFailed` entry with the next `Continue` and returned to the flow by every replay without calling the closure: the flow handles it and goes on, or passes it on, as it is or as a cause, which ends its main code at once (ADR 0113); a parallel step (`Step::all`, up to 100 calls of one type, or `Step::both`, two of different types) runs its calls side by side in one turn, waits for all of them and commits once, with an ordinary entry `<id>:<i>` for each call that ended, so a node that stops while one runs saves none and all are called again with the same keys; a final error of a call is saved with the results, ends the step without another attempt of any call and is returned, the first final one in list order; a panic in a call fails the turn, which drops the other calls and saves none; otherwise the ended calls are saved and a `Continue` after the policy's pause calls only the others, whose attempts so far the run keeps in `tries`, and a turn in which no call ended fails (ADR 0113); `FlowRun::start_child_in` starts a run as an actor's child with the actor as its caller, and `Cleanup::cancel_flow` cancels a child run of a main request and waits for its end; a step can ask whether its delivery may have run it before (`Step::may_have_run`: the armed `Continue` was claimed before, or the run holds the `rerun` mark that a re-arm replacing an armed `Continue` sets, as does a turn that saves a part of a parallel step and leaves calls that failed, and that other progress clears, ADR 0092, ADR 0113); each journal entry keeps the store time of the turn that saved it, or, for a wait, that closed it (`JournalEntry::at`, read with `FlowState::at`, `selected_reply` and `open_wait`; ADR 0093); code outside steps must be deterministic, and a public `Continue` starts or recovers a run; a `Cancel` to a running run runs no flow code and, in one commit, cancels the armed `Continue`, marks the run cancelling and arms a cleanup `Continue`; mailbox order applies and no turn is preempted; saved status selects `Flow::on_cancel` while cancelling, over its own journal with keys `<run address>/cancel/<id>`, reading the unchanged main journal through stable lookups and waiting also on main requests no closed main wait names; replies then close only cleanup waits; only cleanup returning `Ok` after replaying every cleanup entry marks the run cancelled in its own turn; a cancelling run ignores `Cancel`, and done, cancelled and failed runs ignore `Continue`, `Reply` and `Cancel` and refuse a `Signal`; a done run keeps the output `Flow::run` returned; an error of the flow code that is permanent, on the last attempt of its `Continue` or the final error of a step keeps its text as the run's `failure`, marks the run cancelling and arms the cleanup in a turn that succeeds, and the cleanup then ends the run failed; cleanup code that fails the same way ends it failed at once; refusals, apply failures, killed turns and panics leave the run in its phase (ADR 0080); the outcome is the first exception to ignoring messages after the end: a `Start` saves its caller's reply route (one caller per run) and acts as a public `Continue`, the turn that ends a run with a route arms a `Continue`, and that or any later `Continue` sends the `FlowOutcome` (`FlowDone`, `FlowCancelled` or `FlowFailed`) in a turn of its own, so a failed send leaves the run ended (ADR 0081); the removal is the second: a flow's `keep` makes an ended run remove itself: once its caller has the outcome (or the run ends without one) it sends itself a `Remove` due after the keep and saves `removesAt`, and the `Remove` stops the run with its children when due; a run a flow requested arms nothing (ADR 0101); an ended run keeps the store time of the turn that ended it as `endedAt`, saved once and refused on a run that has not ended (ADR 0106); `FlowHandle`, which `FlowRun::start` returns to code outside a turn, reads the run's state through `ActorCalls`, at once and then after 50 ms doubled up to 1 s, until the run ended or the caller's time ran out; `FlowRuns`, the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and status and ordered by creation; Cicada's `VERSION`, its row pinned in `tests/contracts`; `StoredMessage`, a message an actor keeps as a type name and a payload; `Schedule` (interval, daily) |
-| `cicada-containers` | An optional layer for applications that run containers (ADR 0056); no library crate depends on it but `cicada-agents`, whose run is a container job (ADR 0097), which the gate checks. The `ContainerRuntime` trait (every call safe to repeat; containers, networks and volumes by name, a network removed by its exact name only while no running container is attached; logs in pages or followed as a stream from a cursor, copies out bounded in files, bytes kept and bytes read (a folder counts 512), folders before start, a best-effort sweep by label, the runtime's machine), `ContainerSpec` with secret environment kept out of `Debug`, hardening off by default and an optional OCI runtime (`runtime`, such as gVisor's `runsc`, checked for its form by `check_runtime_name`), `ContainerStatus`, `ContainerError` with one retryable kind; `OutputStore`, a store the host provides for a container's log lines, log cursor and files, written in one guarded write per page, with its input rules, `FolderOutputStore`, files under a folder in a stable layout, written by one process per root, with `expire` for folders whose actor is gone, `ObjectOutputStore` behind `objects`, on a host's `object_store` under a prefix and shared by nodes (create-only page objects keyed by the page before, a generation object for `remove`, files with a header of path and mode; ADR 0095), which remembers each log's end per value, so an append after it and an idle `log_end` list nothing, and has `expire` for containers whose newest object is at least a retention's days old, on S3 behind `objects-aws` and on Azure Blob behind `objects-azure`, with `check_create_only` for a host to call at start, which writes one probe under `<prefix>/probes/` (ADR 0096), and, behind `testing`, `MemoryOutputStore` and `check_output_store`; `LogArchiver`, which follows the log of every container labelled with a job's prefix in rounds that never wait and keeps each page in the output store once and in order; `OrphanWatch`, which reports once a labelled container whose actor is missing in two rounds and removes nothing; `DockerRuntime` behind `docker` (bollard, no TLS; pulls with the machine's `docker login`) and `FakeRuntime` behind `testing`. On `cicada` and `cicada-actors`, the reconciled container actor (ADR 0057, ADR 0062): one actor per container under a host's `ContainerJob` type name, which adopts, starts, reads, stops and removes a container of its name only when that carries the label of its prefix, and otherwise ends `notStarted`, or `missing` once its own had started, or keeps its end when only the outputs were left to collect, whose goal a message sets and one armed poll at a time reconciles, a poll whose attempts are used up, such as at the turn limit, ending the job `runtimeErrors` or, in a removal, arming a new one, which ensures the job's own networks before the create and removes them after the container, the last container of a shared one removing it, copies in files of its output store (`Inputs::stored`), and whose single end, with a failure kind, goes to a target, or through a flow's reply route (ADR 0085), in the commit that records it, after which it removes a container that was collected or never started (`remove_on_end`, on by default); with an output store it first collects the rest of the log and the job's output folder in its own turns, and the end reports what was kept (ADR 0065 sends progress, ADR 0066 collects) |
-| `cicada-conformance` | The referee of a worker over HTTP (ADR 0089), not published: the binary `cicada-conformance` runs a worker command through scenarios against a server of its own, records every call and judges the rules W1–W12, with a JSON report; `cicada-conformance-app` is the reference worker, an `App` that hosts the conformance app and passes every rule |
-| `cicada-sandbox` | The part of the agent sandbox (ADR 0097) that runs inside the agent's container; it depends on no Cicada crate. It turns what an agent program does into `AgentEvent`s: one JSON object per event, a `seq` per run from 1 without gaps, and a `kind`. A `delta` is live only and never stored, so a stored transcript has gaps in `seq` where the deltas were; a reader keeps a kind it does not know (`EventBody::Unknown`). A `Harness` runs one agent program to its end with the prompt on stdin, emits `started` once the program runs and `ended` last, and on Unix kills the program's whole process group when the run ends, fails or is dropped: `Command` runs an argv, `ClaudeCode` runs Claude Code, with the run file's `effort` as `--effort`, and maps its `stream-json`. The binary `cicada-sandbox run` (on Unix) is the agent container's contract: it reads `/in/run.json`, prepares `/work` (a detached checkout of a commit from a read-only mount), runs the harness, writes each event as one JSON line of at most 15 KiB on stdout (a larger one is cut and marked `cut`) and every stored event whole to `/out/transcript.jsonl`, and writes `/out/end.json` last, with an exit code per outcome (0 `completed`, 2 `badInput`, 3 `programFailed`, 4 `invalidOutput`, 5 `stopped`, 6 `runnerFailed`). Nothing the agent started runs after the program: as process 1 of the container, the runner kills every other process before it checks `/out/result.json` against the run's schema. The checkout runs git in a cleared environment and reads no git config of the image. When `run.json` asks for changes and the program ended by itself, the runner gives them back as one binary patch of `/work` against the checked-out commit in `/out/changes/`, built in a fresh bare clone of the read-only mirror that runs nothing the agent's repository configures, and kills every other process again after it; the record is in `end.json` (ADR 0105). `cicada-sandbox mcp` is Claude Code's local MCP server with the built-in tools `submit_result` (checks the answer against the schema at once and writes `/out/result.json`), `report_progress` and `add_artifact`, which touch only the run's own files. `cicada-sandbox door`, the third command, runs in each run's door container, a Claude Code run's or a `command` run's with an egress profile: it reads `/in/door.json`, and with its LLM part the real key from a file beside it, listens on an address or a name resolved once (`door:8080` in its image, so only on the run's network), answers `GET /ready`, and, with the LLM part, serves the Anthropic messages and token-counting endpoints behind the run token; without it, only the proxy and MCP. It swaps in the key: as `x-api-key`, or, when `door.json`'s `keyKind` is `oauthToken`, a subscription's token as `Authorization: Bearer` with the beta `oauth-2025-04-20` ([ADR 0107](adr/0107-a-subscription-token-at-the-door.md)). It lets through only what the config and its own lists allow, and passes the answer through as it streams. It counts each answer's usage and cost by the config's prices and keeps the run to its budget: at most 8 requests under way at once, a request taking its place before its body is read, a message request refused once the cost reaches the budget, and the usage written to `/out/usage.json` (`DoorUsage`) before it is ready, after each message request that starts, counted answer and refusal, and at its end. A started message request counts an estimate of its input from its body's size until its answer reports its own, so a door that is killed leaves the requests under way in the count. Each request's exchange with the upstream runs in a task of its own that holds the request's place until its answer is read to its end and counted, so a client that hangs up neither escapes the count nor frees a place. The cost is an upper bound of the bill only while the run may use no server tool. On the same listener the door is an HTTP `CONNECT` proxy for the hosts its config's `egress` lists (`EgressHost`: an exact DNS name or `*.` and a name, a port, 443 by default, and `private`), with the run token as the password of `Proxy-Authorization: Basic`; it never reads a tunnel's bytes, resolves each name itself and connects only to the addresses it checked (global ones by IANA's special-purpose registries; RFC 1918, `100.64.0.0/10` and `fc00::/7` only with `private`), refuses IP addresses, unlisted names and ports, plain HTTP and a 65th tunnel, and counts its tunnels and refused names. Tunnels are not priced. It also serves MCP over streamable HTTP at `/mcp` behind the run token for the remote MCP servers its config's `mcp` lists (`McpServer`: a name, a URL, an optional credential file and the run's tools): `tools/list` holds only the run's tools as `<server>__<tool>` with the server's own definition, each server asked once within 30 seconds; a `tools/call` goes to its server with the credential as `Authorization: Bearer`, in one MCP session per server, at most 8 at once, and an unreachable server, a redirect, an answer over 4 MiB or a call over 120 seconds is a tool error that never holds the server's URL; it counts each tool's calls and errors. Plain HTTP to any host is allowed for the server `app` alone. `/in/run.json` may name the run's door (`url`, `token`): the runner then waits for its `GET /ready` (at most 5 minutes, else `runnerFailed`), starts Claude Code with the door as `ANTHROPIC_BASE_URL` and the run token as `ANTHROPIC_API_KEY`, no other key variable (a `command` program gets none of the LLM's variables), sets the proxy variables to the door with the door and loopback in `NO_PROXY`, and adds the door's `/mcp` to Claude Code's MCP config as the server `door`. The binary needs the default feature `cli`, and the door's HTTP server and client the default feature `door`; a library user turns both off and builds the door's config types only. The transcript is the agent container's archived log ([ADR 0103](adr/0103-transcripts-are-the-archived-container-log.md)) |
-| `cicada-agents` | The agent run (ADR 0097), an optional layer on `cicada-actors`, `cicada-containers` and `cicada-sandbox` (without `cli`). `RunSpec`, the fixed spec of one run in plain JSON, with catalog names and no secret, and its own check; the `RunPolicy` trait, which checks a spec for its `Author` and resolves it (`Resolved`: the image, read-only mounts, the checkout, every limit, the LLM section, the egress profile, the tools and the marks), refuses it with a `Refusal` of a fixed rule, or is `Unavailable`; `Catalog`, the ready-made policy from config (images, each with an optional OCI runtime set on its runs' containers, mounts, limits per group of authors; the door section, the door's image, egress network and limits; the LLM section, which needs it: upstream, key secret and its kind, priced models, default model, betas, budget and server tools; both checked by the door's own rules when the catalog is made and carried to a `claudeCode` run, and to a `command` run with an egress profile for its door's settings, as `ResolvedLlm`, where a catalog without an LLM section gives a `command` run the door's settings alone; egress profiles; MCP servers and the app's own tools, each tool with the marks the host gives it; and the trifecta rule, which refuses a run whose parts bring private data, untrusted content and a way out together). `SecretStore` gives secrets by name, `FolderSecrets` from a folder such as `/run/secrets`. `AgentRun`, a flow under the host's type name (`Runs`), checks the spec again and saves the answer, with the run's own rules (a `claudeCode` spec needs a good LLM section, and a `command` spec with an egress profile good door settings) and its stored inputs, files of an earlier run's `/out` found by the record `/cicada/run.json` that each run writes under its outputs key and copied into `/in` by the container actor (ADR 0104); for a run with a door it reads the key's and the MCP servers' secrets once (none for a `command` run's, whose door gets no tools) and saves a run token; it takes a permit and a place when the host gives pools, runs the run's door (a Claude Code run's, or a `command` run's with an egress profile, without the LLM part; `DoorContainer`, a container job on the run's network as `door` and the egress network, with its config and keys as secret files) as its child before its agent, and one agent container (`AgentContainer`, a container job on the run's own internal, isolated network, which the container actor makes before the container and removes after it; read-only mounts, the limits, all capabilities dropped, no init; its run file names the door with the run token, never the key) as its child, waits for its end at most the time limit plus 90 minutes, reads `/out/end.json` and `/out/result.json` from the output store only when its listing shows them at most 64 KiB, checks the result again, stops the door and reads what it counted (`RunEnd`'s `llm`, `egress` and `mcp`, and the outcome `budgetExceeded`), removes the container and the door, gives the pools back and answers once with a flat `RunEnd`. It never retries; a cancel stops the container and the door, waits for their ends and removes them before the pools are given back; a run that ends `notStarted` before it asked for its container, or whose cleanup runs before then, removes its record as its last step (`forget`), the end naming the key when the remove fails. The end names the door's outputs as `doorOutputs`. The spec can ask for `changes` with a checkout; `RunEnd::changes` comes only from a trusted end, `lost` when the store lacks the patch, and the copy of `/out` has room for the patch and `end.json` (ADR 0105). `AgentRuns` stores its containers' logs without `delta` events (through the container actor and `archiver()`, a `LogArchiver`), and `transcript()` reads a run's events from a `seq`: after the end from `/out/transcript.jsonl` (over 32 MiB from the stored log instead, which `Transcript::oversized_file` and the route's `notice` event say), while it runs from the store and, on the run's node, a follow of the container, at most 32 per `AgentRuns`, else from the store every interval (ADR 0103). `AgentRuns::transcript_router` is an axum router the host merges, with `GET /agent-runs/{type}/{key}/transcript` serving a run's transcript as Server-Sent Events that resume from a `seq`; it has no auth of its own (ADR 0087). `AgentRuns::tools_router` serves a host's `ToolProvider` as MCP over HTTP at `POST /agent-runs/{type}/{key}/mcp` to the runs' doors, as the MCP server `app`, behind a secret of the host's; `ActorTools` is a ready-made provider whose calls are messages to actors, answered through a short-lived inbox per call (`cicada.tool-inbox`). The three types' version is the host's `Runs::VERSION` plus `AGENTS_VERSION`, 7 |
+| [`cicada-actors`](#cicada-actors) | Layer 3 (ADR 0018, ADR 0028): ready-made actors and durable flows, on the public API only |
+| [`cicada-containers`](#cicada-containers) | An optional layer for applications that run containers (ADR 0056) |
+| [`cicada-conformance`](#cicada-conformance) | The referee of a worker over HTTP (ADR 0089), not published |
+| [`cicada-sandbox`](#cicada-sandbox) | The part of the agent sandbox (ADR 0097) that runs inside the agent's container |
+| [`cicada-agents`](#cicada-agents) | The agent run (ADR 0097), an optional layer on `cicada-actors`, `cicada-containers` and `cicada-sandbox` |
 | `examples` | Worked examples with tests |
 | `sample-service` | A runnable node (binary) on `cicada-app` with the examples, used by end-to-end tests |
 | `e2e` (`cicada-e2e`) | End-to-end and fault tests: sample nodes in Docker on PostgreSQL and SQLite, driven over HTTP (`CICADA_E2E=1`) |
+
+### `cicada`
+
+- Addressing and the definition API.
+- The runtime and dispatch loop, with turn observers and the claim limit.
+- Watches.
+- The store: `Store` and its model; the backend trait is private.
+- Contracts and schemas.
+- Retry and retention policies.
+- The HTTP wire model (`api`), shared by server and client.
+- Projections (`projection`, ADR 0102): a node's runners and the paged reads of rows.
+
+Behind features:
+
+- `sqlite`: the SQLite store (sqlx, one file, WAL, one writer).
+- `postgres`: the PostgreSQL store (sqlx, `FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wake-ups).
+- `testing`: the test support (the in-memory store, clocks, `TestActors`, `claim_and_abandon`).
+
+Its tests hold the S1–S10 conformance suite every backend runs and the randomised tests: parsers, backend comparison,
+and a node simulation under injected faults.
+
+### `cicada-axum`
+
+- `actor_api()`, `actor_api_read()` and `actor_health()` as axum routers.
+- The change hints as Server-Sent Events (`GET /changes`).
+- The projections a node declares (`GET /projections`, their rows, schema and hints, and `DELETE` on the full router).
+- The OpenAPI document.
+- The schema check of the HTTP door (the JSON Schema validator `jsonschema`) and the sample checks.
+
+### `cicada-client`
+
+`ActorClient::wait_state` polls an actor's state until a closure answers, asking again while the node is unavailable.
+The client implements `ActorCalls` (create, send, watch, read), as `ActorSystem` does, so `ensure` and `FlowRun::start`
+run with either.
+
+### `cicada-app`
+
+It only composes `cicada`, `cicada-axum` and `cicada-client`, and builds the binary `cicada` (no hosted type, so neither
+`serve` nor `worker`). Features: `sqlite`, `postgres` and `tui` (the terminal UI), none on by default. A binary made
+with `App` has:
+
+- `serve`: the node and the HTTP API at the root, with a public `/ready` outside the host's router.
+- `worker`: the node only, or a `Worker` over a server's HTTP API (ADR 0042).
+- The operator commands, which go over HTTP through `cicada-client`, to `http://127.0.0.1:8080` and without
+  `CICADA_TOKEN` when nothing names a server.
+- The host's own commands (`App::command`): a `clap::Args` type and a `CommandContext` that resolves the server and
+  token as the operator commands do, with the host's `default_server` and `default_token` last in place of the local
+  address, so without them it fails when nothing names a server. An `Exit` error ends one with a code of its own.
+
+Settings come from flags and `CICADA_…` variables over the host's `NodeConfig`, with the host's text after the node help
+(`App::node_help`) and its default log filter (`App::log_default`). The turn log is on unless `App::quiet_turns` or
+`--turn-log off` says otherwise.
+
+### `cicada-actors`
+
+Each ready-made actor has a fixed type name. [Durable flows](#durable-flows) are the one exception.
+
+#### Supervisor
+
+`cicada.supervisor` restarts a child at fault once per incident and escalates by failing a message of its own.
+
+#### Dead letters
+
+`cicada.dead-letters` is told of failures by a watch. It keeps a payload deeper than 61 levels as JSON text in
+`payloadJson` (ADR 0043).
+
+#### Topic
+
+`cicada.topic` delivers to each subscriber in a turn of its own.
+
+#### Scheduler
+
+`cicada.scheduler` sends a stored message to a target on each slot of a `Schedule`, in a turn of its own, with the slot
+in the `cicada-slot` header that `Scheduler::slot` reads.
+
+#### Rate limiter
+
+`cicada.rate-limiter` sends each submitted message to its target at the next free slot of a shared rate, keeping one
+GCRA timestamp.
+
+#### Debouncer
+
+`cicada.debouncer` keeps the latest submission of a burst and sends it once the burst is quiet, at the longest wait or
+on a public `Flush`.
+
+#### Batcher
+
+`cicada.batcher` collects items in handling order and sends them to a fixed target as one message when the batch is
+full, at the longest wait or on a public `Flush`.
+
+#### Heartbeat watch
+
+`cicada.heartbeat-watch` sends a stored alarm to a fixed target once when no `Beat` was handled within the allowed
+silence, measured from the last handled `Beat`, then waits for the next `Beat`. `Rearm` re-arms a lost timer at the
+unchanged deadline.
+
+#### Event
+
+`cicada.event` keeps a list of subscribed flow types and, for each publication, creates and starts one run of each in
+one commit, keyed by the publication's message id.
+
+#### Permit pool
+
+`cicada.permits` (ADR 0058) lets at most its capacity of requests hold a permit at once.
+
+- It queues the rest in FIFO order up to a bound and answers each `Acquire` in its commit.
+- It fences each grant with a number that only goes up, and frees a delivered permit only on a `Release` of its number.
+- It frees a grant whose notice was refused or found its holder gone, while one that failed for another cause, such as a
+  store error, is sent again.
+- A flow run acquires with a reply route (`AcquireWithReply`, ADR 0091) and gets exactly one answer (`granted`,
+  `refused` or `cancelled`).
+- The run's `Withdraw` (ADR 0111) is always answered in its own commit: `cancelled` for a waiting request and for one
+  not in the books, whose message it also cancels in the pool's mailbox, `granted` for a holder.
+- The pool watches the run, whose deletion frees what it holds.
+- `Permits::ensure` sets a pool up at every start (a create, else a `Resize` to the given capacity).
+
+[Pools in a flow](#pools-in-a-flow) has the steps of a flow for it.
+
+#### Placement pool
+
+`cicada.placement` (ADR 0067) is a pool to which nodes offer an instance, labels and places, renewed.
+
+The state of a node:
+
+- The pool's own self-only `Check` marks a quiet node silent. It is armed at the earliest end of a live node's silence
+  and kept by time and id (an early run re-arms at the same time; `Rearm` replaces a lost one).
+- Each change goes to the pool's alert target in an `Alert` turn of its own:
+  - `silent`, once per silence.
+  - `back`, at the next offer.
+  - `conflict`, once when another instance offers under a live node's id. Its offers are then ignored and the node
+    marked until it goes silent or the other instance stops for one silence time (ADR 0069).
+  - `conflict` also when the node's member reports another host name in the node's row (`Duplicate`, ADR 0071), which
+    marks the node with that host and gives it no new places until one silence time after the last report.
+- One live node holds a resource key an offer names (ADR 0072). Another live node offering it is ignored, listed in
+  `contested` and alerted once.
+- A full pool ignores a new node's offer and marks itself `full` with one `full` alert per full period (ADR 0075).
+- An operator drains a node (no new places, holders kept) and declares a silent node gone, which frees its places and
+  tells each holder with a `gone` answer in a turn of its own.
+
+Asks and grants:
+
+- Work asks with needs and gets its answer in the ask's commit: `granted` (a grant number and a node: the live node with
+  every need and the most free places, ties by id), `queued` or `refused` (`noNode`, `lineFull`, `poolFull`).
+- The bounded line is served in order, skipping asks it cannot place now (ADR 0068).
+- `Release` names its grant.
+- A grant from the line is told in a `Notify` turn of its own. It is freed when that is refused or its target is gone,
+  or told again after another failure.
+- The pool watches each holder's and waiting ask's target with `watch_existing`, so a deleted target frees its places
+  and leaves the line, once.
+- A flow run asks with a reply route (`AskWithReply`, ADR 0091), gets exactly one answer (`granted`, `refused`,
+  `cancelled`, or `gone` when its node is declared gone before it was told) and withdraws as from the permit pool.
+
+`Placement::ensure` sets a pool up at every start (a create, else a `Configure` of its four settings, then a `Rearm`).
+
+`PlacementMember` is a loop outside turns, run as an app task. It offers the node's places while the host's probe
+answers (within an optional probe timeout, past which the round offers nothing), under a `NodeIdentity` kept in
+`placement-identity.json` across restarts. The identity locks its folder while it lives. Each round, the member compares
+its node row's host name with the one its node writes (`NodeConfig::hostname`, `ActorSystem::hostname()`).
+
+#### Pools in a flow
+
+A flow takes and gives back a permit or a place with fixed steps (`Step::take_permit`, `Step::take_place`,
+`Step::release`, `Cleanup::give_back`), whose request ID is the request's own message id and whose messages have a retry
+policy. A run that gets a grant for a request it did not make, or keeps `cancelled` for, releases it.
+
+#### Job graph
+
+`cicada.job-graph` (ADR 0059, ADR 0060, ADR 0061) is one actor per run of a graph of jobs given as data.
+
+- It starts a job once every job it needs succeeded, up to an in-flight limit.
+- It takes only a result for a running job's current attempt.
+- It skips the dependents of a failed or cancelled job.
+- It fails a job whose message failed at its watched worker or whose worker went away.
+- It cancels and retries jobs.
+- It reports each numbered end to a target in a turn of its own.
+
+#### Durable flows
+
+Durable flows (ADR 0031) are the one exception to the fixed names: a host's `Flow` names its type and is hosted by
+`FlowActor`. Each run is an actor whose state holds:
+
+- the input and the caller's reply route;
+- an ordered journal (at most 1,000 `step`, `stepFailed`, `sleep`, `send`, `wait` or `signal` entries);
+- a status (running, cancelling, done, cancelled, failed);
+- the armed `Continue`;
+- up to 2,000 kept replies;
+- a cleanup journal of at most 1,000 entries (ADR 0044).
+
+A run also executes requests, single waits and joins of up to 100 requests for all replies or the first, with optional
+deadlines, and `Cancel` with cleanup (ADR 0044). Code outside steps must be deterministic, and a public `Continue`
+starts or recovers a run. `FlowRun::start_child_in` starts a run as an actor's child with the actor as its caller, and
+`Cleanup::cancel_flow` cancels a child run of a main request and waits for its end.
+
+##### Executions
+
+Each execution, only by the armed `Continue`, replays the journal and runs one of these:
+
+- One new step, whose result commits with the next `Continue`.
+- One new sleep, whose saved wake time commits with a delayed `Continue`.
+- One new send/request, whose optional create and message commit with its entry and the next `Continue`, enqueued once
+  per committed entry and never converted again on replay.
+- One new wait, which commits closed if enough replies are already kept (all listed requests, or any for a first wait)
+  and otherwise parks open, with a deadline `Continue` only for a timed wait.
+
+Each journal entry keeps the store time of the turn that saved it, or, for a wait, that closed it (`JournalEntry::at`,
+read with `FlowState::at`, `selected_reply` and `open_wait`; ADR 0093).
+
+##### Replies and deadlines
+
+- A reply turn runs no flow code and keeps only the first eligible reply from the recorded target.
+- When its request completes the open wait, closing it with the selection (all in request order, or the listed request
+  accepted first), cancelling any deadline timer and arming `Continue` commit with that value, even after the deadline.
+- Partial or unrelated replies keep only their values and leave the armed continuation unchanged.
+- A `Continue` at or after the saved deadline with insufficient replies commits the timeout with any partial all
+  selection and the next `Continue` before later flow code runs.
+- Mailbox order decides the race, a committed outcome never changes, and replay alone returns it.
+- Timeout does not stop the target.
+
+##### Signals
+
+A signal comes from outside (`FlowMsg::Signal`, a name and a value; ADR 0113) and runs no flow code.
+
+- A running or cancelling run keeps it in `signals`, in order, at most 100 of at most 64 KiB of JSON each and 1 MiB
+  together, and arms a `Continue` due now in place of a deadline's when its open wait is for that name.
+- A signal over a limit or to an ended run fails for good and changes nothing.
+- `Step::signal` and `Step::signal_timeout`, in the main code or the cleanup, take the oldest kept signal of their name
+  that decodes as the type asked for, also after the deadline, and move its value into a `signal` entry, which every
+  replay returns.
+- One that does not decode is dropped with a warning and its reason in `dropped` of the open entry, and the wait goes
+  on.
+- Several signal entries may have one name, and an ended run keeps the signals no wait took.
+
+##### Steps
+
+- A step runs at least once with the key `<run address>/<step id>`.
+- Its error fails the turn while the flow's retry policy allows another attempt.
+- Its final error, permanent or on the last attempt, is saved as a `stepFailed` entry with the next `Continue` and
+  returned to the flow by every replay without calling the closure: the flow handles it and goes on, or passes it on, as
+  it is or as a cause, which ends its main code at once (ADR 0113).
+- A step can ask whether its delivery may have run it before (`Step::may_have_run`): the armed `Continue` was claimed
+  before, or the run holds the `rerun` mark. A re-arm replacing an armed `Continue` sets that mark, as does a turn that
+  saves a part of a parallel step and leaves calls that failed; other progress clears it (ADR 0092, ADR 0113).
+
+##### Parallel steps
+
+A parallel step (`Step::all`, up to 100 calls of one type, or `Step::both`, two of different types; ADR 0113) runs its
+calls side by side in one turn, waits for all of them and commits once.
+
+- It commits with an ordinary entry `<id>:<i>` for each call that ended, so a node that stops while one runs saves none
+  and all are called again with the same keys.
+- A final error of a call is saved with the results, ends the step without another attempt of any call and is returned,
+  the first final one in list order.
+- A panic in a call fails the turn, which drops the other calls and saves none.
+- Otherwise the ended calls are saved and a `Continue` after the policy's pause calls only the others, whose attempts so
+  far the run keeps in `tries`. A turn in which no call ended fails.
+
+##### Cancel and cleanup
+
+- A `Cancel` to a running run runs no flow code and, in one commit, cancels the armed `Continue`, marks the run
+  cancelling and arms a cleanup `Continue`. Mailbox order applies and no turn is preempted.
+- Saved status selects `Flow::on_cancel` while cancelling, over its own journal with keys `<run address>/cancel/<id>`,
+  reading the unchanged main journal through stable lookups and waiting also on main requests no closed main wait names.
+  Replies then close only cleanup waits.
+- Only cleanup returning `Ok` after replaying every cleanup entry marks the run cancelled in its own turn.
+- A cancelling run ignores `Cancel`. Done, cancelled and failed runs ignore `Continue`, `Reply` and `Cancel` and refuse
+  a `Signal`.
+
+##### The end of a run
+
+- A done run keeps the output `Flow::run` returned.
+- An error of the flow code that is permanent, on the last attempt of its `Continue` or the final error of a step keeps
+  its text as the run's `failure`, marks the run cancelling and arms the cleanup in a turn that succeeds, and the
+  cleanup then ends the run failed.
+- Cleanup code that fails the same way ends it failed at once.
+- Refusals, apply failures, killed turns and panics leave the run in its phase (ADR 0080).
+- An ended run keeps the store time of the turn that ended it as `endedAt`, saved once and refused on a run that has not
+  ended (ADR 0106).
+
+An ended run ignores messages, with two exceptions:
+
+- The outcome is the first: a `Start` saves its caller's reply route (one caller per run) and acts as a public
+  `Continue`. The turn that ends a run with a route arms a `Continue`, and that or any later `Continue` sends the
+  `FlowOutcome` (`FlowDone`, `FlowCancelled` or `FlowFailed`) in a turn of its own, so a failed send leaves the run
+  ended (ADR 0081).
+- The removal is the second: a flow's `keep` makes an ended run remove itself. Once its caller has the outcome (or the
+  run ends without one) it sends itself a `Remove` due after the keep and saves `removesAt`, and the `Remove` stops the
+  run with its children when due. A run a flow requested arms nothing (ADR 0101).
+
+##### Handles and the projection of runs
+
+`FlowHandle`, which `FlowRun::start` returns to code outside a turn, reads the run's state through `ActorCalls`, at once
+and then after 50 ms doubled up to 1 s, until the run ended or the caller's time ran out.
+
+`FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one
+row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and
+status and ordered by creation. It has Cicada's `VERSION`, its row pinned in `tests/contracts`.
+
+#### Shared types
+
+- `StoredMessage`: a message an actor keeps as a type name and a payload.
+- `Schedule`: interval or daily.
+
+### `cicada-containers`
+
+No library crate depends on it but `cicada-agents`, whose run is a container job (ADR 0097), which the gate checks.
+
+#### Container runtime
+
+The `ContainerRuntime` trait has only calls that are safe to repeat:
+
+- Containers, networks and volumes go by name, a network removed by its exact name only while no running container is
+  attached.
+- Logs come in pages or followed as a stream from a cursor.
+- Copies out are bounded in files, bytes kept and bytes read (a folder counts 512).
+- It also has folders before start, a best-effort sweep by label and the runtime's machine.
+
+`ContainerSpec` has secret environment kept out of `Debug`, hardening off by default and an optional OCI runtime
+(`runtime`, such as gVisor's `runsc`, checked for its form by `check_runtime_name`). The other types are
+`ContainerStatus` and `ContainerError`, with one retryable kind.
+
+`DockerRuntime` is behind `docker` (bollard, no TLS; pulls with the machine's `docker login`) and `FakeRuntime` behind
+`testing`.
+
+#### Output store
+
+`OutputStore` is a store the host provides for a container's log lines, log cursor and files, written in one guarded
+write per page, with its input rules.
+
+- `FolderOutputStore`: files under a folder in a stable layout, written by one process per root, with `expire` for
+  folders whose actor is gone.
+- `ObjectOutputStore`, behind `objects`: on a host's `object_store` under a prefix and shared by nodes (create-only page
+  objects keyed by the page before, a generation object for `remove`, files with a header of path and mode; ADR 0095).
+  - It remembers each log's end per value, so an append after it and an idle `log_end` list nothing.
+  - It has `expire` for containers whose newest object is at least a retention's days old.
+  - It runs on S3 behind `objects-aws` and on Azure Blob behind `objects-azure`.
+  - `check_create_only` is for a host to call at start and writes one probe under `<prefix>/probes/` (ADR 0096).
+- `MemoryOutputStore` and `check_output_store`, behind `testing`.
+
+#### Log archiver and orphan watch
+
+`LogArchiver` follows the log of every container labelled with a job's prefix in rounds that never wait and keeps each
+page in the output store once and in order.
+
+`OrphanWatch` reports once a labelled container whose actor is missing in two rounds and removes nothing.
+
+#### Container actor
+
+On `cicada` and `cicada-actors`, the reconciled container actor (ADR 0057, ADR 0062): one actor per container under a
+host's `ContainerJob` type name.
+
+- It adopts, starts, reads, stops and removes a container of its name only when that carries the label of its prefix.
+  Otherwise it ends `notStarted`, or `missing` once its own had started, or keeps its end when only the outputs were
+  left to collect.
+- A message sets its goal and one armed poll at a time reconciles it. A poll whose attempts are used up, such as at the
+  turn limit, ends the job `runtimeErrors` or, in a removal, arms a new one.
+- It ensures the job's own networks before the create and removes them after the container, the last container of a
+  shared one removing it.
+- It copies in files of its output store (`Inputs::stored`).
+- Its single end, with a failure kind, goes to a target, or through a flow's reply route (ADR 0085), in the commit that
+  records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default).
+- With an output store it first collects the rest of the log and the job's output folder in its own turns, and the end
+  reports what was kept (ADR 0065 sends progress, ADR 0066 collects).
+
+### `cicada-conformance`
+
+- The binary `cicada-conformance` runs a worker command through scenarios against a server of its own, records every
+  call and judges the rules W1–W12, with a JSON report.
+- `cicada-conformance-app` is the reference worker, an `App` that hosts the conformance app and passes every rule.
+
+### `cicada-sandbox`
+
+It depends on no Cicada crate. The binary needs the default feature `cli`, and the door's HTTP server and client the
+default feature `door`; a library user turns both off and builds the door's config types only.
+
+#### Agent events and harnesses
+
+It turns what an agent program does into `AgentEvent`s: one JSON object per event, a `seq` per run from 1 without gaps,
+and a `kind`. A `delta` is live only and never stored, so a stored transcript has gaps in `seq` where the deltas were; a
+reader keeps a kind it does not know (`EventBody::Unknown`). The transcript is the agent container's archived log ([ADR
+0103](adr/0103-transcripts-are-the-archived-container-log.md)).
+
+A `Harness` runs one agent program to its end with the prompt on stdin, emits `started` once the program runs and
+`ended` last, and on Unix kills the program's whole process group when the run ends, fails or is dropped:
+
+- `Command` runs an argv.
+- `ClaudeCode` runs Claude Code, with the run file's `effort` as `--effort`, and maps its `stream-json`.
+
+#### The runner
+
+The binary `cicada-sandbox run` (on Unix) is the agent container's contract:
+
+1. It reads `/in/run.json`.
+2. It prepares `/work` (a detached checkout of a commit from a read-only mount). The checkout runs git in a cleared
+   environment and reads no git config of the image.
+3. It runs the harness, and writes each event as one JSON line of at most 15 KiB on stdout (a larger one is cut and
+   marked `cut`) and every stored event whole to `/out/transcript.jsonl`.
+4. It writes `/out/end.json` last, with an exit code per outcome (0 `completed`, 2 `badInput`, 3 `programFailed`, 4
+   `invalidOutput`, 5 `stopped`, 6 `runnerFailed`).
+
+Nothing the agent started runs after the program: as process 1 of the container, the runner kills every other process
+before it checks `/out/result.json` against the run's schema.
+
+When `run.json` asks for changes and the program ended by itself, the runner gives them back as one binary patch of
+`/work` against the checked-out commit in `/out/changes/`, built in a fresh bare clone of the read-only mirror that runs
+nothing the agent's repository configures, and kills every other process again after it; the record is in `end.json`
+(ADR 0105).
+
+`/in/run.json` may name the run's door (`url`, `token`). The runner then:
+
+- waits for its `GET /ready` (at most 5 minutes, else `runnerFailed`);
+- starts Claude Code with the door as `ANTHROPIC_BASE_URL` and the run token as `ANTHROPIC_API_KEY`, no other key
+  variable (a `command` program gets none of the LLM's variables);
+- sets the proxy variables to the door with the door and loopback in `NO_PROXY`;
+- adds the door's `/mcp` to Claude Code's MCP config as the server `door`.
+
+#### The local MCP server
+
+`cicada-sandbox mcp` is Claude Code's local MCP server with the built-in tools `submit_result` (checks the answer
+against the schema at once and writes `/out/result.json`), `report_progress` and `add_artifact`, which touch only the
+run's own files.
+
+#### The door
+
+`cicada-sandbox door`, the third command, runs in each run's door container, a Claude Code run's or a `command` run's
+with an egress profile. It reads `/in/door.json`, and with its LLM part the real key from a file beside it, listens on
+an address or a name resolved once (`door:8080` in its image, so only on the run's network) and answers `GET /ready`.
+With the LLM part, it serves the Anthropic messages and token-counting endpoints behind the run token; without it, only
+the proxy and MCP.
+
+##### The LLM part
+
+It swaps in the key: as `x-api-key`, or, when `door.json`'s `keyKind` is `oauthToken`, a subscription's token as
+`Authorization: Bearer` with the beta `oauth-2025-04-20` ([ADR 0107](adr/0107-a-subscription-token-at-the-door.md)). It
+lets through only what the config and its own lists allow, and passes the answer through as it streams.
+
+It counts each answer's usage and cost by the config's prices and keeps the run to its budget:
+
+- At most 8 requests are under way at once, a request taking its place before its body is read.
+- A message request is refused once the cost reaches the budget.
+- The usage is written to `/out/usage.json` (`DoorUsage`) before it is ready, after each message request that starts,
+  counted answer and refusal, and at its end.
+- A started message request counts an estimate of its input from its body's size until its answer reports its own, so a
+  door that is killed leaves the requests under way in the count.
+- Each request's exchange with the upstream runs in a task of its own that holds the request's place until its answer is
+  read to its end and counted, so a client that hangs up neither escapes the count nor frees a place.
+- The cost is an upper bound of the bill only while the run may use no server tool.
+
+##### The proxy
+
+On the same listener the door is an HTTP `CONNECT` proxy for the hosts its config's `egress` lists (`EgressHost`: an
+exact DNS name or `*.` and a name, a port, 443 by default, and `private`), with the run token as the password of
+`Proxy-Authorization: Basic`.
+
+- It never reads a tunnel's bytes.
+- It resolves each name itself and connects only to the addresses it checked (global ones by IANA's special-purpose
+  registries; RFC 1918, `100.64.0.0/10` and `fc00::/7` only with `private`).
+- It refuses IP addresses, unlisted names and ports, plain HTTP and a 65th tunnel.
+- It counts its tunnels and refused names. Tunnels are not priced.
+
+##### Remote MCP servers
+
+The door also serves MCP over streamable HTTP at `/mcp` behind the run token for the remote MCP servers its config's
+`mcp` lists (`McpServer`: a name, a URL, an optional credential file and the run's tools).
+
+- `tools/list` holds only the run's tools as `<server>__<tool>` with the server's own definition, each server asked once
+  within 30 seconds.
+- A `tools/call` goes to its server with the credential as `Authorization: Bearer`, in one MCP session per server, at
+  most 8 at once.
+- An unreachable server, a redirect, an answer over 4 MiB or a call over 120 seconds is a tool error that never holds
+  the server's URL.
+- It counts each tool's calls and errors.
+- Plain HTTP to any host is allowed for the server `app` alone.
+
+### `cicada-agents`
+
+It uses `cicada-sandbox` without `cli`. The version of its types `AgentRun`, `AgentContainer` and `DoorContainer` is the
+host's `Runs::VERSION` plus `AGENTS_VERSION`, 7.
+
+#### Spec and policy
+
+`RunSpec` is the fixed spec of one run in plain JSON, with catalog names and no secret, and its own check.
+
+The `RunPolicy` trait checks a spec for its `Author` and resolves it (`Resolved`: the image, read-only mounts, the
+checkout, every limit, the LLM section, the egress profile, the tools and the marks), refuses it with a `Refusal` of a
+fixed rule, or is `Unavailable`.
+
+#### Catalog and secrets
+
+`Catalog` is the ready-made policy from config:
+
+- Images, each with an optional OCI runtime set on its runs' containers.
+- Mounts.
+- Limits per group of authors.
+- The door section: the door's image, egress network and limits.
+- The LLM section, which needs the door section: upstream, key secret and its kind, priced models, default model, betas,
+  budget and server tools.
+- Egress profiles.
+- MCP servers and the app's own tools, each tool with the marks the host gives it.
+- The trifecta rule, which refuses a run whose parts bring private data, untrusted content and a way out together.
+
+The door and LLM sections are both checked by the door's own rules when the catalog is made. They are carried to a
+`claudeCode` run, and to a `command` run with an egress profile for its door's settings, as `ResolvedLlm`, where a
+catalog without an LLM section gives a `command` run the door's settings alone.
+
+`SecretStore` gives secrets by name, `FolderSecrets` from a folder such as `/run/secrets`.
+
+#### The run
+
+`AgentRun`, a flow under the host's type name (`Runs`), runs one spec:
+
+1. It checks the spec again and saves the answer, with the run's own rules (a `claudeCode` spec needs a good LLM
+   section, and a `command` spec with an egress profile good door settings) and its stored inputs. Those are files of an
+   earlier run's `/out`, found by the record `/cicada/run.json` that each run writes under its outputs key and copied
+   into `/in` by the container actor (ADR 0104).
+2. For a run with a door it reads the key's and the MCP servers' secrets once (none for a `command` run's, whose door
+   gets no tools) and saves a run token.
+3. It takes a permit and a place when the host gives pools.
+4. It runs the run's door (a Claude Code run's, or a `command` run's with an egress profile, without the LLM part) as
+   its child before its agent. The door is a `DoorContainer`, a container job on the run's network as `door` and the
+   egress network, with its config and keys as secret files.
+5. It runs one agent container as its child. That is an `AgentContainer`, a container job on the run's own internal,
+   isolated network, which the container actor makes before the container and removes after it. It has read-only mounts,
+   the limits, all capabilities dropped and no init; its run file names the door with the run token, never the key.
+6. It waits for the agent's end at most the time limit plus 90 minutes.
+7. It reads `/out/end.json` and `/out/result.json` from the output store only when its listing shows them at most 64
+   KiB, and checks the result again.
+8. It stops the door and reads what it counted (`RunEnd`'s `llm`, `egress` and `mcp`, and the outcome `budgetExceeded`).
+9. It removes the container and the door, gives the pools back and answers once with a flat `RunEnd`.
+
+It never retries. A cancel stops the container and the door, waits for their ends and removes them before the pools are
+given back. A run that ends `notStarted` before it asked for its container, or whose cleanup runs before then, removes
+its record as its last step (`forget`), the end naming the key when the remove fails.
+
+The end names the door's outputs as `doorOutputs`. The spec can ask for `changes` with a checkout; `RunEnd::changes`
+comes only from a trusted end, `lost` when the store lacks the patch, and the copy of `/out` has room for the patch and
+`end.json` (ADR 0105).
+
+#### Transcripts
+
+`AgentRuns` stores its containers' logs without `delta` events (through the container actor and `archiver()`, a
+`LogArchiver`), and `transcript()` reads a run's events from a `seq` (ADR 0103):
+
+- After the end, from `/out/transcript.jsonl` (over 32 MiB from the stored log instead, which
+  `Transcript::oversized_file` and the route's `notice` event say).
+- While it runs, from the store and, on the run's node, a follow of the container, at most 32 per `AgentRuns`, else from
+  the store every interval.
+
+`AgentRuns::transcript_router` is an axum router the host merges, with `GET /agent-runs/{type}/{key}/transcript` serving
+a run's transcript as Server-Sent Events that resume from a `seq`; it has no auth of its own (ADR 0087).
+
+#### The app's own tools
+
+`AgentRuns::tools_router` serves a host's `ToolProvider` as MCP over HTTP at `POST /agent-runs/{type}/{key}/mcp` to the
+runs' doors, as the MCP server `app`, behind a secret of the host's.
+
+`ActorTools` is a ready-made provider whose calls are messages to actors, answered through a short-lived inbox per call
+(`cicada.tool-inbox`).
 
 ## HTTP contract
 

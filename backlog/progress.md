@@ -369,3 +369,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `--turn-log off` or `quiet_turns()` turns it off.
 - 2026-12-24, C03. A container job whose step hangs or is cut off at its time limit ends `failed` with the reason,
   where it used to wait for ever.
+- 2026-12-24, A32. The architecture has a section per crate and per ready-made actor in place of table rows of up to
+  13,556 characters, so tasks in different crates no longer conflict there.

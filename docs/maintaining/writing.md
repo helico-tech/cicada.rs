@@ -30,6 +30,7 @@ scope/audience, summarizing essentials first, and organizing around the readerâ€
 - Put failure consequences next to the operation: retry can repeat work; delete removes descendants.
 - Link to the authority for complete edge cases. Avoid repeating the same contract in several guides.
 - Split a page when it acquires a second task, not to satisfy a word-count target.
+- Put text that grows into a section, not into a table row: a row is one short sentence with a link to its section.
 
 ## Examples
 
