@@ -24,6 +24,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     deadline is reported as still running; with reads at 750 and 1,550 ms, `result(1500ms)` misses an end at 800 ms. Read
     once more at the deadline, with a test. `backlog/briefs/F01-flow-run-handle.md`, "Not taken", still lists `ensure` on
     `&dyn ActorCalls`, which was built.
+57. After F04. The JSON sample of a dropped signal in `docs/guide/actors.md` has `"until": null`, while the example above it
+    waits with `signal_timeout`, so the real entry has a time there. 44 older comment lines of
+    `crates/cicada-actors/src/flow.rs` are over 120 columns: `cargo fmt --check` does not see comments.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
