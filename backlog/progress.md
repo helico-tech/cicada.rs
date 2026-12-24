@@ -95,6 +95,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - F01 design: go. `FlowRun::start` gives a `FlowHandle` with `status`, `result(timeout)` and `cancel`; the calls of
   `ActorApi` that need no node move to a trait `ActorCalls` under it, which `ActorClient` implements too. A new kind of
   error, `TimedOut`, that K02 uses as well. Added by the loop: `ensure` of the ready-made actors takes `ActorCalls`.
+- F04 design: go. `step.signal("approval")` and `signal_timeout`, `run.signal` from outside; a signal that comes early is
+  kept, one per wait in order; one to an ended run is refused. A value of the wrong shape is dropped and the run waits
+  on. Changed by the loop: the open wait keeps the reason of the last dropped one, so that it shows outside the log, and
+  all kept signals together are at most 1 MiB.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
   crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
