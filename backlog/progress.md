@@ -69,6 +69,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   flow's future, or every `match` on a step would also see false errors. A step's error passed on, bare or as the
   `source` of another, ends the run at once; one made from its text alone is retried like any error of the flow.
   `FLOW_VERSION` 3 and ADR 0113 are shared by F03 to F07.
+- D03 (2026-12-24): the hint for "no server named and the local node does not answer" names the app's `serve`, not
+  `dev` as the brief says, because D02 is not there yet; D02 changes it. `CICADA_TOKEN` is not sent to the local default,
+  as nobody named that server; a `--token` on the command line is.
 
 ## For the owner
 
@@ -184,8 +187,6 @@ Problems seen outside the task at hand that did not become a task.
   merges the two default fallbacks. The API's routes are not affected.
 - 2026-12-24, A16. A hand-written `Withdraw` with a wrong message id in its reply route can cancel another run's
   pending request in the pool; the helpers and `Step::reply_to` cannot.
-- 2026-12-24, D03. When another program holds port 8080, the command line without a server says `404 Not Found` and
-  not which address it asked (A19).
 
 ## Log
 
