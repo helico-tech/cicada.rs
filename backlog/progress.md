@@ -72,6 +72,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - D03 (2026-12-24): the hint for "no server named and the local node does not answer" names the app's `serve`, not
   `dev` as the brief says, because D02 is not there yet; D02 changes it. `CICADA_TOKEN` is not sent to the local default,
   as nobody named that server; a `--token` on the command line is.
+- F05 design (2026-12-24): `step.all(id, calls)` and `step.both(id, a, b)`. Running calls always finish; what succeeded
+  is saved, only the rest is tried again, and the first failed call in the list is the step's error. At most 100 calls.
+  Against the letter of the brief: a node that dies in the middle of that turn calls all of them again, with the same
+  keys. To save each result as it comes would need a commit in the middle of a turn, which changes a guarantee.
 
 ## For the owner
 
