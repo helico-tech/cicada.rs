@@ -25,12 +25,12 @@ up to 8 answers, with nothing that shows it.
 
 ## Done when
 
-- [ ] A test (`crates/cicada-sandbox/tests/door.rs`): with every place taken, a ninth request with a large body is
+- [x] A test (`crates/cicada-sandbox/tests/door.rs`): with every place taken, a ninth request with a large body is
       held or refused before its body is read.
-- [ ] A test: a request is started and never settled; the usage file written at the end holds its start value.
-- [ ] A test: a settled request counts what the answer reported, not the start value on top of it.
-- [ ] The budget check still refuses a request that would pass the budget, counting the started ones.
-- [ ] `docs/guide/agents.md` names the door's new default memory and says that a started request counts.
+- [x] A test: a request is started and never settled; the usage file written at the end holds its start value.
+- [x] A test: a settled request counts what the answer reported, not the start value on top of it.
+- [x] The budget check still refuses a request that would pass the budget, counting the started ones.
+- [x] `docs/guide/agents.md` names the door's new default memory and says that a started request counts.
 
 ## Check
 

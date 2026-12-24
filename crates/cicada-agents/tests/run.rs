@@ -1383,7 +1383,7 @@ async fn a_claude_code_run_starts_its_door_before_its_agent() {
     assert_eq!(spec.user.as_deref(), Some("10001"), "whatever the image says");
     let tmpfs: Vec<_> = spec.tmpfs.iter().map(|t| (t.target.as_str(), t.uid, t.gid, t.mode)).collect();
     assert_eq!(tmpfs, [("/in", Some(10001), Some(10001), Some(0o700))]);
-    assert_eq!((spec.cpu_millis, spec.memory_bytes), (Some(500), Some(256 * MIB)), "the default door limits");
+    assert_eq!((spec.cpu_millis, spec.memory_bytes), (Some(500), Some(512 * MIB)), "the default door limits");
     assert!(spec.drop_all_capabilities && spec.no_new_privileges && !spec.init && spec.secret_files);
     assert_eq!((spec.pids_limit, spec.command.as_ref(), spec.entrypoint.as_ref()), (Some(512), None, None));
     assert_eq!(spec.labels.get(PREFIX_LABEL).map(String::as_str), Some("agent-door-"), "the door's own prefix");
@@ -2784,12 +2784,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 6);
-    assert_eq!((flow.version(), job.version(), door.version()), (7, 7, 7));
+    assert_eq!(AGENTS_VERSION, 7);
+    assert_eq!((flow.version(), job.version(), door.version()), (8, 8, 8));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (8, 8, 8));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (9, 9, 9));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

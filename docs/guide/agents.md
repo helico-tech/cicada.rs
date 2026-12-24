@@ -189,8 +189,9 @@ fields:
 - `betas`: the `anthropic-beta` values the door lets through.
 - `budget`: `default`, what a run gets when its spec asks none, above 0, and an optional `max`, the most a spec may
   ask; without `max` a spec may ask at most `default`.
-- `doorLimits`: the door's `cpuMillis` (500 by default, at least 100) and `memoryBytes` (256 MiB by default, at least
-  64 MiB).
+- `doorLimits`: the door's `cpuMillis` (500 by default, at least 100) and `memoryBytes` (512 MiB by default, at least
+  64 MiB). The door holds up to 8 request bodies of up to 32 MiB at once, 256 MiB in all, so with less memory than the
+  default a run with large requests can lose its door.
 - `serverTools`: the API's [server tools](#server-tools) a spec may ask for.
 
 Amounts are USD numbers of at most 6 decimal places; more fail the catalog. In Rust they are whole micro-dollars
@@ -223,7 +224,7 @@ betas = [
     "advanced-tool-use-2025-11-20", "fallback-credit-2026-06-01",
 ]
 budget = { default = 20 }
-doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
+doorLimits = { cpuMillis = 500, memoryBytes = 536870912 }
 [llm.models.claude-opus-5-5]
 input = 4
 output = 20
@@ -645,7 +646,7 @@ Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `comm
 
 The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The door's
 type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at compile
-time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 6. Cicada raises it when the
+time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 7. Cicada raises it when the
 spec, `RunEnd` or a container's request change, as it raises `FLOW_VERSION` for flows. A host
 raises its `VERSION` only for reasons of its own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's
 base version is `FLOW_VERSION`, and the containers' `CONTAINER_VERSION`, as for every flow and container job.
@@ -848,6 +849,11 @@ together, is above the model's `above.tokens`; a server-tool request always at t
 `serverToolRequest`; a cache write the usage does not split is priced at the 1-hour rate. Each counter's cost is
 rounded up to whole nano-dollars.
 
+- **A started request counts**: a message request is in the count, and in `usage.json`, from the moment it starts, not
+  only once its answer ends. Until its answer reports its input, it counts one input token per 4 bytes of its body, at
+  the input price: inline base64 data, such as an image, is left out, and it is at most the model's `contextTokens`.
+  When the answer ends, what it reported replaces this. If the door is killed, as when it runs out of memory, the
+  requests under way stay counted at this value; their output is not in it, so the count can then be below the bill.
 - **Free**: token counting (never refused for the budget either), an upstream the door cannot connect to, an answer
   whose status is not 2xx (such as a 529), and an SSE `error` before `message_start`.
 - **A cut**: any other failure after the request went out, such as a reset or a time-out, an SSE `error` after
@@ -858,26 +864,29 @@ rounded up to whole nano-dollars.
   million tokens and a `max_tokens` of 128,000, at $8 per million 1-hour cache-write tokens and $20 per million output
   tokens, a cut costs $8 + $2.56 = $10.56; network errors alone can end a small budget. On `claude-haiku-5-5` of the
   example, at its step's $1 and $2.50 per million, a cut costs $1 + $0.32 = $1.32.
-- **Places**: at most 8 requests under way at once, token counting included; more wait for a place. Each exchange holds
-  its place until its answer is read to its end and counted, so a client that hangs up neither escapes the count nor
-  frees a place.
-- **The budget**: when a message request takes its place, the cost so far (every counted answer, and each answer under
-  way at its last input, at the step's prices when its prompt is above the step) is compared with the budget. Once it
-  reaches it, the request is refused with `403` `permission_error` "the run's budget is spent", which Claude Code does
-  not retry, and `budgetExceeded` turns true. The budget never cuts an answer under way, so the cost can pass it by
-  the output of each answer in flight: at worst 8 cuts' cost ($84.48 at the rates above), more with server tools.
-- **An upper bound**: while the run uses no server tool, the count is not lower than the bill. With server tools it is
-  an estimate that can be low: a server-tool loop's `iterations` may run on another model and are priced at the
-  request's. An answer with `iterations` is held against the step by their sum, which can only count high.
+- **Places**: at most 8 requests under way at once, token counting included; more wait for a place. A request takes its
+  place before the door reads its body, so the bodies of the requests that wait take no memory. It holds the place until
+  its answer is read to its end and counted, so a client that hangs up neither escapes the count nor frees a place.
+- **The budget**: before a message request goes out, the cost so far is compared with the budget: every counted
+  answer, and each request under way at its last input, or at what it started at while its answer reported none, at
+  the step's prices when its prompt is above the step. Once it reaches it, the request is refused with `403`
+  `permission_error` "the run's budget is spent", which Claude Code does not retry, and `budgetExceeded` turns true.
+  The budget never cuts an answer under way, so the cost can pass it by the output of each answer in flight: at worst
+  8 cuts' cost ($84.48 at the rates above), more with server tools.
+- **An upper bound**: while the run uses no server tool, the count of a door that was not killed is not lower than the
+  bill. With server tools it is an estimate that can be low: a server-tool loop's `iterations` may run on another
+  model and are priced at the request's. An answer with `iterations` is held against the step by their sum, which can
+  only count high.
 
-The door writes `/out/usage.json`, its `DoorUsage` (format 1), empty before `GET /ready` answers, after each counted
-answer and each refusal, and at its end, each time whole through a temporary file and a rename; the run reads it into
-its end's `llm`, `egress` and `mcp` ([how a run ends](#how-a-run-ends)). It holds `requests` per endpoint, `refusals`
-per rule, `models` with each model's counters and `costNanoUsd`, the total `costNanoUsd`, `budgetExceeded`, and the
-`egress` and `mcp` counts. On SIGTERM no request starts any more: the door closes its idle connections, a request that
-waits for a place answers `503` "the door is stopping", and the door waits up to 5 seconds for the answers under way,
-counts each still under way as a cut, writes the usage and exits 0. It exits 2 before it is ready (an `/out` it cannot
-write included), 1 when the last `usage.json` cannot be written, and 6 otherwise.
+The door writes `/out/usage.json`, its `DoorUsage` (format 1), empty before `GET /ready` answers, after each message
+request that starts, each counted answer and each refusal, and at its end, each time whole through a temporary file
+and a rename; the run reads it into its end's `llm`, `egress` and `mcp` ([how a run ends](#how-a-run-ends)). It holds
+`requests` per endpoint, `refusals` per rule, `models` with each model's counters and `costNanoUsd`, the total
+`costNanoUsd`, `budgetExceeded`, and the `egress` and `mcp` counts. On SIGTERM no request starts any more: the door
+closes its idle connections, a request that waits for a place, or whose body ends only then, answers `503` "the door
+is stopping", and the door waits up to 5 seconds for the answers under way, counts each still under way as a cut,
+writes the usage and exits 0. It exits 2 before it is ready (an `/out` it cannot write included), 1 when the last
+`usage.json` cannot be written, and 6 otherwise.
 
 ### Egress through the door
 

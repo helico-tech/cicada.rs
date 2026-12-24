@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use cicada_sandbox::door::{Door, DoorFile, DoorUsage, ModelUsage, ServeError};
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -1176,8 +1176,9 @@ async fn a_client_that_hangs_up_before_the_headers_is_counted_and_holds_its_plac
     door.waiting_reaches(1).await;
     assert_eq!(upstream.seen().len(), 8, "a 9th request went out while 8 answers were under way");
     gate.add_permits(1);
-    let usage = door.usage_when(|usage| opus(usage).input_tokens == 10).await;
-    assert_eq!(usage.cost_nano_usd, JSON_COST);
+    // The one that ended counts its answer, and the 8 under way, the 9th among them, what they start at.
+    let usage = door.usage_when(|usage| opus(usage).output_tokens == 5 && usage.requests["/v1/messages"] == 9).await;
+    assert_eq!(usage.cost_nano_usd, JSON_COST + 8 * start_cost());
     seen_reaches(&upstream, 9).await;
     gate.add_permits(8);
     assert_eq!(ninth.await.unwrap().0, StatusCode::OK);
@@ -1204,6 +1205,187 @@ async fn a_client_that_hangs_up_while_it_waits_is_never_sent() {
     let usage = door.end().await;
     assert_eq!(upstream.seen().len(), 8, "the 9th went out after its client hung up");
     assert_eq!(usage.requests["/v1/messages"], 8);
+}
+
+/// A request whose body is `megabytes` MiB of text.
+fn large(megabytes: usize) -> Value {
+    with_blocks(json!([{"type": "text", "text": "a".repeat(megabytes << 20)}]))
+}
+
+/// Opens a connection to the door and writes the head of a message request with `body`, to be written by the caller.
+async fn half_open(door: &Served, body: &str) -> tokio::net::TcpStream {
+    let mut socket = tokio::net::TcpStream::connect(door.url.trim_start_matches("http://")).await.unwrap();
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: door\r\nx-api-key: {TOKEN}\r\nanthropic-version: 2023-06-01\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn a_large_body_is_not_read_before_its_request_has_a_place() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    let body = large(31).to_string();
+    let mut socket = half_open(&door, &body).await;
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = written.clone();
+    let length = body.len();
+    let ninth = tokio::spawn(async move {
+        for piece in body.as_bytes().chunks(64 << 10) {
+            socket.write_all(piece).await.unwrap();
+            count.fetch_add(piece.len(), std::sync::atomic::Ordering::SeqCst);
+        }
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        answer
+    });
+    door.waiting_reaches(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // What went out is in the sockets' buffers: the door read no body of a request without a place.
+    let sent = written.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(sent < length / 2, "the door took {sent} of {length} bytes while every place was taken");
+    assert_eq!(door.door.waiting(), 1);
+    gate.add_permits(9);
+    let answer = ninth.await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    for client in clients {
+        assert_eq!(client.await.unwrap().0, StatusCode::OK);
+    }
+    assert_eq!(upstream.seen().len(), 9);
+    assert_eq!(door.end().await.requests["/v1/messages"], 9);
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_with_a_large_body_while_it_waits_is_never_sent() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
+    seen_reaches(&upstream, 8).await;
+    // One body the sockets' buffers hold whole, and one they do not.
+    let small = with_blocks(json!([{"type": "text", "text": "a".repeat(100 << 10)}]));
+    let gone: Vec<_> = [small, large(31)].into_iter().map(|body| spawn_post(&door.url, body)).collect();
+    door.waiting_reaches(2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for client in gone {
+        client.abort();
+        let _ = client.await;
+    }
+    gate.add_permits(10);
+    for client in clients {
+        assert_eq!(client.await.unwrap().0, StatusCode::OK);
+    }
+    door.waiting_reaches(0).await;
+    let usage = door.end().await;
+    assert_eq!(upstream.seen().len(), 8, "a request went out after its client hung up");
+    assert_eq!(usage.requests["/v1/messages"], 8);
+}
+
+#[tokio::test]
+async fn a_body_that_ends_after_the_stop_is_not_sent() {
+    let upstream = Upstream::json().await;
+    let door = serve(config(&upstream.url)).await;
+    let body = request().to_string();
+    let mut socket = half_open(&door, &body).await;
+    socket.write_all(&body.as_bytes()[..10]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let url = door.url.clone();
+    let ended = tokio::spawn(door.end());
+    while reqwest::get(format!("{url}/ready")).await.is_ok() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    socket.write_all(&body.as_bytes()[10..]).await.unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    assert_eq!(ended.await.unwrap().refusals["stopping"], 1);
+    assert!(upstream.seen().is_empty());
+}
+
+/// The input tokens `body` starts at: one per 4 bytes.
+fn start_tokens(body: &Value) -> u64 {
+    body.to_string().len().div_ceil(4) as u64
+}
+
+/// What [`request`] starts at, at [`price`].
+fn start_cost() -> u64 {
+    start_tokens(&request()) * 5_000
+}
+
+#[tokio::test]
+async fn a_request_counts_from_its_start_and_then_what_its_answer_reported() {
+    let (upstream, gate) = Upstream::gated().await;
+    let door = serve(config(&upstream.url)).await;
+    let client = spawn_post(&door.url, request());
+    let usage = door.usage_when(|usage| usage.cost_nano_usd > 0).await;
+    assert_eq!(opus_counts(&usage), (start_tokens(&request()), 0, 0, start_cost()));
+    assert_eq!((usage.cost_nano_usd, usage.requests["/v1/messages"]), (start_cost(), 1));
+    gate.add_permits(1);
+    assert_eq!(client.await.unwrap().0, StatusCode::OK);
+    let usage = door.end().await;
+    assert_eq!(opus_counts(&usage), (10, 5, 0, JSON_COST), "the answer's usage alone");
+    assert_eq!((usage.cost_nano_usd, usage.requests["/v1/messages"]), (JSON_COST, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_door_that_is_killed_leaves_the_start_value_of_a_request_under_way() {
+    let (upstream, _gate) = Upstream::gated().await;
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config(&upstream.url));
+    let address = free_address();
+    let mut child = start_door(input.path(), &address.to_string());
+    wait_ready(address).await;
+    let client = spawn_post(&format!("http://{address}"), request());
+    seen_reaches(&upstream, 1).await;
+    usage_when(input.path(), |usage| usage.cost_nano_usd > 0).await;
+    // As when its container runs out of memory: nothing settles the request.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(client.await.is_err(), "the request has no answer");
+    let usage = usage_when(input.path(), |_| true).await;
+    assert_eq!(opus_counts(&usage), (start_tokens(&request()), 0, 0, start_cost()));
+    assert_eq!((usage.cost_nano_usd, usage.requests["/v1/messages"]), (start_cost(), 1));
+}
+
+#[tokio::test]
+async fn inline_data_is_left_out_of_the_start_value_and_the_context_window_bounds_it() {
+    let image = with_blocks(json!([
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(400_000)}},
+    ]));
+    let without = with_blocks(json!([
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}},
+    ]));
+    for (body, tokens) in [(image, start_tokens(&without)), (large(1), 200_000)] {
+        let (upstream, gate) = Upstream::gated().await;
+        let door = serve(config(&upstream.url)).await;
+        let client = spawn_post(&door.url, body);
+        let usage = door.usage_when(|usage| usage.cost_nano_usd > 0).await;
+        assert_eq!(opus_counts(&usage), (tokens, 0, 0, tokens * 5_000));
+        gate.add_permits(1);
+        assert_eq!(client.await.unwrap().0, StatusCode::OK);
+        assert_eq!(door.end().await.cost_nano_usd, JSON_COST);
+    }
+}
+
+#[tokio::test]
+async fn a_started_request_counts_for_the_budget_before_its_answer() {
+    let (upstream, gate) = Upstream::gated().await;
+    // The budget is what one request starts at.
+    let door = serve(with_budget(&upstream.url, start_cost() as f64 / 1e9)).await;
+    let first = spawn_post(&door.url, request());
+    seen_reaches(&upstream, 1).await;
+    let second = tokio::time::timeout(Duration::from_secs(5), open(&door.url, &request())).await;
+    let second = second.expect("the door refuses the second at once");
+    assert_eq!(second.status(), StatusCode::FORBIDDEN);
+    assert!(second.text().await.unwrap().contains("the run's budget is spent"));
+    gate.add_permits(1);
+    assert_eq!(first.await.unwrap().0, StatusCode::OK);
+    let usage = door.end().await;
+    assert_eq!((usage.cost_nano_usd, usage.refusals["budget"], upstream.seen().len()), (JSON_COST, 1, 1));
 }
 
 #[tokio::test]
@@ -1485,7 +1667,7 @@ async fn a_response_under_way_at_the_budget_ends_whole() {
     }
     drop(pieces);
     assert_eq!(response.text().await.unwrap(), whole.concat());
-    let usage = door.usage_when(|usage| usage.cost_nano_usd > 0).await;
+    let usage = door.usage_when(|usage| opus(usage).output_tokens > 0).await;
     assert_eq!(usage.cost_nano_usd, 10 * 5_000 + 1000 * 25_000);
     assert!(!usage.budget_exceeded);
     assert_eq!(post(&door, "/v1/messages", &request()).await.status, StatusCode::FORBIDDEN);
@@ -1511,7 +1693,9 @@ async fn an_answer_under_way_counts_its_input_for_the_budget() {
 #[tokio::test]
 async fn a_request_that_waited_for_a_place_is_refused_once_the_budget_is_spent() {
     let (upstream, gate) = Upstream::gated().await;
-    let door = serve(with_budget(&upstream.url, 0.000_175)).await;
+    // Room for 8 requests at what they start at, and spent once one of them counts its answer.
+    let budget = JSON_COST + 7 * start_cost();
+    let door = serve(with_budget(&upstream.url, budget as f64 / 1e9)).await;
     let clients: Vec<_> = (0..8).map(|_| spawn_post(&door.url, request())).collect();
     seen_reaches(&upstream, 8).await;
     let ninth = spawn_post(&door.url, request());

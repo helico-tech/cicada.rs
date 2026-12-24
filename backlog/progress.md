@@ -166,6 +166,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A10. The door's `/mcp` still reads bodies of up to 4 MiB before it takes a place
   (`crates/cicada-sandbox/src/door/tools.rs:393`), and a half-sent body holds a place of the LLM requests without a time
   limit. A body of tiny JSON values can parse to several times its size. Each hurts only the run whose agent does it.
+- 2026-12-24, A10. The door's 512 MiB hold with the few worker threads its CPU limit gives; a debug build with eight
+  workers peaked at 938 MiB. A host that sets a high `cpuMillis` may need more memory, which `docs/guide/agents.md`
+  does not say.
 
 ## Log
 
@@ -201,3 +204,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, gate with E2E on `f35875ed` (A09, A05, A11, A01, T01, A06, A15 since the last): red on one script test,
   `test_term_while_reading_tool_versions_leaves_the_record_unusable`, which passes 6 of 6 alone on that commit (A17).
   Nothing after the script tests ran.
+- 2026-12-24, A10. An agent run's door takes a place before it reads a request's body, gets 512 MiB by default, and
+  counts a request from its start; users rebuild the door's image.

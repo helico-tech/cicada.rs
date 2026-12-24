@@ -217,7 +217,7 @@
       },
       "DoorLimits": {
         "additionalProperties": false,
-        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and\n64 MiB.",
+        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 512 MiB by default, at least 100 and\n64 MiB.",
         "properties": {
           "cpuMillis": {
             "default": 500,
@@ -227,7 +227,7 @@
             "type": "integer"
           },
           "memoryBytes": {
-            "default": 268435456,
+            "default": 536870912,
             "description": "Memory in bytes.",
             "format": "uint64",
             "minimum": 0,
@@ -865,7 +865,7 @@
                 "type": "null"
               }
             ],
-            "description": "The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,\nwith the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. The run checks\nit again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or fragment, a secret,\nand the tools by the catalog's rules; its door gets it at the run's own path. None when the spec asks none."
+            "description": "The app's own tools the spec asks for (`app/<tool>`), as the server `app` at the URL of the node's tool route,\nwith the route's secret, apart from [`tools`](Self::tools), where the run refuses the name `app`. A `claudeCode`\nrun checks it again (`tool.invalid`): named `app`, `http` or `https` to any host with no user, query or\nfragment, a secret, and the tools by the catalog's rules; its door gets it at the run's own path. A `command`\nrun drops it, unchecked. None when the spec asks none."
           },
           "checkout": {
             "anyOf": [
@@ -921,7 +921,7 @@
             "type": "array"
           },
           "tools": {
-            "description": "The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.\nThe run checks them again by the catalog's rules (`tool.invalid`). Empty when the spec asks none.",
+            "description": "The MCP servers whose tools the spec asks for, one per server, each with those tools, in the catalog's order.\nA `claudeCode` run checks them again by the catalog's rules (`tool.invalid`); a `command` run drops them,\nunchecked. Empty when the spec asks none.",
             "items": {
               "$ref": "#/$defs/ResolvedServer"
             },
@@ -1453,5 +1453,5 @@
     "type": "object"
   },
   "type": "test.agent-container",
-  "version": 7
+  "version": 8
 }

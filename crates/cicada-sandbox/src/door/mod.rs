@@ -128,7 +128,8 @@ pub const DOOR_FILE: &str = "door.json";
 /// The most bytes of a request's body, as the API takes them: 32 MiB.
 pub const MAX_BODY: usize = 32 << 20;
 
-/// The most requests the door has under way at once, token counting included; more wait for a place.
+/// The most requests the door has under way at once, token counting included; more wait for a place, their bodies
+/// unread.
 pub const PLACES: usize = 8;
 
 /// The most tunnels the door's `CONNECT` proxy has open at once; another `CONNECT` is answered 503.

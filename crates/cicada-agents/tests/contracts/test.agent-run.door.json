@@ -155,7 +155,7 @@
       },
       "DoorLimits": {
         "additionalProperties": false,
-        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and\n64 MiB.",
+        "description": "The CPU and memory of a door's container: 500 thousandths of a core and 512 MiB by default, at least 100 and\n64 MiB.",
         "properties": {
           "cpuMillis": {
             "default": 500,
@@ -165,7 +165,7 @@
             "type": "integer"
           },
           "memoryBytes": {
-            "default": 268435456,
+            "default": 536870912,
             "description": "Memory in bytes.",
             "format": "uint64",
             "minimum": 0,
@@ -890,5 +890,5 @@
     "type": "object"
   },
   "type": "test.agent-run.door",
-  "version": 7
+  "version": 8
 }

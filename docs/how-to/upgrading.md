@@ -298,6 +298,22 @@ unavailable. The time grows with the number of rows in `outcomes`, so:
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
 
+**Rebuild the door's image from v0.41.0** and point the catalog's `llm.image` at it with the new nodes. The node gives
+the door its memory, 512 MiB by default now. The image holds the rest: the door takes a place before it reads a body,
+and counts a request from its start ([the budget](../guide/agents.md#the-budget)). `door.json` and `usage.json` keep
+their format, so an older image still runs, without these two.
+
+**The agent types' contracts change once, in a rolling upgrade.** `AGENTS_VERSION` goes from 6 to 7, as the default
+memory of a run's door goes from 256 to 512 MiB and the contracts name that default. The run, container and door types'
+versions rise, and the nodes of 0.41.0 take them over once one has registered; the older nodes stop claiming them.
+Record the contract snapshots of your agent types again with `CICADA_UPDATE_CONTRACTS=true`, once for all three. A
+catalog that sets `doorLimits.memoryBytes` keeps its value: raise it to 536870912 or more, or leave it out.
+
+**Going back needs a backup.** Once a node of 0.41.0 has registered the types, a node of 0.40 that still runs finishes
+the turn it is in and claims no more turns of them, so a run under way waits for a node of 0.41.0. A node of 0.40 that
+starts again is refused, for the lower versions and for migration 15. When you restore a backup to run 0.40, point
+`llm.image` back at the door's image of that release too.
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

@@ -1,6 +1,6 @@
-//! The door's server: the run token, the checks of [`super::rules`], a place, the budget, and the exchange with the
-//! upstream in a task of its own, which relays the answer to the client and counts it to its end, whatever the
-//! client does.
+//! The door's server: the run token, a place, the body with the checks of [`super::rules`], the budget, and the
+//! exchange with the upstream in a task of its own, which relays the answer to the client and counts it to its end,
+//! whatever the client does.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,7 +25,7 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
-use super::count::{Counters, End, Flight, Ledger, Progress, Sse};
+use super::count::{Counters, End, Flight, Ledger, Progress, Sse, start_tokens};
 use super::proxy::{self, Seam};
 use super::rules::{self, Refused, refused};
 use super::tools::{self, Remote};
@@ -313,12 +313,13 @@ impl Run {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sends the usage of `ledger` to the writer, when it changed.
+    /// Sends the usage of `ledger`, the requests under way included, to the writer, when it changed.
     fn publish(&self, ledger: &Ledger) {
+        let current = ledger.with_under_way();
         self.published.send_if_modified(|usage| {
-            let changed = *usage != ledger.usage;
+            let changed = *usage != current;
             if changed {
-                usage.clone_from(&ledger.usage);
+                *usage = current;
             }
             changed
         });
@@ -334,14 +335,14 @@ impl Run {
 }
 
 /// Serves `door` on `listener` until `shutdown` resolves, and keeps its usage in `<output>/usage.json`: written empty
-/// before the first request is answered, after each counted answer, tunnel, tool call and refusal, and at the end.
-/// `GET /ready` answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of [`DoorFile::egress`];
-/// `/mcp` is the MCP endpoint of the servers of [`DoorFile::mcp`].
+/// before the first request is answered, after each message request that starts, counted answer, tunnel, tool call and
+/// refusal, and at the end. `GET /ready` answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of
+/// [`DoorFile::egress`]; `/mcp` is the MCP endpoint of the servers of [`DoorFile::mcp`].
 ///
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
-/// or a tool call that waits for a place answers 503. It waits up to 5 seconds for the exchanges, tool calls and
-/// tunnels under way, counts each exchange still under way as cut, each tool call still under way as an error of its
-/// tool, and cuts each tunnel still open, writes the usage and answers it.
+/// or a tool call that waits for a place, and a request whose body ends after it, answers 503. It waits up to 5 seconds
+/// for the exchanges, tool calls and tunnels under way, counts each exchange still under way as cut, each tool call
+/// still under way as an error of its tool, and cuts each tunnel still open, writes the usage and answers it.
 ///
 /// The exchanges counted as cut are not aborted when `serve` returns: their tasks run on in the runtime. In the
 /// binary, the process's exit ends them; a host that runs `serve` in its own process ends them by ending its runtime.
@@ -544,9 +545,9 @@ impl Refusal {
 }
 
 /// One request: a `CONNECT`, the proxy's; one in absolute form, plain HTTP, refused (403); `/ready`; `/mcp`, the MCP
-/// endpoint's; then the token (401), the endpoint (404), the body (413, 400), the rules (403), a place (503 once the
-/// door stops) and the budget (403), and the upstream's answer, or 502. One line on stderr per request: a refusal's at
-/// once, an exchange's at its end, with what it counted.
+/// endpoint's; then the token (401), the endpoint (404), a place (503 once the door stops), the body, read only now
+/// (413, 400), the rules (403) and the budget (403), and the upstream's answer, or 502. One line on stderr per request:
+/// a refusal's at once, an exchange's at its end, with what it counted.
 async fn handle(State(run): State<Arc<Run>>, request: Request) -> Response {
     if request.method() == Method::CONNECT {
         return proxy::connect(&run, request).await;
@@ -608,6 +609,69 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found_error", "path", message));
             }
         };
+    // The place comes first: a request that waits for one has none of its body in memory.
+    let Some(place) = take_place(run).await else { return Err(stopping(None)) };
+    let messages = endpoint == MESSAGES;
+    let Checked { request, model, max_tokens, input_tokens } = read_request(door, upstream, endpoint, request).await?;
+    // The body may have ended after the stop.
+    if *run.stopping.borrow() {
+        return Err(stopping(Some(model)));
+    }
+    let flight = Flight {
+        model: model.clone(),
+        endpoint,
+        messages,
+        max_tokens,
+        input_tokens,
+        line: format!("{line} {model}"),
+        answered: None,
+        status: None,
+        stream: false,
+        progress: Progress::default(),
+        json: None,
+    };
+    let id = run.account(|ledger| if messages && ledger.budget_spent() { None } else { Some(ledger.start(flight)) });
+    let Some(id) = id else {
+        let refusal = refused("budget", "the run's budget is spent");
+        return Err(Refusal::forbidden(refusal, Some(model)));
+    };
+    let (head, headed) = oneshot::channel();
+    tokio::spawn(exchange(run.clone(), id, place, request, head));
+    // The exchange goes on, and is counted, if this handler is dropped with its client.
+    match headed.await {
+        Ok(Some((status, headers, pieces))) => {
+            let mut response = Response::builder().status(status);
+            for name in &RESPONSE_HEADERS {
+                for value in headers.get_all(name) {
+                    response = response.header(name, value);
+                }
+            }
+            Ok(response.body(Body::from_stream(Relay(pieces))).unwrap_or_else(|why| {
+                error(StatusCode::BAD_GATEWAY, "api_error", &format!("the upstream's answer cannot be passed: {why}"))
+            }))
+        }
+        _ => Ok(error(StatusCode::BAD_GATEWAY, "api_error", "the door cannot reach the LLM upstream")),
+    }
+}
+
+/// The 503 of a request that finds the door stopping, naming `model` once its body is read.
+fn stopping(model: Option<String>) -> Refusal {
+    let refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "api_error", "stopping", "the door is stopping");
+    Refusal { model, ..refusal }
+}
+
+/// A request that passed the rules: the one to send, its model, its `max_tokens` (0 for token counting), and the input
+/// tokens it starts at.
+struct Checked {
+    request: reqwest::RequestBuilder,
+    model: String,
+    max_tokens: u64,
+    input_tokens: u64,
+}
+
+/// Reads the body of a request to `endpoint` and checks it: the request to the upstream, or a refusal. Of the body,
+/// only the encoded one of the request to send outlives the call.
+async fn read_request(door: &Door, upstream: &Upstream, endpoint: &str, request: Request) -> Result<Checked, Refusal> {
     let query = request.uri().query().map(str::to_owned);
     let (parts, body) = request.into_parts();
     let bytes = match Limited::new(body, MAX_BODY).collect().await {
@@ -635,50 +699,13 @@ async fn answer(run: &Arc<Run>, request: Request, line: &str) -> Result<Response
         .and_then(|betas| rules::check_body(&body, &door.inner.file).map(|()| betas))
         .and_then(|betas| (if messages { rules::check_max_tokens(&body) } else { Ok(0) }).map(|max| (betas, max)));
     let (betas, max_tokens) = checked.map_err(|refused| Refusal::forbidden(refused, model.clone()))?;
+    // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked. A map of
+    // JSON values always encodes.
+    let encoded = serde_json::to_vec(&body).unwrap_or_default();
+    let input_tokens = start_tokens(encoded.len(), &body);
+    let request = upstream_request(door, upstream, endpoint, query.as_deref(), &parts.headers, &betas, encoded);
     // Every rule passed, so the model has a price.
-    let model = model.unwrap_or_default();
-    let request = upstream_request(door, upstream, endpoint, query.as_deref(), &parts.headers, &betas, &body);
-    let Some(place) = take_place(run).await else {
-        let refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "api_error", "stopping", "the door is stopping");
-        return Err(Refusal { model: Some(model), ..refusal });
-    };
-    let flight = Flight {
-        model: model.clone(),
-        endpoint,
-        messages,
-        max_tokens,
-        line: format!("{line} {model}"),
-        answered: None,
-        status: None,
-        stream: false,
-        progress: Progress::default(),
-        json: None,
-    };
-    let id = {
-        let mut ledger = run.ledger();
-        if messages && ledger.budget_spent() { None } else { Some(ledger.start(flight)) }
-    };
-    let Some(id) = id else {
-        let refusal = refused("budget", "the run's budget is spent");
-        return Err(Refusal::forbidden(refusal, Some(model)));
-    };
-    let (head, headed) = oneshot::channel();
-    tokio::spawn(exchange(run.clone(), id, place, request, head));
-    // The exchange goes on, and is counted, if this handler is dropped with its client.
-    match headed.await {
-        Ok(Some((status, headers, pieces))) => {
-            let mut response = Response::builder().status(status);
-            for name in &RESPONSE_HEADERS {
-                for value in headers.get_all(name) {
-                    response = response.header(name, value);
-                }
-            }
-            Ok(response.body(Body::from_stream(Relay(pieces))).unwrap_or_else(|why| {
-                error(StatusCode::BAD_GATEWAY, "api_error", &format!("the upstream's answer cannot be passed: {why}"))
-            }))
-        }
-        _ => Ok(error(StatusCode::BAD_GATEWAY, "api_error", "the door cannot reach the LLM upstream")),
-    }
+    Ok(Checked { request, model: model.unwrap_or_default(), max_tokens, input_tokens })
 }
 
 /// A place for a request, once one is free; none once the door stops, also while it waits.
@@ -731,7 +758,7 @@ fn upstream_request(
     query: Option<&str>,
     received: &HeaderMap,
     betas: &[String],
-    body: &Map<String, Value>,
+    body: Vec<u8>,
 ) -> reqwest::RequestBuilder {
     let mut url = format!("{}{path}", upstream.base);
     if let Some(query) = query {
@@ -756,9 +783,6 @@ fn upstream_request(
         }
     }
     headers.insert(upstream.key.0.clone(), upstream.key.1.clone());
-    // The body as checked, encoded again: a key that occurred twice is sent once, with the value checked. A map of
-    // JSON values always encodes.
-    let body = serde_json::to_vec(body).unwrap_or_default();
     door.inner.client.post(url).headers(headers).body(body)
 }
 
@@ -839,8 +863,8 @@ async fn carry(run: &Run, id: u64, request: reqwest::RequestBuilder, head: onesh
                     for event in sse.feed(&bytes) {
                         changed |= progress.event(&event);
                     }
-                    if changed && let Some(flight) = run.ledger().flight(id) {
-                        flight.progress = progress;
+                    if changed {
+                        run.account(|ledger| ledger.progress(id, progress));
                     }
                 } else if counted && whole {
                     whole = body.len() + bytes.len() <= MAX_BODY;

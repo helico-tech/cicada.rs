@@ -33,7 +33,8 @@ pub struct LlmUsage {
     pub refusals: BTreeMap<String, u64>,
     /// The tokens and cost of each model, by the model the request named.
     pub models: BTreeMap<String, LlmModelUsage>,
-    /// The cost of every counted answer, in whole nano-dollars.
+    /// The cost of every counted answer, in whole nano-dollars; of a door that was killed, also what each request then
+    /// under way counted so far.
     pub cost_nano_usd: u64,
     /// Whether the door refused a request for the budget.
     pub budget_exceeded: bool,

@@ -26,6 +26,13 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-agents`: `Transcript` is a struct that implements `Stream`, not an alias of a boxed stream.
   Reading it is unchanged. Code that names `Pin<Box<dyn Stream<…>>>` for it writes `Transcript`, or boxes it with
   `Box::pin`; code that made a `Transcript` of its own, as in a test, takes any `Stream` of the same items instead.
+- **BREAKING** `cicada-agents` — A run's door gets 512 MiB of memory by default instead of 256 MiB. The contracts name
+  the default, so `AGENTS_VERSION` is 7 and the versions of your agent run, container and door types rise by one: record
+  their contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`. A catalog that sets `doorLimits.memoryBytes`
+  keeps its value; raise it to 536870912, or leave it out.
+- `cicada-sandbox` — The door counts a message request from its start, at an estimate of its input (one token per 4
+  bytes of its body, without inline base64 data), until its answer reports its own. So `usage.json` holds the requests
+  under way, and a budget that several requests at once would pass refuses the next one sooner. Rebuild your door image.
 
 ### Fixed
 
@@ -55,6 +62,10 @@ moves: a correction is a new version.
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild
   your agent images to get the fix, as the runner is in them.
+- `cicada-sandbox` — Nine large requests at once could take a run's door past its memory and kill it: the door read a
+  body of up to 32 MiB before the request had one of its 8 places. It now takes the place first. A door that was killed
+  also lost the cost of up to 8 requests under way; what they started at now stays in `usage.json`. Rebuild your door
+  image to get both.
 - `cicada-agents` — Opening the transcript of an ended run could take the node down: the agent writes
   `/out/transcript.jsonl`, and the node loaded it whole and built every line's JSON. A file over 32 MiB is now left
   unread and the events come from the stored log. Of each line only `seq` and `kind` are read, so an event nested too

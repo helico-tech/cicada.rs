@@ -80,7 +80,7 @@ fn a_section_loads_into_what_a_claude_code_run_gets() {
     assert_eq!(llm.models.keys().collect::<Vec<_>>(), ["claude-haiku-5-5", "claude-opus-5-5"], "every model");
     assert_eq!(llm.betas, ["claude-code-20250219", "interleaved-thinking-2025-05-14"]);
     assert_eq!(llm.budget, 20_000_000, "micro-dollars");
-    assert_eq!(llm.door_limits, DoorLimits::new(500, 256 * MIB), "the default limits");
+    assert_eq!(llm.door_limits, DoorLimits::new(500, 512 * MIB), "the default limits");
     assert_eq!(llm.model, "claude-opus-5-5", "the default model");
 
     let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5"}));
@@ -422,7 +422,7 @@ fn a_host_builds_a_section_in_rust() {
             "models": {"claude-opus-5-5": {"input": 5.0, "output": 25.0, "cacheWrite5m": 6.25, "cacheWrite1h": 10.0,
                 "cacheRead": 0.5, "serverToolRequest": 0.01, "contextTokens": 1_000_000}},
             "budget": 20.0,
-            "doorLimits": {"cpuMillis": 500, "memoryBytes": 256 * MIB},
+            "doorLimits": {"cpuMillis": 500, "memoryBytes": 512 * MIB},
             "model": "claude-opus-5-5"
         })
     );

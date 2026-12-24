@@ -99,6 +99,29 @@ impl Counters {
     }
 }
 
+/// The bytes of a body that make one input token of a request that starts, about what text takes.
+const BYTES_PER_TOKEN: usize = 4;
+
+/// The input tokens a request starts at, before its answer reports them: one per [`BYTES_PER_TOKEN`] bytes of its
+/// encoded `body`, `length` bytes long. Inline base64 data is left out: the API counts an image or a document by its
+/// size in pixels or pages, far below its bytes.
+pub(super) fn start_tokens(length: usize, body: &Map<String, Value>) -> u64 {
+    let data: usize = body.values().map(inline_data).sum();
+    length.saturating_sub(data).div_ceil(BYTES_PER_TOKEN) as u64
+}
+
+/// The bytes of the base64 sources in `value`, at any depth, which the parser bounds.
+fn inline_data(value: &Value) -> usize {
+    match value {
+        Value::Array(values) => values.iter().map(inline_data).sum(),
+        Value::Object(object) => match (object.get("type").and_then(Value::as_str), object.get("data")) {
+            (Some("base64"), Some(Value::String(data))) => data.len(),
+            _ => object.values().map(inline_data).sum(),
+        },
+        _ => 0,
+    }
+}
+
 /// The token counters of one `usage` object or `iterations` entry.
 fn fields(usage: &Map<String, Value>) -> [Option<u64>; 6] {
     let split = usage.get("cache_creation").and_then(Value::as_object);
@@ -210,6 +233,8 @@ pub(super) struct Flight {
     pub(super) messages: bool,
     /// The request's `max_tokens`; 0 for token counting.
     pub(super) max_tokens: u64,
+    /// The input tokens the request starts at ([`start_tokens`]).
+    pub(super) input_tokens: u64,
     /// The log line's method, path and model.
     pub(super) line: String,
     /// The status the client got, or none yet.
@@ -244,6 +269,16 @@ enum Outcome {
 }
 
 impl Flight {
+    /// What the request counts while it is under way: the last input its answer reported, or, before that, the input
+    /// it starts at, at most `context_tokens`. Its output is not known yet.
+    fn under_way(&self, context_tokens: u64) -> ModelUsage {
+        if self.progress.counters.saw_input() {
+            self.progress.counters.input()
+        } else {
+            ModelUsage { input_tokens: self.input_tokens.min(context_tokens), ..ModelUsage::default() }
+        }
+    }
+
     /// Free when the upstream was not reached, for token counting, a status that is not 2xx and a stream's `error`
     /// before `message_start`; counted when a stream reached `message_stop` without an error, or a JSON body was read
     /// whole with its usage; else cut.
@@ -277,7 +312,7 @@ impl Flight {
 /// The run's account: the usage so far, the exchanges and tool calls under way, with the prices and the budget.
 #[derive(Debug)]
 pub(super) struct Ledger {
-    /// What `usage.json` holds.
+    /// What ended, and with [`with_under_way`](Ledger::with_under_way) what `usage.json` holds.
     pub(super) usage: DoorUsage,
     flights: HashMap<u64, Flight>,
     next: u64,
@@ -302,18 +337,26 @@ impl Ledger {
         }
     }
 
-    /// The cost so far: every counted answer, and each answer under way at its last input.
-    pub(super) fn spent(&self) -> u64 {
-        let flights = self.flights.values().filter(|flight| flight.messages);
-        let under_way = flights.map(|flight| {
-            self.rates.get(&flight.model).map_or(0, |rates| rates.cost(&flight.progress.counters.input()))
-        });
-        under_way.fold(self.usage.cost_nano_usd, u64::saturating_add)
+    /// The usage with the requests under way in it: each one sent, and a message request at what it counts so far
+    /// ([`Flight::under_way`]). A door that dies leaves this in its `usage.json`, so what it started stays counted.
+    pub(super) fn with_under_way(&self) -> DoorUsage {
+        let mut usage = self.usage.clone();
+        for flight in self.flights.values() {
+            usage.sent(flight.endpoint);
+            if flight.messages
+                && let Some(rates) = self.rates.get(&flight.model)
+            {
+                let mut under_way = flight.under_way(rates.context_tokens);
+                under_way.cost_nano_usd = rates.cost(&under_way);
+                usage.add(&flight.model, &under_way);
+            }
+        }
+        usage
     }
 
-    /// Whether the cost reached the budget.
+    /// Whether the cost so far, of every counted answer and of each request under way, reached the budget.
     pub(super) fn budget_spent(&self) -> bool {
-        self.spent() >= self.budget
+        self.with_under_way().cost_nano_usd >= self.budget
     }
 
     /// Counts a refusal of `rule`; one for the budget turns `budgetExceeded` true.
@@ -337,13 +380,19 @@ impl Ledger {
         self.flights.get_mut(&id)
     }
 
-    /// Ends the exchange `id` and counts it, as a request sent upstream unless the upstream could not be reached: its
-    /// log line, or none when it ended already.
+    /// Puts what the stream of the exchange `id` showed so far in its account, while it is under way.
+    pub(super) fn progress(&mut self, id: u64, progress: Progress) {
+        if let Some(flight) = self.flight(id) {
+            flight.progress = progress;
+        }
+    }
+
+    /// Ends the exchange `id` and counts it by its answer, in place of what it counted under way, as a request sent
+    /// upstream unless the upstream could not be reached: its log line, or none when it ended already.
     pub(super) fn settle(&mut self, id: u64, end: End) -> Option<String> {
         let flight = self.flights.remove(&id)?;
         if end != End::Unreachable {
-            let sent = self.usage.requests.entry(flight.endpoint.to_owned()).or_default();
-            *sent = sent.saturating_add(1);
+            self.usage.sent(flight.endpoint);
         }
         let rates = self.rates.get(&flight.model).copied();
         let context_tokens = rates.map_or(0, |rates| rates.context_tokens);
@@ -495,6 +544,7 @@ mod tests {
             endpoint: "/v1/messages",
             messages: true,
             max_tokens: 1024,
+            input_tokens: 24,
             line: String::new(),
             answered: Some(200),
             status: Some(200),

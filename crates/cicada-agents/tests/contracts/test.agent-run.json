@@ -685,7 +685,7 @@
             "type": "boolean"
           },
           "costNanoUsd": {
-            "description": "The cost of every counted answer, in whole nano-dollars.",
+            "description": "The cost of every counted answer, in whole nano-dollars; of a door that was killed, also what each request then\nunder way counted so far.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1470,5 +1470,5 @@
     "type": "object"
   },
   "type": "test.agent-run",
-  "version": 7
+  "version": 8
 }

@@ -16,8 +16,8 @@ use crate::spec::quoted;
 
 /// The default CPU of a door's container, in thousandths of a core.
 const DOOR_CPU_MILLIS: u64 = 500;
-/// The default memory of a door's container: 256 MiB.
-const DOOR_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+/// The default memory of a door's container: 512 MiB, room for the 32 MiB bodies of its 8 places and for the answers.
+const DOOR_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 /// The least CPU a door's container may get.
 const MIN_DOOR_CPU_MILLIS: u64 = 100;
 /// The least memory a door's container may get: 64 MiB.
@@ -73,7 +73,7 @@ const CHECK_TOKEN: &str = "check";
 ///         "advanced-tool-use-2025-11-20", "fallback-credit-2026-06-01",
 ///     ]
 ///     budget = { default = 20 }
-///     doorLimits = { cpuMillis = 500, memoryBytes = 268435456 }
+///     doorLimits = { cpuMillis = 500, memoryBytes = 536870912 }
 ///     [llm.models.claude-opus-5-5]
 ///     input = 4
 ///     output = 20
@@ -432,7 +432,7 @@ impl LlmBudget {
     }
 }
 
-/// The CPU and memory of a door's container: 500 thousandths of a core and 256 MiB by default, at least 100 and
+/// The CPU and memory of a door's container: 500 thousandths of a core and 512 MiB by default, at least 100 and
 /// 64 MiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]

@@ -56,8 +56,9 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// `x-api-key` and got 401, stops claiming the three types, which keeps such runs off it; 6 since 0.40.0, which adds a
 /// model's step past a prompt size, [`ModelPrices::above`](crate::ModelPrices::above), to the resolved run's prices: a
 /// node whose code refuses a resolved run with it, as its `ModelPrices` refuses a field it does not know, stops
-/// claiming the three types, so that such a run's claim does not fail on it.
-pub const AGENTS_VERSION: u32 = 6;
+/// claiming the three types, so that such a run's claim does not fail on it; 7 since 0.41.0, which raises the default
+/// memory of [`DoorLimits`](crate::DoorLimits), a default the contracts name, to 512 MiB.
+pub const AGENTS_VERSION: u32 = 7;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.

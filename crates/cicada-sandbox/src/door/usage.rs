@@ -17,7 +17,13 @@ pub const PRICE_PLACES: u32 = 6;
 pub const BUDGET_PLACES: u32 = 9;
 
 /// What one run's door sent and spent, as it writes it to `/out/usage.json`: before it is ready (empty), after each
-/// counted answer and each refusal, and at its end, each time whole, through a temporary file and a rename.
+/// message request that starts, each counted answer and each refusal, and at its end, each time whole, through a
+/// temporary file and a rename.
+///
+/// A message request counts from its start: one input token per 4 bytes of its body without inline base64 data, at
+/// most the model's `contextTokens`, at the input price; then the input its answer reports. When the answer ends, what
+/// follows replaces it. A door that is killed leaves the requests under way counted so, below their bill, as their
+/// output is not in it.
 ///
 /// An answer is counted to its end, whether its client stays or not, by its last `usage` (each counter's last value
 /// in `message_start` and the `message_delta`s of a stream, or a JSON body's), with `usage.iterations` summed. A cache
@@ -33,7 +39,8 @@ pub const BUDGET_PLACES: u32 = 9;
 pub struct DoorUsage {
     /// The file's format, [`DoorUsage::FORMAT`].
     pub format: u32,
-    /// The requests sent upstream, per endpoint (`/v1/messages`, `/v1/messages/count_tokens`).
+    /// The requests sent upstream, those under way included, per endpoint (`/v1/messages`,
+    /// `/v1/messages/count_tokens`).
     pub requests: BTreeMap<String, u64>,
     /// The answers the door made itself, per rule: `token`, `path`, `body`, each rule of what passes (such as `model`
     /// or `maxTokens`), `budget`, and `stopping` after SIGTERM; for its proxy `egressToken`, `egressHost`,
@@ -42,7 +49,7 @@ pub struct DoorUsage {
     pub refusals: BTreeMap<String, u64>,
     /// The tokens and cost of each model, by the model the request named.
     pub models: BTreeMap<String, ModelUsage>,
-    /// The cost of every counted answer, in whole nano-dollars.
+    /// The cost of every counted answer and of each request under way, in whole nano-dollars.
     pub cost_nano_usd: u64,
     /// Whether the door refused a request for the budget.
     pub budget_exceeded: bool,
@@ -147,6 +154,13 @@ impl DoorUsage {
     #[cfg(feature = "door")]
     pub(super) fn mcp_mut(&mut self) -> &mut BTreeMap<String, McpToolUsage> {
         self.mcp.get_or_insert_with(BTreeMap::new)
+    }
+
+    /// Counts a request sent to `endpoint`.
+    #[cfg(feature = "door")]
+    pub(super) fn sent(&mut self, endpoint: &str) {
+        let sent = self.requests.entry(endpoint.to_owned()).or_default();
+        *sent = sent.saturating_add(1);
     }
 
     /// Adds `usage`, its cost included, to its model's and to the total.
