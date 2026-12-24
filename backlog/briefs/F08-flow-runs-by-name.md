@@ -16,11 +16,11 @@ type name is. Nothing else changes: the row and its schema stay as they are.
 
 ## Done when
 
-- [ ] A test: a projection built from names lists the runs of a flow that was registered only as a contract, with
+- [x] A test: a projection built from names lists the runs of a flow that was registered only as a contract, with
       its status and times.
-- [ ] A test: a projection built from one typed and one named flow lists both.
-- [ ] The row's pinned schema (`crates/cicada-actors/tests/contracts/cicada.flow-runs.json`) is unchanged.
-- [ ] `docs/guide/actors.md` names the form in the section on the flow runs projection.
+- [x] A test: a projection built from one typed and one named flow lists both.
+- [x] The row's pinned schema (`crates/cicada-actors/tests/contracts/cicada.flow-runs.json`) is unchanged.
+- [x] `docs/guide/actors.md` names the form in the section on the flow runs projection.
 
 ## Check
 

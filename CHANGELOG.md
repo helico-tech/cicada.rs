@@ -48,6 +48,12 @@ moves: a correction is a new version.
   their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
   attempts. A node that stops while one runs makes all of them again
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
+- `cicada-actors` — `FlowRuns::named("flows.onboarding")` and `.flow_named(…)` list the runs of flows by type name, for
+  flows your host has no Rust type of, such as those of a worker in another language. They mix with `of` and `flow`
+  ([list the runs](docs/guide/actors.md#list-the-runs)).
+- `cicada`, `cicada-app` — `Projection::external_sources` names the sources of a projection that another program hosts.
+  An `App` starts with them, and still refuses any other source that no `App::host` names. The default is none
+  ([projections in an app](docs/guide/app.md#projections-in-an-app)).
 - `cicada-sandbox` — `cicada-sandbox door` says on stderr where it listens, so `--listen 127.0.0.1:0` can take a free
   port and you can read which one it got.
 - `cicada-containers` — `ContainerRuntime::has_label(name, &label)` says whether a container carries a label, or `None`

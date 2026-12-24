@@ -1,22 +1,29 @@
 //! The ready-made list of flow runs, `FlowRuns` (`flow-runs-projection`), on virtual time with `TestActors`: a failed
 //! run with its failure and times, a run parked in a wait, a run in a sleep, the filters `type` and `status`, the order
 //! newest first, a run that ended before its end was recorded, a child's parent and labels, a state that is not a flow
-//! run's, and the refusal of a second list at start.
+//! run's, flows named without a Rust type, and the refusal of a second list and of a bad name at start.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use cicada::TypeName;
+use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::projection::{ProjectedRow, Projection, ProjectionState};
-use cicada::runtime::ActorApi;
+use cicada::runtime::{
+    ActorApi, CompleteTurnResult, CreateActorResult, LeaseTurnsResult, RegisterContractResult, StateReport,
+    TurnEffects, TurnReport,
+};
+use cicada::store::NodeId;
 use cicada::time::Timestamp;
 use cicada_actors::{
     Flow, FlowActor, FlowOutcome, FlowRun, FlowRunRow, FlowRunStatus, FlowRuns, FlowState, FlowStatus, Step, Target,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const DAY: Duration = Duration::from_secs(86_400);
 
@@ -323,7 +330,93 @@ async fn a_state_that_is_no_flow_runs_is_that_actors_error() {
     assert!(rows(&test, &[], false).await.is_empty());
 }
 
-/// The refusal at start of a second list. A list without a flow cannot be built: `FlowRuns::of` takes the first.
+/// A flow that no Rust type stands for, as a worker in another language registers it: its contract alone.
+fn onboarding() -> Contract {
+    let messages = BTreeMap::from([("Continue".to_owned(), json!({"type": "object"}))]);
+    Contract::new(TypeName::parse("flows.onboarding").unwrap(), json!({"type": "object"}), messages)
+}
+
+/// Registers [`onboarding`] and creates its run `key`, running.
+async fn start_onboarding(test: &TestActors, key: &str) -> ActorAddress {
+    let registered = test.system().register_contract(&onboarding()).await.unwrap();
+    assert!(!matches!(registered, RegisterContractResult::InvalidContract { .. }), "{registered:?}");
+    let run = ActorAddress::of(onboarding().type_name(), key).unwrap();
+    let created = test.system().create_actor(&run, json!({"input": {"user": "ada"}, "status": "running"})).await;
+    assert!(matches!(created, Ok(CreateActorResult::Created)), "{created:?}");
+    run
+}
+
+/// Runs the next turn of `run` as its worker does, over a lease: it saves `state`.
+async fn worker_turn(test: &TestActors, run: &ActorAddress, state: Value) {
+    test.send_raw(run, "Continue", json!({}), SendOptions::default()).await;
+    let types = BTreeMap::from([(run.type_name().clone(), onboarding().hash().to_owned())]);
+    let worker = NodeId::new("worker").unwrap();
+    let lease = match test.system().lease_turns(&worker, &types, 1).await.unwrap() {
+        LeaseTurnsResult::Leased(mut leases) if leases.len() == 1 => leases.remove(0),
+        other => panic!("expected one lease, got {other:?}"),
+    };
+    let report = TurnReport::Returned { state: StateReport::Set(state), effects: TurnEffects::default() };
+    let done = test.system().complete_turn(run, lease.epoch, &lease.message.id, report).await.unwrap();
+    assert!(matches!(done, CompleteTurnResult::Completed(_)), "{done:?}");
+}
+
+/// A list built from a name alone holds the runs of a flow the node knows only by its contract.
+#[tokio::test(start_paused = true)]
+async fn a_list_of_names_holds_the_runs_of_a_flow_registered_only_as_a_contract() {
+    let test = TestActors::builder().with(|node| node.project(FlowRuns::named("flows.onboarding"))).build();
+    let test = test.await.unwrap();
+    test.run_until_idle().await;
+    assert!(rows(&test, &[], false).await.is_empty(), "not registered yet");
+
+    let started = test.now();
+    let run = start_onboarding(&test, "u1").await;
+    test.run_until_idle().await;
+    let running = row(&test, "flows.onboarding/u1").await;
+    assert_eq!((running.flow_type.as_str(), running.status), ("flows.onboarding", FlowRunStatus::Running));
+    assert_eq!((running.started_at, running.ended_at), (started, None));
+
+    test.advance_time_by(Duration::from_secs(60)).await;
+    let ended = test.now();
+    let state = json!({"input": {"user": "ada"}, "status": "failed", "failure": "no such user", "endedAt": ended});
+    worker_turn(&test, &run, state).await;
+    test.run_until_idle().await;
+    let failed = rows(&test, &[("type", "flows.onboarding"), ("status", "failed")], false).await;
+    assert_eq!(sources(&failed), ["flows.onboarding/u1"]);
+    let row = &failed[0].row;
+    assert_eq!((row.started_at, row.ended_at, row.failure.as_deref()), (started, Some(ended), Some("no such user")));
+}
+
+/// A list of a flow with a Rust type and one without holds the runs of both.
+#[tokio::test(start_paused = true)]
+async fn a_list_of_a_typed_and_a_named_flow_holds_the_runs_of_both() {
+    let test = TestActors::builder()
+        .with(|node| node.host(FlowActor::new(Chore)).project(FlowRuns::of::<Chore>().flow_named("flows.onboarding")))
+        .build()
+        .await
+        .unwrap();
+    let api: &dyn ActorApi = test.system();
+    assert!(chore("c1").start(api, 0).await.unwrap());
+    test.advance_time_by(Duration::from_secs(1)).await;
+    start_onboarding(&test, "u1").await;
+    test.run_until_idle().await;
+    assert_eq!(sources(&rows(&test, &[], false).await), ["chore/c1", "flows.onboarding/u1"]);
+}
+
+/// A name is checked as a type name is, at start; each bad one is a problem of its own.
+#[tokio::test(start_paused = true)]
+async fn a_name_that_is_no_type_name_is_refused_at_start() {
+    let list = FlowRuns::named("Onboarding").flow_named("review").flow_named("a flow");
+    let error = TestActors::builder().with(|node| node.project(list)).build().await.err().expect("refused");
+    let problems: Vec<String> = error.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    for (problem, name) in problems.iter().zip(["Onboarding", "a flow"]) {
+        let start = format!("Projection cicada.flow-runs: source '{name}' is no type name: ");
+        assert!(problem.starts_with(&start), "{problem}");
+    }
+}
+
+/// The refusal at start of a second list. A list without a flow cannot be built: `FlowRuns::of` and
+/// `FlowRuns::named` take the first.
 #[tokio::test(start_paused = true)]
 async fn a_second_list_is_refused_at_start() {
     let error = TestActors::builder()
@@ -343,6 +436,15 @@ fn a_flow_added_twice_counts_once_and_the_list_is_cicadas() {
     assert_eq!(FlowRuns::of::<Review>().sources(), ["review"]);
     let list = FlowRuns::of::<Review>().flow::<Chore>().flow::<Review>();
     assert_eq!(list.sources(), ["review", "chore"]);
+    // Names count with the types, also those made at run time, as from a host's settings.
+    let settings = ["review", "flows.onboarding", "flows.onboarding"].map(str::to_owned);
+    let list = settings.into_iter().fold(FlowRuns::of::<Review>(), FlowRuns::flow_named);
+    let list = list.flow::<Chore>();
+    assert_eq!(list.sources(), ["review", "flows.onboarding", "chore"]);
+    // Another program hosts only the flows added by name alone, whichever came first.
+    assert_eq!(list.external_sources(), ["flows.onboarding"]);
+    let both = FlowRuns::named("chore").flow::<Chore>().flow_named("chore");
+    assert_eq!((both.sources(), both.external_sources().len()), (&["chore"][..], 0));
     assert_eq!(
         (FlowRuns::NAME, FlowRuns::VERSION, FlowRuns::FILTERS),
         ("cicada.flow-runs", 1, &["type", "status"][..])

@@ -1,6 +1,7 @@
 //! A ready-made list of flow runs: the projection [`FlowRuns`] (ADR 0102), one row per run of the flow types a host
 //! names, so a run that failed for good is in a list without code of the host's.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use cicada::prelude::*;
@@ -15,9 +16,10 @@ use crate::flow::{Flow, FlowState, FlowStatus};
 const MAX_FAILURE: usize = 1_000;
 
 /// The projection `cicada.flow-runs`: one [`FlowRunRow`] per run of the flow types it names, the first given to
-/// [`FlowRuns::of`] and more added with [`FlowRuns::flow`], so a list without a flow cannot be built; keyed
-/// `run` and ordered by the run's creation time in milliseconds, so a descending read is newest first. A read filters
-/// on `type` and `status`. Declare it with `App::project` or
+/// [`FlowRuns::of`] and more added with [`FlowRuns::flow`], so a list without a flow cannot be built. A flow without a
+/// Rust type here, such as one of a worker in another language, is given by its type name with [`FlowRuns::named`] and
+/// [`FlowRuns::flow_named`]. The rows are keyed `run` and ordered by the run's creation time in milliseconds, so a
+/// descending read is newest first. A read filters on `type` and `status`. Declare it with `App::project` or
 /// [`ActorSystemBuilder::project`](cicada::runtime::ActorSystemBuilder::project); nothing declares it on its own.
 ///
 /// ```
@@ -52,18 +54,55 @@ const MAX_FAILURE: usize = 1_000;
 #[derive(Debug, Clone)]
 pub struct FlowRuns {
     sources: Vec<&'static str>,
+    /// Those of `sources` added by name alone, which this host need not host.
+    external: Vec<&'static str>,
 }
 
 impl FlowRuns {
     /// The list of the runs of the flow `F`, under its [`Flow::TYPE`]; add more flows with [`Self::flow`].
     pub fn of<F: Flow>() -> Self {
-        Self { sources: vec![F::TYPE] }
+        Self { sources: vec![F::TYPE], external: Vec::new() }
     }
 
     /// Adds the runs of the flow `F`, under its [`Flow::TYPE`]; a flow added twice counts once.
     pub fn flow<F: Flow>(mut self) -> Self {
+        self.external.retain(|name| *name != F::TYPE);
         if !self.sources.contains(&F::TYPE) {
             self.sources.push(F::TYPE);
+        }
+        self
+    }
+
+    /// The list of the runs of the flow type `name`, for a flow this host has no Rust type of, such as one that a
+    /// worker in another language runs; add more flows with [`Self::flow_named`] or [`Self::flow`]. An `App` needs no
+    /// `host` for it, unless the flow is also added by its type ([`Projection::external_sources`]). A name that is no
+    /// type name stops the node at its start. The type need not be registered yet: its runs appear once it has some.
+    ///
+    /// ```
+    /// use cicada_actors::FlowRuns;
+    ///
+    /// # fn node(store: cicada::Store) -> cicada::ActorSystem {
+    /// cicada::ActorSystem::builder(store)
+    ///     .project(FlowRuns::named("flows.onboarding").flow_named("flows.offboarding"))
+    ///     .build()
+    /// # }
+    /// ```
+    pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
+        Self { sources: Vec::new(), external: Vec::new() }.flow_named(name)
+    }
+
+    /// Adds the runs of the flow type `name`, as [`Self::named`] takes it; a flow added twice counts once, by name or by
+    /// type. A name made at run time, such as one from the host's settings, is kept until the process ends.
+    pub fn flow_named(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        let name = name.into();
+        if !self.sources.contains(&name.as_ref()) {
+            // `Projection::sources` lends a slice of `&str`, which owned names cannot give.
+            let name = match name {
+                Cow::Borrowed(name) => name,
+                Cow::Owned(name) => name.leak(),
+            };
+            self.sources.push(name);
+            self.external.push(name);
         }
         self
     }
@@ -77,6 +116,10 @@ impl Projection for FlowRuns {
 
     fn sources(&self) -> &[&str] {
         &self.sources
+    }
+
+    fn external_sources(&self) -> &[&str] {
+        &self.external
     }
 
     async fn rows(&self, run: &SourceActor) -> Result<Rows<FlowRunRow>, HandlerError> {

@@ -52,7 +52,8 @@ pub(crate) struct HostedType {
     pub host: Box<dyn FnOnce(Hosting) -> Hosting + Send>,
 }
 
-/// A projection of the binary: its name and sources, for the check of `App`, and how a node declares it.
+/// A projection of the binary: its name and the sources a host must name, for the check of `App`, and how a node
+/// declares it.
 pub(crate) struct HostedProjection {
     pub name: &'static str,
     pub sources: Vec<String>,

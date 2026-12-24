@@ -121,6 +121,14 @@ pub trait Projection: Send + Sync + Sized + 'static {
     /// The type names of the actors it is made from.
     fn sources(&self) -> &[&str];
 
+    /// Those of [`Self::sources`] that another program hosts, such as a worker in another language: none by default.
+    /// An `App` of `cicada-app` refuses to start with a source it does not host, as that is most often a mistyped name;
+    /// it takes the ones named here. A node that hosts types logs at its start which of them the store does not know
+    /// yet.
+    fn external_sources(&self) -> &[&str] {
+        &[]
+    }
+
     /// The rows of `actor`, which replace the rows its last call gave. Runs outside the turn, in a task of its own,
     /// for at most 60 seconds; an error, a panic or a time-out keeps the actor's old rows and is tried again later.
     fn rows(&self, actor: &SourceActor) -> impl Future<Output = Result<Rows<Self::Row>, HandlerError>> + Send;
@@ -262,6 +270,7 @@ pub(crate) trait Declared: Send + Sync + 'static {
     fn version(&self) -> u32;
     fn filters(&self) -> &'static [&'static str];
     fn sources(&self) -> Vec<String>;
+    fn external_sources(&self) -> Vec<String>;
     /// The JSON Schema of a row.
     fn schema(&self) -> Value;
     /// The rows of `actor` as the store takes them, or why there are none.
@@ -286,6 +295,10 @@ impl<P: Projection> Declared for Declare<P> {
 
     fn sources(&self) -> Vec<String> {
         self.0.sources().iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn external_sources(&self) -> Vec<String> {
+        self.0.external_sources().iter().map(|s| (*s).to_owned()).collect()
     }
 
     fn schema(&self) -> Value {
@@ -446,6 +459,21 @@ pub(crate) fn problems(declared: &[Arc<dyn Declared>]) -> Vec<String> {
         }
     }
     problems
+}
+
+/// One line for each external source of `declared` whose type is not `known`: a mistyped one gives an empty list and
+/// no error.
+pub(crate) fn unknown_sources(declared: &[Arc<dyn Declared>], known: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for projection in declared {
+        for source in projection.external_sources().iter().filter(|source| !known(source)) {
+            lines.push(format!(
+                "Projection {}: no type {source} is registered yet; its rows come once a worker registers it",
+                projection.name()
+            ));
+        }
+    }
+    lines
 }
 
 #[cfg(test)]

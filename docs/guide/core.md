@@ -575,6 +575,10 @@ let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).pa
 `FindingRow` is a serde type with a `JsonSchema`; `RepoState` is the state of the `sigrid.repo` actor.
 `App::project` declares one in an [app](app.md#projections-in-an-app). The rules:
 
+- **Sources.** `sources` names the types the rows are made from; an `App` refuses to start with one it does not host.
+  When another program hosts some of them, such as a worker in another language, name those in `external_sources` as
+  well, a method that gives none by default. A mistyped external source gives no error, only no rows. A node that hosts
+  types logs at its start each external source whose type is not registered yet; a node without types does not check.
 - **Rows.** A key is unique within its actor (1 to 256 bytes; a key given twice is an error of that actor). The order
   is one `i64`: a read sorts by `(ord, source, key)`, or the reverse with `.descending()`. An actor has at most 10,000
   rows and 16 MiB of them, and a row at most 64 KiB.

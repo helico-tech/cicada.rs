@@ -2134,7 +2134,30 @@ cicada_app::App::new()
 
 `FlowRuns::of::<F>()` takes the first flow, so a list without a flow cannot be built; add more with `.flow::<G>()`,
 and a flow added twice counts once. `ActorSystemBuilder::project` declares it on a node without an `App`. Nothing
-declares it on its own. The host reads the failed runs, newest first:
+declares it on its own.
+
+A flow that runs on a worker in another language has no Rust type in your host. Give its type name instead, with
+`FlowRuns::named` for the first flow and `.flow_named` for more. Both forms mix in one list:
+
+<!-- doctest
+# use cicada_actors::{Flow, FlowRuns};
+# fn list<BuildFlow: Flow>() {
+@@2
+# }
+-->
+```rust
+let by_name = FlowRuns::named("flows.onboarding").flow_named("flows.offboarding");
+let mixed = FlowRuns::of::<BuildFlow>().flow_named("flows.onboarding");
+```
+
+The names can come from your settings: a `String` works too. A name that is no type name stops the node at its start.
+An `App` does not have to host a flow given by name; it must host one given by type, or by both.
+
+A type that no worker has registered yet is fine: its runs appear once there are some. So a typo in a name gives an
+empty list and no error. Look in the node's log: at its start it says `no type flows.onbording is registered yet` for
+each name without a registered type. A node that hosts no types itself, as with `--types none`, does not say it.
+
+The host reads the failed runs, newest first:
 
 <!-- doctest
 # use cicada_actors::FlowRuns;
@@ -2155,7 +2178,7 @@ and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. 
 
 | Field | Value |
 | --- | --- |
-| `type` | The flow's `Flow::TYPE` |
+| `type` | The flow's type name, `Flow::TYPE` in Rust |
 | `status` | `running`, `cancelling`, `done`, `cancelled` or `failed` (`FlowRunStatus`) |
 | `failure` | The state's failure, at most 1000 characters; also on a cancelling run whose main code failed |
 | `startedAt` | The run's creation time |

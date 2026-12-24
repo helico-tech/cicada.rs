@@ -1,0 +1,133 @@
+//! `FlowRuns` with flows given by name, through `App::project`: `serve` and `worker` start although no `App::host` names
+//! them, list their runs and log a name without a registered type, and still refuse every other source that is not
+//! hosted. Every test captures the log on its one thread: tracing caches whether a log line is wanted per call site.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use cicada::contract::Contract;
+use cicada::prelude::*;
+use cicada::projection::{Projection, Rows, SourceActor};
+use cicada::store::SqliteOptions;
+use cicada::{ActorSystem, Store, TypeName};
+use cicada_actors::{Flow, FlowActor, FlowRun, FlowRuns, Step};
+use cicada_app::App;
+use serde_json::{Value, json};
+
+use crate::common::{CounterActor, Out, Running, TempDb, eventually, run};
+
+const SERVE: &[&str] = &["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
+const UNKNOWN: &str = "Projection cicada.flow-runs: no type flows.onboarding is registered yet";
+
+/// `chore`: a flow this binary has as a Rust type.
+struct Chore;
+
+impl Flow for Chore {
+    const TYPE: &'static str = "chore";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, step: &mut Step, _: ()) -> HandlerResult {
+        step.run("work", |_key| async { Ok(()) }).await
+    }
+}
+
+/// The log of this thread while the guard lives.
+fn capture() -> (Out, tracing::subscriber::DefaultGuard) {
+    let log = Out::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    (log, tracing::subscriber::set_default(subscriber))
+}
+
+/// Registers `flows.onboarding` as a worker in another language does, by its contract, and creates its run `u1`.
+async fn register_onboarding(node: &ActorSystem) -> anyhow::Result<()> {
+    let messages = BTreeMap::from([("Continue".to_owned(), json!({"type": "object"}))]);
+    let contract = Contract::new(TypeName::parse("flows.onboarding")?, json!({"type": "object"}), messages);
+    node.register_contract(&contract).await?;
+    let run = ActorAddress::parse("flows.onboarding/u1")?;
+    node.create_actor(&run, json!({"input": null, "status": "running"})).await?;
+    Ok(())
+}
+
+/// The runs in the SQLite file of `db`, as another process reads them.
+async fn runs(db: &TempDb) -> Vec<String> {
+    let store = Store::sqlite(&db.path, SqliteOptions::default()).await.unwrap();
+    let page = ActorSystem::builder(store.clone()).build().rows::<FlowRuns>().page().await.unwrap();
+    store.close().await;
+    let mut runs: Vec<String> = page.items.into_iter().map(|item| item.source.to_string()).collect();
+    runs.sort();
+    runs
+}
+
+#[tokio::test]
+async fn serve_and_worker_start_with_a_flow_given_by_name_and_log_it_until_its_type_is_registered() {
+    let (log, _logging) = capture();
+    let db = TempDb::new();
+    let app = || App::new().host(CounterActor).project(FlowRuns::named("flows.onboarding"));
+    let serve = app().on_start(|api| async move { register_onboarding(&api.store_node().expect("a node")).await });
+    let (node, _) = Running::serve(serve, &db.env(), SERVE).await;
+    eventually("the row of the run", || async { runs(&db).await == ["flows.onboarding/u1"] }).await;
+    node.stop().await.unwrap();
+    assert_eq!(log.text().matches(UNKNOWN).count(), 1, "{}", log.text());
+
+    let worker = app().on_start(|_| async { anyhow::bail!("started") });
+    let error = run(worker, &db.env(), &["myapp", "worker"]).await.unwrap_err();
+    assert!(error.to_string().contains("started"), "past the check of the sources: {error}");
+    assert_eq!(log.text().matches(UNKNOWN).count(), 1, "registered by now: {}", log.text());
+}
+
+#[tokio::test]
+async fn serve_lists_the_runs_of_a_flow_given_by_type_and_of_one_given_by_name() {
+    let (log, _logging) = capture();
+    let db = TempDb::new();
+    let app = App::new()
+        .host(FlowActor::new(Chore))
+        .project(FlowRuns::of::<Chore>().flow_named("flows.onboarding"))
+        .on_start(|api| async move {
+            let node = api.store_node().expect("a node on the store");
+            register_onboarding(&node).await?;
+            FlowRun::<Chore>::named("c1").start(&node, ()).await?;
+            Ok(())
+        });
+    let (node, _) = Running::serve(app, &db.env(), SERVE).await;
+    eventually("the rows of both", || async { runs(&db).await == ["chore/c1", "flows.onboarding/u1"] }).await;
+    node.stop().await.unwrap();
+    assert!(!log.text().contains("no type chore"), "a hosted flow is known: {}", log.text());
+}
+
+/// A projection of the host's own with a mistyped source.
+struct Mistyped;
+
+impl Projection for Mistyped {
+    const NAME: &'static str = "mistyped";
+    const VERSION: u32 = 1;
+    const FILTERS: &'static [&'static str] = &[];
+    type Row = Value;
+
+    fn sources(&self) -> &[&str] {
+        &["countr"]
+    }
+
+    async fn rows(&self, _: &SourceActor) -> Result<Rows<Value>, HandlerError> {
+        Ok(Rows::new())
+    }
+}
+
+#[tokio::test]
+async fn any_other_source_that_no_host_names_is_still_refused() {
+    let (_log, _logging) = capture();
+    let db = TempDb::new();
+    let refused = |app: App| async {
+        let error = run(app, &db.env(), SERVE).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{error}");
+        error.to_string()
+    };
+    let app = App::new().host(CounterActor).project(FlowRuns::named("flows.onboarding")).project(Mistyped);
+    assert_eq!(refused(app).await, "projection mistyped: its source countr is a type that no App::host names");
+    // A flow given by its type is this binary's to host, also when it is given by name too.
+    let app = App::new().host(CounterActor).project(FlowRuns::named("chore").flow::<Chore>());
+    assert_eq!(refused(app).await, "projection cicada.flow-runs: its source chore is a type that no App::host names");
+    assert!(!db.path.exists(), "no store was opened");
+}

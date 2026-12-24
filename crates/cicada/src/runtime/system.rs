@@ -682,10 +682,16 @@ impl ActorSystem {
         let contracts = || {
             types.values().map(|h| (h.actor.name(), h.actor.contract().expect("a valid type has a contract").as_ref()))
         };
+        let mut unknown_sources = Vec::new();
         if !types.is_empty() {
             // Every type is checked before any is registered (ADR 0100).
             match inner.store.list_types().await {
-                Ok(registered) => problems.extend(start_conflicts(&registered, contracts())),
+                Ok(registered) => {
+                    problems.extend(start_conflicts(&registered, contracts()));
+                    unknown_sources = projection::unknown_sources(&inner.projections, |source| {
+                        types.keys().chain(registered.iter().map(|def| &def.name)).any(|name| name.as_str() == source)
+                    });
+                }
                 Err(e) => {
                     problems.extend(contracts().map(|(actor, _)| {
                         StartProblem::Other(format!("{actor}: registering the contract failed: {e}"))
@@ -701,6 +707,9 @@ impl ActorSystem {
         }
         if !problems.is_empty() {
             return Err(StartError { problems });
+        }
+        for line in unknown_sources {
+            tracing::info!("{line}");
         }
         let names: BTreeSet<TypeName> = types.keys().cloned().collect();
         let hashes = contracts().map(|(_, c)| (c.type_name().clone(), c.hash().to_owned())).collect();

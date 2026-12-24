@@ -191,9 +191,12 @@ impl App {
     /// [`cicada::runtime::ActorSystemBuilder::project`]: the node of `serve` and of a `worker` on the store keeps its
     /// rows current, also when `--types` leaves its source types to other nodes; a worker over HTTP has no store and
     /// runs none. `serve` and `worker` refuse, before they open the store, a projection with a source type that no
-    /// [`Self::host`] names (exit code 2).
+    /// [`Self::host`] names (exit code 2), unless the projection says that another program hosts it
+    /// ([`Projection::external_sources`]).
     pub fn project<P: Projection>(mut self, projection: P) -> Self {
-        let sources = projection.sources().iter().map(|s| (*s).to_owned()).collect();
+        let external = projection.external_sources();
+        let hosted = projection.sources().iter().filter(|source| !external.contains(source));
+        let sources = hosted.map(|s| (*s).to_owned()).collect();
         self.projections.push(HostedProjection {
             name: P::NAME,
             sources,
@@ -618,8 +621,8 @@ impl App {
         }
     }
 
-    /// Refuses two tasks with one name, a projection whose source no [`Self::host`] names, and directives of
-    /// [`Self::log_default`] that do not parse.
+    /// Refuses two tasks with one name, a projection with a source that no [`Self::host`] names and that is not
+    /// external, and directives of [`Self::log_default`] that do not parse.
     fn check_node_settings(&self) -> Result<(), AppError> {
         for (at, task) in self.tasks.iter().enumerate() {
             if self.tasks[..at].iter().any(|t| t.name == task.name) {

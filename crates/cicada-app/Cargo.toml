@@ -50,6 +50,7 @@ tracing-subscriber.workspace = true
 # `cargo test -p cicada-app` builds the crate without the terminal UI.
 cicada-app = { path = ".", features = ["sqlite", "postgres"] }
 async-trait.workspace = true
+cicada-actors.workspace = true
 cicada-test.workspace = true
 log.workspace = true
 schemars.workspace = true

@@ -97,8 +97,10 @@ task that ignores `Stopping` is aborted at the end of the grace period; one that
 under `--types none` or a `--types` that leaves the source types to other nodes; such a node runs no turns but still
 runs the projections. A worker over HTTP has no store and runs none. Every source a projection names must be a type of
 some `App::host`, or `serve` and `worker` refuse to start with exit code 2, before they open the store:
-`projection code-findings: its source x is a type that no App::host names`. Each node of the app repeats the work of
-each projection, the price of having no lease (ADR 0102). Example:
+`projection code-findings: its source x is a type that no App::host names`. A source that another program hosts, such
+as a worker in another language, is not refused when the projection also names it in `Projection::external_sources`;
+`FlowRuns` does that for [flows given by name](actors.md#list-the-runs). Each node of the app repeats the work of each
+projection, the price of having no lease (ADR 0102). Example:
 [`crates/cicada-app/tests/projections.rs`](../../crates/cicada-app/tests/projections.rs).
 
 `serve` gives the rows to clients over [HTTP](http.md#read-projections-over-http), and the operator reads them with
