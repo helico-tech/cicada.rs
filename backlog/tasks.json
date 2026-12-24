@@ -6,6 +6,7 @@
     {"id": "A13", "status": "done", "phase": 1, "touches": ["cicada-sandbox"], "after": [], "title": "An agent run checks out of a repository that another user owns", "brief": "A13-checkout-of-a-mount-another-user-owns.md"},
     {"id": "A14", "status": "done", "phase": 1, "touches": ["cicada-conformance"], "after": [], "title": "The launcher's test holds whatever shell `sh` is", "brief": "A14-launcher-test-on-any-shell.md"},
     {"id": "A01", "status": "doing", "phase": 1, "touches": ["cicada"], "after": [], "title": "Bulk retry never sends a message twice", "brief": "A01-bulk-retry-sends-twice.md"},
+    {"id": "A15", "status": "todo", "phase": 1, "touches": ["cicada"], "after": ["A01"], "title": "A delete of a large tree does not depend on the way to PostgreSQL", "brief": "A15-delete-a-tree-in-sets.md"},
     {"id": "A02", "status": "todo", "phase": 1, "touches": ["cicada", "cicada-test"], "after": [], "title": "Core: sweep at start, lease helpers end with their turn, long test runs", "brief": "A02-core-sweep-lease-helpers-long-tests.md"},
     {"id": "A03", "status": "todo", "phase": 1, "touches": ["cicada"], "after": [], "title": "Store: the keep-last trim, an index for one actor's outcomes, cancelled SQLite reads", "brief": "A03-store-keep-last-index-readers.md"},
     {"id": "A04", "status": "done", "phase": 1, "touches": ["cicada-actors"], "after": [], "title": "The scheduler keeps a due slot; the supervisor counts restarts in any window", "brief": "A04-scheduler-slot-supervisor-window.md"},

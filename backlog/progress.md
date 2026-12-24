@@ -46,6 +46,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-24, A04. An `Update` with the same schedule leaves the armed tick alone, so it no longer repairs a purged
   chain; `Start` does. The brief also asked that every old test pass unchanged, which contradicts this: the test of the
   correlation id now sends a changed schedule, with its assertions as they were.
+- 2026-12-24, A15. Added after the gate on `a2003ab5` and placed right after A01, which has the same file in work. The
+  gate's one failure is in `crates/cicada`, which that batch did not change, so landing goes on.
 
 ## For the owner
 
@@ -74,6 +76,8 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   client tests and the advisories.
 - The gate's worktree was made anew on 2026-12-24: the old one carried the repository's former path, and its
   build cache of 244 GB went with it on the owner's word.
+- PostgreSQL in Colima is about 0.65 ms away from the host while the gate and three builders run, against 0.04 ms inside
+  the container. A test that makes tens of thousands of round trips fails here on time alone; A15 has the one that does.
 
 ## Found
 
@@ -121,3 +125,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   their agent images.
 - 2026-12-24, A09. Opening the transcript of an ended run reads at most 32 MiB and says when the file is larger; the
   guides name the disk an agent run can fill.
+- 2026-12-24, gate with E2E on `a2003ab5` (P01, P02, A14, A04, A13): red. The script tests, the format check and clippy
+  pass; the workspace tests stop at `a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks` (A15), so the
+  crates after `cicada` and the E2E tests did not run.
