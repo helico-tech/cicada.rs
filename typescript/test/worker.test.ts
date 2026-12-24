@@ -39,7 +39,10 @@ const completed: CompleteResult = {
   ...{ version: 1, sent: [], cancelled: [] },
 };
 
-/** A worker of one counter on a source that gives one lease again and again, and what the source was told. */
+/**
+ * A worker of one counter on a source that gives one lease again and again, and what the source was told. It runs one
+ * turn at a time, as that is one actor.
+ */
 function harness(
   handle: (turn: CounterTurn, message: { type: "Add"; payload: number }) => void | Promise<void>,
   options: Partial<WorkerOptions> = {},
@@ -78,8 +81,29 @@ function harness(
     },
   };
   const log = (text: string) => void logged.push(text);
-  const worker = new Worker({ owner: "w", actors: [actor], source, log, ...options });
+  const worker = new Worker({ owner: "w", actors: [actor], source, log, concurrency: 1, ...options });
   return { actor, worker, source, lease, reports, released, logged };
+}
+
+/** As {@link harness}, with the settings a worker has by default, on a source that gives the turns of `queue`. */
+function many(count: number, handle: (turn: CounterTurn) => void | Promise<void>, options: Partial<WorkerOptions> = {}) {
+  const made = harness(handle, { concurrency: undefined, ...options } as Partial<WorkerOptions>);
+  const queue = Array.from({ length: count }, (_, n): TurnLease => {
+    const actor = `counter/${n}`;
+    return { ...made.lease, actor, epoch: n, ttl: "PT60S", message: { ...made.lease.message, id: `m${n}`, to: actor } };
+  });
+  const asked: number[] = [];
+  const reported: [string, TurnReport][] = [];
+  made.source.lease = async (_owner, _types, limit) => {
+    asked.push(limit);
+    return { result: "leased", leases: queue.splice(0, limit) };
+  };
+  made.source.renew = async () => ({ ...renewed, ttl: "PT60S" });
+  made.source.complete = async (actor, _epoch, _id, report) => {
+    reported.push([actor, report]);
+    return completed;
+  };
+  return { ...made, queue, asked, reported };
 }
 
 /** Time that only the test moves on. Register before a run: the hash of a contract is made on a thread of its own. */
@@ -88,10 +112,10 @@ function clock(t: TestContext) {
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   return {
-    async advance(ms: number) {
-      for (let left = ms; left > 0; left -= 5) {
-        now += Math.min(5, left);
-        t.mock.timers.tick(Math.min(5, left));
+    async advance(ms: number, step = 5) {
+      for (let left = ms; left > 0; left -= step) {
+        now += Math.min(step, left);
+        t.mock.timers.tick(Math.min(step, left));
         await settle();
       }
     },
@@ -342,7 +366,10 @@ test("a cancel wins over a stop and over a handler out of time that came before 
     turn.signal.throwIfAborted();
   };
   for (const first of ["stop", "time"]) {
-    const { worker, source, reports, released } = harness(windDown, { maxTurnMs: first === "time" ? 50 : 10_000 });
+    const { worker, source, reports, released } = harness(windDown, {
+      maxTurnMs: first === "time" ? 50 : 10_000,
+      shutdownGracePeriodMs: 0,
+    });
     await worker.register();
     const cancel = { asked: false };
     source.renew = async () => {
@@ -409,13 +436,14 @@ test("the lease counts from the request: a late answer is given back", async t =
 test("a wrong batch is given back whole and stops the worker", async () => {
   const { lease } = harness(() => {});
   const batches: [RegExp, TurnLease[]][] = [
-    [/more turns/, [lease, { ...lease, actor: "counter/b" }]],
+    [/more turns/, [lease, { ...lease, actor: "counter/b" }, { ...lease, actor: "counter/c" }]],
+    [/two turns of counter\/a/, [lease, lease]],
     [/does not host/, [{ ...lease, actor: "other/a" }]],
     [/a message to counter\/b/, [{ ...lease, message: { ...lease.message, to: "counter/b" } }]],
     [/a lease of PT0S/, [{ ...lease, ttl: "PT0S" }]],
   ];
   for (const [error, leases] of batches) {
-    const { worker, source, released } = harness(() => assert.fail("the handler ran"));
+    const { worker, source, released } = harness(() => assert.fail("the handler ran"), { concurrency: 2 });
     source.lease = async () => ({ result: "leased", leases });
     await assert.rejects(worker.run(new AbortController().signal), error);
     assert.deepEqual(released, leases.map(each => [each.actor, each.epoch]));
@@ -428,14 +456,14 @@ test("a stop gives back a turn that it interrupted, and leaves one that does not
     const stop = new AbortController();
     const { worker, lease, reports, released } = harness(
       turn => (cooperative ? interrupted(turn.signal) : new Promise(() => {})),
-      { cancelTimeoutMs: 5 },
+      { cancelTimeoutMs: 5, shutdownGracePeriodMs: 5 },
     );
     await worker.register();
     const run = worker.run(stop.signal);
     await settle();
     stop.abort();
     await settle();
-    await time.advance(5);
+    await time.advance(10);
     await run;
     assert.deepEqual([reports, released], [[], cooperative ? [[lease.actor, lease.epoch]] : []]);
   }
@@ -448,10 +476,13 @@ test("a handler that returns or refuses is reported, also when the worker stops 
   ];
   for (const [kind, handle] of ends) {
     const stop = new AbortController();
-    const { worker, reports, released } = harness(turn => {
-      queueMicrotask(() => stop.abort());
-      return handle(turn);
-    });
+    const { worker, reports, released } = harness(
+      turn => {
+        queueMicrotask(() => stop.abort());
+        return handle(turn);
+      },
+      { shutdownGracePeriodMs: 0 },
+    );
     await worker.runOnce(stop.signal);
     assert.equal([failure(reports[0])].flat()[0], kind);
     assert.deepEqual(released, []);
@@ -507,7 +538,7 @@ test("a completion that hangs ends at its budget, also after a renewal", async t
 
 test("a stop bounds a completion that hangs", async t => {
   const stop = new AbortController();
-  const { worker, source, released } = harness(() => {}, { cancelTimeoutMs: 5 });
+  const { worker, source, released } = harness(() => {}, { cancelTimeoutMs: 5, shutdownGracePeriodMs: 5 });
   await worker.register();
   const time = clock(t);
   let calls = 0;
@@ -515,7 +546,7 @@ test("a stop bounds a completion that hangs", async t => {
   const run = worker.run(stop.signal);
   await settle();
   stop.abort();
-  await time.advance(5);
+  await time.advance(10);
   await run;
   assert.deepEqual([calls, released], [1, []]);
 });
@@ -577,6 +608,179 @@ test("run waits between two requests without a turn, and asks again when the nod
   assert.equal(asked, 3);
 });
 
+test("16 turns run side by side, a 17th waits for a place, and each has its own renewals", async t => {
+  const ends = new Map<string, () => void>();
+  const signals = new Set<AbortSignal>();
+  const { worker, source, asked, reported } = many(17, turn => {
+    signals.add(turn.signal);
+    return new Promise(resolve => ends.set(turn.actor, resolve));
+  });
+  await worker.register();
+  const time = clock(t);
+  const renewals: string[] = [];
+  source.renew = async (actor, epoch) => {
+    assert.equal(actor, `counter/${epoch}`);
+    renewals.push(actor);
+    return { ...renewed, ttl: "PT60S" };
+  };
+  const stop = new AbortController();
+  const run = worker.run(stop.signal);
+  await settle();
+  assert.deepEqual([ends.size, signals.size, asked], [16, 16, [16]]);
+  await time.advance(20_000, 100);
+  assert.deepEqual([ends.size, asked], [16, [16]], "it asks for no more than it has places for");
+  assert.deepEqual(renewals, [...ends.keys()]);
+
+  // The place of a turn that ended is taken at once, not after the pause.
+  ends.get("counter/3")?.();
+  await settle();
+  assert.deepEqual([ends.size, asked], [17, [16, 1]]);
+  assert.deepEqual(reported.map(([actor]) => actor), ["counter/3"]);
+  for (const end of ends.values()) end();
+  await settle();
+  assert.equal(reported.length, 17);
+  assert.equal(asked.at(-1), 16);
+  stop.abort();
+  await run;
+});
+
+test("a stop takes no new turns and reports the handlers that end within 30 seconds", async t => {
+  const failed = new Error("on its own");
+  const { worker, queue, asked, reported, released, lease } = many(2, async turn => {
+    await new Promise(resolve => setTimeout(resolve, 29_900));
+    assert.equal(turn.signal.aborted, false);
+    if (turn.actor === "counter/1") throw failed;
+    turn.setState(18);
+  });
+  await worker.register();
+  const time = clock(t);
+  const stop = new AbortController();
+  let ended = false;
+  const run = worker.run(stop.signal).then(() => (ended = true));
+  await settle();
+  stop.abort();
+  queue.push({ ...lease, actor: "counter/new" });
+  await time.advance(29_000, 100);
+  assert.deepEqual([ended, reported, asked], [false, [], [16]]);
+  await time.advance(900, 100);
+  await run;
+  assert.deepEqual(
+    reported.map(([actor, report]) => [actor, failure(report)]),
+    [["counter/0", "returned"], ["counter/1", ["handler", true]]],
+  );
+  assert.deepEqual([released, asked], [[], [16]]);
+});
+
+test("a stop interrupts and gives back what takes longer, also while a request for turns hangs", async t => {
+  const interruptedAt: number[] = [];
+  const { worker, source, reported, released } = many(2, async turn => {
+    if (turn.actor === "counter/0") return;
+    turn.signal.addEventListener("abort", () => interruptedAt.push(performance.now()));
+    await interrupted(turn.signal);
+  });
+  await worker.register();
+  const time = clock(t);
+  const stop = new AbortController();
+  const run = worker.run(stop.signal);
+  const late = Promise.withResolvers<LeaseResult>();
+  const { lease } = source;
+  source.lease = (...args) => (reported.length === 0 ? lease(...args) : late.promise);
+  await settle();
+  // The end of the first turn made the worker ask again, and that answer does not come.
+  assert.deepEqual(reported.map(([actor]) => actor), ["counter/0"]);
+  stop.abort();
+  await time.advance(29_995, 100);
+  assert.deepEqual([interruptedAt, released], [[], []]);
+  await time.advance(5);
+  assert.deepEqual([interruptedAt, released], [[30_000], [["counter/1", 1]]]);
+  late.reject(unavailable());
+  await run;
+  assert.equal(reported.length, 1);
+});
+
+test("what goes wrong in one turn leaves the others alone", async t => {
+  const reasons: Record<string, unknown> = {};
+  const { worker, source, reported, released, actor } = many(
+    6,
+    async turn => {
+      if (turn.actor === "counter/3") throw new Error("its own");
+      try {
+        await Promise.race([interrupted(turn.signal), new Promise(resolve => setTimeout(resolve, 50_000))]);
+      } catch (error) {
+        reasons[turn.actor] = (error as TurnInterrupted).why;
+        throw error;
+      }
+    },
+    {
+      log() {
+        throw new Error("the log is full");
+      },
+    },
+  );
+  t.mock.method(console, "error", () => {});
+  const { execute } = actor;
+  Object.assign(actor, {
+    execute: (lease: TurnLease, ...rest: [string, AbortSignal]) =>
+      lease.actor === "counter/4" ? Promise.reject(new Error("no handler")) : execute(lease, ...rest),
+  });
+  await worker.register();
+  const time = clock(t);
+  source.renew = async actor => {
+    if (actor === "counter/0") return { result: "leaseLost" };
+    return { ...renewed, ttl: "PT60S", cancelRequested: actor === "counter/1" };
+  };
+  const { complete } = source;
+  source.complete = (actor, ...rest) =>
+    actor === "counter/2" ? Promise.reject(new InvalidError(413, problem(413))) : complete(actor, ...rest);
+  const stop = new AbortController();
+  const run = worker.run(stop.signal);
+  await settle();
+  await time.advance(50_000, 100);
+  assert.deepEqual(reasons, { "counter/0": "lease lost", "counter/1": "cancelled" });
+  assert.deepEqual(
+    reported.map(([actor, report]) => [actor, failure(report)]),
+    [["counter/3", ["handler", true]], ["counter/1", "cancelled"], ["counter/5", "returned"]],
+  );
+  assert.deepEqual(released, []);
+  stop.abort();
+  await run;
+});
+
+test("a worker that cannot go on lets its turns end first", async t => {
+  const { worker, source, reported } = many(2, async turn => {
+    if (turn.actor === "counter/1") await new Promise(resolve => setTimeout(resolve, 1_000));
+  });
+  await worker.register();
+  const time = clock(t);
+  const { lease } = source;
+  source.lease = (...args) =>
+    reported.length === 0 ? lease(...args) : Promise.reject(new UnauthorizedError(401, problem(401)));
+  let error: unknown;
+  const run = worker.run(new AbortController().signal).catch(reason => (error = reason));
+  await settle();
+  await time.advance(995);
+  assert.deepEqual([error, reported.length], [undefined, 1]);
+  await time.advance(5);
+  await run;
+  assert.ok(error instanceof UnauthorizedError);
+  assert.equal(reported.length, 2);
+});
+
+test("a turn whose lease is over before it starts is given back, and the rest of its batch runs", async t => {
+  const { worker, queue, reported, released } = many(3, turn => {
+    if (turn.actor === "counter/0") time.block(500);
+  });
+  queue[1] = { ...queue[1], ttl: "PT0.3S" } as TurnLease;
+  await worker.register();
+  const time = clock(t);
+  const stop = new AbortController();
+  const run = worker.run(stop.signal);
+  await settle();
+  assert.deepEqual([reported.map(([actor]) => actor), released], [["counter/0", "counter/2"], [["counter/1", 1]]]);
+  stop.abort();
+  await run;
+});
+
 test("a refused token ends the run", async () => {
   const { worker, source } = harness(() => {});
   source.lease = () => Promise.reject(new UnauthorizedError(401, problem(401)));
@@ -590,6 +794,8 @@ test("wrong settings are refused at once", () => {
   assert.throws(make({ actors: [] }), TypeError);
   assert.throws(make({ actors: [actor, actor] }), /counter twice/);
   assert.throws(make({ maxTurnMs: 0 }), TypeError);
+  for (const concurrency of [0, 1.5, Number.NaN]) assert.throws(make({ concurrency }), TypeError);
+  for (const shutdownGracePeriodMs of [-1, Infinity]) assert.throws(make({ shutdownGracePeriodMs }), TypeError);
   assert.throws(() => defineActor({ name: "Counter", state: integer, messages, handle() {} }), TypeError);
 });
 

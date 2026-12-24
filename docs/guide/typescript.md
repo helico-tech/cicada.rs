@@ -356,6 +356,17 @@ services. Catch the error if the turn can go on without that value.
 A handler can run more than once for one message, for example when the worker is killed. So give `turn.message.id` to a
 service that must do something once.
 
+### Many turns at once
+
+A worker runs up to 16 turns at once, so a handler that waits a minute for another service does not hold up the other
+actors. One actor never has two turns at once: its messages wait for each other. Set `concurrency` to run more or fewer:
+`new Worker({ …, concurrency: 50 })`.
+
+All handlers of a worker share one thread. They run side by side while they wait, for example for a `fetch`. While one
+computes, all others stand still, and no lease of the worker is renewed. A turn that is held up for longer than its
+lease is thrown away, and runs again. So do long computations in a
+[worker thread](https://nodejs.org/api/worker_threads.html) or in another process.
+
 ### Long turns, and stopping
 
 The worker holds a lease on the actor and renews it while your handler waits for something. JavaScript cannot stop a
@@ -379,32 +390,39 @@ const report = defineActor({
 
 | The signal aborts because | What happens to the message |
 | --- | --- |
-| The signal of `run` aborted: the worker stops | It runs again, on another worker or on this one when it is back. A handler that still returns is reported |
+| The worker stops, and the handler took longer than `shutdownGracePeriodMs` | It runs again, on another worker or on this one when it is back. A handler that still returns is reported |
 | An operator cancelled it | It ends as `cancelled`, also when the worker stops or the time is over meanwhile |
 | The handler takes longer than `maxTurnMs` | It fails as a timeout. It is tried again by its retry policy, unless the handler returned |
 | The lease was lost, for example because the node was away too long | Nothing is reported, and it runs again |
 
 - After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again when
   the lease is over.
-- A stop can take twice that time: once for the handler and once more to report how it ended. That is 10 seconds by
-  default, just as long as `docker stop` waits before it kills. A node that does not answer adds to it: the request for
-  a turn and the one that gives a turn back may each take the `timeoutMs` of the source, 10 seconds by default. So allow
-  30 seconds, for example with `docker stop -t 30`, or set shorter times.
-- Do not hold the thread for long. While your code computes, the lease is not renewed. A turn that holds the thread for
-  longer than its lease is thrown away, and runs again.
 - The worker reports the whole state in one request. A node takes 1 MiB at most; for larger states raise
   `serve --max-body`.
-- A worker runs one turn at a time. To run more at once, start more workers. They can be in one process and share the
-  owner, the source and the actors.
+
+When the signal of `run` aborts, the worker stops:
+
+1. It takes no new turns. The handlers that run have 30 seconds to end, and their turns are reported as always. When
+   the last one has ended, `run` returns.
+2. After those 30 seconds the signals of the other handlers abort. Each has `cancelTimeoutMs` to end, and its message
+   runs again elsewhere.
+
+With the default settings a stop takes 45 seconds at most: 30 for the handlers, 5 for those that were interrupted, and
+10 to give their turns back to a node that does not answer. `docker stop` kills after 10 seconds, so allow more with
+`docker stop -t 50`, or set a shorter `shutdownGracePeriodMs`. With 0 the signals abort at once. When the worker is
+killed, the messages of its turns run again once their leases are over.
 
 | Setting of `new Worker(…)` | Default | What it does |
 | --- | --- | --- |
-| `pollIntervalMs` | 500 | The pause before it asks again when there was no turn |
+| `concurrency` | 16 | How many turns run at once |
+| `pollIntervalMs` | 500 | The longest pause before it asks again when it got fewer turns than it has places for |
 | `maxTurnMs` | 900,000 | The longest time a handler may take |
+| `shutdownGracePeriodMs` | 30,000 | The time the running handlers have to end at a stop, before their signals abort |
 | `cancelTimeoutMs` | 5,000 | The time a handler has to end after its signal aborted |
 | `log` | `console.error` | Told of failed handlers, turns that are given up and a node that is away |
 
-`run` goes on while the node is away. It throws when going on has no use, for example for a refused token.
+`run` goes on while the node is away. It throws when going on has no use, for example for a refused token. Its turns
+end first, as at a stop.
 
 ### Change the state or the messages
 

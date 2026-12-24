@@ -17,8 +17,9 @@ moves: a correction is a new version.
   what you send is a `TypeError`: `JSON.stringify` would make the first two `null`. It is not attached to a release yet;
   [the guide](docs/guide/typescript.md) says how to try it.
 - `typescript/` — `@helico-tech/cicada/worker` runs actors written in TypeScript on a node, over HTTP: `defineActor` with
-  a schema and a parse function for the state and each message, and `Worker`, which renews leases, retries reports and
-  stops on a signal. It passes every rule of the referee, which runs it in the gate
+  a schema and a parse function for the state and each message, and `Worker`, which runs 16 turns at once by default,
+  renews leases and retries reports. At a stop it gives the running handlers 30 seconds to end. It passes every rule of
+  the referee, which runs it in the gate
   ([write an actor in TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript)).
 - `typescript/` — `cicada.watch(watcher, target)` sets a watch.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a

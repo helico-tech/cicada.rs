@@ -295,3 +295,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   that and no longer race for a free port, which had made a gate red.
 - 2026-12-24, gate with E2E on `48e0070a`: green, the first of this session: all full checks, and E2E 109 passed, 0
   failed, in 17 minutes on a machine without builders. It covers everything landed up to A22. Tasks start again.
+- 2026-12-24, T12. The TypeScript worker runs 16 turns side by side by default, and a stop gives the running ones 30
+  seconds to end.

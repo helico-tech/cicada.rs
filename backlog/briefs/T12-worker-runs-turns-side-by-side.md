@@ -23,10 +23,10 @@ And each deploy interrupts the turn that is running, so its calls happen again.
 
 ## Done when
 
-- [ ] Tests on a fake source: 16 slow turns run side by side and a 17th waits; a stop lets a handler end within its time
+- [x] Tests on a fake source: 16 slow turns run side by side and a 17th waits; a stop lets a handler end within its time
       and reports it, and interrupts and releases one that takes longer; a lost lease of one turn leaves the others alone.
-- [ ] The referee passes W1 to W12 with the default options.
-- [ ] `docs/guide/typescript.md` says how many turns run at once and what a stop does.
+- [x] The referee passes W1 to W12 with the default options.
+- [x] `docs/guide/typescript.md` says how many turns run at once and what a stop does.
 
 ## Check
 

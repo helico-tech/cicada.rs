@@ -39,8 +39,8 @@ export interface Turn<S, M extends MessageCodecs> {
   /** The message with its id, headers, attempt and more. Give its `id` to a service that must do something once. */
   readonly message: Readonly<TurnMessage>;
   /**
-   * Aborts when the turn must end now: the worker stops, the lease is lost, the time is over or an operator cancelled
-   * the message. Pass it on to `fetch` and the like, and call `signal.throwIfAborted()` in a loop.
+   * Aborts when the turn must end now: the grace period of a stop is over, the lease is lost, the time is over or an
+   * operator cancelled the message. Pass it on to `fetch` and the like, and call `signal.throwIfAborted()` in a loop.
    */
   readonly signal: AbortSignal;
   /** Replaces the state. A change inside `state` itself is not saved. */

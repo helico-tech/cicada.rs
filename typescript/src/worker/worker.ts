@@ -15,15 +15,22 @@ export interface WorkerOptions {
   owner: string;
   /** The types it hosts: 1 to 100. */
   actors: readonly ActorDefinition[];
-  /** The pause before it asks again when there was no turn; 500 by default. */
+  /** How many turns run at once; 16 by default. */
+  concurrency?: number;
+  /** The longest pause before it asks again when it got fewer turns than it asked for; 500 by default. */
   pollIntervalMs?: number;
   /** The longest time a handler may take; 15 minutes by default. */
   maxTurnMs?: number;
+  /** How long the turns that run at a stop may take to end before their signals abort; 30 seconds by default. */
+  shutdownGracePeriodMs?: number;
   /** How long a handler may take to end once its signal aborted; 5 seconds by default. */
   cancelTimeoutMs?: number;
   /** Told what went wrong and does not stop the worker, such as an error of a handler; `console.error` by default. */
   log?: (text: string, error?: unknown) => void;
 }
+
+/** The most turns that one request may ask for. */
+const LARGEST_BATCH = 100;
 
 /** Why the signal of a turn aborted. */
 type Why = "cancelled" | "lease lost" | "out of time" | "worker stops";
@@ -40,7 +47,7 @@ export class TurnInterrupted extends CicadaError {
 
 /**
  * Hosts actors written in TypeScript: it leases their turns from a node, runs the handlers and reports how they ended.
- * It runs one turn at a time. For more, run more workers, also in one process and with the same owner.
+ * It runs up to `concurrency` turns at once, and never two of one actor.
  *
  * ```ts
  * const source = new HttpTurnSource("http://127.0.0.1:8080", { token });
@@ -52,8 +59,10 @@ export class Worker {
   readonly #source: TurnSource;
   readonly #owner: string;
   readonly #actors = new Map<string, ActorDefinition>();
+  readonly #concurrency: number;
   readonly #pollIntervalMs: number;
   readonly #maxTurnMs: number;
+  readonly #shutdownGracePeriodMs: number;
   readonly #cancelTimeoutMs: number;
   readonly #log: (text: string, error?: unknown) => void;
   #hashes: Record<string, string> | undefined;
@@ -62,10 +71,26 @@ export class Worker {
   constructor(options: WorkerOptions) {
     this.#source = options.source;
     this.#owner = ownerId(options.owner);
+    this.#concurrency = options.concurrency ?? 16;
     this.#pollIntervalMs = options.pollIntervalMs ?? 500;
     this.#maxTurnMs = options.maxTurnMs ?? 15 * 60_000;
+    this.#shutdownGracePeriodMs = options.shutdownGracePeriodMs ?? 30_000;
     this.#cancelTimeoutMs = options.cancelTimeoutMs ?? 5_000;
-    this.#log = options.log ?? ((text, error) => console.error(text, ...(error === undefined ? [] : [error])));
+    const log = options.log ?? ((text, error) => console.error(text, ...(error === undefined ? [] : [error])));
+    this.#log = (text, error) => {
+      try {
+        log(text, error);
+      } catch (cause) {
+        // A log that throws must not end the turns.
+        console.error(text, cause);
+      }
+    };
+    if (!Number.isInteger(this.#concurrency) || this.#concurrency < 1) {
+      throw new TypeError(`The concurrency of a worker is a whole number of at least 1: ${this.#concurrency}`);
+    }
+    if (!(this.#shutdownGracePeriodMs >= 0 && this.#shutdownGracePeriodMs < Infinity)) {
+      throw new TypeError(`The grace period of a worker is at least 0 ms: ${this.#shutdownGracePeriodMs}`);
+    }
     for (const ms of [this.#pollIntervalMs, this.#maxTurnMs, this.#cancelTimeoutMs]) {
       if (!(ms > 0 && ms < Infinity)) throw new TypeError(`A time of a worker is more than 0 ms: ${ms}`);
     }
@@ -109,74 +134,119 @@ export class Worker {
   }
 
   /**
-   * Runs turns until `signal` aborts, and then ends the one it has. A node that cannot be reached is asked again. It
-   * rejects when going on has no use: a refused token, a contract that is not the registered one, or an answer that no
-   * node gives.
+   * Runs turns until `signal` aborts. It then takes no new ones, and the turns that run have the grace period to end
+   * before they are interrupted. A node that cannot be reached is asked again.
+   *
+   * It rejects when going on has no use: a refused token, a contract that is not the registered one, or an answer that
+   * no node gives. Its turns end first, as at a stop.
    */
   async run(signal: AbortSignal): Promise<void> {
     let reachable = true;
-    await this.#alone(async () => {
+    await this.#serve(signal, async turns => {
       while (!signal.aborted) {
-        let ran = false;
-        try {
-          ran = await this.#one(signal);
-          reachable = true;
-        } catch (error) {
-          if (signal.aborted) return;
-          if (!isUnavailable(error)) throw error;
-          if (reachable) this.#log("The node gives no turns now; the worker asks again", error);
-          reachable = false;
+        const changed = turns.changed();
+        const free = Math.min(this.#concurrency - turns.running.size, LARGEST_BATCH);
+        let started = 0;
+        if (free > 0) {
+          try {
+            started = await this.#lease(free, signal, turns);
+            reachable = true;
+          } catch (error) {
+            if (signal.aborted) return;
+            if (!isUnavailable(error)) throw error;
+            if (reachable) this.#log("The node gives no turns now; the worker asks again", error);
+            reachable = false;
+          }
         }
-        if (!ran) await pause(this.#pollIntervalMs, signal);
+        // After a full batch more may be due.
+        if (started === 0 || started < free) await pause(this.#pollIntervalMs, changed);
       }
     });
   }
 
-  /** Asks once for a turn and runs it. False when there was none. */
+  /** Asks once for one turn and runs it. False when there was none. A stop is as in {@link run}. */
   runOnce(signal: AbortSignal = new AbortController().signal): Promise<boolean> {
-    return this.#alone(() => this.#one(signal));
+    return this.#serve(signal, async turns => {
+      const started = await this.#lease(1, signal, turns);
+      await turns.ended();
+      return started > 0;
+    });
   }
 
-  async #alone<T>(work: () => Promise<T>): Promise<T> {
+  /** Does `work`, which starts turns, and ends when they have ended. No other call may do so meanwhile. */
+  async #serve<T>(signal: AbortSignal, work: (turns: Turns) => Promise<T>): Promise<T> {
     if (this.#running) throw new Error("The worker runs already");
     this.#running = true;
+    const turns = new Turns(this.#shutdownGracePeriodMs);
+    // The grace period counts from the stop, also while a request for turns is under way.
+    const stop = () => turns.stop();
+    signal.addEventListener("abort", stop);
     try {
-      return await work();
+      return await work(turns);
     } finally {
+      stop();
+      await turns.ended();
+      signal.removeEventListener("abort", stop);
       this.#running = false;
     }
   }
 
-  async #one(shutdown: AbortSignal): Promise<boolean> {
+  /** Asks once for at most `limit` turns, starts them and gives their number. */
+  async #lease(limit: number, shutdown: AbortSignal, turns: Turns): Promise<number> {
     await this.register(shutdown);
-    if (shutdown.aborted) return false;
+    if (shutdown.aborted) return 0;
     const sent = performance.now();
     // Without the signal: a lease that the node gave just then must be given back.
-    const answer = await this.#source.lease(this.#owner, this.#hashes ?? {}, 1);
+    const answer = await this.#source.lease(this.#owner, this.#hashes ?? {}, limit);
     if (answer.result === "contractMismatch") {
       const found = answer.registered ?? "no contract";
       throw new CicadaError(`The node has ${found} for ${answer.type}, and this worker ${answer.requested}`);
     }
-    const [lease, ...more] = answer.leases;
-    if (!lease) return false;
-    const actor = this.#actors.get(lease.actor.split("/")[0] ?? "");
-    const wrong =
-      (more.length > 0 && "more turns than asked") ||
-      (!actor && `a turn of ${lease.actor}, which this worker does not host`) ||
-      (lease.message.to !== lease.actor && `a message to ${lease.message.to} for ${lease.actor}`) ||
-      (nanoseconds(lease.ttl) < 2n && `a lease of ${lease.ttl}`);
-    if (!actor || wrong) {
-      await Promise.all(answer.leases.map(each => this.#release(each)));
+    const { leases } = answer;
+    const wrong = this.#wrong(leases, limit);
+    if (wrong) {
+      await Promise.all(leases.map(lease => this.#release(lease)));
       throw new CicadaError(`The node gave ${wrong}`);
     }
-    if (shutdown.aborted || performance.now() >= deadline(sent, milliseconds(lease.ttl))) {
-      await this.#release(lease);
-      return false;
+    let started = 0;
+    const late: TurnLease[] = [];
+    for (const lease of leases) {
+      const actor = this.#actorOf(lease);
+      // Looked at for each: the handler of the one before may have held the thread, or stopped the worker.
+      if (!actor || shutdown.aborted || performance.now() >= deadline(sent, milliseconds(lease.ttl))) {
+        late.push(lease);
+        continue;
+      }
+      turns.start(interrupt =>
+        this.#turn(actor, lease, sent, interrupt).catch(error => {
+          this.#log(`The turn of ${lease.actor} for ${lease.message.id} is given up`, error);
+        }),
+      );
+      started++;
     }
-    await this.#turn(actor, lease, sent, shutdown);
-    return true;
+    await Promise.all(late.map(lease => this.#release(lease)));
+    return started;
   }
 
+  #actorOf(lease: TurnLease): ActorDefinition | undefined {
+    return this.#actors.get(lease.actor.split("/")[0] ?? "");
+  }
+
+  /** What is wrong with a batch, if anything: then none of it runs. */
+  #wrong(leases: TurnLease[], limit: number): string | undefined {
+    if (leases.length > limit) return "more turns than asked";
+    const seen = new Set<string>();
+    for (const lease of leases) {
+      if (!this.#actorOf(lease)) return `a turn of ${lease.actor}, which this worker does not host`;
+      if (seen.has(lease.actor)) return `two turns of ${lease.actor} at once`;
+      if (lease.message.to !== lease.actor) return `a message to ${lease.message.to} for ${lease.actor}`;
+      if (nanoseconds(lease.ttl) < 2n) return `a lease of ${lease.ttl}`;
+      seen.add(lease.actor);
+    }
+    return undefined;
+  }
+
+  /** Runs one turn. `shutdown` aborts when the grace period of a stop is over. */
   async #turn(actor: ActorDefinition, lease: TurnLease, sent: number, shutdown: AbortSignal): Promise<void> {
     const name = `The turn of ${lease.actor} for ${lease.message.type} ${lease.message.id}`;
     const interrupt = new AbortController();
@@ -278,6 +348,46 @@ export class Worker {
   /** Gives a lease back. When that fails the lease runs out by itself. */
   async #release(lease: TurnLease): Promise<void> {
     await this.#source.release(lease.actor, lease.epoch).catch(() => {});
+  }
+}
+
+/** The turns of one call of a worker, and their end at a stop. */
+class Turns {
+  readonly running = new Set<Promise<void>>();
+  readonly #graceMs: number;
+  readonly #interrupt = new AbortController();
+  #change = new AbortController();
+  #cancelGrace: (() => void) | undefined;
+
+  constructor(graceMs: number) {
+    this.#graceMs = graceMs;
+  }
+
+  /** Starts a turn; its signal aborts when the grace period of a stop is over. It must not reject. */
+  start(turn: (interrupt: AbortSignal) => Promise<void>): void {
+    const running = turn(this.#interrupt.signal).then(() => {
+      this.running.delete(running);
+      this.#change.abort();
+    });
+    this.running.add(running);
+  }
+
+  /** Aborts when a turn ends or a stop begins after this call. */
+  changed(): AbortSignal {
+    this.#change = new AbortController();
+    return this.#change.signal;
+  }
+
+  /** Starts the grace period, once. */
+  stop(): void {
+    this.#cancelGrace ??= at(performance.now() + this.#graceMs, () => this.#interrupt.abort());
+    this.#change.abort();
+  }
+
+  /** Waits for every turn that runs now. */
+  async ended(): Promise<void> {
+    await Promise.all(this.running);
+    this.#cancelGrace?.();
   }
 }
 
