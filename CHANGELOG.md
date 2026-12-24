@@ -117,6 +117,18 @@ moves: a correction is a new version.
   addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass
   `--allowed-hosts node.example.com` or set `CICADA_ALLOWED_HOSTS`
   ([ADR 0112](docs/adr/0112-a-node-without-tokens-refuses-web-pages.md)).
+- **BREAKING** `cicada-app` — `serve` and `worker` log every failed turn, on one line with the actor, the message, the
+  reason and whether it is tried again. You no longer add a `TurnLog`: remove your `.observe(TurnLog)`, or every line
+  comes twice. The lines your handlers log now carry the span `turn{actor msg}`; a span observer of your own still wins.
+  Turn the log off with `App::quiet_turns()`, `--turn-log off` or `CICADA_TURN_LOG=off`
+  ([the turn log](docs/guide/app.md#the-turn-log)).
+- **BREAKING** `cicada` — `TurnLog` logs `turn done` at `debug` instead of `info`, and a turn that failed for good as
+  `turn failed, not retried: <reason>`. Set `RUST_LOG=info,cicada::turns=debug` to keep the lines of turns that end
+  well, and change a filter on the old text. The node's own line about a message that does not decode is `debug` too, as
+  the turn log has it: a node you build without `TurnLog` adds `.observe(TurnLog)` to see it
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
+- `cicada-containers` — A container job whose runtime or output store does not answer logs a warning at the first error
+  in a row, not only when it gives up, and always one when it gives up.
 - `cicada-app` — The operator commands use `http://127.0.0.1:8080` when no `--server`, `CICADA_SERVER` or context names
   a server. They used to stop with `no server: …`; a script that relied on that names its server. `CICADA_TOKEN` is not
   sent there: pass `--token` or name the server. The commands of a host still need a server, and `worker` a store or a

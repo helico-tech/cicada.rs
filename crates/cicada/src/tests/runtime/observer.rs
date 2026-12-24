@@ -1105,7 +1105,7 @@ async fn the_turn_log_logs_a_done_turn_its_send_and_its_time_on_virtual_time() {
         lines,
         vec![
             format!("DEBUG turn started actor=probe/p msg=Do id={id} from=outside attempt=1"),
-            format!("INFO turn done actor=probe/p msg=Do id={id} from=outside took=3000 sent=1"),
+            format!("DEBUG turn done actor=probe/p msg=Do id={id} from=outside took=3000 sent=1"),
             format!("DEBUG sent actor=probe/p msg=Do id={id} to=probe/p sent_msg=Log sent_id={sent_id}"),
         ]
     );
@@ -1126,7 +1126,7 @@ async fn the_turn_log_warns_of_a_failed_turn_and_notes_a_turn_without_a_commit()
         events.all(),
         vec![
             format!("DEBUG turn started actor=probe/p msg=Do id={id} from=outside attempt=1"),
-            format!("WARN turn failed: boom actor=probe/p msg=Do id={id} from=outside took=1000"),
+            format!("WARN turn failed, not retried: boom actor=probe/p msg=Do id={id} from=outside took=1000"),
         ],
         "a failed turn logs no sends: its effects are discarded"
     );
@@ -1212,7 +1212,7 @@ async fn the_turn_log_runs_the_handler_in_the_span_turn_with_the_actor_and_the_m
             format!("DEBUG turn started actor=probe/p msg=Trace id={id} from=outside attempt=1"),
             "turn{actor=probe/p,msg=Trace} before".to_owned(),
             "turn{actor=probe/p,msg=Trace} after".to_owned(),
-            format!("INFO turn done actor=probe/p msg=Trace id={id} from=outside took=1000 sent=0"),
+            format!("DEBUG turn done actor=probe/p msg=Trace id={id} from=outside took=1000 sent=0"),
         ]
     );
 }

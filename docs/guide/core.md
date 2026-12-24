@@ -885,17 +885,24 @@ warnings without `work_id`. Make the span at the level of the lowest line that n
 Spans from `turn_started` have no parent, so two observers' spans do not nest. `cicada-otel` builds its spans with the
 OpenTelemetry SDK, not `tracing`, and is not affected.
 
-**A log line per turn.** Add `.observe(TurnLog)` (`cicada::observer::TurnLog`) for one log line per turn
-under the target `cicada::turns`. It logs at `info` when a turn is done (with `took` in milliseconds and `sent`),
-retried (with `retry`) or cancelled, at `warn` when it failed, and at `debug` when it starts, for each send and when it
-ended without a commit. Every line carries `actor`, `msg` and `id`; no payload or state is logged. Set its level alone
-with `RUST_LOG=info,cicada::turns=debug`, or turn it off with `cicada::turns=off`. It is not on by default, in `App`
-neither: the host adds it with `observe`. The `sent` lines come after the end line, and only for a committed turn. A
-turn that ends without a commit is a `debug` line, not a warning: every normal stop drops the turns still running, and
-the node already logs a lost turn with its reason. `TurnLog` also runs each handler in the span `turn{actor msg}`, an
-`error_span`, so the handler's own lines carry the actor and the message type. A turn keeps the last span set, so a
-host with a span observer of its own, such as the work-id span above, adds that observer after `TurnLog`. The rustdoc
-of `TurnLog` lists every line and field.
+**A log line per turn.** `TurnLog` (`cicada::observer::TurnLog`) logs the turns under the target `cicada::turns`.
+An [`App`](app.md#the-turn-log) has it by default. A node or a worker you build yourself adds it with
+`.observe(TurnLog)`. At `info` you see only the turns that need a look:
+
+- `turn failed, not retried: <reason>`, a warning;
+- `turn failed, retried: <reason>`, with `retry`, when the next attempt is due;
+- `turn cancelled`.
+
+Every line carries `actor`, `msg` (the message type) and `id` (the message id). No payload or state is logged, but the
+reason is the text of your error, so keep secrets out of it. `RUST_LOG=info,cicada::turns=debug` shows every turn: its
+start, its end (`turn done`, with `took` in milliseconds and `sent`) and each send. The `sent` lines come after the end
+line, and only for a committed turn. A turn that ends without a commit is a `debug` line too: every normal stop drops
+the turns still running, and the node already logs a lost turn with its reason. `cicada::turns=off` drops the log.
+
+`TurnLog` also runs each handler in the span `turn{actor msg}`, an `error_span`, so the handler's own lines carry the
+actor and the message type. A turn keeps the last span set, so a host with a span observer of its own, such as the
+work-id span above, adds that observer after `TurnLog`; in an `App` it always comes after. The rustdoc of `TurnLog`
+lists every line and field.
 
 ### OpenTelemetry
 

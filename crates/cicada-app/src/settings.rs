@@ -119,6 +119,10 @@ pub(crate) struct NodeArgs {
     /// The claim limit: a number, or off [env: CICADA_MAX_LOST_CLAIMS] [default: 5]
     #[arg(long, value_name = "N|off", value_parser = lost_claims, help_heading = "Node")]
     pub max_lost_claims: Option<LostClaims>,
+    /// Whether the log has a line for each failed turn, with the actor, the message and the reason: on or off. At
+    /// debug (RUST_LOG=info,cicada::turns=debug) it has every turn [env: CICADA_TURN_LOG] [default: on]
+    #[arg(long, value_name = "on|off", value_parser = on_or_off, help_heading = "Node")]
+    pub turn_log: Option<bool>,
 }
 
 /// `--max-lost-claims`: a limit, or none (`off`).
@@ -317,6 +321,11 @@ pub(crate) fn api(max_body: Option<usize>, env: &Env) -> Result<ApiConfig, Strin
 /// The names of `--allowed-hosts` (`flag`) or `CICADA_ALLOWED_HOSTS`, none by default.
 pub(crate) fn allowed_hosts(flag: Option<AllowedHosts>, env: &Env) -> Result<AllowedHosts, String> {
     Ok(setting(flag, env, "CICADA_ALLOWED_HOSTS", AllowedHosts::parse)?.unwrap_or_default())
+}
+
+/// Whether the node logs its turns: `--turn-log` (`flag`), else `CICADA_TURN_LOG`, else yes unless the host is `quiet`.
+pub(crate) fn turn_log(flag: Option<bool>, env: &Env, quiet: bool) -> Result<bool, String> {
+    Ok(setting(flag, env, "CICADA_TURN_LOG", on_or_off)?.unwrap_or(!quiet))
 }
 
 /// The auth of `serve` (ADR 0090): the host's `tokens` (of `App::tokens` or `App::tokens_with`), its `host_auth`, or
@@ -656,6 +665,14 @@ fn lost_claims(text: &str) -> Result<LostClaims, String> {
     match text.trim() {
         "off" => Ok(LostClaims(None)),
         n => n.parse().map(|n| LostClaims(Some(n))).map_err(|_| "expected a whole number, or off".to_owned()),
+    }
+}
+
+fn on_or_off(text: &str) -> Result<bool, String> {
+    match text.trim() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".to_owned()),
     }
 }
 

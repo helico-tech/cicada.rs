@@ -426,6 +426,15 @@ longer call the node.
 loopback puts them behind it, `router.merge(ctx.refuse_web_pages(dashboard()))`: on a node with tokens a web page still
 reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-without-auth).
 
+**The turn log is on in an `App`** ([the turn log](../guide/app.md#the-turn-log)). Remove your own `.observe(TurnLog)`,
+or every line comes twice. If you filter or alert on its lines, note two changes: a turn that failed for good reads
+`turn failed, not retried: <reason>`, and `turn done` is a `debug` line, so set `RUST_LOG=info,cicada::turns=debug` to
+keep it. The lines your handlers log now carry the span `turn{actor msg}`, unless an observer of yours sets another. To
+run without the log, call `App::quiet_turns()` or pass `--turn-log off`.
+
+**A node you build without an `App` and without `TurnLog` no longer logs a message that does not decode** at `info`; that
+line is `debug` now. Add `.observe(TurnLog)` to the builder: it logs this and every other failed turn.
+
 **The permit and the placement pool have a new contract, version 2** (`cicada.permits` and `cicada.placement`,
 [ADR 0111](../adr/0111-a-flow-withdraws-its-request-from-a-pool.md)). The first new node replaces the registration, and
 nodes of 0.40.2 then claim no turns of the pools; saved pools and runs stay as they are. If only some nodes host the

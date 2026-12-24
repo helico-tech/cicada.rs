@@ -667,7 +667,7 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 | `prefix` | (given) | Starts with a letter or digit; only `A-Za-z0-9_.-`; [one of its own per job](#rules-for-hosts) |
 | `poll_interval` | 2 s | Time between polls of a running container |
 | `max_backoff` | 60 s | Longest wait after runtime errors |
-| `max_errors` | 10 | Runtime errors in a row before the container ends `failed` |
+| `max_errors` | 10 | Runtime errors in a row before the container ends `failed`. The node logs a warning at the first and at the last |
 | `timeout` | none | How long a container may run before it is stopped and ends `timedOut` |
 | `stop_grace` | 10 s | The grace period of a stop |
 | `log_lines`, `log_bytes` | 200, 16 KiB | The tail of the log kept in the end |

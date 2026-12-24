@@ -22,12 +22,12 @@ developer who has not read that line sees nothing when a handler fails.
 
 ## Done when
 
-- [ ] A test of `App`: a hosted actor's handler fails; the captured log at the default level holds one line with the
+- [x] A test of `App`: a hosted actor's handler fails; the captured log at the default level holds one line with the
       actor's address, the message type and the reason.
-- [ ] A test: a turn that ends well adds no line at the default level.
-- [ ] A test: with `--turn-log off`, or `App::quiet_turns()`, neither is logged.
-- [ ] The three cases above each give a line; name the tests in your report.
-- [ ] `docs/guide/app.md` and `docs/operations.md` say that the log is on, what a line holds and how to turn it off.
+- [x] A test: a turn that ends well adds no line at the default level.
+- [x] A test: with `--turn-log off`, or `App::quiet_turns()`, neither is logged.
+- [x] The three cases above each give a line; name the tests in your report.
+- [x] `docs/guide/app.md` and `docs/operations.md` say that the log is on, what a line holds and how to turn it off.
       `docs/reference/cli.md` is regenerated.
 
 ## Check

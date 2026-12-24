@@ -82,7 +82,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use axum::Router;
-use cicada::observer::TurnObserver;
+use cicada::observer::{TurnLog, TurnObserver};
 use cicada::projection::Projection;
 use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
@@ -103,6 +103,7 @@ pub struct App {
     types: Vec<HostedType>,
     projections: Vec<HostedProjection>,
     observers: Vec<Arc<dyn TurnObserver>>,
+    quiet_turns: bool,
     node_config: Option<NodeConfigSource>,
     http: Vec<HttpFn>,
     on_start: Vec<OnStartFn>,
@@ -137,6 +138,7 @@ impl fmt::Debug for App {
             .field("types", &self.types.iter().map(|t| t.name).collect::<Vec<_>>())
             .field("projections", &self.projections.iter().map(|p| p.name).collect::<Vec<_>>())
             .field("observers", &self.observers.len())
+            .field("quiet_turns", &self.quiet_turns)
             .field("node_config", &self.node_config)
             .field("http", &self.http.len())
             .field("on_start", &self.on_start.len())
@@ -164,6 +166,7 @@ impl App {
             types: Vec::new(),
             projections: Vec::new(),
             observers: Vec::new(),
+            quiet_turns: false,
             node_config: None,
             http: Vec::new(),
             on_start: Vec::new(),
@@ -206,9 +209,18 @@ impl App {
     }
 
     /// Adds an observer of the turns of the node or of a worker over HTTP, as
-    /// [`cicada::runtime::ActorSystemBuilder::observe`]; for telemetry, `cicada_otel::ActorTelemetry`.
+    /// [`cicada::runtime::ActorSystemBuilder::observe`]; for telemetry, `cicada_otel::ActorTelemetry`. The turn log is
+    /// there already, before the observers added here ([`Self::quiet_turns`] turns it off).
     pub fn observe(mut self, observer: impl TurnObserver) -> Self {
         self.observers.push(Arc::new(observer));
+        self
+    }
+
+    /// Turns off the turn log. `serve` and `worker` log their turns with a [`TurnLog`]: at the default level a failed
+    /// turn is one line with the actor, the message and the reason, and a turn that ends well is none. The operator's
+    /// `--turn-log on` or `CICADA_TURN_LOG=on` wins over this, and `off` turns the log off without it.
+    pub fn quiet_turns(mut self) -> Self {
+        self.quiet_turns = true;
         self
     }
 
@@ -569,6 +581,7 @@ impl App {
                 }
                 Parsed::Serve(args) => {
                     self.check_node_settings()?;
+                    self.add_turn_log(args.node.turn_log, &env)?;
                     let stop = Stop::watch(shutdown);
                     let parsed =
                         settings::parse(Kind::Serve, &args.node, args.listen, &env, &names).map_err(AppError::usage)?;
@@ -580,6 +593,7 @@ impl App {
                 }
                 Parsed::Worker(args) => {
                     self.check_node_settings()?;
+                    self.add_turn_log(args.node.turn_log, &env)?;
                     let stop = Stop::watch(shutdown);
                     match settings::worker_mode(&args, &env).map_err(AppError::usage)? {
                         WorkerMode::Store => {
@@ -603,6 +617,14 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Puts the turn log before the host's observers, so that a span one of these sets wins, unless it is turned off.
+    fn add_turn_log(&mut self, flag: Option<bool>, env: &Env) -> Result<(), AppError> {
+        if settings::turn_log(flag, env, self.quiet_turns).map_err(AppError::usage)? {
+            self.observers.insert(0, Arc::new(TurnLog));
+        }
+        Ok(())
     }
 
     /// Checks the selected store before applying the host's config.

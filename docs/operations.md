@@ -264,7 +264,7 @@ The node's `--max-turn` does not change it, unless the job sets `None`. Keep the
 on each layer that writes ([containers](guide/containers.md)).
 
 A container actor that ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that
-node. Its container stays, and may still run, until you send `Remove`; the actor [removes most other ended
+node. The actor logs a warning at the first of them and when it gives up. Its container stays, and may still run, until you send `Remove`; the actor [removes most other ended
 containers](guide/containers.md#removal-at-the-end) itself. Send `Remove` before deleting an actor whose container is
 not removed yet; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
 [`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports containers whose actor is gone.
@@ -500,14 +500,21 @@ A proxy’s timeouts/body limit must accommodate those requests and whole comple
 
 Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`. In an embedded host's
 subscriber, use `cicada_app::log_filter(directives)` as the filter of each layer that writes: it accepts the syntax of
-`RUST_LOG` and keeps `bollard` at `info` or above. For a line per turn, add the observer
-[`TurnLog`](guide/core.md#observers) (target `cicada::turns`; App does not add it). To put a work id or another
+`RUST_LOG` and keeps `bollard` at `info` or above.
+
+App logs each failed turn on one line under the target `cicada::turns`: the actor, the message type (`msg`), the message
+id (`id`), the reason, and whether the message is tried again. A turn that ends well is a `debug` line, so a busy node
+stays quiet; `RUST_LOG=info,cicada::turns=debug` shows them all. Turn the log off with `--turn-log off`,
+`CICADA_TURN_LOG=off` or `App::quiet_turns()` ([the turn log](guide/app.md#the-turn-log)). An embedded host adds the
+observer [`TurnLog`](guide/core.md#observers) itself. To put a work id or another
 field of the message on every log line of a handler, add an observer that
 [sets the turn's span](guide/core.md#observers). Mind the filter: a span below the `RUST_LOG` level is disabled, and
 its fields are then on no line.
 
 | Signal | Likely cause / response |
 | --- | --- |
+| Turn failed, not retried | The handler gave a final error, or the stored state or the message does not fit the type; the line has the reason. Fix the cause, then [retry the message](#retry-after-an-incident) |
+| The runtime (the output store, the read of the log, …) failed; the container's actor tries again | Docker or the output store does not answer on that node. Logged at the first error in a row; another warning follows when the actor gives up after `max_errors` |
 | Claiming failed / retention sweep failed | Store unavailable; inspect connectivity and capacity. What a sweep did before it failed stays done, and the next one goes on |
 | Commit refused or rejected | Inspect error, target and contract/control assumptions |
 | Lease lost / claim arrived after deadline | Slow store, process pause or blocked runtime |

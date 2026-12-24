@@ -396,6 +396,7 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | `--listen` | `CICADA_LISTEN` | `127.0.0.1:8080` | the address `serve` listens on |
 | `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body that `serve` takes, else `413`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
 | `--allowed-hosts` | `CICADA_ALLOWED_HOSTS` | none | more names, with commas, by which a node [without auth](#web-pages-and-a-node-without-auth) is called; no scheme, port or `*` |
+| `--turn-log` | `CICADA_TURN_LOG` | `on` | `on` or `off`: the [log line of each failed turn](#the-turn-log); wins over the host's `App::quiet_turns()` |
 | `--types` | `CICADA_TYPES` | `all` | the types of the node: `all`, type names with commas, or (`serve` only) `none`; `all` and `none` are keywords only as the whole value |
 
 | Flag | Variable | `NodeConfig` field |
@@ -465,6 +466,27 @@ fresh `App` to run again, so the identity is released and the next run can lock 
 the callback still loads and locks the identity when the runner is selected, and the node uses `other`.
 
 Exit codes: **0** success or requested stop, **2** invalid usage/environment, **1** operational/startup failure.
+
+### The turn log
+
+`serve` and `worker` log every turn that fails, on one line with the reason. You add nothing for it:
+
+```text
+WARN cicada::turns: turn failed, not retried: card declined actor="order/42" msg="Pay" id="6d0…" from="outside" took=12
+INFO cicada::turns: turn failed, retried: no answer from the bank actor="order/43" msg="Pay" id="f31…" retry="in PT5S"
+```
+
+A line holds the actor, the message type (`msg`), the message id (`id`), the reason, and whether the message is tried
+again (`retried`, with `retry` for when). You also get a line when a stored state or a message does not fit your types
+any more, and when a changed flow does not match what a run has saved. Payloads and states are never logged, but the
+reason is the text of your error.
+
+A turn that ends well gives no line. A flow run that ends `failed` is no failed turn either: the run
+[keeps its reason](actors.md#list-the-runs). To see every turn, set `RUST_LOG=info,cicada::turns=debug`.
+
+To turn the log off, call `App::quiet_turns()`, or run with `--turn-log off` or `CICADA_TURN_LOG=off`. The flag wins
+over the variable, and both win over the host, so `--turn-log on` brings the log back. The log also puts the actor and
+the message type on the lines your handler logs; without it they carry neither.
 
 ### A worker over HTTP
 

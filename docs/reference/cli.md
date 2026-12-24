@@ -2247,6 +2247,8 @@ Node:
           The longest turn of a type that sets none [env: CICADA_MAX_TURN] [default: 15m]
       --max-lost-claims <N|off>
           The claim limit: a number, or off [env: CICADA_MAX_LOST_CLAIMS] [default: 5]
+      --turn-log <on|off>
+          Whether the log has a line for each failed turn, with the actor, the message and the reason: on or off. At debug (RUST_LOG=info,cicada::turns=debug) it has every turn [env: CICADA_TURN_LOG] [default: on]
 ```
 
 ## `myapp worker`
@@ -2287,6 +2289,8 @@ Node:
           The longest turn of a type that sets none [env: CICADA_MAX_TURN] [default: 15m]
       --max-lost-claims <N|off>
           The claim limit: a number, or off [env: CICADA_MAX_LOST_CLAIMS] [default: 5]
+      --turn-log <on|off>
+          Whether the log has a line for each failed turn, with the actor, the message and the reason: on or off. At debug (RUST_LOG=info,cicada::turns=debug) it has every turn [env: CICADA_TURN_LOG] [default: on]
 
 HTTP:
       --server <URL>    The base URL of a server's API, which selects HTTP mode [env: CICADA_SERVER]

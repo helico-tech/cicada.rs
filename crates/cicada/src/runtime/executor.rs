@@ -752,7 +752,7 @@ impl TurnExecutor {
             }
             Ok(run) => match run.end {
                 RunEnd::Undecodable(reason) => {
-                    tracing::info!("{} cannot decode {}, which fails: {reason}", info.self_address, info.message.id);
+                    tracing::debug!("{} cannot decode {}, which fails: {reason}", info.self_address, info.message.id);
                     failed(FailureCause::Message, reason)
                 }
                 RunEnd::Threw(failure) => {

@@ -840,6 +840,16 @@ fn correlated<J: ContainerJob>(turn: &ContainerTurn<J>) -> SendOptions {
     options
 }
 
+/// Logs an error of `what` after which `actor` tries again: a warning for the first in a row, as the turn itself ends
+/// well and nothing else says it, and a `debug` line for the next ones.
+fn log_retry(actor: &ActorAddress, errors: u32, what: &str, error: &dyn fmt::Display) {
+    if errors == 1 {
+        tracing::warn!(%actor, "{what} failed; the container's actor tries again: {error}");
+    } else {
+        tracing::debug!(%actor, errors, "{what} failed again; the container's actor tries again: {error}");
+    }
+}
+
 /// Arms the next poll `wait` from now.
 fn arm_after<J: ContainerJob>(turn: &mut ContainerTurn<J>, wait: Duration) -> HandlerResult {
     let now = turn.current_time();
@@ -1198,8 +1208,8 @@ impl<J: ContainerJob> ContainerActor<J> {
             state.errors = state.errors.saturating_add(1);
             let errors = state.errors;
             if errors < self.settings.max_errors {
-                let message = "the network was not removed yet";
-                tracing::debug!(container = name, network = network.name, errors, error = %e, "{message}");
+                let what = format!("the removal of the network {}", network.name);
+                log_retry(turn.self_address(), errors, &what, &e);
                 return arm_after(turn, self.settings.backoff(errors));
             }
             let message = "the network was not removed; it is left to the operator";
@@ -1278,10 +1288,12 @@ impl<J: ContainerJob> ContainerActor<J> {
                 let state = turn.state_mut();
                 state.errors = state.errors.saturating_add(1);
                 if state.errors < self.settings.max_errors {
-                    let wait = self.settings.backoff(state.errors);
-                    arm_after(turn, wait)?;
+                    let errors = state.errors;
+                    log_retry(turn.self_address(), errors, "the read of the log", &e);
+                    arm_after(turn, self.settings.backoff(errors))?;
                     return Ok(None);
                 }
+                tracing::warn!(container = name, error = %e, "the log was not read; the end goes out without it");
                 return Ok(Some(Log::Unread(self.tail(&format!("(no logs: {e})")))));
             }
         };
@@ -1368,15 +1380,20 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.count(turn, "the runtime", &error).await
     }
 
-    /// Counts an error of `what`, the runtime or the output store, as [`error`](Self::error) does.
+    /// Counts an error of `what`, the runtime or the output store, as [`error`](Self::error) does. The first in a row
+    /// ([`log_retry`]) and the one that ends the container are warnings.
     async fn count(&self, turn: &mut ContainerTurn<J>, what: &str, error: &(dyn fmt::Display + Sync)) -> HandlerResult {
         let state = turn.state_mut();
         state.errors = state.errors.saturating_add(1);
         let errors = state.errors;
-        if errors >= self.settings.max_errors && state.end.is_none() {
+        let ends = errors >= self.settings.max_errors && state.end.is_none();
+        let actor = turn.self_address();
+        if ends {
             let reason = format!("{what} failed {errors} times in a row: {error}");
+            tracing::warn!(%actor, "the container ends failed: {reason}");
             return self.fail(turn, FailureKind::RuntimeErrors, None, reason, Log::Lost).await;
         }
+        log_retry(actor, errors, what, error);
         arm_after(turn, self.settings.backoff(errors))
     }
 
@@ -1520,7 +1537,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                     let error = format!("failed {errors} times in a row: {error}");
                     return self.finish(turn, name, OutputsReport::failed(&error)).await;
                 }
-                tracing::debug!(container = name, errors, error, "the outputs were not collected yet");
+                log_retry(turn.self_address(), errors, "the collection of the outputs", &error);
                 arm_after(turn, self.settings.backoff(errors))
             }
         }

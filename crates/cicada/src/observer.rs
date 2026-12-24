@@ -310,25 +310,28 @@ impl TurnObserver for CopyHeaders {
 const TURNS: &str = "cicada::turns";
 
 /// An observer that logs every turn under the `tracing` target `cicada::turns`, and runs each handler in the span
-/// `turn{actor msg}`. Add it with `.observe(TurnLog)`; it is not on by default. Set its level alone with
-/// `RUST_LOG=info,cicada::turns=debug`, or drop it with `cicada::turns=off`.
+/// `turn{actor msg}`. An `App` of `cicada-app` has it by default (`App::quiet_turns` and `--turn-log off` turn it off); a
+/// node or a worker you build yourself adds it with `.observe(TurnLog)`.
+///
+/// At `info` it logs only turns that fail or are cancelled, one line each. `RUST_LOG=info,cicada::turns=debug` shows
+/// every turn, and `cicada::turns=off` drops the log.
 ///
 /// Every line has `actor`, `msg` (the message type) and `id` (the message id):
 ///
 /// | Level | Line | More fields |
 /// | --- | --- | --- |
 /// | `debug` | `turn started` | `from` (an actor, `store` for a watch notification, `outside`), `attempt` |
-/// | `info` | `turn done` | `from`, `took` (milliseconds), `sent` (how many messages the turn sent) |
+/// | `debug` | `turn done` | `from`, `took` (milliseconds), `sent` (how many messages the turn sent) |
 /// | `info` | `turn failed, retried: <error>` | `retry`: when the retry is due, as `in PT5S` after the commit or an instant |
 /// | `info` | `turn cancelled` | |
-/// | `warn` | `turn failed: <error>` | `from`, `took` |
+/// | `warn` | `turn failed, not retried: <error>` | `from`, `took` |
 /// | `debug` | `turn ended without a commit (…)` | |
 /// | `debug` | `sent`, one per send of the turn | `to`, `sent_msg`, `sent_id` |
 ///
 /// The `sent` lines come after the line of the turn's end, as an observer sees the sends only once the commit
 /// succeeded; a turn without a commit logs none. A turn that ends without a commit is a `debug` line: every normal
 /// stop drops the turns still running, and the node logs a lost turn with its reason. No payload or state is logged;
-/// an error is logged as the turn committed it. `took` is measured on tokio's clock, so a test on paused time sees
+/// an error is logged as the turn committed it, with its line breaks folded into spaces. `took` is measured on tokio's clock, so a test on paused time sees
 /// virtual time.
 ///
 /// The span is an `error_span`, so that a filter at `warn` keeps its fields on warnings. A turn has one span, the last
@@ -368,6 +371,11 @@ impl TurnObserver for TurnLog {
     }
 }
 
+/// `text` with each line break, and the blanks around it, as one space, so that a line of [`TurnLog`] is one line.
+fn one_line(text: &str) -> String {
+    text.split(['\n', '\r']).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// One turn as [`TurnLog`] holds it: what its lines name, and when it started.
 struct LoggedTurn {
     actor: String,
@@ -385,10 +393,10 @@ impl ObservedTurn for LoggedTurn {
         let LoggedTurn { actor, msg, id, from, .. } = &*self;
         match end.outcome() {
             TurnOutcome::Done => {
-                tracing::info!(target: TURNS, actor, msg, id, from, took, sent = end.sent().len(), "turn done")
+                tracing::debug!(target: TURNS, actor, msg, id, from, took, sent = end.sent().len(), "turn done")
             }
             TurnOutcome::Failed(error) => {
-                tracing::warn!(target: TURNS, actor, msg, id, from, took, "turn failed: {error}")
+                tracing::warn!(target: TURNS, actor, msg, id, from, took, "turn failed, not retried: {}", one_line(error))
             }
             TurnOutcome::Rescheduled { delivery, error } => {
                 let retry = match delivery {
@@ -396,7 +404,7 @@ impl ObservedTurn for LoggedTurn {
                     Delivery::At(instant) => time::format_instant(*instant),
                     Delivery::After(delay) => format!("in {}", time::format_duration(*delay)),
                 };
-                tracing::info!(target: TURNS, actor, msg, id, retry, "turn failed, retried: {error}")
+                tracing::info!(target: TURNS, actor, msg, id, retry, "turn failed, retried: {}", one_line(error))
             }
             TurnOutcome::Cancelled => tracing::info!(target: TURNS, actor, msg, id, "turn cancelled"),
         }

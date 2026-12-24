@@ -357,3 +357,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, gate with E2E on `ab7cba30`: green in 20 minutes, beside three builders: all full checks, and E2E 110
   passed, 0 failed. It covers A27, A23, F08, F01 and A30. Its Docker part waited for the E2E run of C01's builder, as
   two E2E runs use the same container names and nothing keeps them apart: a builder runs no E2E while a gate runs.
+- 2026-12-24, D01. A node logs one line for each failed turn by default, with the actor, the message and the reason;
+  `--turn-log off` or `quiet_turns()` turns it off.
