@@ -41,6 +41,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     such a refusal back at once, so they can use it. Other crates open stores without it:
     `crates/cicada-app/tests/app.rs:762`, `crates/cicada-client/tests/remote_worker.rs:549`. The doc of `never_answered`
     says "before PostgreSQL answered", but around a store it also repeats a fault in the middle of a migration.
+55. Found by C01 and F04. `CICADA_UPDATE_CONTRACTS=true` leaves a contract snapshot alone whose hash is equal, so a changed
+    description stays old in the file until somebody deletes it, and both builders did. Write the file whenever its text
+    differs, and let the check name a text that differs, if that is not a nuisance for hosts: the builder judges.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
