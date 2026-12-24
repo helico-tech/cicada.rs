@@ -31,6 +31,8 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     and arms the next step or ends the work, as a turn that is cut off seven times leaves nothing armed. A poll whose claim
     is lost five times (`crates/cicada/src/runtime/executor.rs:201`: the node crashes in its turn) fails without running the
     handler, so nothing of the actor's own helps there: name the watch or the supervisor that does.
+59. After A32. `cicada.node-down` (`crates/cicada-actors/src/node_down.rs`) has no section under `cicada-actors` in
+    `docs/architecture.md`. Line 345 there (the admin cancel of a running turn) is one line of 796 characters.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
