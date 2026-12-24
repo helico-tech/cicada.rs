@@ -142,9 +142,14 @@ println!("{:?}: {}", end.code, end.logs);
 let end = containers.run_as("report-2026-12-24", Run::image("report:1")).await?;
 ```
 
-- `run` runs a new container at each call and leaves nothing behind: it returns once the container is removed and its
-  actor deleted. When your code stops or drops the call, the container goes on to its end, and the actor stays: give
-  the container a `timeout` when it may hang.
+- `run` runs a new container at each call. It returns once the container is removed and its actor deleted. Two things
+  can stay:
+  - **The actor, when your code stops or drops the call.** The container goes on to its end: give it a `timeout` when it
+    may hang. Find such actors with `myapp get actors --prefix cicada.container/run-`, and delete one once its phase is
+    `removed`.
+  - **The log, when the actor has an [output store](#outputs-at-the-end)** and no [`output_retention`](#retention). It
+    stays in the store under the container's name, such as `job-run-…`, which the end does not tell you. To read the log
+    later, use `run_as`. To be rid of old logs, let [the store expire them](#retention).
 - `run_as(key, run)` runs the container of that key once. Call it again with the same key, such as after a crash of
   your code, and it waits for the same container or returns its saved end; the `Run` of a later call is ignored. The
   key has only `A-Za-z0-9_.-`.
@@ -158,6 +163,7 @@ why:
 - The actor has an [`output_retention`](#retention) and still has stored outputs to delete.
 - The server refused the delete. A `worker` token does not cover it, nor the reads that `run` needs: use an
   [operator token](app.md#authentication).
+- The delete got no answer for a minute. It may have been applied, so the warning says that the actor "may stay".
 
 **The actor of `run_as` stays**, as `cicada.container/<key>` with its end. That makes the call safe to repeat. When you
 no longer need that, delete it, and the key runs a new container. Do it some time after the call, once the actor's

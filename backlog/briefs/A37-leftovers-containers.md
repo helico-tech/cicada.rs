@@ -27,8 +27,8 @@ Line numbers are those of the day: search for the text.
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] A test for 2 and 3, and for 1 when behaviour changes.
+- [x] Each point is done, or the report says why not.
+- [x] A test for 2 and 3, and for 1 when behaviour changes.
 
 ## Check
 

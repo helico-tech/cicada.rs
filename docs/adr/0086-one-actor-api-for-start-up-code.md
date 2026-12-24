@@ -11,8 +11,8 @@ Refined on 2026-12-24: the calls on actors (`create_actor_with`, `send_message`,
 `delete_actor`) live in the trait `ActorCalls`, which `ActorApi` extends with `node_id`, `hosted_types` and
 `store_node`. A plain `ActorClient` has no node id and hosts no types, so it could not implement `ActorApi`; it
 implements `ActorCalls`, and code that only calls actors, such as `FlowRun::start` and `Permits::ensure`, takes a
-`&dyn ActorCalls`. Hooks still get an `Arc<dyn ActorApi>`. `ActorApiError` has the kind `TimedOut`, for waits built on these
-calls.
+`&dyn ActorCalls`. Hooks still get an `Arc<dyn ActorApi>`. `ActorApiError` has the kind `TimedOut`, for waits built on
+these calls.
 
 ## Context
 

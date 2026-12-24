@@ -17,11 +17,11 @@ const MAX_ID: usize = 93;
 /// The most characters of the run's key, and of the step's id, in a container's key: with the random part at most 130
 /// of the 200 a name may have, which leaves 70 for the prefix.
 const KEY_PART: usize = 60;
-/// The first pause between two reads of [`Containers::run`], also of those after the end.
+/// The first pause between two reads, or two tries of the delete, of [`Containers::run`].
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
-/// The longest pause between two reads of [`Containers::run`].
+/// The longest pause between two of them.
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
-/// How long reads that fail with `Unavailable` are tried again.
+/// How long reads and the delete that fail with `Unavailable` are tried again.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// How long [`Containers::run`] waits after the end for the removal of the container: a few tries of the actor.
 const REMOVAL_PATIENCE: Duration = Duration::from_secs(10);
@@ -141,36 +141,60 @@ impl<'a> Containers<'a> {
     /// so a node that stops, a dropped call and an error of the wait leave the container running to its end, and then
     /// the actor in the store with it: give a run that may hang a [`timeout`](Run::timeout).
     ///
+    /// Nobody deletes the actor of a dropped call. Find it by its address, `cicada.container/run-<random>`, such as
+    /// with `get actors --prefix cicada.container/run-` of the command line. Its container is `<prefix>run-<random>`,
+    /// with the label [`PREFIX_LABEL`](crate::PREFIX_LABEL). Delete the actor once its phase is
+    /// [`Removed`](Phase::Removed).
+    ///
     /// The call returns once the container is removed and the actor deleted. The end is returned as well when that does
-    /// not work, and a warning in the log then names the actor that stays in the store, and why:
+    /// not work, and a warning in the log then names the actor that stays, or may stay, in the store, and why:
     ///
     /// - the container stays: [`remove_on_end`](crate::ContainerSettings::remove_on_end) is off, or keeps it after such
     ///   an end, as after `runtimeErrors`; or Docker could not remove it within 10 seconds. The actor is what knows the
     ///   container;
     /// - the actor has stored outputs to delete later
     ///   ([`output_retention`](crate::ContainerSettings::output_retention));
-    /// - the delete failed or was refused, as by a server for a token that may not delete.
+    /// - the delete was refused, as by a server for a token that may not delete, or got no answer for a minute. In the
+    ///   second case it may have been applied.
+    ///
+    /// An actor with an output store and no `output_retention` leaves the container's log in that store, under the
+    /// container's name, which the end does not hold: use [`run_as`](Self::run_as) to read it later.
     ///
     /// The wait reads the actor's state at once, then after 50 ms, and then with pauses that double up to 1 s. Reads
-    /// that fail with [`ActorApiError::Unavailable`] are tried again for a minute; any other error is returned at once.
+    /// that fail with [`ActorApiError::Unavailable`] are tried again for a minute, and so is the delete; any other
+    /// error of a read is returned at once.
     /// Once the end is read, the call returns no error.
     pub async fn run(self, run: Run) -> Result<ContainerEnd, ActorApiError> {
         let key = format!("run-{}", MessageId::random());
         let address = address_of(&Container::named(&key))?;
         let end = self.run_as(key, run).await?;
-        if let Err(why) = self.clean_up(&address).await {
-            tracing::warn!(actor = %address, "the actor of a container run stays in the store: {}", one_line(&why));
+        if let Err((stays, why)) = self.clean_up(&address).await {
+            tracing::warn!(actor = %address, "the actor of a container run {stays} in the store: {}", one_line(&why));
         }
         Ok(end)
     }
 
-    /// Deletes the ended actor at `address` once its container is gone; else says why it stays.
-    async fn clean_up(self, address: &ActorAddress) -> Result<(), String> {
+    /// Deletes the ended actor at `address` once its container is gone; else says whether it `stays` or `may stay`, and
+    /// why.
+    async fn clean_up(self, address: &ActorAddress) -> Result<(), (&'static str, String)> {
         let waited = tokio::time::timeout(REMOVAL_PATIENCE, self.gone(address)).await;
-        waited.unwrap_or_else(|_| {
+        let gone = waited.unwrap_or_else(|_| {
             Err(format!("its container was not seen removed within {REMOVAL_PATIENCE:?}; the actor keeps trying"))
-        })?;
-        self.api.delete_actor(address).await.map(|_| ()).map_err(|e| e.to_string())
+        });
+        gone.map_err(|why| ("stays", why))?;
+        let mut pause = FIRST_PAUSE;
+        let mut failing: Option<Instant> = None;
+        loop {
+            match self.api.delete_actor(address).await {
+                Ok(_) => return Ok(()),
+                Err(ActorApiError::Unavailable(_)) if failing.get_or_insert_with(Instant::now).elapsed() < PATIENCE => {
+                }
+                // A try without an answer may have been applied.
+                Err(e) => return Err((if failing.is_some() { "may stay" } else { "stays" }, e.to_string())),
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
     }
 
     /// Waits until the ended container of the actor at `address` is gone, or says why the actor has to stay.
@@ -185,10 +209,15 @@ impl<'a> Containers<'a> {
                 Ok(Some(state)) if state.phase == Phase::Removed => return Ok(()),
                 Ok(Some(state)) if state.goal != Some(Goal::Remove) => {
                     // Removed from outside: the actor asks for no removal, and there is nothing to remove.
-                    if state.end.is_some_and(|end| end.kind == Some(FailureKind::Missing)) {
-                        return Ok(());
-                    }
-                    return Err("its container was left as it is; to be rid of both, send it `Remove` first".to_owned());
+                    let why = match state.end.and_then(|end| end.kind) {
+                        Some(FailureKind::Missing) => return Ok(()),
+                        // The state does not say whether one was made: not for an unknown image, but for a bad command.
+                        Some(FailureKind::NotStarted) => {
+                            "its container never started; if one was made, it was left as it is until a `Remove`"
+                        }
+                        _ => "its container was left as it is; to be rid of both, send it `Remove` first",
+                    };
+                    return Err(why.to_owned());
                 }
                 // The removal is still to come.
                 Ok(Some(_)) | Err(ActorApiError::Unavailable(_)) => {}

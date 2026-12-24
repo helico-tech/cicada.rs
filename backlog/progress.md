@@ -284,6 +284,10 @@ Problems seen outside the task at hand that did not become a task.
   check sees.
 - 2026-12-24, A21. A21. The lists of actors, messages, turns and the mailbox in the terminal UI stop at 1,000 rows
   without saying so (`crates/cicada-app/src/tui/fetch.rs`, `screen`).
+- 2026-12-24, A37. A37. `docs/guide/containers.md`, near `:148`: a delete before `outputsUntil` leaves the stored log
+  without its actor; the prefix `cicada.container/run-` also lists the actors of calls that still run; a call that was
+  dropped between its create and its first message leaves an actor in the phase `new`, which never becomes `removed`.
+  The text there names none of the three.
 
 ## Log
 
@@ -446,3 +450,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   passed, 0 failed. It covers A26, A21, A35, C02 and D04.
 - 2026-12-24, A36. The gate runs the TypeScript tests against a real node, with `serve` and with `dev`, and fails when
   one is skipped.
+- 2026-12-24, A37. `containers.run` tries its delete again while the node does not answer, its warnings say what is
+  true, the guide says how to find what a dropped call left, and the agent image builds with two jobs.

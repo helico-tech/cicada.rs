@@ -1,7 +1,7 @@
 //! The warnings of the container actor when its output store or a network removal keeps failing, when a job's tries run
-//! out, and when a job's outputs have no store, and that of `Containers::run` when its actor stays, in a test binary of their own: tracing caches whether a log line is
-//! wanted per call site, so another test that logs the same line without a subscriber at the same time could hide it
-//! here.
+//! out, and when a job's outputs have no store, and those of `Containers::run` when its actor stays, in a test binary
+//! of their own: tracing caches whether a log line is wanted per call site, so another test that logs the same line
+//! without a subscriber at the same time could hide it here.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -500,11 +500,22 @@ async fn outputs_without_a_store_log_one_warning() {
     }
 }
 
-/// A node whose deletes a server refuses, as for a token that may not delete.
-struct NoDelete(ActorSystem);
+/// A node whose deletes fail: the `n`th, from 1, with the error of the function, else it goes through.
+struct FailingDeletes(ActorSystem, AtomicU32, fn(u32) -> Option<ActorApiError>);
+
+impl FailingDeletes {
+    fn new(test: &TestActors, error: fn(u32) -> Option<ActorApiError>) -> Self {
+        Self(test.system().clone(), AtomicU32::new(0), error)
+    }
+}
+
+/// A server's 503.
+fn unanswered() -> ActorApiError {
+    ActorApiError::Unavailable("HTTP 503 Service Unavailable".to_owned())
+}
 
 #[async_trait]
-impl ActorCalls for NoDelete {
+impl ActorCalls for FailingDeletes {
     async fn create_actor_with(
         &self,
         address: &ActorAddress,
@@ -533,17 +544,22 @@ impl ActorCalls for NoDelete {
     }
 
     async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
-        Err(ActorApiError::Fatal(format!("Deleting {address}: HTTP 403 Forbidden:\n  the token may not delete")))
+        match (self.2)(self.1.fetch_add(1, Ordering::SeqCst) + 1) {
+            Some(error) => Err(error),
+            None => ActorCalls::delete_actor(&self.0, address).await,
+        }
     }
 }
 
-/// `Containers::run` over `api` on the node of `test`, whose one container in `fake` exits with 0 after a second.
+/// `Containers::run` over `api` on the node of `test`, whose one container in `fake`, if it was made, exits with 0.
 async fn run_once(test: &TestActors, fake: &FakeRuntime, api: &dyn ActorCalls) -> ContainerEnd {
     let node = async {
         tokio::task::yield_now().await;
         test.run_until_idle().await;
         let names = fake.list(&Label::new(PREFIX_LABEL, "job-")).await.unwrap();
-        fake.exit_with(&names[0].name, ContainerStatus::Exited { code: 0 });
+        if let Some(made) = names.first() {
+            fake.exit_with(&made.name, ContainerStatus::Exited { code: 0 });
+        }
         test.advance_time_by(Duration::from_secs(60)).await;
     };
     tokio::join!(Containers::new(api).run(cicada_containers::Run::image("alpine:3")), node).0.unwrap()
@@ -556,10 +572,14 @@ enum Stays {
     RemoveFails,
     /// `remove_on_end` is off.
     RemoveOff,
+    /// `remove_on_end` is off, and the image was not found.
+    NoImage,
     /// The actor still has stored outputs to delete.
     Retention,
     /// The delete is refused.
     DeleteRefused,
+    /// No delete gets an answer.
+    DeleteUnanswered,
 }
 
 /// `Containers::run` returns the end also when its actor has to stay, and one warning names the actor and the reason.
@@ -568,8 +588,10 @@ async fn a_run_in_one_call_whose_actor_stays_logs_one_warning_that_names_it() {
     for (stays, reason, phase) in [
         (Stays::RemoveFails, "its container was not seen removed within 10s; the actor keeps trying", Phase::Ended),
         (Stays::RemoveOff, "its container was left as it is", Phase::Ended),
+        (Stays::NoImage, "its container never started; if one was made, it was left as it is", Phase::Ended),
         (Stays::Retention, "it has yet to delete the stored outputs", Phase::Removed),
         (Stays::DeleteRefused, "HTTP 403 Forbidden: the token may not delete", Phase::Removed),
+        (Stays::DeleteUnanswered, "HTTP 503 Service Unavailable", Phase::Removed),
     ] {
         let log = Log::default();
         let writer = log.clone();
@@ -578,7 +600,7 @@ async fn a_run_in_one_call_whose_actor_stays_logs_one_warning_that_names_it() {
 
         let fake = FakeRuntime::new();
         let mut settings = ContainerSettings::new("job-").unwrap();
-        settings.remove_on_end = stays != Stays::RemoveOff;
+        settings.remove_on_end = !matches!(stays, Stays::RemoveOff | Stays::NoImage);
         settings.output_retention = (stays == Stays::Retention).then_some(Duration::from_secs(3600));
         let mut actor = ContainerActor::generic(fake.clone(), settings);
         if stays == Stays::Retention {
@@ -587,14 +609,28 @@ async fn a_run_in_one_call_whose_actor_stays_logs_one_warning_that_names_it() {
         if stays == Stays::RemoveFails {
             fake.fail_always(Method::Remove, ErrorKind::DaemonUnavailable);
         }
+        if stays == Stays::NoImage {
+            fake.fail_always(Method::Create, ErrorKind::ImageNotFound);
+        }
         let test = TestActors::builder().with(move |node| node.host(actor)).build().await.unwrap();
-        let refusing = NoDelete(test.system().clone());
-        let api: &dyn ActorCalls = if stays == Stays::DeleteRefused { &refusing } else { test.system() };
+        let api = FailingDeletes::new(
+            &test,
+            match stays {
+                Stays::DeleteRefused => {
+                    |_| Some(ActorApiError::Fatal("HTTP 403 Forbidden:\n  the token may not delete".to_owned()))
+                }
+                Stays::DeleteUnanswered => |_| Some(unanswered()),
+                _ => |_| None,
+            },
+        );
 
-        assert!(run_once(&test, &fake, api).await.success(), "{stays:?}");
+        assert_eq!(run_once(&test, &fake, &api).await.success(), stays != Stays::NoImage, "{stays:?}");
         let actors = test.list("cicada.container/").await;
         assert_eq!(actors.len(), 1, "{stays:?}");
-        let warned = "the actor of a container run stays in the store";
+        let warned = match stays {
+            Stays::DeleteUnanswered => "the actor of a container run may stay in the store",
+            _ => "the actor of a container run stays in the store",
+        };
         assert_eq!(log.warnings(warned), 1, "{stays:?}");
         let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
         let line = text.lines().find(|line| line.contains(warned)).unwrap();
@@ -603,4 +639,21 @@ async fn a_run_in_one_call_whose_actor_stays_logs_one_warning_that_names_it() {
         let state: ContainerState<cicada_containers::Run> = test.state(&job).await;
         assert_eq!(state.phase, phase, "{stays:?}");
     }
+}
+
+/// The delete of `Containers::run` is tried again while the node does not answer, as its reads are.
+#[tokio::test(start_paused = true)]
+async fn a_run_in_one_call_deletes_its_actor_once_the_node_answers_again() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let fake = FakeRuntime::new();
+    let actor = ContainerActor::generic(fake.clone(), ContainerSettings::new("job-").unwrap());
+    let test = TestActors::builder().with(move |node| node.host(actor)).build().await.unwrap();
+    let api = FailingDeletes::new(&test, |n| (n <= 20).then(unanswered));
+    assert!(run_once(&test, &fake, &api).await.success());
+    assert!(test.list("cicada.container/").await.is_empty());
+    assert_eq!((api.1.load(Ordering::SeqCst), log.warnings("the actor of a container run")), (21, 0));
 }

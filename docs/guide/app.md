@@ -584,9 +584,9 @@ no label either.
 Hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)). The worker waits for
 the server, registers its contracts and starts leasing, then runs each `on_start` in order and then the tasks, with a
 [`HttpActorApi`](http.md#the-actor-api-over-http) that creates, sends, watches, reads and deletes through the server.
-Turns may already run while the hooks run, as on the store. `store_node()` is `None` there, so a hook that needs the store checks
-it and decides. The server checks state and payload against the registered schema, also for types the worker does not
-host, and a transport failure is `Unavailable`: a hook that retries a send gives it an id. A [worker
+Turns may already run while the hooks run, as on the store. `store_node()` is `None` there, so a hook that needs the
+store checks it and decides. The server checks state and payload against the registered schema, also for types the
+worker does not host, and a transport failure is `Unavailable`: a hook that retries a send gives it an id. A [worker
 token](#authentication) covers create, send and watch. `read_state`, and with it the `status` and `result` of a [flow
 run](actors.md#start-a-run-and-await-its-result), and `delete_actor` need an operator token.
 
