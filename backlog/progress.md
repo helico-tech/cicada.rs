@@ -93,6 +93,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   rejects when the turn fails. Settled by the loop: the state counts as changed against what `parse` gave, so a worker
   that only reads never drops a field it does not know.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
+- Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
+  crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
+  rest. C01 waits until about 20:15 for an answer on A07, which changes the same code.
 
 ## For the owner
 

@@ -38,7 +38,7 @@
     {"id": "A21", "status": "todo", "phase": 2, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["A03"], "title": "The newest outcomes of a busy actor are shown", "brief": "A21-newest-outcomes-first.md"},
     {"id": "D02", "status": "todo", "phase": 2, "touches": ["cicada-app", "cicada"], "after": ["A12", "D01"], "title": "`dev`: one command starts a node", "brief": "D02-dev-command.md", "design": true},
     {"id": "D03", "status": "done", "phase": 2, "touches": ["cicada-app"], "after": [], "title": "The command line finds a local node; `send` can wait and create", "brief": "D03-cli-finds-a-local-node.md"},
-    {"id": "F01", "status": "todo", "phase": 3, "touches": ["cicada-actors", "cicada-client", "cicada"], "after": [], "title": "A flow run has a handle: start it, await its result, cancel it", "brief": "F01-flow-run-handle.md", "design": true},
+    {"id": "F01", "status": "doing", "phase": 3, "touches": ["cicada-actors", "cicada-client", "cicada"], "after": [], "title": "A flow run has a handle: start it, await its result, cancel it", "brief": "F01-flow-run-handle.md", "design": true},
     {"id": "F03", "status": "done", "phase": 3, "touches": ["cicada-actors", "sample-service"], "after": [], "title": "A step's error can be caught", "brief": "F03-step-errors-can-be-caught.md", "design": true},
     {"id": "F04", "status": "todo", "phase": 3, "touches": ["cicada-actors"], "after": ["F01", "F03"], "title": "A run waits for a named signal from outside", "brief": "F04-flow-signals.md", "design": true},
     {"id": "F05", "status": "done", "phase": 3, "touches": ["cicada-actors"], "after": ["F03"], "title": "Steps in parallel", "brief": "F05-steps-in-parallel.md", "design": true},

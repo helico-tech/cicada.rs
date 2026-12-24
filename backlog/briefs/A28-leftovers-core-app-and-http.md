@@ -31,6 +31,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 50. Found by F08. `crates/cicada/src/store/model.rs:663` and `:666`: rustdoc links to `crate::Contract`, which does not
     exist, so `cargo doc` with `-D warnings` fails. Look for other broken links in the workspace with
     `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and say whether the gate should run that.
+51. After F08. `crates/cicada/src/projection/mod.rs`: a name in `external_sources` that is not in `sources` has no effect,
+    but the node logs that its rows come once a worker registers it. Refuse it with the other faults of a projection. A
+    test: a node without types logs nothing about sources that are not registered.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
