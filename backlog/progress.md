@@ -100,6 +100,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   on. Changed by the loop: the open wait keeps the reason of the last dropped one, so that it shows outside the log, and
   all kept signals together are at most 1 MiB.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
+- Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
+  characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
+  starts as soon as few tasks are in work.
 - Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
   crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
   rest. C01 goes before A07, which changes the same code: A07 rebases on it when it goes on.
@@ -351,3 +354,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   itself once its log and outputs are safe; a long pull no longer hangs the job.
 - 2026-12-24, F04. A flow waits for a named signal from outside, with or without a time limit, so a human approval
   needs no actor of its own.
+- 2026-12-24, gate with E2E on `ab7cba30`: green in 20 minutes, beside three builders: all full checks, and E2E 110
+  passed, 0 failed. It covers A27, A23, F08, F01 and A30. Its Docker part waited for the E2E run of C01's builder, as
+  two E2E runs use the same container names and nothing keeps them apart: a builder runs no E2E while a gate runs.
